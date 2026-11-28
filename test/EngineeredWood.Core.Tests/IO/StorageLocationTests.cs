@@ -27,6 +27,13 @@ public class StorageLocationTests
     [InlineData("https://example.com:443/t", "https://example.com/t")]
     [InlineData("http://example.com:80/t", "http://example.com/t")]
     [InlineData("http://[::1]:80/t", "http://[::1]/t")]
+    [InlineData("https://acct.blob.core.windows.net:00443/c/a", "abfss://c@acct.dfs.core.windows.net/a")]
+    [InlineData("https://example.com:0443/t", "https://example.com/t")]
+    [InlineData("https://example.com:08443/t", "https://example.com:8443/t")]
+    [InlineData("http://[0:0::1]:10000/t", "http://[::1]:10000/t")]
+    [InlineData("http://[::FFFF]/t", "http://[::ffff]/t")]
+    [InlineData("hdfs://nn:08020/t", "hdfs://nn:8020/t")]
+    [InlineData("abfss://c@127.0.0.1:010000/t", "abfss://c@127.0.0.1:10000/t")]
     public void SpellingsOfOneLocationAreEqual(string a, string b)
     {
         var left = StorageLocation.Parse(a);
@@ -111,6 +118,12 @@ public class StorageLocationTests
     [InlineData("http://[::1]x/x")]
     [InlineData("http://[]/x")]
     [InlineData("http://[::1%25eth0]/x")]
+    [InlineData("http://[deadbeef]/x")] // the right characters, but not an IPv6 address
+    [InlineData("http://[127.0.0.1]/x")]
+    [InlineData("http://[1:2:3:4:5:6:7]/x")]
+    [InlineData("http://[1::2::3]/x")]
+    [InlineData("https://example.com:0065536/x")]
+    [InlineData("https://example.com:0000099999/x")]
     [InlineData("hdfs://user@nn:8020/x")]
     [InlineData("hdfs://:8020/x")]
     public void MalformedAuthoritiesAreRefused(string location)
@@ -128,7 +141,10 @@ public class StorageLocationTests
     [InlineData("abfss://c@127.0.0.1:10000/x")]
     [InlineData("http://127.0.0.1:10000/devstoreaccount1/c")]
     [InlineData("http://[::1]:10000/devstoreaccount1/c")]
+    [InlineData("http://[::ffff:127.0.0.1]/x")]
+    [InlineData("http://[2001:db8::8a2e:370:7334]:443/x")]
     [InlineData("https://example.com:8443/x")]
+    [InlineData("https://example.com:000000443/x")]
     [InlineData("https://bücher.example/x")]
     [InlineData("hdfs://nn:8020/x")]
     [InlineData("memory://wh/t")]

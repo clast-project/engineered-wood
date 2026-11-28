@@ -415,15 +415,16 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
                     return Fail(throwOnError,
                         $"Azure location '{location}' must name its container: '{scheme}://<container>@<account host>/...'.");
                 string container = authority.Substring(0, at);
-                string host = BlobHost(authority.Substring(at + 1));
+                string host = BlobHost(CanonicalHostAndPort(authority.Substring(at + 1))!);
                 return new StorageLocation(text, scheme, "azure", host, Prepend(container, segments));
             }
 
             case "http":
             case "https":
             {
-                // The scheme's default port is the address without one.
-                string host = authority.ToLowerInvariant();
+                // The scheme's default port is the address without one. The port is compared as a number: the
+                // canonical spelling has no leading zeros, so :00443 is :443 here.
+                string host = CanonicalHostAndPort(authority)!.ToLowerInvariant();
                 string defaultPort = scheme == "https" ? ":443" : ":80";
                 if (host.EndsWith(defaultPort, StringComparison.Ordinal))
                     host = host.Substring(0, host.Length - defaultPort.Length);
@@ -437,7 +438,7 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
             }
 
             default:
-                return new StorageLocation(text, scheme, scheme, authority, segments);
+                return new StorageLocation(text, scheme, scheme, CanonicalHostAndPort(authority)!, segments);
         }
     }
 
@@ -633,23 +634,36 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
         }
     }
 
-    /// <summary><c>host</c>, <c>host:port</c>, <c>[ipv6]</c> or <c>[ipv6]:port</c>, where a host name has letters,
-    /// digits, <c>-</c>, <c>.</c>, <c>_</c>, <c>~</c> and non-ASCII characters (an IDN), and a port is a number up to
-    /// 65535.</summary>
-    private static bool IsHostAndPort(string authority)
+    private static bool IsHostAndPort(string authority) => CanonicalHostAndPort(authority) is not null;
+
+    /// <summary>
+    /// <para><c>host</c>, <c>host:port</c>, <c>[ipv6]</c> or <c>[ipv6]:port</c> in one spelling per address, or null
+    /// when <paramref name="authority"/> is none of them. A host name has letters, digits, <c>-</c>, <c>.</c>,
+    /// <c>_</c>, <c>~</c> and non-ASCII characters (an IDN), and is kept as given. An IPv6 address must parse as one
+    /// (no zone identifier), and is written in its standard form, so <c>[0:0::1]</c> is <c>[::1]</c>. A port is a
+    /// number up to 65535, written without leading zeros, as RFC 3986 lets it be spelled with them
+    /// (<c>:00443</c> is <c>:443</c>).</para>
+    /// </summary>
+    private static string? CanonicalHostAndPort(string authority)
     {
         int portStart;
+        string host;
         if (authority[0] == '[')
         {
             int close = authority.IndexOf(']');
             if (close < 2)
-                return false;
+                return null;
             for (int i = 1; i < close; i++)
             {
                 if (!(IsHexDigit(authority[i]) || authority[i] is ':' or '.'))
-                    return false;
+                    return null;
             }
 
+            // The characters alone admit [deadbeef] and [127.0.0.1], which no URI reads as an IPv6 host.
+            if (!System.Net.IPAddress.TryParse(authority.Substring(1, close - 1), out var address) ||
+                address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return null;
+            host = "[" + address + "]";
             portStart = close + 1;
         }
         else
@@ -657,22 +671,29 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
             int colon = authority.IndexOf(':');
             portStart = colon < 0 ? authority.Length : colon;
             if (portStart == 0)
-                return false;
+                return null;
             for (int i = 0; i < portStart; i++)
             {
                 char c = authority[i];
                 if (!(IsAsciiLetter(c) || c is >= '0' and <= '9' or '-' or '.' or '_' or '~' || c > '\u007F'))
-                    return false;
+                    return null;
             }
+
+            host = authority.Substring(0, portStart);
         }
 
         if (portStart == authority.Length)
-            return true;
+            return host;
         if (authority[portStart] != ':')
-            return false;
+            return null;
         string port = authority.Substring(portStart + 1);
-        return port.Length is >= 1 and <= 5 && port.All(static c => c is >= '0' and <= '9') &&
-            int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) <= 65535;
+        if (port.Length == 0 || !port.All(static c => c is >= '0' and <= '9'))
+            return null;
+        port = port.TrimStart('0');
+        if (port.Length > 5)
+            return null;
+        int number = port.Length == 0 ? 0 : int.Parse(port, System.Globalization.CultureInfo.InvariantCulture);
+        return number <= 65535 ? host + ":" + number.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     }
 
     /// <summary>One percent-decoded path segment, or a refusal when it decodes to anything but one plain segment.</summary>
