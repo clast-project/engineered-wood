@@ -42,9 +42,15 @@ internal static class Lz4FrameDecoder
 
     private const uint UncompressedBlockFlag = 0x80000000;
 
-    /// <summary>Whether <paramref name="source"/> starts with the LZ4 frame magic number.</summary>
-    public static bool HasFrameMagic(ReadOnlySpan<byte> source)
-        => source.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(source) == FrameMagic;
+    /// <summary>Whether <paramref name="source"/> starts with an LZ4 frame or a skippable frame. The format
+    /// permits a skippable frame first, though it discourages one.</summary>
+    public static bool StartsWithFrame(ReadOnlySpan<byte> source)
+    {
+        if (source.Length < 4)
+            return false;
+        uint magic = BinaryPrimitives.ReadUInt32LittleEndian(source);
+        return magic == FrameMagic || (magic & SkippableMagicMask) == SkippableMagicBase;
+    }
 
     /// <summary>
     /// Decodes every frame in <paramref name="source"/> into <paramref name="destination"/>.
@@ -56,8 +62,8 @@ internal static class Lz4FrameDecoder
     /// <exception cref="NotSupportedException">A frame names a preset dictionary.</exception>
     public static int Decode(ReadOnlySpan<byte> source, Span<byte> destination)
     {
-        if (!HasFrameMagic(source))
-            throw new InvalidDataException("Data does not start with the LZ4 frame magic number.");
+        if (!StartsWithFrame(source))
+            throw new InvalidDataException("Data does not start with an LZ4 frame or skippable frame magic number.");
 
         int srcOffset = 0;
         int dstOffset = 0;
@@ -88,13 +94,13 @@ internal static class Lz4FrameDecoder
     }
 
     /// <summary>
-    /// Decodes <paramref name="source"/> as LZ4 frames if it starts with the frame magic number and
+    /// Decodes <paramref name="source"/> as LZ4 frames if it starts with a frame magic number and
     /// decodes cleanly; otherwise returns <see langword="false"/>. For callers that guess among framings.
     /// </summary>
     public static bool TryDecode(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
     {
         bytesWritten = 0;
-        if (!HasFrameMagic(source))
+        if (!StartsWithFrame(source))
             return false;
         try
         {

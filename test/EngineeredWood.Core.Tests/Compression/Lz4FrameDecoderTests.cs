@@ -94,13 +94,36 @@ public class Lz4FrameDecoderTests
     public void ConcatenatedAndSkippableFrames_DecodeInOrder()
     {
         byte[] a = Encode(Periodic, new LZ4EncoderSettings { ChainBlocks = true });
-        byte[] skippable = new byte[8 + 5];
-        BinaryPrimitives.WriteUInt32LittleEndian(skippable, 0x184D2A5A);
-        BinaryPrimitives.WriteUInt32LittleEndian(skippable.AsSpan(4), 5);
         byte[] b = Encode(Random, new LZ4EncoderSettings { ContentChecksum = true });
 
         byte[] expected = [.. Periodic, .. Random];
-        AssertDecodes(expected, [.. a, .. skippable, .. b]);
+        AssertDecodes(expected, [.. a, .. Skippable(0x184D2A5A, 5), .. b]);
+    }
+
+    [Fact]
+    public void LeadingSkippableFrame_IsPassedOver()
+    {
+        // The format discourages a skippable frame first but permits one.
+        byte[] frame = Encode(Periodic, new LZ4EncoderSettings { ChainBlocks = true });
+        byte[] stream = [.. Skippable(0x184D2A50, 3), .. Skippable(0x184D2A5F, 0), .. frame];
+        AssertDecodes(Periodic, stream);
+
+        byte[] output = new byte[Periodic.Length];
+        Assert.True(Lz4FrameDecoder.TryDecode(stream, output, out int written));
+        Assert.Equal(Periodic.Length, written);
+        Assert.Equal(Periodic.Length, Decompressor.Decompress(CompressionCodec.Lz4Hadoop, stream, output));
+        Assert.Equal(Periodic, output);
+
+        // Only skippable frames: no content.
+        Assert.Equal(0, Decompressor.DecompressLz4Frame(Skippable(0x184D2A55, 4), []));
+    }
+
+    [Fact]
+    public void TruncatedSkippableFrame_IsRejected()
+    {
+        byte[] skippable = Skippable(0x184D2A50, 10);
+        AssertRejected(skippable.AsSpan(0, 6).ToArray(), 0, "skippable");
+        AssertRejected(skippable.AsSpan(0, 12).ToArray(), 0, "skippable");
     }
 
     [Fact]
@@ -238,6 +261,17 @@ public class Lz4FrameDecoderTests
         using (var encoder = LZ4Stream.Encode(ms, settings, leaveOpen: true))
             encoder.Write(data, 0, data.Length);
         return ms.ToArray();
+    }
+
+    /// <summary>A skippable frame with the given magic and <paramref name="length"/> bytes of user data.</summary>
+    private static byte[] Skippable(uint magic, int length)
+    {
+        byte[] frame = new byte[8 + length];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, magic);
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(4), (uint)length);
+        for (int i = 0; i < length; i++)
+            frame[8 + i] = (byte)(0xA0 + i);
+        return frame;
     }
 
     /// <summary>Adds a content size to a frame's header: K4os can't write one.</summary>
