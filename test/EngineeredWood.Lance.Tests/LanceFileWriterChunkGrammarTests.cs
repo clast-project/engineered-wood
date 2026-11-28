@@ -22,22 +22,27 @@ public class LanceFileWriterChunkGrammarTests
     // #994: lance 14 checks a Flat buffer's size exactly ("Flat buffer has 16
     // bytes, expected 12"). pylance records 12 for three int32s and pads the
     // chunk to 8 bytes without counting the padding.
-    [Fact]
-    public async Task Flat_RecordsExactValueBufferSize()
+    [Theory]
+    [InlineData(21)]
+    [InlineData(22)]
+    public async Task Flat_RecordsExactValueBufferSize(int version)
     {
         var chunk = await WriteAndReadSingleChunkAsync(
-            new Int32Array.Builder().Append(0x11111111).Append(0x22222222).Append(0x33333333).Build());
+            new Int32Array.Builder().Append(0x11111111).Append(0x22222222).Append(0x33333333).Build(),
+            Version(version));
 
-        Assert.False(chunk.Layout.HasLargeChunk);
         Assert.Equal(12u, chunk.ValueBufferSize);
         Assert.Equal(0, chunk.ChunkBytes.Length % 8);
     }
 
-    [Fact]
-    public async Task Bool_RecordsExactValueBufferSize()
+    [Theory]
+    [InlineData(21)]
+    [InlineData(22)]
+    public async Task Bool_RecordsExactValueBufferSize(int version)
     {
         var chunk = await WriteAndReadSingleChunkAsync(
-            new BooleanArray.Builder().Append(true).Append(false).Append(true).Build());
+            new BooleanArray.Builder().Append(true).Append(false).Append(true).Build(),
+            Version(version));
 
         Assert.Equal(1u, chunk.ValueBufferSize);
     }
@@ -45,11 +50,14 @@ public class LanceFileWriterChunkGrammarTests
     // Variable: pylance pads each chunk to the offset width (4 bytes for u32
     // offsets) and records that padded size; lance's legacy binary decoder
     // refuses a size that isn't a multiple of it.
-    [Fact]
-    public async Task Variable_RecordsSizeRoundedToOffsetWidth()
+    [Theory]
+    [InlineData(21)]
+    [InlineData(22)]
+    public async Task Variable_RecordsSizeRoundedToOffsetWidth(int version)
     {
         var chunk = await WriteAndReadSingleChunkAsync(
-            new StringArray.Builder().Append("a").Append("b").Append("c").Build());
+            new StringArray.Builder().Append("a").Append("b").Append("c").Build(),
+            Version(version));
 
         // 4 u32 offsets (16 bytes) + 3 data bytes = 19: pylance records 20, not 24.
         Assert.Equal(20u, chunk.ValueBufferSize);
@@ -101,21 +109,23 @@ public class LanceFileWriterChunkGrammarTests
         }
     }
 
-    // A v2.1-grammar page already on disk can't be part of a v2.2 file, so a
-    // Map column after one must be refused rather than producing a file no
-    // lance reader accepts.
+    // #1001: v2.2 is the default, as for pylance since 12.0.0.
     [Fact]
-    public async Task Map_AfterAMiniBlockColumn_IsRefused()
+    public async Task Default_IsV2_2()
     {
         string path = TempPath();
         try
         {
-            await using var writer = await LanceFileWriter.CreateAsync(path);
-            await writer.WriteColumnAsync(
-                "id", new Int32Array.Builder().Append(1).Append(2).Append(3).Build());
-            var ex = await Assert.ThrowsAsync<NotSupportedException>(
-                () => writer.WriteColumnAsync("kvs", BuildMap()));
-            Assert.Contains("LanceVersion.V2_2", ex.Message);
+            await using (var writer = await LanceFileWriter.CreateAsync(path))
+            {
+                Assert.Equal(LanceVersion.V2_2, writer.Version);
+                await writer.WriteColumnAsync(
+                    "id", new Int32Array.Builder().Append(1).Append(2).Append(3).Build());
+                await writer.FinishAsync();
+            }
+
+            await using var reader = await LanceFileReader.OpenAsync(path);
+            Assert.Equal(LanceVersion.V2_2, reader.Version);
         }
         finally
         {
@@ -182,13 +192,18 @@ public class LanceFileWriterChunkGrammarTests
         }
     }
 
-    [Fact]
-    public async Task ExplicitV2_2_AllowsAMapAfterOtherColumns()
+    // Before #1001 the default was v2.1, which moved to v2.2 only for a Map
+    // written first; a Map after another column was refused.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task V2_2_AllowsAMapAfterOtherColumns(bool explicitVersion)
     {
         string path = TempPath();
         try
         {
-            await using (var writer = await LanceFileWriter.CreateAsync(path, version: LanceVersion.V2_2))
+            await using (var writer = await LanceFileWriter.CreateAsync(
+                path, version: explicitVersion ? LanceVersion.V2_2 : null))
             {
                 await writer.WriteColumnAsync(
                     "id", new Int32Array.Builder().Append(1).Append(2).Append(3).Build());
@@ -212,8 +227,7 @@ public class LanceFileWriterChunkGrammarTests
         }
     }
 
-    // An explicit version is kept: a writer created for v2.1 doesn't move to
-    // v2.2 even when the Map is its first column.
+    // A v2.1 writer doesn't move to v2.2, even when the Map is its first column.
     [Fact]
     public async Task ExplicitV2_1_RefusesAMap()
     {
@@ -243,12 +257,21 @@ public class LanceFileWriterChunkGrammarTests
 
     private sealed record SingleChunk(MiniBlockLayout Layout, uint ValueBufferSize, byte[] ChunkBytes);
 
-    private static async Task<SingleChunk> WriteAndReadSingleChunkAsync(IArrowArray array)
+    private static LanceVersion Version(int version) => version switch
+    {
+        21 => LanceVersion.V2_1,
+        22 => LanceVersion.V2_2,
+        _ => throw new ArgumentOutOfRangeException(nameof(version)),
+    };
+
+    // v2.1 chunks use u16 chunk words and a u16 value-buffer size; v2.2's
+    // large-chunk grammar widens both to u32.
+    private static async Task<SingleChunk> WriteAndReadSingleChunkAsync(IArrowArray array, LanceVersion version)
     {
         string path = TempPath();
         try
         {
-            await using (var writer = await LanceFileWriter.CreateAsync(path))
+            await using (var writer = await LanceFileWriter.CreateAsync(path, version: version))
             {
                 await writer.WriteColumnAsync("c", array);
                 await writer.FinishAsync();
@@ -259,11 +282,15 @@ public class LanceFileWriterChunkGrammarTests
             var layout = MiniBlock(page);
             Assert.Null(layout.DefCompression);  // no nulls: header = num_levels + value size
             Assert.Null(layout.RepCompression);
-            Assert.Equal(2ul, page.BufferSizes[0]);  // one u16 chunk word
+            bool large = version == LanceVersion.V2_2;
+            Assert.Equal(large, layout.HasLargeChunk);
+            Assert.Equal(large ? 4ul : 2ul, page.BufferSizes[0]);  // one chunk word
 
             byte[] file = File.ReadAllBytes(path);
             byte[] chunk = file.AsSpan((int)page.BufferOffsets[1], (int)page.BufferSizes[1]).ToArray();
-            uint size = BinaryPrimitives.ReadUInt16LittleEndian(chunk.AsSpan(2, 2));
+            uint size = large
+                ? BinaryPrimitives.ReadUInt32LittleEndian(chunk.AsSpan(2, 4))
+                : BinaryPrimitives.ReadUInt16LittleEndian(chunk.AsSpan(2, 2));
 
             // Our own reader still reads it back.
             var read = await reader.ReadColumnAsync(0);

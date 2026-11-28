@@ -10,10 +10,12 @@
 
 ## Versions
 
-- **v2.0** (footer bytes `(0, 3)` — pylance's pre-0.38 default — and `(2, 0)`)
-- **v2.1** (footer bytes `(2, 1)` — pylance ≥ 0.38 default for new writes)
-- **v2.2** (footer bytes `(2, 2)` — required for Map type; the file
-  layout is otherwise identical to v2.1)
+- **v2.0** (footer bytes `(0, 3)` and `(2, 0)` — pylance's default for
+  new writes through 4.0.x)
+- **v2.1** (footer bytes `(2, 1)` — pylance's default from 6.0.0)
+- **v2.2** (footer bytes `(2, 2)` — pylance's default from 12.0.0, and
+  required for Map type; the file layout is v2.1's, but mini-block pages
+  use u32 chunk words and value-buffer sizes)
 
 v0.1 and any future v2.3+ are rejected with explicit errors.
 
@@ -29,8 +31,17 @@ v0.1 and any future v2.3+ are rejected with explicit errors.
 
 ## File-level writing
 
-- `LanceFileWriter.CreateAsync(path)` writes a v2.1 file containing one
-  or more columns. Auto-bumps to v2.2 when a column requires it (Map).
+- `LanceFileWriter.CreateAsync(path)` writes a v2.2 file containing one
+  or more columns; `version: LanceVersion.V2_1` writes v2.1 instead (no
+  Map columns). `LanceDatasetWriter.CreateAsync`/`OverwriteAsync` take the
+  same choice as `fileVersion`; Append, Update and Compact write the
+  dataset's own version. Which pylance releases read each (measured on EW
+  and pylance 14.0.3 output alike):
+
+  | Version | Read by pylance |
+  |---|---|
+  | v2.1 | ≥ 0.33.0 (Aug 2025; 0.30.0 refuses) |
+  | v2.2 | ≥ 2.0.0 (Feb 2026; 1.0.4 and older refuse or panic) |
 - `WriteColumnAsync(name, IArrowArray)` for single-page columns;
   `WriteColumnAsync(name, IReadOnlyList<IArrowArray>)` for explicit
   multi-page leaf columns. Each call appends to the schema in order.

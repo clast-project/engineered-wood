@@ -17,8 +17,8 @@ using Google.Protobuf.WellKnownTypes;
 namespace EngineeredWood.Lance;
 
 /// <summary>
-/// Writer for v2.1 Lance files. Phase 13 MVP: produces a single-file
-/// (no Lance dataset wrapper, no manifest) Lance v2.1 file containing
+/// Writer for v2.1 and v2.2 Lance files (v2.2 by default). Phase 13 MVP: produces a single-file
+/// (no Lance dataset wrapper, no manifest) Lance file containing
 /// one or more columns of either fixed-width primitives
 /// (<see cref="sbyte"/>, <see cref="short"/>, <see cref="int"/>,
 /// <see cref="long"/> and unsigned counterparts, <see cref="float"/>,
@@ -68,9 +68,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
 
     private readonly ISequentialFile _file;
     private readonly bool _ownsFile;
-    private LanceVersion _version;  // bumped to V2_2 if a Map column is written
-    private bool _wroteMiniBlockPage;  // a page whose chunk grammar depends on _version
-    private readonly bool _versionPinned;  // created with an explicit version: never moved to v2.2
+    private readonly LanceVersion _version;
     private readonly LanceCompressionScheme _compression;
     private readonly List<Proto.Field> _fields = new();
     private readonly List<ColumnMetadata> _columns = new();
@@ -99,27 +97,19 @@ public sealed class LanceFileWriter : IAsyncDisposable
     internal long FinalSizeBytes => _finalSizeBytes;
 
     /// <summary>
-    /// The file's Lance version: the one the writer was created with, or v2.2
-    /// once a Map column moved a v2.1 writer there.
+    /// The file's Lance version: the one the writer was created with, or
+    /// <see cref="LanceVersion.V2_2"/> by default.
     /// </summary>
     public LanceVersion Version => _version;
 
     private LanceFileWriter(
-        ISequentialFile file, bool ownsFile, LanceVersion version,
+        ISequentialFile file, bool ownsFile, LanceVersion? version,
         LanceCompressionScheme compression)
     {
         _file = file;
         _ownsFile = ownsFile;
-        _version = version;
+        _version = ResolveVersion(version);
         _compression = compression;
-    }
-
-    private LanceFileWriter(
-        ISequentialFile file, bool ownsFile, LanceVersion? requested,
-        LanceCompressionScheme compression)
-        : this(file, ownsFile, ResolveVersion(requested), compression)
-    {
-        _versionPinned = requested is not null;
     }
 
     /// <summary>
@@ -161,18 +151,16 @@ public sealed class LanceFileWriter : IAsyncDisposable
     }
 
     /// <summary>
-    /// The file version a writer starts at. With <paramref name="version"/>
-    /// null it is <see cref="LanceVersion.V2_1"/>, and moves to v2.2 when a Map
-    /// column is written before any other column. An explicit
-    /// <see cref="LanceVersion.V2_1"/> or <see cref="LanceVersion.V2_2"/> is
-    /// kept: a v2.1 writer created that way refuses a Map column. Choose v2.2
-    /// up front to write a Map after other columns: the two versions use
-    /// different mini-block chunk formats, so a file can't change version once
-    /// such a page is on disk.
+    /// The file version. With <paramref name="version"/> null it is
+    /// <see cref="LanceVersion.V2_2"/>, the version pylance writes by default
+    /// since 12.0.0 and lance 14's <c>stable</c> alias. pylance reads v2.2
+    /// files from 2.0.0 on; pass <see cref="LanceVersion.V2_1"/> for readers
+    /// back to pylance 0.33. A v2.1 file can't hold a Map column, since
+    /// pylance reads maps only from v2.2 files.
     /// </summary>
     private static LanceVersion ResolveVersion(LanceVersion? version)
     {
-        LanceVersion v = version ?? LanceVersion.V2_1;
+        LanceVersion v = version ?? LanceVersion.V2_2;
         if (!v.IsV2_1 && !v.IsV2_2)
             throw new ArgumentOutOfRangeException(
                 nameof(version), v, "LanceFileWriter writes Lance v2.1 and v2.2 files only.");
@@ -1575,23 +1563,10 @@ public sealed class LanceFileWriter : IAsyncDisposable
         string name, MapArray array, CancellationToken cancellationToken)
     {
         ThrowIfFinalized();
-        // Bump the file version — pylance won't read maps from a v2.1 file.
-        // The two versions use different mini-block chunk grammars (v2.2
-        // requires has_large_chunk, v2.1 forbids it), so a bump after a
-        // v2.1-grammar page is already on disk would leave a file that no
-        // lance reader accepts.
+        // pylance won't read maps from a v2.1 file.
         if (_version != LanceVersion.V2_2)
-        {
-            if (_versionPinned)
-                throw new NotSupportedException(
-                    $"Map column '{name}' needs a Lance v2.2 file, but this writer was created for v{_version}.");
-            if (_wroteMiniBlockPage)
-                throw new NotSupportedException(
-                    $"Map column '{name}' needs a Lance v2.2 file, but earlier columns were already " +
-                    "written in the v2.1 mini-block format. Create the writer with " +
-                    "LanceVersion.V2_2, or write the Map column first.");
-            _version = LanceVersion.V2_2;
-        }
+            throw new NotSupportedException(
+                $"Map column '{name}' needs a Lance v2.2 file, but this writer was created for v{_version}.");
 
         var mapType = (MapType)array.Data.DataType;
         var entriesField = mapType.Fields[0];  // typically "entries"
@@ -2707,7 +2682,6 @@ public sealed class LanceFileWriter : IAsyncDisposable
         // and v2.1 files forbid it: u32 chunk-metadata words and a u32
         // value-buffer size in each chunk header instead of u16s.
         bool largeChunk = _version == LanceVersion.V2_2;
-        _wroteMiniBlockPage = true;
 
         // num_levels (u16) + optional rep_size (u16) + optional def_size (u16)
         // + value_buf_size (u16, or u32 with the large-chunk grammar).

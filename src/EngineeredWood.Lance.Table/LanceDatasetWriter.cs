@@ -141,9 +141,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// Throws <see cref="InvalidOperationException"/> if the path already
     /// contains a Lance dataset. Use <see cref="AppendAsync"/> or
     /// <see cref="OverwriteAsync"/> for those cases. <paramref name="fileVersion"/>
-    /// is the data files' Lance version (default v2.1, which moves to v2.2 when
-    /// a Map column is written first); pass <see cref="LanceVersion.V2_2"/> to
-    /// write a Map column after other columns.
+    /// is the data files' Lance version (default <see cref="LanceVersion.V2_2"/>);
+    /// pass <see cref="LanceVersion.V2_1"/> for readers older than pylance
+    /// 2.0.0. A v2.1 dataset can't hold a Map column.
     /// </summary>
     public static ValueTask<LanceDatasetWriter> CreateAsync(
         string datasetPath, CancellationToken cancellationToken = default,
@@ -280,7 +280,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         }
         else
         {
-            version = fileVersion ?? LanceVersion.V2_1;
+            version = fileVersion ?? LanceVersion.V2_2;
         }
         string[] subdirectories =
         {
@@ -301,12 +301,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 created.Add(dir);
             }
 
-            // Append pins the dataset's version. Create and Overwrite pass the
-            // caller's choice through, so null keeps the file writer's default
-            // (v2.1, moving to v2.2 for a Map written first).
             fileWriter = await LanceFileWriter.CreateAsync(
                 Path.Combine(datasetPath, "data", dataFileName), cancellationToken, compression,
-                mode == LanceWriteMode.Append ? version : fileVersion).ConfigureAwait(false);
+                version).ConfigureAwait(false);
         }
         catch
         {
@@ -350,9 +347,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             throw new InvalidOperationException(
                 "Current fragment has no rows yet; write at least one column before starting a new fragment.");
 
-        // The next fragment starts at this one's version, which a Map column
-        // may have raised to v2.2, so the fragments agree and its columns can
-        // be written in the same order.
+        // The next fragment uses this one's version, so the fragments agree.
         // Before closing the current fragment, so a refusal leaves this writer able to finish without the new one.
         ThrowIfNoFragmentIdLeft(_previousManifest, _completedFragments.Count + 2, _datasetPath);
         LanceVersion version = _currentFileWriter.Version;
@@ -1726,8 +1721,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// version this writer can't produce is refused before anything is written:
     /// 2.0 (#996; writing 2.0 files is #1000), a Map column in a 2.1 dataset
     /// (Map needs 2.2), and anything newer than 2.2. A manifest without a data
-    /// format gets v2.1, or v2.2 for a Map schema, and the rewrite's manifest
-    /// then records that version.
+    /// format or data files gets v2.2, and the rewrite's manifest then records
+    /// that version.
     /// </summary>
     private static LanceVersion FileVersionFor(
         LanceManifest manifest, Apache.Arrow.Schema? schema, string datasetPath)
@@ -1743,9 +1738,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         string? declared = DatasetVersion(manifest, datasetPath);
         switch (declared)
         {
-            case null:
-                return hasMap ? LanceVersion.V2_2 : LanceVersion.V2_1;
-            case "2.2":
+            case null or "2.2":
                 return LanceVersion.V2_2;
             case "2.1" when !hasMap:
                 return LanceVersion.V2_1;

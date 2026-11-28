@@ -11,9 +11,10 @@ namespace EngineeredWood.Lance.Table.Tests;
 
 /// <summary>
 /// A Map column needs a Lance v2.2 data file, and v2.1 and v2.2 use different
-/// mini-block chunk formats, so a writer can't move to v2.2 once another
-/// column is on disk (#997). These datasets put the Map after another column,
-/// which only works when the dataset writer picks v2.2 before the first column.
+/// mini-block chunk formats, so a file can't change version once a column is on
+/// disk (#997). These datasets put the Map after another column, which works
+/// because the dataset writer picks v2.2 (the default since #1001) up front, and
+/// check that a v2.1 dataset stays v2.1.
 /// </summary>
 public class LanceDatasetWriterMapVersionTests
 {
@@ -85,7 +86,7 @@ public class LanceDatasetWriterMapVersionTests
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-mapver-{Guid.NewGuid():N}");
         try
         {
-            await using (var ds = await LanceDatasetWriter.CreateAsync(path))
+            await using (var ds = await LanceDatasetWriter.CreateAsync(path, fileVersion: LanceVersion.V2_1))
             {
                 await ds.FileWriter.WriteInt32ColumnAsync("id", new[] { 1, 2, 3 });
                 await ds.FinishAsync();
@@ -153,7 +154,7 @@ public class LanceDatasetWriterMapVersionTests
         string path = NewDatasetPath();
         try
         {
-            await using (var ds = await LanceDatasetWriter.CreateAsync(path))
+            await using (var ds = await LanceDatasetWriter.CreateAsync(path, fileVersion: LanceVersion.V2_1))
             {
                 await ds.FileWriter.WriteInt32ColumnAsync("id", new[] { 1, 2, 3 });
                 await ds.FinishAsync();

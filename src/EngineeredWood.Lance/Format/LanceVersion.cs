@@ -22,15 +22,15 @@ public readonly record struct LanceVersion(ushort Major, ushort Minor)
     /// </summary>
     public static LanceVersion V2_0_Legacy => new(0, 3);
 
-    /// <summary>v2.1 — stable since 2025-10-03; default for current writers.</summary>
+    /// <summary>v2.1 — stable since 2025-10-03; pylance's default for new writes from 6.0.0 to 11.x.</summary>
     public static LanceVersion V2_1 => new(2, 1);
 
     /// <summary>
     /// v2.2 — adds Map type support and requires the "large chunk"
     /// mini-block grammar (<c>has_large_chunk</c>: u32 chunk-metadata words
     /// and value-buffer sizes, where v2.1 requires u16). Our reader accepts
-    /// both. Our writer defaults to v2.1 and moves to v2.2 when a Map is the
-    /// first column; callers can also choose v2.2 when creating it.
+    /// both. pylance's default for new writes from 12.0.0, and our writer's;
+    /// pylance reads it from 2.0.0.
     /// </summary>
     public static LanceVersion V2_2 => new(2, 2);
 
