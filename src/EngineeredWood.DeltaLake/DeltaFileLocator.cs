@@ -67,13 +67,15 @@ internal sealed class DeltaFileLocator
     /// <summary>
     /// The location an absolute action path names. Throws <see cref="DeltaFormatException"/> when it is not a valid
     /// absolute URI, or names a location <see cref="StorageLocation"/> refuses (a <c>.</c> or <c>..</c> segment in an
-    /// object store, #963).
+    /// object store, #963), or ends with a <c>/</c>: an action names a file, and <c>t/x/</c> would resolve to the
+    /// object <c>t/x</c>, which is a different one (#984).
     /// </summary>
     public static StorageLocation AbsoluteLocation(string encodedPath)
     {
+        StorageLocation location;
         try
         {
-            return StorageLocation.ParsePercentEncoded(encodedPath);
+            location = StorageLocation.ParsePercentEncoded(encodedPath);
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or NotSupportedException)
         {
@@ -81,6 +83,12 @@ internal sealed class DeltaFileLocator
                 DeltaErrorCodes.InvalidFilePath,
                 $"The file path '{encodedPath}' is not a valid absolute location: {ex.Message}", ex);
         }
+
+        if (location.EndsWithSeparator)
+            throw new DeltaFormatException(
+                DeltaErrorCodes.InvalidFilePath,
+                $"The file path '{encodedPath}' ends with a separator, so it names a directory or prefix, not a file.");
+        return location;
     }
 
     /// <summary>The file system and path of the file a URL-encoded <c>add</c>, <c>remove</c> or <c>cdc</c> path names.</summary>

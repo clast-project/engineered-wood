@@ -110,6 +110,9 @@ public sealed class DeltaFileLocatorTests : IDisposable
     [InlineData("s3://bucket/t/../x.parquet")]
     [InlineData("s3://bucket/t/%2E%2E/x.parquet")]
     [InlineData("s3://bucket/t/x%zz.parquet")]
+    [InlineData("s3://user@bucket/t/x.parquet")] // #984: no user information in a bucket
+    [InlineData("s3://bucket/t/x.parquet/")] // #984: names a prefix, and would resolve to t/x.parquet
+    [InlineData("file:/tmp/t/x.parquet/")]
     public void Absolute_ThatNoLocationNames_IsRefused(string path)
     {
         var ex = Assert.Throws<DeltaFormatException>(() => new DeltaFileLocator(_table, null).Resolve(path));

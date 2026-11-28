@@ -236,19 +236,37 @@ public sealed class LanceBasePathsTests : IDisposable
         Assert.Equal(CloneIds, await ReadIdsAsync(table));
     }
 
+    [Fact]
+    public async Task PosixBackslashInBarePath_IsOneDirectoryName()
+    {
+        // Off Windows, '{clone}\clone_source' is ONE directory name beside the clone, as lance reads it there (#992).
+        // Read with '\' as a separator it would name a directory INSIDE the clone, reached without the resolver.
+        if (Path.DirectorySeparatorChar == '\\')
+            return;
+        string literal = Clone + "\\clone_source";
+        Directory.Move(Source, literal);
+        RewriteBases(Clone, b => b.Path = literal);
+
+        // Not the clone's own: without a registration for it, nothing is read.
+        await using (var unresolved = await LanceTable.OpenAsync(Clone))
+            await Assert.ThrowsAsync<UnregisteredStorageLocationException>(() => ReadIdsAsync(unresolved));
+
+        var resolver = new StorageResolver().Register(new LocalTableFileSystem(literal));
+        await using var table = await LanceTable.OpenAsync(Clone, new LanceTableOptions { StorageResolver = resolver });
+        Assert.Equal(CloneIds, await ReadIdsAsync(table));
+    }
+
     // --- refusals ---------------------------------------------------------------------------------
 
     [Fact]
-    public async Task PosixBackslashInBarePath_IsRefused()
+    public async Task WindowsFormOfBarePath_IsRefusedOffWindows()
     {
-        // Off Windows, '{clone}\clone_source' is ONE directory name beside the clone (lance reads it literally); read
-        // with '\' as a separator it would name a directory INSIDE the clone, reached without the resolver.
+        // Off Windows 'C:\x' is not rooted: the operating system would open it relative to the working directory.
         if (Path.DirectorySeparatorChar == '\\')
             return;
-        RewriteBases(Clone, b => b.Path = Clone + "\\clone_source");
+        RewriteBases(Clone, b => b.Path = "C:\\clone_source");
 
-        var ex = await Assert.ThrowsAsync<NotSupportedException>(async () => await LanceTable.OpenAsync(Clone));
-        Assert.Contains("'\\'", ex.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await LanceTable.OpenAsync(Clone));
     }
 
     [Theory]

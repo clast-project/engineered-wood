@@ -37,9 +37,17 @@ namespace EngineeredWood.IO;
 /// stores' file systems strip a leading <c>/</c> and turn <c>\</c> into <c>/</c>, so they would read a different key
 /// than the location names.</para>
 ///
-/// <para>On Windows a <c>file</c> URI treats <c>\</c> as a separator, as the operating system does (a bare path always
-/// does), and a drive (<c>C:</c>) anywhere but at the start of a local path is refused: below a root, Windows would
-/// take it as a new root.</para>
+/// <para>Local paths follow the rules of the operating system EW runs on. On Windows <c>\</c> separates segments in a
+/// bare path and in a <c>file</c> URI, as the operating system takes it, and a drive (<c>C:</c>) anywhere but at the
+/// start of a local path is refused: below a root, Windows would take it as a new root. Elsewhere <c>\</c> and
+/// <c>:</c> are file-name characters (<c>/tmp/t\src</c> is one directory under <c>/tmp</c>, and <c>file:/C:/x</c> is
+/// the directory <c>/C:/x</c>, as Hadoop reads it there), and a bare path in a Windows form (<c>C:\x</c>,
+/// <c>\\server\share</c>, <c>\x</c>) is refused, since it names nothing such a system opens (#992).</para>
+///
+/// <para>An authority is checked against what its scheme allows (#984): a bucket (<c>s3</c>, <c>gs</c>) has only
+/// letters, digits, <c>.</c>, <c>-</c> and <c>_</c>; an Azure authority is <c>container@host</c>; and any other is a
+/// host name or bracketed IPv6 address with an optional port, never user information. An <c>http</c> or
+/// <c>https</c> location's default port (<c>:80</c>, <c>:443</c>) is not part of its identity.</para>
 ///
 /// <para>Equality and hashing use the normalized form, so one location has one identity however it was spelled.
 /// <see cref="ToString"/> keeps the spelling it was given, so a location EW derives from a table's own location is
@@ -55,6 +63,9 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
     private readonly string _keyScheme;
     private readonly string _keyAuthority;
     private readonly string[] _segments;
+
+    // Set once, before the instance is handed out (ParseCore, Combine).
+    private bool _endsWithSeparator;
 
     private StorageLocation(string text, string scheme, string keyScheme, string keyAuthority, string[] segments)
     {
@@ -72,6 +83,16 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
     public bool IsFile => _keyScheme == "file";
 
     /// <summary>
+    /// <para>True when the location was written with a trailing separator (<c>s3://b/t/</c>, or <c>C:\t\</c> on
+    /// Windows). The separator is not part of the location, which equals <c>s3://b/t</c>, so for a table location
+    /// or a listing prefix this does not matter.</para>
+    /// <para>It matters where a location must name a FILE. An object store keeps <c>t/x/</c> (a "directory marker")
+    /// and <c>t/x</c> as two objects, but both resolve to <c>t/x</c>; and a local path with one names a directory.
+    /// So a caller that resolves a file refuses a location for which this is true (#984).</para>
+    /// </summary>
+    public bool EndsWithSeparator => _endsWithSeparator;
+
+    /// <summary>
     /// For a <see cref="IsFile">file</see> location, the path in the form the local operating system opens:
     /// <c>C:\wh\t</c>, <c>\\server\share\x</c> or <c>/tmp/wh/t</c>. <see langword="null"/> for any other location.
     /// </summary>
@@ -84,7 +105,7 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
             string joined = string.Join("/", _segments);
             string path = _keyAuthority.Length > 0
                 ? "//" + _keyAuthority + "/" + joined
-                : IsDriveSegment(_segments) ? joined + (_segments.Length == 1 ? "/" : "") : "/" + joined;
+                : IsWindows && IsDriveSegment(_segments) ? joined + (_segments.Length == 1 ? "/" : "") : "/" + joined;
             return IsWindows ? path.Replace('/', '\\') : path;
         }
     }
@@ -131,8 +152,10 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
     }
 
     /// <summary>
-    /// True when <paramref name="text"/> names an absolute location (it has a URI scheme, or is a rooted local path)
-    /// rather than a path relative to some base. It says nothing about whether <see cref="Parse"/> accepts it.
+    /// True when <paramref name="text"/> names an absolute location (it has a URI scheme, or is a rooted local path in
+    /// a Windows or POSIX form) rather than a path relative to some base. It reads the text alone, the same way on
+    /// every operating system, and says nothing about whether <see cref="Parse"/> accepts it: off Windows, Parse
+    /// refuses a Windows path.
     /// </summary>
     public static bool LooksAbsolute(string text)
     {
@@ -197,7 +220,11 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
 
         string text = _text + (_text.EndsWith("/", StringComparison.Ordinal) ? "" : "/") +
             string.Join("/", segments.Skip(_segments.Length));
-        return new StorageLocation(text, Scheme, _keyScheme, _keyAuthority, segments.ToArray());
+        return new StorageLocation(text, Scheme, _keyScheme, _keyAuthority, segments.ToArray())
+        {
+            _endsWithSeparator = relativePath.EndsWith("/", StringComparison.Ordinal) ||
+                (IsFile && IsWindows && relativePath.EndsWith("\\", StringComparison.Ordinal)),
+        };
     }
 
     /// <summary>
@@ -282,6 +309,19 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
 
     private static StorageLocation? ParseCore(string location, bool decode, bool throwOnError)
     {
+        StorageLocation? result = ParseUnmarked(location, decode, throwOnError);
+        if (result is not null)
+        {
+            // A \ ends a file location only where it separates; in an object-store key it was refused.
+            char last = location[location.Length - 1];
+            result._endsWithSeparator = last == '/' || (IsWindows && result.IsFile && last == '\\');
+        }
+
+        return result;
+    }
+
+    private static StorageLocation? ParseUnmarked(string location, bool decode, bool throwOnError)
+    {
         if (location.Length == 0)
             return Fail(throwOnError, "A storage location cannot be empty.");
         foreach (char c in location)
@@ -323,6 +363,8 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
         if (authority.IndexOfAny(['?', '#']) >= 0 ||
             ((decode || scheme is "http" or "https") && path.IndexOfAny(['?', '#']) >= 0))
             return Fail(throwOnError, $"Storage location '{location}' has a query or fragment, which a storage location cannot.");
+        if (AuthorityProblem(scheme, authority) is { } problem)
+            return Fail(throwOnError, $"Storage location '{location}' has the authority '{authority}', but {problem}.");
         if (decode && path.IndexOfAny(['[', ']']) >= 0)
             return Fail(throwOnError, RawBracketMessage(location));
 
@@ -380,7 +422,11 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
             case "http":
             case "https":
             {
+                // The scheme's default port is the address without one.
                 string host = authority.ToLowerInvariant();
+                string defaultPort = scheme == "https" ? ":443" : ":80";
+                if (host.EndsWith(defaultPort, StringComparison.Ordinal))
+                    host = host.Substring(0, host.Length - defaultPort.Length);
                 if (IsAzureStorageHost(host))
                 {
                     // The blob endpoint names the container as the first segment.
@@ -428,11 +474,12 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
         if (IsWindows)
             path = path.Replace('\\', '/');
 
-        // /C:/x is the drive path C:/x. Under a server (file://server/C:/x) it stays a segment, which is refused.
+        // On Windows /C:/x is the drive path C:/x; under a server (file://server/C:/x) it stays a segment, which is
+        // refused. Elsewhere it is the directory /C:/x, as Hadoop reads it there.
         string localPath;
         if (authority.Length > 0)
             localPath = "//" + authority + path;
-        else if (path.Length >= 3 && path[0] == '/' && IsDriveLetterPath(path.Substring(1)))
+        else if (IsWindows && path.Length >= 3 && path[0] == '/' && IsDriveLetterPath(path.Substring(1)))
             localPath = path.Substring(1);
         else
             localPath = path;
@@ -441,7 +488,18 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
 
     private static StorageLocation? ParseLocalPath(string location, bool decode, bool throwOnError)
     {
-        string text = location.Replace('\\', '/');
+        // Off Windows only a path that starts with / is rooted, and \ is a file-name character: C:\x, \\server\x and
+        // \x would be opened relative to the working directory, if at all.
+        if (!IsWindows && location[0] != '/')
+        {
+            if (throwOnError)
+                throw new NotSupportedException(
+                    $"'{location}' is a Windows path (a drive, a UNC share or a path rooted at '\\'), which this " +
+                    "operating system cannot open: here it would be a path relative to the working directory.");
+            return null;
+        }
+
+        string text = IsWindows ? location.Replace('\\', '/') : location;
         if (IsDriveLetterPath(text) && (text.Length == 2 || text[2] != '/'))
             return Fail(throwOnError, $"'{location}' is relative to the current directory of drive {text[0]}:.");
         return BuildFile(null, text, decode, throwOnError);
@@ -503,7 +561,7 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
 
             segments.Add(part);
             // A drive (C:) or a UNC share is the root: nothing climbs above it.
-            if (segments.Count == 1 && (IsDriveSegment(part) || authority.Length > 0))
+            if (segments.Count == 1 && ((IsWindows && IsDriveSegment(part)) || authority.Length > 0))
                 floor = 1;
         }
 
@@ -530,9 +588,92 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
         return new StorageLocation(text, "file", "file", authority, segments.ToArray());
     }
 
-    /// <summary>A drive segment (<c>C:</c>) anywhere but first in a path with no UNC server.</summary>
+    /// <summary>On Windows, a drive segment (<c>C:</c>) anywhere but first in a path with no UNC server. Elsewhere
+    /// <c>C:</c> is an ordinary name.</summary>
     private static bool IsMisplacedDrive(string segment, int index, string authority) =>
-        IsDriveSegment(segment) && (index > 0 || authority.Length > 0);
+        IsWindows && IsDriveSegment(segment) && (index > 0 || authority.Length > 0);
+
+    /// <summary>What is wrong with <paramref name="authority"/> for <paramref name="scheme"/>, or null when nothing
+    /// is (#984). The whole authority becomes part of the location's identity, so text a scheme cannot hold there
+    /// (a port or user information on a bucket, an unbalanced <c>[</c>) is refused rather than read as a name.</summary>
+    private static string? AuthorityProblem(string scheme, string authority)
+    {
+        switch (scheme)
+        {
+            case "s3":
+            case "s3a":
+            case "s3n":
+            case "gs":
+                return authority.All(static c => IsAsciiLetter(c) || c is >= '0' and <= '9' or '.' or '-' or '_')
+                    ? null
+                    : "a bucket name has only letters, digits, '.', '-' and '_' (no port, user information or address)";
+
+            case "abfs":
+            case "abfss":
+            case "wasb":
+            case "wasbs":
+            {
+                // A missing container is reported with its own message when the location is built.
+                int at = authority.IndexOf('@');
+                if (at <= 0 || at == authority.Length - 1)
+                    return null;
+                bool container = authority.Substring(0, at)
+                    .All(static c => IsAsciiLetter(c) || c is >= '0' and <= '9' or '-' or '$');
+                return container && IsHostAndPort(authority.Substring(at + 1))
+                    ? null
+                    : "an Azure authority is '<container>@<host>[:port]', and a container name has only letters, " +
+                      "digits, '-' and '$'";
+            }
+
+            default:
+                return IsHostAndPort(authority)
+                    ? null
+                    : "an authority is a host name, or an IPv6 address in brackets, with an optional port (no user " +
+                      "information)";
+        }
+    }
+
+    /// <summary><c>host</c>, <c>host:port</c>, <c>[ipv6]</c> or <c>[ipv6]:port</c>, where a host name has letters,
+    /// digits, <c>-</c>, <c>.</c>, <c>_</c>, <c>~</c> and non-ASCII characters (an IDN), and a port is a number up to
+    /// 65535.</summary>
+    private static bool IsHostAndPort(string authority)
+    {
+        int portStart;
+        if (authority[0] == '[')
+        {
+            int close = authority.IndexOf(']');
+            if (close < 2)
+                return false;
+            for (int i = 1; i < close; i++)
+            {
+                if (!(IsHexDigit(authority[i]) || authority[i] is ':' or '.'))
+                    return false;
+            }
+
+            portStart = close + 1;
+        }
+        else
+        {
+            int colon = authority.IndexOf(':');
+            portStart = colon < 0 ? authority.Length : colon;
+            if (portStart == 0)
+                return false;
+            for (int i = 0; i < portStart; i++)
+            {
+                char c = authority[i];
+                if (!(IsAsciiLetter(c) || c is >= '0' and <= '9' or '-' or '.' or '_' or '~' || c > '\u007F'))
+                    return false;
+            }
+        }
+
+        if (portStart == authority.Length)
+            return true;
+        if (authority[portStart] != ':')
+            return false;
+        string port = authority.Substring(portStart + 1);
+        return port.Length is >= 1 and <= 5 && port.All(static c => c is >= '0' and <= '9') &&
+            int.Parse(port, System.Globalization.CultureInfo.InvariantCulture) <= 65535;
+    }
 
     /// <summary>One percent-decoded path segment, or a refusal when it decodes to anything but one plain segment.</summary>
     private static string? DecodeSegment(string location, string segment, bool throwOnError)

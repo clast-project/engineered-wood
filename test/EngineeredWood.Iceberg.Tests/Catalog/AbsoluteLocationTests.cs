@@ -101,6 +101,22 @@ public class AbsoluteLocationTests : IDisposable
     /// default one): the catalog finds, and a purge deletes, a table by that path, so data anywhere else would
     /// outlive a purge. Another spelling of the default location is the same location.
     /// </summary>
+    /// <summary>#984: a file's location with a trailing <c>/</c> names a prefix, and would resolve to the object
+    /// without it, so it is neither committed nor read.</summary>
+    [Fact]
+    public async Task AFileLocationWithATrailingSeparatorIsRefused()
+    {
+        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var ops = new TableOperations(catalog.Resolver);
+
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await ops.AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet/")]));
+
+        var fs = new LocationFileSystem(catalog.Resolver);
+        Assert.Throws<ArgumentException>(() => fs.Resolve(table.Location + "/metadata/"));
+        Assert.Equal("db/t/metadata", fs.Resolve(table.Location + "/metadata").Path);
+    }
+
     [Fact]
     public async Task ATableIsCreatedOnlyAtItsPathUnderTheWarehouse()
     {

@@ -171,6 +171,17 @@ public class DeletionVectorReaderTests : IDisposable
         Assert.Equal(DeltaErrorCodes.InvalidDeletionVector, ex.ErrorCode);
     }
 
+    /// <summary>#984: a vector is a file, and <c>dv.bin/</c> would resolve to the object <c>dv.bin</c>.</summary>
+    [Theory]
+    [InlineData("s3://bucket/t/dv.bin/")]
+    [InlineData("file:///tmp/t/dv.bin/")]
+    public void AbsolutePathWithATrailingSeparator_IsRefused(string path)
+    {
+        var dv = new DeletionVector { StorageType = "p", PathOrInlineDv = path, SizeInBytes = 1, Cardinality = 1 };
+        var ex = Assert.Throws<DeltaFormatException>(() => DeletionVectorPath.AbsoluteLocation(dv));
+        Assert.Equal(DeltaErrorCodes.InvalidDeletionVector, ex.ErrorCode);
+    }
+
     [Fact]
     public async Task CorruptBitmapByte_FailsTheChecksum()
     {

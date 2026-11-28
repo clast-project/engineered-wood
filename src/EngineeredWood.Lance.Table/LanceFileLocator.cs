@@ -26,7 +26,8 @@ namespace EngineeredWood.Lance.Table;
 /// Windows). So:</para>
 /// <list type="bullet">
 /// <item>A URI is parsed with <see cref="StorageLocation.ParsePercentEncoded"/>.</item>
-/// <item>A rooted path with no scheme is a local file location, parsed literally (<see cref="StorageLocation.Parse"/>).</item>
+/// <item>A rooted path with no scheme is a local file location, parsed literally (<see cref="StorageLocation.Parse"/>)
+/// by the rules of the operating system reading it: off Windows a <c>\</c> is part of a name.</item>
 /// <item>A relative path is REFUSED: what it names depends on the working directory of whoever opens the dataset,
 /// not on the dataset (pylance 14.0.3 stores <c>relbase</c> and <c>main/../dd</c> verbatim).</item>
 /// <item>A <c>.</c> or <c>..</c> segment outside a <c>file</c> location is refused, as <see cref="StorageLocation"/>
@@ -43,7 +44,6 @@ internal sealed class LanceFileLocator
     private const string DataDirectory = "data";
     private const string DeletionsDirectory = "_deletions";
     private const string IndicesDirectory = "_indices";
-    private static readonly bool IsWindows = Path.DirectorySeparatorChar == '\\';
 
     private readonly StorageResolver _resolver;
     private readonly Dictionary<uint, BasePath> _basesById;
@@ -252,14 +252,8 @@ internal sealed class LanceFileLocator
                 + "working directory of the process that opens the dataset, so what it names is not part of the "
                 + "dataset, and EW does not read it.");
 
-        // Off Windows a '\' in a bare path is a file-name character (lance takes the path literally), but
-        // StorageLocation.Parse reads it as a separator on every platform, so '/t\src' would name '/t/src', which may
-        // even lie under the dataset. Refuse it rather than read a different directory.
-        if (!IsWindows && !HasUriScheme(path) && path.IndexOf('\\') >= 0)
-            throw new NotSupportedException(
-                $"Base path {baseId} is the local path '{path}', which has a '\\'. Here that is a character of a file "
-                + "name, and EW does not yet read such a path literally.");
-
+        // Off Windows a '\' in a bare path is a file-name character, as lance takes it there, and Parse reads it so
+        // (#992); a Windows form of path (C:\x, \\server\x) is refused there as not supported.
         try
         {
             var location = HasUriScheme(path) ? StorageLocation.ParsePercentEncoded(path) : StorageLocation.Parse(path);
