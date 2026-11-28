@@ -145,6 +145,16 @@ and exposes the read side via `LanceTable`.
 
 Every commit path stamps `manifest.timestamp` for time travel.
 
+**Concurrent commits** (#1007). A commit creates its version's manifest
+only if no writer has created that version yet, in one atomic step, as
+lance commits with put-if-not-exists. A writer that loses the version to
+another (EW, pylance or any lance engine) gets
+`LanceCommitConflictException` carrying `AttemptedVersion`. The winner's
+commit stands, and the loser's staged files stay on disk, named by no
+manifest, for vacuum. EW does not rebase a refused commit onto the newer
+version, as lance's conflict resolver does: re-open the dataset and
+write again.
+
 **Indices across commits** (#1002). Append, delete, delete-rows, update
 and compact carry the read manifest's index section forward unchanged,
 as lance 14.0.3's `build_manifest` does for these operations; overwrite

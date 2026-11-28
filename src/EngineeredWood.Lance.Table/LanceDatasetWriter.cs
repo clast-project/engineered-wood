@@ -550,6 +550,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <see cref="DeleteRowsAsync(string, IReadOnlyDictionary{ulong, IReadOnlyList{int}}, CancellationToken)"/>.
     /// <paramref name="previous"/> is the manifest the commit builds on (null for a new dataset), whose fragment id
     /// high-water mark the new one keeps.
+    /// <para>This write IS the commit, so it creates the file only if no writer has created that version yet, in one
+    /// atomic step (<see cref="ITableFileSystem.TryWriteAllBytesAsync"/>), as lance commits with put-if-not-exists.
+    /// A version another writer took first throws <see cref="LanceCommitConflictException"/> and leaves that
+    /// writer's manifest as it was; the file never appears half-written, because it is moved into place whole.</para>
     /// </summary>
     private static async Task WriteManifestFileAsync(
         string datasetPath, LanceManifest manifest, LanceManifest? previous, IndexSection? indices,
@@ -619,9 +623,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         ulong encodedName = ulong.MaxValue - manifest.Version;
         string manifestFileName = encodedName.ToString(System.Globalization.CultureInfo.InvariantCulture)
                                 + ".manifest";
-        await WriteAllBytesAsyncCompat(
-            Path.Combine(datasetPath, "_versions", manifestFileName),
-            buf, cancellationToken).ConfigureAwait(false);
+        var fs = new EngineeredWood.IO.Local.LocalTableFileSystem(datasetPath);
+        if (!await fs.TryWriteAllBytesAsync(ManifestPathResolver.VersionsDirectory + manifestFileName, buf,
+                cancellationToken).ConfigureAwait(false))
+            throw new LanceCommitConflictException(manifest.Version);
     }
 
     /// <summary>
