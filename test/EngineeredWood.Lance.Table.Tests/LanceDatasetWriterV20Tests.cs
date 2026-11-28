@@ -108,6 +108,36 @@ public class LanceDatasetWriterV20Tests
         }
     }
 
+    // lance refuses a manifest that declares "0.3" (from_manifest_string accepts only canonical versions), so a
+    // rewrite of a base that declares it records "2.0", both where the base's data_format is copied (Append) and
+    // where it is derived (Delete, Update, Compact).
+    [Fact]
+    public async Task LegacyDeclared03_IsRecordedAs20()
+    {
+        string path = CopyFixture("nested_v20");
+        try
+        {
+            LanceBasePathsTests.RewriteManifests(path, m => m.DataFormat.Version = "0.3");
+            await using (var writer = await LanceDatasetWriter.AppendAsync(path))
+            {
+                Assert.Equal(LanceVersion.V2_0, writer.FileWriter.Version);
+                await WriteAppendedRowsAsync(writer.FileWriter);
+                await writer.FinishAsync();
+            }
+            await AssertAll20Async(path);
+            await AssertRowsAsync(path, "[" + FixtureRows + ", " + AppendedRows + "]");
+
+            LanceBasePathsTests.RewriteManifests(path, m => m.DataFormat.Version = "0.3");
+            await LanceDatasetWriter.DeleteAsync(path, Equal("id", LiteralValue.Of(7L)));
+            await AssertAll20Async(path);
+            await AssertRowsAsync(path, "[" + FixtureRows + ", " + AppendedRows.Substring(0, AppendedRows.IndexOf(", {'id': 7", StringComparison.Ordinal)) + "]");
+        }
+        finally
+        {
+            DeleteDirectory(path);
+        }
+    }
+
     // LanceFileWriter writes 2.0 files uncompressed only: refused before any file is created.
     [Fact]
     public async Task CompressedAppendTo20Dataset_IsRefusedBeforeWriting()

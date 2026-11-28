@@ -364,6 +364,7 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
     public Task WriteColumnAsync(string name, IArrowArray array, CancellationToken cancellationToken = default)
     {
         if (array is null) throw new ArgumentNullException(nameof(array));
+        ThrowIfUnrepresentable(name, array.Data.DataType);
         if (_version.IsV2_0) return WriteV20ColumnAsync(name, array, cancellationToken);
 
         // StringArray inherits from BinaryArray, so test it first; the only
@@ -512,6 +513,7 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
                     $"pageArrays[{i}]={pageArrays[i].Data.DataType}.",
                     nameof(pageArrays));
         }
+        ThrowIfUnrepresentable(name, firstType);
         if (firstType is StructType
             or FixedSizeListType
             or Apache.Arrow.Types.ListType
@@ -2927,6 +2929,27 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
             page.BufferSizes.Add((ulong)buf2Size);
         }
         return page;
+    }
+
+    /// <summary>
+    /// Refuses a type this writer would otherwise write as a different type. Decimal32 and Decimal64 derive from
+    /// <see cref="FixedSizeBinaryType"/>, so every version's fixed-size-binary fallback would write them as
+    /// <c>fixed_size_binary:4</c>/<c>:8</c> and lose the decimal type, precision and scale; Lance has no logical type
+    /// for them (EW's reader parses <c>decimal:128</c> and <c>decimal:256</c> only). Walks nested types, so a
+    /// struct child, list item or fixed-size-list item is refused too.
+    /// </summary>
+    private static void ThrowIfUnrepresentable(string name, IArrowType type)
+    {
+        switch (type)
+        {
+            case Decimal32Type or Decimal64Type:
+                throw new NotSupportedException(
+                    $"Column '{name}' is {type.Name}, which Lance files cannot hold; cast it to Decimal128.");
+            case NestedType nested:
+                foreach (var field in nested.Fields)
+                    ThrowIfUnrepresentable(name, field.DataType);
+                break;
+        }
     }
 
     /// <summary>

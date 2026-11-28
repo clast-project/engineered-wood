@@ -299,6 +299,56 @@ public class LanceFileWriterV20Tests
         }
     }
 
+    // Decimal32/64 derive from FixedSizeBinaryType; every version's fixed-size-binary fallback would write them as
+    // fixed_size_binary:4/8 and lose the decimal type. Lance has no logical type for them, so they are refused,
+    // nested too, and the writer stays usable.
+    [Theory]
+    [InlineData(20)]
+    [InlineData(21)]
+    [InlineData(22)]
+    public async Task Decimal32And64_AreRefusedInEveryVersion(int version)
+    {
+        string path = TempPath();
+        try
+        {
+            var lanceVersion = version switch
+            {
+                20 => LanceVersion.V2_0, 21 => LanceVersion.V2_1, _ => LanceVersion.V2_2,
+            };
+            await using (var w = await LanceFileWriter.CreateAsync(path, version: lanceVersion))
+            {
+                var dec32 = ArrowArrayFactory.BuildArray(new ArrayData(new Decimal32Type(9, 2), 2, 0, 0,
+                    new[] { ArrowBuffer.Empty, new ArrowBuffer(new byte[8]) }));
+                var dec64 = ArrowArrayFactory.BuildArray(new ArrayData(new Decimal64Type(18, 2), 2, 0, 0,
+                    new[] { ArrowBuffer.Empty, new ArrowBuffer(new byte[16]) }));
+                var structOfDec = new StructArray(
+                    new StructType(new[] { new Field("d", dec64.Data.DataType, true) }), 2,
+                    new IArrowArray[] { dec64 }, ArrowBuffer.Empty, 0);
+                var fslOfDec = new FixedSizeListArray(new FixedSizeListType(dec32.Data.DataType, 1), 2,
+                    dec32, ArrowBuffer.Empty, 0);
+
+                foreach (var (name, array) in new (string, IArrowArray)[]
+                         { ("d32", dec32), ("d64", dec64), ("s", structOfDec), ("f", fslOfDec) })
+                {
+                    var ex = await Assert.ThrowsAsync<NotSupportedException>(() => w.WriteColumnAsync(name, array));
+                    Assert.Contains("Decimal128", ex.Message);
+                }
+                await Assert.ThrowsAsync<NotSupportedException>(() =>
+                    w.WriteColumnAsync("pages", new IArrowArray[] { dec32, dec32 }));
+
+                await w.WriteInt32ColumnAsync("id", new[] { 1, 2 });
+                await w.FinishAsync();
+            }
+
+            using var reader = await LanceFileReader.OpenAsync(path);
+            Assert.Equal("id=[1,2]", await RenderAsync(reader));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     [Fact]
     public async Task Compression_IsRefusedBeforeTheFileIsCreated()
     {

@@ -706,7 +706,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             Version = nextVersion,
             TransactionFile = transactionFileName,
             DataFormat = _mode == LanceWriteMode.Append && _baseManifest!.DataFormat is { } baseFormat
-                ? baseFormat.Clone()
+                ? NormalizedClone(baseFormat)
                 : new LanceManifest.Types.DataStorageFormat
                 {
                     FileFormat = "lance",
@@ -1822,6 +1822,18 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <summary>A manifest version with the legacy "0.3" spelling of 2.0 read as "2.0".</summary>
     private static string NormalizeManifestVersion(string version) => version == "0.3" ? "2.0" : version;
 
+    /// <summary>
+    /// A copy of a base manifest's <c>data_format</c> for a new manifest, with "0.3" recorded as "2.0": lance refuses
+    /// a manifest that declares "0.3" (lance-file <c>LanceFileVersion::from_manifest_string</c> accepts only canonical versions), so a new version must not carry
+    /// it forward.
+    /// </summary>
+    private static LanceManifest.Types.DataStorageFormat NormalizedClone(LanceManifest.Types.DataStorageFormat format)
+    {
+        var clone = format.Clone();
+        clone.Version = NormalizeManifestVersion(clone.Version);
+        return clone;
+    }
+
     private static string ManifestVersionOf(uint major, uint minor) => (major, minor) switch
     {
         (0, <= 2) => "0.1",
@@ -1840,7 +1852,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     private static LanceManifest.Types.DataStorageFormat? DataFormatFor(
         LanceManifest manifest, LanceVersion? written, string datasetPath)
     {
-        if (manifest.DataFormat is { Version.Length: > 0 } format) return format.Clone();
+        if (manifest.DataFormat is { Version.Length: > 0 } format) return NormalizedClone(format);
         string? version = written is { } w ? $"{w.Major}.{w.Minor}" : DatasetVersion(manifest, datasetPath);
         return version is null
             ? null
