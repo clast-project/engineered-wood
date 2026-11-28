@@ -146,7 +146,12 @@ reused, so every commit numbers new fragments above the dataset's
 high-water mark and keeps `max_fragment_id` (lance's
 `update_max_fragment_id`). Before #1002 EW numbered them after the
 largest live id, so an append after a compaction that dropped the last
-fragment reused its id. A commit whose high-water mark would not fit
+fragment reused its id. A manifest without `max_fragment_id` (one an EW
+writer from before #1002 committed, or a very old lance) records no
+mark, so numbering starts above its largest live id, as lance's own
+`max_fragment_id()` does. That is safe for indices: such a commit wrote
+no index section, so every index carried since was built later, and the
+lance commit that built it recorded the mark. A commit whose high-water mark would not fit
 `max_fragment_id`'s u32 is refused before it writes any file (lance
 never writes such an id). A commit that would carry an index EW's reader
 refuses (no 16-byte uuid, an unlisted base) is refused too; overwrite,
