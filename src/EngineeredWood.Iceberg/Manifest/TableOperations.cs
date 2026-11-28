@@ -552,19 +552,16 @@ public sealed class TableOperations
     {
         foreach (var file in files)
         {
-            if (!IsFileLocation(file.FilePath))
+            if (!LocationFileSystem.IsFileLocation(file.FilePath))
                 throw new ArgumentException(
                     $"Cannot add '{file.FilePath}': a file's location must be absolute (s3://..., file:/...) and " +
                     "cannot end with a separator.", nameof(files));
-            if (file.ReferencedDataFile is { } referenced && !IsFileLocation(referenced))
+            if (file.ReferencedDataFile is { } referenced && !LocationFileSystem.IsFileLocation(referenced))
                 throw new ArgumentException(
                     $"Cannot add '{file.FilePath}': the data file it references, '{referenced}', must be an absolute " +
                     "location that does not end with a separator.", nameof(files));
         }
     }
-
-    private static bool IsFileLocation(string text) =>
-        StorageLocation.TryParse(text, out var location) && !location!.EndsWithSeparator;
 
         private static string TransformName(Transform transform) =>
         transform is UnknownTransform u ? u.Name : transform.GetType().Name;

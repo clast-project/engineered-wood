@@ -50,24 +50,25 @@ public sealed class FileSystemCatalog : ICatalog
     public StorageLocation Warehouse => _warehouse;
 
     /// <summary>
-    /// Refuses metadata that names a file by a location that is not absolute: a snapshot's manifest list, or a
-    /// statistics or partition-statistics file. Files outside the table are allowed (after a copy or a migration);
-    /// expiry leaves them in place (<see cref="ExpireResult.FilesOutsideTable"/>).
+    /// Refuses metadata that names a file by a location that is not absolute, or that ends with a separator and so
+    /// names a prefix (#984): a snapshot's manifest list, or a statistics or partition-statistics file. Files
+    /// outside the table are allowed (after a copy or a migration); expiry leaves them in place
+    /// (<see cref="ExpireResult.FilesOutsideTable"/>).
     /// </summary>
     private static void ThrowIfLocationsNotAbsolute(TableMetadata metadata)
     {
-        if (FirstRelativeFile(metadata) is { } bad)
+        if (FirstUnreadableFile(metadata) is { } bad)
             throw new ArgumentException(
-                $"The new metadata names the file '{bad}', which is not an absolute location.", "newMetadata");
+                $"The new metadata names the file '{bad}', which is not an absolute location of a file.", "newMetadata");
     }
 
     /// <summary>The first manifest list, statistics or partition-statistics file the metadata names by a location
-    /// that is not absolute, or null.</summary>
-    private static string? FirstRelativeFile(TableMetadata metadata) =>
+    /// that is not absolute or ends with a separator, or null.</summary>
+    private static string? FirstUnreadableFile(TableMetadata metadata) =>
         metadata.Snapshots.Select(s => s.ManifestList)
             .Concat((metadata.Statistics ?? []).Select(s => s.StatisticsPath))
             .Concat((metadata.PartitionStatistics ?? []).Select(s => s.StatisticsPath))
-            .FirstOrDefault(l => !StorageLocation.TryParse(l, out _));
+            .FirstOrDefault(l => !LocationFileSystem.IsFileLocation(l));
 
     /// <summary>The location a table lives at: its path under the warehouse.</summary>
     private StorageLocation DefaultLocation(TableIdentifier identifier) => _warehouse.Combine(TablePath(identifier));
@@ -361,10 +362,11 @@ public sealed class FileSystemCatalog : ICatalog
             throw new FormatException(
                 $"{identifier}'s metadata gives its location as '{metadata.Location}', but this catalog keeps it at " +
                 $"'{DefaultLocation(identifier)}'; a file-system catalog cannot load a table that lives elsewhere.");
-        if (FirstRelativeFile(metadata) is { } relative)
+        if (FirstUnreadableFile(metadata) is { } unreadable)
             throw new FormatException(
-                $"{identifier}'s metadata names the file '{relative}', which is not an absolute location; tables " +
-                "written by EngineeredWood before it wrote absolute locations (#963) cannot be loaded.");
+                $"{identifier}'s metadata names the file '{unreadable}', which is not an absolute location of a file: " +
+                "either it is relative (tables written by EngineeredWood before it wrote absolute locations, #963, " +
+                "cannot be loaded) or it ends with a separator and names a prefix (#984).");
         return new Table(identifier, metadata, Absolute(path));
     }
 
@@ -490,7 +492,9 @@ public sealed class FileSystemCatalog : ICatalog
         var metadataDir = tableLocation.Combine("metadata");
         foreach (var entry in newMetadata.MetadataLog)
         {
-            if (!StorageLocation.TryParse(entry.MetadataFile, out var logged) || !logged!.IsUnder(metadataDir) ||
+            // A trailing separator would name the directory 'vN.metadata.json/', not the file (#984).
+            if (!StorageLocation.TryParse(entry.MetadataFile, out var logged) || logged!.EndsWithSeparator ||
+                !logged.IsUnder(metadataDir) ||
                 logged.RelativeTo(metadataDir) is not { Length: > 0 } name || name.IndexOf('/') >= 0)
                 throw new ArgumentException(
                     $"The new metadata's log names '{entry.MetadataFile}', which is not a file in {identifier}'s " +

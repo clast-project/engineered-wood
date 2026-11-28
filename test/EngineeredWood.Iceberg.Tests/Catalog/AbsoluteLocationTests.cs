@@ -160,6 +160,7 @@ public class AbsoluteLocationTests : IDisposable
                      StorageLocation.Parse(_root).Combine("other/metadata/v1.metadata.json").ToString(),
                      "s3://bucket/wh/db/t/metadata/v1.metadata.json",
                      table.Location + "/metadata/sub/v1.metadata.json",
+                     table.Location + "/metadata/v0.metadata.json/", // #984: a prefix, not the file
                  })
         {
             await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
@@ -174,6 +175,14 @@ public class AbsoluteLocationTests : IDisposable
             appended with { Statistics = [new StatisticsFile(snapshot.SnapshotId, "db/t/metadata/s.stats", 1, 1, [])] }));
         await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
             appended with { PartitionStatistics = [new PartitionStatisticsFile(snapshot.SnapshotId, "db/t/metadata/p.parquet", 1)] }));
+
+        // #984: absolute, but with a trailing separator, so each names a prefix that the first read would refuse.
+        await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
+            appended with { Snapshots = [snapshot with { ManifestList = snapshot.ManifestList + "/" }] }));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
+            appended with { Statistics = [new StatisticsFile(snapshot.SnapshotId, table.Location + "/metadata/s.stats/", 1, 1, [])] }));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
+            appended with { PartitionStatistics = [new PartitionStatisticsFile(snapshot.SnapshotId, table.Location + "/metadata/p.parquet/", 1)] }));
 
         Assert.False(System.IO.File.Exists(Path.Combine(_root, "db", "t", "metadata", "v2.metadata.json")));
         var respelled = "file:/" + table.Location.Substring("file:///".Length);
@@ -225,6 +234,13 @@ public class AbsoluteLocationTests : IDisposable
         string relative = original.Replace(manifestList, "db/t/metadata/snap.avro");
         Assert.NotEqual(original, relative);
         System.IO.File.WriteAllText(current, relative);
+        await Assert.ThrowsAsync<FormatException>(async () => await catalog.LoadTableAsync(table.Identifier));
+        await Assert.ThrowsAsync<FormatException>(async () => await catalog.RenameTableAsync(table.Identifier, renameTo));
+
+        // #984: a manifest list with a trailing separator names a prefix, which the first read would refuse.
+        string prefix = original.Replace($"\"{manifestList}\"", $"\"{manifestList}/\"");
+        Assert.NotEqual(original, prefix);
+        System.IO.File.WriteAllText(current, prefix);
         await Assert.ThrowsAsync<FormatException>(async () => await catalog.LoadTableAsync(table.Identifier));
         await Assert.ThrowsAsync<FormatException>(async () => await catalog.RenameTableAsync(table.Identifier, renameTo));
         Assert.False(await catalog.TableExistsAsync(renameTo));

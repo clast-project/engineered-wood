@@ -40,6 +40,14 @@ internal sealed class LocationFileSystem : ITableFileSystem
         return _resolver.Resolve(parsed);
     }
 
+    /// <summary>
+    /// True when <paramref name="text"/> is a location <see cref="Resolve"/> reads as a file: absolute, and without
+    /// a trailing separator (#984). Metadata is checked with this before it is committed or loaded, so a table never
+    /// names a file that its first read would refuse.
+    /// </summary>
+    public static bool IsFileLocation(string? text) =>
+        StorageLocation.TryParse(text, out var location) && !location!.EndsWithSeparator;
+
     private static StorageLocation ParseAbsolute(string location)
     {
         if (location is null)
