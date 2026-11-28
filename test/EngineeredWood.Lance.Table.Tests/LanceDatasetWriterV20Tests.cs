@@ -31,7 +31,7 @@ public class LanceDatasetWriterV20Tests
         "{'id': 6, 'name': 'six', 's': {'x': 6, 'y': 'y6'}, 'l': [6, 7], 'f': [6.0, 6.5], 'b': True}, "
         + "{'id': 7, 'name': None, 's': {'x': None, 'y': None}, 'l': None, 'f': None, 'b': None}";
 
-    [Fact]
+    [SkippableFact]
     public async Task PylanceDataset_AppendUpdateDeleteCompact_Write20Files()
     {
         string path = CopyFixture("nested_v20");
@@ -78,7 +78,7 @@ public class LanceDatasetWriterV20Tests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task EwCreated20Dataset_IsA20DatasetToPylance()
     {
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-v20-{Guid.NewGuid():N}");
@@ -100,7 +100,7 @@ public class LanceDatasetWriterV20Tests
             Assert.Equal("2.0", manifest.DataFormat.Version);
             await AssertAll20Async(path);
             await AssertRowsAsync(path, "[" + AppendedRows + ", " + AppendedRows + "]");
-            Assert.Equal("2.0", await RunPylanceAsync(path, "print(ds.data_storage_version)") ?? "2.0");
+            Assert.Equal("2.0", await RunPylanceAsync(path, "print(ds.data_storage_version)"));
         }
         finally
         {
@@ -111,7 +111,7 @@ public class LanceDatasetWriterV20Tests
     // lance refuses a manifest that declares "0.3" (from_manifest_string accepts only canonical versions), so a
     // rewrite of a base that declares it records "2.0", both where the base's data_format is copied (Append) and
     // where it is derived (Delete, Update, Compact).
-    [Fact]
+    [SkippableFact]
     public async Task LegacyDeclared03_IsRecordedAs20()
     {
         string path = CopyFixture("nested_v20");
@@ -139,7 +139,7 @@ public class LanceDatasetWriterV20Tests
     }
 
     // LanceFileWriter writes 2.0 files uncompressed only: refused before any file is created.
-    [Fact]
+    [SkippableFact]
     public async Task CompressedAppendTo20Dataset_IsRefusedBeforeWriting()
     {
         string path = CopyFixture("nested_v20");
@@ -201,54 +201,22 @@ public class LanceDatasetWriterV20Tests
         }
     }
 
-    /// <summary>Checks EW reads <paramref name="path"/> as <paramref name="expected"/>, and pylance too when installed.</summary>
+    /// <summary>Checks EW reads <paramref name="path"/> as <paramref name="expected"/>, then pylance (skipping the test without it).</summary>
     private static async Task AssertRowsAsync(string path, string expected)
     {
         await using (var table = await LanceTable.OpenAsync(path))
             Assert.Equal(expected, await RenderAsync(table));
-        if (await RunPylanceAsync(path, "print(repr(ds.to_table().to_pylist()))") is { } pylance)
-            Assert.Equal(expected, pylance);
+        Assert.Equal(expected, await RunPylanceAsync(path, "print(repr(ds.to_table().to_pylist()))"));
     }
 
     private static async Task AssertPylanceRowCountAsync(string path, int rows)
     {
-        if (await RunPylanceAsync(path, "print(ds.count_rows())") is { } count)
-            Assert.Equal(rows.ToString(CultureInfo.InvariantCulture), count);
+        Assert.Equal(rows.ToString(CultureInfo.InvariantCulture), await RunPylanceAsync(path, "print(ds.count_rows())"));
     }
 
-    /// <summary>Runs <paramref name="body"/> with <c>ds</c> opened by pylance; null when pylance is not installed.</summary>
-    private static async Task<string?> RunPylanceAsync(string path, string body)
-    {
-        string script = "import lance\n" + $"ds = lance.dataset(r'{path}')\n" + body + "\n";
-        string scriptPath = Path.Combine(Path.GetTempPath(), $"ew-lance-v20-{Guid.NewGuid():N}.py");
-        File.WriteAllText(scriptPath, script);
-        try
-        {
-            var psi = new ProcessStartInfo("python", $"\"{scriptPath}\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            Process? proc;
-            try { proc = Process.Start(psi); }
-            catch (System.ComponentModel.Win32Exception) { return null; } // no python
-            if (proc is null) return null;
-            using (proc)
-            {
-                string stdout = await proc.StandardOutput.ReadToEndAsync();
-                string stderr = await proc.StandardError.ReadToEndAsync();
-                proc.WaitForExit();
-                if (proc.ExitCode != 0 && stderr.Contains("No module named 'lance'")) return null;
-                Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}; stderr: {stderr}");
-                return stdout.Trim();
-            }
-        }
-        finally
-        {
-            File.Delete(scriptPath);
-        }
-    }
+    /// <summary>Runs <paramref name="body"/> with <c>ds</c> opened by pylance; skips the test without pylance.</summary>
+    private static async Task<string> RunPylanceAsync(string path, string body) =>
+        (await Pylance.RunCheckedAsync("import lance\n" + $"ds = lance.dataset(r'{path}')\n" + body + "\n")).Trim();
 
     private static async Task<string> RenderAsync(LanceTable table)
     {

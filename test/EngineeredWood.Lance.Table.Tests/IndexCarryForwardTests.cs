@@ -353,10 +353,10 @@ public sealed class IndexCarryForwardTests : IDisposable
         Assert.Empty(result.UnverifiedDeleted);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Append_CarriedIndex_CrossValidatedAgainstPylance()
     {
-        if (!IsPylanceAvailable()) return;
+        Pylance.Require();
         string dataset = Copy("index_vacuumed_v21");
         await AppendAsync(dataset, 7, 20);
 
@@ -368,7 +368,7 @@ public sealed class IndexCarryForwardTests : IDisposable
             "'twenty': ds.to_table(filter='x = 20').column('x').to_pylist(), " +
             "'rows': ds.count_rows() }\n" +
             "sys.stdout.write(json.dumps(out))\n";
-        string stdout = await RunPythonAsync(script);
+        string stdout = await Pylance.RunCheckedAsync(script);
 
         using var json = System.Text.Json.JsonDocument.Parse(stdout);
         Assert.Equal(["x_idx"], json.RootElement.GetProperty("names").EnumerateArray().Select(e => e.GetString()));
@@ -377,11 +377,11 @@ public sealed class IndexCarryForwardTests : IDisposable
         Assert.Equal(10, json.RootElement.GetProperty("rows").GetInt32());
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task CompactThenAppend_CrossValidatedAgainstPylance()
     {
         // pylance reads the high-water mark EW keeps, and its index answers right for the appended fragment.
-        if (!IsPylanceAvailable()) return;
+        Pylance.Require();
         string dataset = Copy("btree_index_v21");
         await LanceDatasetWriter.DeleteAsync(dataset, GreaterThanOrEqual("x", LiteralValue.Of(100)));
         await LanceDatasetWriter.CompactAsync(dataset);
@@ -393,7 +393,7 @@ public sealed class IndexCarryForwardTests : IDisposable
             "'hit': ds.to_table(filter='x = 555').column('x').to_pylist(), " +
             "'frags': sorted(f.fragment_id for f in ds.get_fragments()) }\n" +
             "sys.stdout.write(json.dumps(out))\n";
-        string stdout = await RunPythonAsync(script);
+        string stdout = await Pylance.RunCheckedAsync(script);
 
         using var json = System.Text.Json.JsonDocument.Parse(stdout);
         Assert.Equal(["x_idx"], json.RootElement.GetProperty("names").EnumerateArray().Select(e => e.GetString()));
@@ -441,39 +441,5 @@ public sealed class IndexCarryForwardTests : IDisposable
         }
         values.Sort();
         return (batches, values.ToArray());
-    }
-
-    private static bool IsPylanceAvailable()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(5_000);
-            return proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static async Task<string> RunPythonAsync(string script)
-    {
-        var psi = new ProcessStartInfo("python", "-c \"" + script.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        using var proc = Process.Start(psi)!;
-        string stdout = await proc.StandardOutput.ReadToEndAsync();
-        string stderr = await proc.StandardError.ReadToEndAsync();
-        proc.WaitForExit();
-        Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
-        return stdout;
     }
 }

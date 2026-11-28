@@ -174,16 +174,16 @@ public class VacuumUnverifiedTests : IDisposable
         Assert.Equal(new[] { 1, 2, 3, 10, 20 }, await ReadSortedAsync(table));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task APylanceFragmentNotYetCommitted_SurvivesAnEWVacuum_AndCommits()
     {
-        if (!IsPylanceAvailable()) return;
+        Pylance.Require();
         await CreateAsync(1, 2, 3);
         string fragmentJson = Path.Combine(Path.GetTempPath(), "ew-lance-fragment-" + Guid.NewGuid().ToString("N"));
         try
         {
             // pylance writes the fragment's data file, and commits nothing.
-            await RunPythonAsync($"""
+            await Pylance.RunCheckedAsync($"""
                 import json, lance, pyarrow as pa
                 frag = lance.fragment.LanceFragment.create(r'{_path}', pa.table({'{'}'x': pa.array([20], pa.int32()){'}'}))
                 open(r'{fragmentJson}', 'w').write(json.dumps(frag.to_json()))
@@ -192,7 +192,7 @@ public class VacuumUnverifiedTests : IDisposable
             var result = await LanceDatasetWriter.VacuumAsync(_path);
             Assert.Empty(result.DataFilesDeleted);
 
-            string stdout = await RunPythonAsync($"""
+            string stdout = await Pylance.RunCheckedAsync($"""
                 import lance
                 from lance.fragment import FragmentMetadata
                 frag = FragmentMetadata.from_json(open(r'{fragmentJson}').read())
@@ -267,39 +267,5 @@ public class VacuumUnverifiedTests : IDisposable
         }
         values.Sort();
         return values.ToArray();
-    }
-
-    private static bool IsPylanceAvailable()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(5_000);
-            return proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static async Task<string> RunPythonAsync(string script)
-    {
-        var psi = new ProcessStartInfo("python", "-c \"" + script.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        using var proc = Process.Start(psi)!;
-        string stdout = await proc.StandardOutput.ReadToEndAsync();
-        string stderr = await proc.StandardError.ReadToEndAsync();
-        proc.WaitForExit();
-        Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
-        return stdout;
     }
 }

@@ -126,7 +126,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Strings_RoundTrip_ViaOurReader()
     {
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-writer-{Guid.NewGuid():N}.lance");
@@ -183,13 +183,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Strings_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable())
-        {
-            return;
-        }
+        Pylance.Require();
 
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-pylance-str-{Guid.NewGuid():N}.lance");
         try
@@ -215,18 +212,7 @@ public class LanceFileWriterTests
                 "out = { 'rows': len(t), 'type': str(t.schema[0].type), 'values': t['s'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             var root = json.RootElement;
@@ -314,7 +300,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task LargeStrings_MultiChunk_RoundTrip_ViaOurReader()
     {
         // Many short strings totalling > 32 KB of data → multi-chunk
@@ -359,10 +345,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task LargeInt64_MultiChunk_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         int n = 10_000;
         var values = new long[n];
@@ -385,18 +371,7 @@ public class LanceFileWriterTests
                 "out = { 'rows': len(t), 'first': vals[:3], 'last': vals[-3:], 'sum': sum(vals) }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             var root = json.RootElement;
@@ -571,7 +546,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task DateTimeTypes_RoundTrip_ViaOurReader()
     {
         // Date32, Date64, Time32(s/ms), Time64(us/ns), Timestamp(us, no tz),
@@ -695,10 +670,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task FixedSizeListFloat_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         const int dim = 8;
         var inner = new FloatArray.Builder();
@@ -726,18 +701,7 @@ public class LanceFileWriterTests
                 "out = { 'rows': len(t), 'type': str(t.schema[0].type), 'flat': [list(x) for x in t['emb'].to_pylist()] }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(4, json.RootElement.GetProperty("rows").GetInt32());
@@ -792,7 +756,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Bool_WithNulls_RoundTrip_ViaOurReader()
     {
         // Mix of true/false/null. NULLABLE_ITEM cascade with Flat(16) defs
@@ -830,12 +794,12 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Bool_CrossValidatedAgainstPylance()
     {
         // Verify our bool writer's wire format against the upstream Rust
         // reader: pylance must read back the same nullable bool sequence.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         var b = new BooleanArray.Builder();
         b.Append(true).Append(false).AppendNull().Append(true).Append(false)
@@ -860,18 +824,7 @@ public class LanceFileWriterTests
                 "'data': t['flag'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(8, json.RootElement.GetProperty("rows").GetInt32());
@@ -890,14 +843,14 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task NestedStruct_CrossValidatedAgainstPylance()
     {
         // struct<inner:struct<x:int32>, name:string>: validates that the
         // 3-deep cascade (item, inner_struct, outer_struct) round-trips
         // through pylance's Rust-based reader. Outer struct null at row 1;
         // inner struct null at row 2; x null at row 3.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         const int rows = 4;
         var xBytes = new byte[rows * 4];
@@ -949,18 +902,7 @@ public class LanceFileWriterTests
                 "'data': t['rec'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(rows, json.RootElement.GetProperty("rows").GetInt32());
@@ -1100,7 +1042,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Bool_Zstd_StaysUncompressed_RoundTrip()
     {
         // Bool / FSL / Variable / nested cascade pages are ineligible for
@@ -1132,10 +1074,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Int32_Zstd_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
         const int N = 20_000;
         var b = new Int32Array.Builder();
         for (int i = 0; i < N; i++) b.Append(i % 200);
@@ -1161,18 +1103,7 @@ public class LanceFileWriterTests
                 "'last': data[19999], 'sum_first_200': sum(data[:200]) }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(N, json.RootElement.GetProperty("rows").GetInt32());
@@ -1188,14 +1119,14 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ListInt32_CrossValidatedAgainstPylance()
     {
         // Verifies our list writer's wire format against the upstream
         // Rust-based reader. Mixes valid, empty, and null list rows so the
         // page exercises NULL_AND_EMPTY_LIST + ALL_VALID_ITEM. We compare
         // pylance's pylist against the same rows we wrote.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         var listArr = BuildListInt32(
             new int[][] {
@@ -1225,18 +1156,7 @@ public class LanceFileWriterTests
                 "'data': t['nums'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(5, json.RootElement.GetProperty("rows").GetInt32());
@@ -1257,13 +1177,13 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Struct_CrossValidatedAgainstPylance()
     {
         // Write a struct<a:int32, s:string> and have pylance parse it back.
         // This stresses two leaves with different value encodings sharing a
         // single struct cascade.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
 
         var aBuilder = new Int32Array.Builder();
         aBuilder.Append(1).Append(2).AppendNull().Append(4);
@@ -1302,18 +1222,7 @@ public class LanceFileWriterTests
                 "'data': t['rec'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(4, json.RootElement.GetProperty("rows").GetInt32());
@@ -1332,7 +1241,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task NullableInt32_RoundTrip_ViaOurReader()
     {
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-writer-{Guid.NewGuid():N}.lance");
@@ -1365,13 +1274,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task NullableInt32_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable())
-        {
-            return;
-        }
+        Pylance.Require();
 
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-pylance-null-{Guid.NewGuid():N}.lance");
         try
@@ -1398,18 +1304,7 @@ public class LanceFileWriterTests
                 "out = { 'rows': len(t), 'values': t['x'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             var root = json.RootElement;
@@ -1425,14 +1320,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task SingleColumn_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable())
-        {
-            // Skip silently when Python/pylance isn't available locally.
-            return;
-        }
+        Pylance.Require();
 
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-pylance-{Guid.NewGuid():N}.lance");
         try
@@ -1451,18 +1342,7 @@ public class LanceFileWriterTests
                 "out = { 'columns': t.column_names, 'types': [str(f.type) for f in t.schema], 'rows': len(t), 'values': t['x'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             var root = json.RootElement;
@@ -1480,13 +1360,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task MixedPrimitives_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable())
-        {
-            return;
-        }
+        Pylance.Require();
 
         string path = Path.Combine(Path.GetTempPath(), $"ew-lance-pylance-mixed-{Guid.NewGuid():N}.lance");
         try
@@ -1505,18 +1382,7 @@ public class LanceFileWriterTests
                 "out = { 'columns': t.column_names, 'types': [str(f.type) for f in t.schema], 'rows': len(t), 'i64': t['i64'].to_pylist(), 'f64': t['f64'].to_pylist() }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             var root = json.RootElement;
@@ -1534,30 +1400,6 @@ public class LanceFileWriterTests
         {
             if (File.Exists(path)) File.Delete(path);
         }
-    }
-
-    private static bool IsPythonAvailable()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(5_000);
-            return proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static string EscapeArg(string s)
-    {
-        // Wrap in quotes; escape interior double quotes.
-        return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }
 
     [Fact]
@@ -2268,7 +2110,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task MultiPage_RejectsNestedTypes()
     {
         // ListArray is nested → multi-page should refuse with a clear
@@ -2289,10 +2131,10 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Int32_MultiPage_CrossValidatedAgainstPylance()
     {
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
         var p0 = new Int32Array.Builder();
         for (int i = 0; i < 100; i++) p0.Append(i);
         var p1 = new Int32Array.Builder();
@@ -2318,18 +2160,7 @@ public class LanceFileWriterTests
                 "'last': int(t['x'][149].as_py()) }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(150, json.RootElement.GetProperty("rows").GetInt32());
@@ -2416,7 +2247,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Map_NullableValues_RoundTrip_ViaOurReader()
     {
         // map<int64, double> with one null map row + one entry whose
@@ -2485,11 +2316,11 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Map_CrossValidatedAgainstPylance()
     {
         // Verify the writer's wire format against pylance v2.2 reader.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
         var keys = new StringArray.Builder()
             .Append("alpha").Append("beta").Append("gamma").Append("delta").Build();
         var values = new Int32Array.Builder()
@@ -2536,18 +2367,7 @@ public class LanceFileWriterTests
                 "out = { 'rows': len(data), 'type': str(t.schema[0].type), " +
                 "'data': data }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(3, json.RootElement.GetProperty("rows").GetInt32());
@@ -2818,7 +2638,7 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ListString_MultiChunk_RoundTrip_ViaOurReader()
     {
         // ~200 rows × 5 strings × 50 bytes = ~50 KB of data + offsets +
@@ -2862,11 +2682,11 @@ public class LanceFileWriterTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ListInt32_MultiChunk_CrossValidatedAgainstPylance()
     {
         // Cross-validate the multi-chunk wire format against pylance.
-        if (!IsPythonAvailable()) return;
+        Pylance.Require();
         const int outerRows = 50;
         const int innerLen = 250;
         var rows = new int[outerRows][];
@@ -2897,18 +2717,7 @@ public class LanceFileWriterTests
                 "'last_row_last': data[49][249], 'lens': [len(r) for r in data] }\n" +
                 "sys.stdout.write(json.dumps(out))\n";
 
-            var psi = new ProcessStartInfo("python", "-c " + EscapeArg(script))
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0,
-                $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
+            string stdout = await Pylance.RunCheckedAsync(script);
 
             var json = System.Text.Json.JsonDocument.Parse(stdout);
             Assert.Equal(outerRows, json.RootElement.GetProperty("rows").GetInt32());

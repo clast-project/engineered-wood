@@ -143,6 +143,10 @@ internal sealed class InteropDriver
 
     public string? UnavailableReason => _probe.Value.Error;
 
+    /// <summary>The interpreter (or, for <see cref="ForExecutable"/>, the executable) the probe found; null when
+    /// unavailable. For a tier that runs its own scripts rather than a driver (see <c>Pylance</c>).</summary>
+    public string? Interpreter => _probe.Value.Exe;
+
     /// <summary>
     /// Gate every interop test on this: <c>Driver.Require();</c> as the first statement of a test
     /// marked <c>[SkippableFact]</c> or <c>[SkippableTheory]</c>. Returns when the toolchain is

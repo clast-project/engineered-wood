@@ -240,7 +240,12 @@ jobs:
       # tables and the v2 writer oracle, with a sqlite SqlCatalog (the sql-sqlite extra). The
       # same suite's DuckDB tier (Interop/DuckDbIceberg.cs) uses the DuckDB pinned here and
       # installs its iceberg extension on first use.
-      - name: Install interop oracles (delta-rs, DuckDB, DataFusion, fastavro, pyiceberg)
+      #
+      # pylance is the Lance suites' reader oracle (test/Shared/Pylance.cs): most Lance writer tests have it read
+      # EW's output back. Until #1017 nothing installed it here, so those checks returned early and PASSED, and
+      # EW output pylance refused (#994, #997) went out on a green build. Pinned to the release the tests were
+      # established against; it resolves with pyarrow 24.0.0 (measured, pip dry-run on Python 3.13).
+      - name: Install interop oracles (delta-rs, DuckDB, DataFusion, fastavro, pyiceberg, pylance)
         if: steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none'
         run: >
           python -m pip install --disable-pip-version-check
@@ -248,6 +253,7 @@ jobs:
           datafusion==54.0.0
           fastavro==1.12.2 lz4==4.4.5
           "pyiceberg[sql-sqlite,pyarrow]==0.12.0"
+          pylance==14.0.3
 
       # The iceberg-go tier (test/EngineeredWood.Iceberg.Tests/Interop/IcebergGo.cs) needs its Go
       # driver. Every leg gets a ready-built binary through EW_ICEBERG_GO_DRIVER rather than leaving the
@@ -363,6 +369,7 @@ jobs:
           EW_REQUIRE_ICEBERG_GO_INTEROP: '1'
           EW_REQUIRE_ICEBERG_DUCKDB_INTEROP: '1'
           EW_REQUIRE_ICEBERG_PYICEBERG_INTEROP: '1'
+          EW_REQUIRE_LANCE_PYLANCE_INTEROP: '1'
         # LogFilePrefix, not LogFileName: most test projects target three frameworks, and a
         # fixed file name made each framework's results overwrite the last, so the uploaded
         # artifact held one framework per project. The prefix gets the framework and a

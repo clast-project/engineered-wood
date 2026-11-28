@@ -105,15 +105,15 @@ public class CommitConflictTests : IDisposable
     private static Dictionary<ulong, IReadOnlyList<int>> Offsets(int offset) =>
         new() { [0] = new[] { offset } };
 
-    [Fact]
+    [SkippableFact]
     public async Task APylanceCommit_MakesTheEWCommitRefuse_AndPylanceReadsItsOwnVersion()
     {
-        if (!IsPylanceAvailable()) return;
+        Pylance.Require();
         await CreateAsync(1, 2, 3);
         await using var writer = await LanceDatasetWriter.AppendAsync(_path);
         await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 10 });
 
-        await RunPythonAsync($"""
+        await Pylance.RunCheckedAsync($"""
             import lance, pyarrow as pa
             lance.write_dataset(pa.table({'{'}'x': pa.array([20], pa.int32()){'}'}), r'{_path}', mode='append')
             """);
@@ -121,7 +121,7 @@ public class CommitConflictTests : IDisposable
         var ex = await Assert.ThrowsAsync<LanceCommitConflictException>(async () => await writer.FinishAsync());
         Assert.Equal(2UL, ex.AttemptedVersion);
 
-        string stdout = await RunPythonAsync($"""
+        string stdout = await Pylance.RunCheckedAsync($"""
             import lance
             ds = lance.dataset(r'{_path}')
             print(ds.version, sorted(ds.to_table()['x'].to_pylist()))
@@ -147,39 +147,5 @@ public class CommitConflictTests : IDisposable
         }
         values.Sort();
         return values.ToArray();
-    }
-
-    private static bool IsPylanceAvailable()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(5_000);
-            return proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static async Task<string> RunPythonAsync(string script)
-    {
-        var psi = new ProcessStartInfo("python", "-c \"" + script.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        using var proc = Process.Start(psi)!;
-        string stdout = await proc.StandardOutput.ReadToEndAsync();
-        string stderr = await proc.StandardError.ReadToEndAsync();
-        proc.WaitForExit();
-        Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
-        return stdout;
     }
 }

@@ -6,7 +6,7 @@
 `EngineeredWood.Lance` reads and writes individual `.lance` files; `EngineeredWood.Lance.Table` adds the dataset layer
 (manifests, fragments, transactions). Both are built from the protobufs and Rust source of
 [`lance-format/lance`](https://github.com/lance-format/lance) and cross-validated against
-[pylance](https://pypi.org/project/pylance/): many writer paths are tested by having pylance read what we write.
+[pylance](https://pypi.org/project/pylance/): many writer paths are tested by having pylance read what we write. CI runs those checks with pylance 14.0.3; see [running-tests.md](running-tests.md#lance-interop).
 
 ## Versions
 

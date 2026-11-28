@@ -188,10 +188,10 @@ public class LanceFileWriterV20Tests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task AllShapes_CrossValidatedAgainstPylance()
     {
-        if (!IsPylanceAvailable()) return;
+        Pylance.Require();
         string path = TempPath();
         try
         {
@@ -217,7 +217,7 @@ public class LanceFileWriterV20Tests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task MultiPageColumn_RoundTripsAndPylanceReadsIt()
     {
         string path = TempPath();
@@ -238,10 +238,9 @@ public class LanceFileWriterV20Tests
             using (var reader = await LanceFileReader.OpenAsync(path))
                 Assert.Equal("s=[a,null,bc] i=[1,2,3]", await RenderAsync(reader));
 
-            if (IsPylanceAvailable())
-                Assert.Equal("{'s': ['a', None, 'bc'], 'i': [1, 2, 3]}", await RunPythonAsync(
-                    "from lance.file import LanceFileReader\n"
-                    + $"print(LanceFileReader(r'{path}').read_all().to_table().to_pydict())\n"));
+            Assert.Equal("{'s': ['a', None, 'bc'], 'i': [1, 2, 3]}", await RunPythonAsync(
+                "from lance.file import LanceFileReader\n"
+                + $"print(LanceFileReader(r'{path}').read_all().to_table().to_pydict())\n"));
         }
         finally
         {
@@ -436,46 +435,6 @@ public class LanceFileWriterV20Tests
         return sb.ToString();
     }
 
-    private static bool IsPylanceAvailable()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(5_000);
-            return proc.ExitCode == 0;
-        }
-        catch { return false; }
-    }
-
-    private static async Task<string> RunPythonAsync(string script)
-    {
-        string scriptPath = Path.Combine(Path.GetTempPath(), $"ew-lance-v20-{Guid.NewGuid():N}.py");
-        File.WriteAllText(scriptPath, script);
-        try
-        {
-            var psi = new ProcessStartInfo("python", $"\"{scriptPath}\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            proc.WaitForExit();
-            Assert.True(proc.ExitCode == 0, $"python exited {proc.ExitCode}; stderr: {stderr}; stdout: {stdout}");
-            return stdout.Trim();
-        }
-        finally
-        {
-            File.Delete(scriptPath);
-        }
-    }
+    private static async Task<string> RunPythonAsync(string script) =>
+        (await Pylance.RunCheckedAsync(script)).Trim();
 }

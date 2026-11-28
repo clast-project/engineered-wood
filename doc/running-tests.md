@@ -167,6 +167,7 @@ missing tool a failure that names the missing prerequisite:
 | `EW_REQUIRE_ICEBERG_GO_INTEROP` | iceberg-go | `test` |
 | `EW_REQUIRE_ICEBERG_DUCKDB_INTEROP` | DuckDB `iceberg_scan` | `test` |
 | `EW_REQUIRE_ICEBERG_PYICEBERG_INTEROP` | pyiceberg | `test` |
+| `EW_REQUIRE_LANCE_PYLANCE_INTEROP` | pylance | `test` |
 | `EW_REQUIRE_PARQUET_ALP_ORACLE` | ALP vs. arrow-rs | `parquet-alp-interop` |
 | `EW_REQUIRE_CLOUD_EMULATORS` | Azurite, MinIO, storage-testbench | `cloud-io` |
 | `EW_REQUIRE_VORTEX_VALIDATOR`, `EW_REQUIRE_VORTEX_UPSTREAM_COMPAT` | Vortex | `vortex-interop` |
@@ -247,6 +248,23 @@ py -3.13 -m venv iceberg-py
 iceberg-py\Scripts\pip install duckdb==2.0.0 pyarrow==24.0.0 "pyiceberg[sql-sqlite,pyarrow]==0.12.0"
 $env:EW_ICEBERG_PYTHON = "…\iceberg-py\Scripts\python.exe"
 ```
+
+### Lance interop
+
+Most Lance writer tests in `EngineeredWood.Lance.Tests` and `EngineeredWood.Lance.Table.Tests` have
+[pylance](https://pypi.org/project/pylance/) read EW's output back (`test/Shared/Pylance.cs`). The
+`test` job installs pylance 14.0.3, the release they were established against, and sets
+`EW_REQUIRE_LANCE_PYLANCE_INTEROP`. Without pylance those tests skip (45 cases, measured 2026-11-28 on
+net10.0). They use the `python` on PATH unless `EW_LANCE_PYTHON` names another interpreter:
+
+```
+py -3.13 -m venv lance-py
+lance-py\Scripts\pip install pylance==14.0.3 pyarrow==24.0.0
+$env:EW_LANCE_PYTHON = "…\lance-py\Scripts\python.exe"
+```
+
+A test that checks EW's own reading first and then asks pylance skips at the pylance check. So without
+pylance it still runs the EW checks before that point, but not the ones after it.
 
 ### Cloud backends
 
