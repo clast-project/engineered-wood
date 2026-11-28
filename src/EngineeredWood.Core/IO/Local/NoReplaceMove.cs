@@ -103,17 +103,8 @@ internal static unsafe class NoReplaceMove
         }
 
         // The target is published; the source is now a second name for it. A failure to remove that name leaves a
-        // hidden temp file behind, which the caller's cleanup treats like any other.
-        try
-        {
-            File.Delete(source);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        // hidden temp file behind, and must not turn the publish into a reported failure.
+        LocalSequentialFile.DeleteTempBestEffort(source);
         return true;
     }
 

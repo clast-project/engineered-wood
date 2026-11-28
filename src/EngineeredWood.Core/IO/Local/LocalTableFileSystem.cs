@@ -266,10 +266,9 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
         }
         finally
         {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
+            // Absent after a publish, except where the link fallback could not remove its second name; present
+            // after a lost race or a failed write. Either way the result is already decided.
+            LocalSequentialFile.DeleteTempBestEffort(tempPath);
         }
     }
 

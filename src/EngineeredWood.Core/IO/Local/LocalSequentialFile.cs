@@ -207,16 +207,21 @@ public sealed class LocalSequentialFile : ISequentialFile
         return default;
     }
 
-    private void DeleteTemp()
+    private void DeleteTemp() => DeleteTempBestEffort(_tempPath);
+
+    /// <summary>
+    /// Deletes a temp file of the <see cref="TempPathFor"/> shape, ignoring failure. A leftover is hidden, so
+    /// the table formats never see it, and a cleanup such as Lance vacuum can remove it later. A write's outcome
+    /// is already decided when its temp file is cleaned up, so a cleanup failure must not change what it reports.
+    /// </summary>
+    internal static void DeleteTempBestEffort(string tempPath)
     {
         try
         {
-            File.Delete(_tempPath);
+            File.Delete(tempPath);
         }
         catch (IOException)
         {
-            // Best-effort: the write has already failed or been abandoned, and a leftover hidden temp file
-            // is invisible to the table formats.
         }
         catch (UnauthorizedAccessException)
         {
