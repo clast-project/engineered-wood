@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
@@ -2176,13 +2177,16 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // DeleteUnverified the caller has said no write is running.)
         var temporaryDeleted = new List<string>();
         long bytesDeleted = 0;
-        void SweepTemporaries(string directory, string relativeDirectory, Func<string, bool> isTemporary)
+        // A name a kept version names is live whatever its shape: a fragment may name any file (an imported one,
+        // say), and the keep-set always wins.
+        void SweepTemporaries(string directory, string relativeDirectory, Func<string, bool> isTemporary,
+            Func<string, bool> isLive)
         {
             if (!Directory.Exists(directory)) return;
             foreach (string file in Directory.EnumerateFiles(directory))
             {
                 string baseName = Path.GetFileName(file);
-                if (!isTemporary(baseName)) continue;
+                if (!isTemporary(baseName) || isLive(baseName)) continue;
                 // One that is gone was published (or cleaned up) since the listing; it has no times of its own left.
                 var info = new FileInfo(file);
                 if (!info.Exists || info.LastWriteTimeUtc > unverifiedCutoffUtc) continue;
@@ -2195,19 +2199,23 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             }
         }
 
-        // A dry run deletes nothing, so it asks the same question by opening the file with every sharing mode, which
-        // fails when a writer holds it without delete sharing, as the delete would.
+        // A dry run deletes nothing, so it asks whether the delete would succeed. On Windows that is whether the file
+        // opens for DELETE access, which fails exactly when another handle denies delete sharing (a read-only open
+        // would succeed against a handle that shares reading but not deleting). Elsewhere an open file does not
+        // block a delete, and the probe only checks the file is still there and readable.
         bool TryDeleteTemporary(string file)
         {
             try
             {
-                if (options.DryRun)
+                if (!options.DryRun)
+                    File.Delete(file);
+                else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    return WindowsFileProbe.CanOpenForDelete(file);
+                else
                 {
                     using var probe = new FileStream(file, FileMode.Open, FileAccess.Read,
                         FileShare.ReadWrite | FileShare.Delete);
                 }
-                else
-                    File.Delete(file);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -2239,7 +2247,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
-        SweepTemporaries(dataDir, "data", LanceTemporaryFiles.IsTemporary);
+        SweepTemporaries(dataDir, "data", LanceTemporaryFiles.IsTemporary,
+            name => IsLive(tableLocation.Combine("data"), name));
 
         // Drop the manifests of the versions listed as dropped, and no others: a manifest that is not in the
         // listing was committed since, and deleting it would lose that commit.
@@ -2262,7 +2271,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         SweepTemporaries(versionsDir, "_versions", name =>
             LanceTemporaryFiles.IsTemporary(name)
             || (LanceTemporaryFiles.TryParseManifestStaging(name, out string manifestName)
-                && (listedManifests.Contains(manifestName) || File.Exists(Path.Combine(versionsDir, manifestName)))));
+                && (listedManifests.Contains(manifestName) || File.Exists(Path.Combine(versionsDir, manifestName)))),
+            // No manifest names a file in _versions/.
+            isLive: _ => false);
 
         // Walk _transactions/ — drop transactions not referenced by any
         // retained manifest.
@@ -2280,7 +2291,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
-        SweepTemporaries(txnDir, "_transactions", LanceTemporaryFiles.IsTemporary);
+        SweepTemporaries(txnDir, "_transactions", LanceTemporaryFiles.IsTemporary, liveTxnFiles.Contains);
 
         // Walk _deletions/ — drop deletion files not referenced by any
         // retained manifest's fragment.
@@ -2301,7 +2312,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
-        SweepTemporaries(deletionsDir, "_deletions", LanceTemporaryFiles.IsTemporary);
+        SweepTemporaries(deletionsDir, "_deletions", LanceTemporaryFiles.IsTemporary,
+            name => IsLive(tableLocation.Combine("_deletions"), name));
 
         // Walk _indices/ — drop the directory of every index no retained
         // version lists. A directory whose name is not a uuid is not an

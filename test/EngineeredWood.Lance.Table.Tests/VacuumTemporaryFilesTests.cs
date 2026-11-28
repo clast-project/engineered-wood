@@ -169,6 +169,50 @@ public class VacuumTemporaryFilesTests : IDisposable
         await AssertReadsAsync(1, 2, 3, 10);
     }
 
+    [Fact]
+    public async Task ATemporaryNameAKeptVersionNames_IsKept()
+    {
+        await CreateAsync(1, 2, 3);
+        // A fragment may name any file, and a manifest any transaction file: point version 1 at files that only look
+        // like temporaries.
+        string dataFile = Assert.Single(Directory.GetFiles(Path.Combine(_path, "data"), "*.lance"));
+        File.Move(dataFile, Full("data/.tmpAbC123"));
+        string txnFile = Assert.Single(Directory.GetFiles(Path.Combine(_path, "_transactions"), "*.txn"));
+        File.Move(txnFile, Full("_transactions/.tmpJhLS0H"));
+        LanceBasePathsTests.RewriteManifests(_path, m =>
+        {
+            Assert.Equal(Path.GetFileName(dataFile), Assert.Single(Assert.Single(m.Fragments).Files).Path);
+            m.Fragments[0].Files[0].Path = ".tmpAbC123";
+            m.TransactionFile = ".tmpJhLS0H";
+        });
+
+        var result = await LanceDatasetWriter.VacuumAsync(_path, new LanceVacuumOptions { DeleteUnverified = true });
+
+        Assert.Empty(result.TemporaryFilesDeleted);
+        Assert.True(File.Exists(Full("data/.tmpAbC123")));
+        Assert.True(File.Exists(Full("_transactions/.tmpJhLS0H")));
+        await AssertReadsAsync(1, 2, 3);
+    }
+
+    [Fact]
+    public async Task AHandleThatDeniesDeleting_KeepsATemporary_InADryRunToo()
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+        await CreateAsync(1, 2, 3);
+        File.WriteAllBytes(Full("data/.tmpAbC123"), [1]);
+        // Shares reading but not deleting: a read-only open succeeds, a delete does not.
+        using var holder = new FileStream(Full("data/.tmpAbC123"), FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        var dryRun = await LanceDatasetWriter.VacuumAsync(_path,
+            new LanceVacuumOptions { DeleteUnverified = true, DryRun = true });
+        Assert.Empty(dryRun.TemporaryFilesDeleted);
+        Assert.Equal(0, dryRun.BytesDeleted);
+
+        var result = await LanceDatasetWriter.VacuumAsync(_path, new LanceVacuumOptions { DeleteUnverified = true });
+        Assert.Empty(result.TemporaryFilesDeleted);
+        Assert.True(File.Exists(Full("data/.tmpAbC123")));
+    }
+
     // One temporary of each kind vacuum reclaims, as root-relative paths, each 4 bytes long.
     private string[] WriteTemporaries()
     {
