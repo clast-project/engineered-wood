@@ -124,14 +124,23 @@ public class VacuumTemporaryFilesTests : IDisposable
     }
 
     [Fact]
-    public void EWsCommitTemporary_IsRecognized_AndHiddenFromListings()
+    public async Task EWsCommitTemporary_IsRecognized_AndHiddenFromListings()
     {
+        await CreateAsync(1, 2, 3);
         // TryWriteAllBytesAsync stages under TempPathFor; a long target name is cut short, as for a streamed write.
-        foreach (string name in new[] { "18446744073709551614.manifest", new string('n', 300) })
+        // (150 characters, not more: net472 here refuses a full path past 260.)
+        foreach (string name in new[] { "18446744073709551613.manifest", new string('n', 150) })
         {
             string temp = LocalSequentialFile.TempPathFor(Path.Combine(_path, "_versions", name));
             Assert.True(LanceTemporaryFiles.IsTemporary(Path.GetFileName(temp)), temp);
+            File.WriteAllBytes(temp, [1]);
         }
+
+        var fs = new LocalTableFileSystem(_path);
+        var listed = new List<string>();
+        await foreach (var file in fs.ListAsync("_versions/"))
+            listed.Add(file.Path);
+        Assert.Equal(["_versions/18446744073709551614.manifest"], listed);
     }
 
     [Fact]
