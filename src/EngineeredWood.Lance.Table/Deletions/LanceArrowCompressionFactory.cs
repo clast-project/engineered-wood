@@ -13,7 +13,8 @@ namespace EngineeredWood.Lance.Table.Deletions;
 /// <see cref="EwDecompressor"/>. Pylance's deletion <c>.arrow</c> files
 /// are ZSTD-compressed Arrow IPC streams, so we have to plug in a
 /// factory at reader-construction time or the reader throws "no
-/// ICompressionCodecFactory has been configured".
+/// ICompressionCodecFactory has been configured". Other writers may use
+/// LZ4_FRAME, which is decoded as the LZ4 frame format (#909).
 /// </summary>
 internal sealed class LanceArrowCompressionFactory : ICompressionCodecFactory
 {
@@ -45,8 +46,11 @@ internal sealed class LanceArrowCompressionFactory : ICompressionCodecFactory
 
     private sealed class Lz4FrameCodec : ICompressionCodec
     {
+        // Arrow IPC LZ4_FRAME is the LZ4 frame format, not a raw block (EwCodec.Lz4). An empty buffer, such
+        // as the validity buffer of a column without nulls, is written as an empty body, not as a frame,
+        // and the reader still passes it here.
         public int Decompress(ReadOnlyMemory<byte> source, Memory<byte> destination)
-            => EwDecompressor.Decompress(EwCodec.Lz4, source.Span, destination.Span);
+            => source.IsEmpty ? 0 : EwDecompressor.DecompressLz4Frame(source.Span, destination.Span);
 
         public void Compress(ReadOnlyMemory<byte> source, Stream destination)
             => throw new NotSupportedException(
