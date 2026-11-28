@@ -17,7 +17,8 @@ using Google.Protobuf.WellKnownTypes;
 namespace EngineeredWood.Lance;
 
 /// <summary>
-/// Writer for v2.1 and v2.2 Lance files (v2.2 by default). Phase 13 MVP: produces a single-file
+/// Writer for v2.0, v2.1 and v2.2 Lance files (v2.2 by default; the v2.0 path is in
+/// <c>LanceFileWriter.V20.cs</c>). Phase 13 MVP: produces a single-file
 /// (no Lance dataset wrapper, no manifest) Lance file containing
 /// one or more columns of either fixed-width primitives
 /// (<see cref="sbyte"/>, <see cref="short"/>, <see cref="int"/>,
@@ -56,7 +57,7 @@ namespace EngineeredWood.Lance;
 ///   to a local file or memory.</item>
 /// </list>
 /// </summary>
-public sealed class LanceFileWriter : IAsyncDisposable
+public sealed partial class LanceFileWriter : IAsyncDisposable
 {
     private const int MiniBlockAlignment = 8;
 
@@ -98,7 +99,9 @@ public sealed class LanceFileWriter : IAsyncDisposable
 
     /// <summary>
     /// The file's Lance version: the one the writer was created with, or
-    /// <see cref="LanceVersion.V2_2"/> by default.
+    /// <see cref="LanceVersion.V2_2"/> by default. A 2.0 writer reports
+    /// <see cref="LanceVersion.V2_0"/> whichever 2.0 numbering it was given,
+    /// and writes the footer's legacy (0, 3) numbers, as lance does.
     /// </summary>
     public LanceVersion Version => _version;
 
@@ -108,7 +111,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
     {
         _file = file;
         _ownsFile = ownsFile;
-        _version = ResolveVersion(version);
+        _version = ResolveVersion(version, compression);
         _compression = compression;
     }
 
@@ -142,7 +145,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
         LanceCompressionScheme compression = LanceCompressionScheme.None,
         LanceVersion? version = null)
     {
-        ResolveVersion(version);  // validate before creating the file
+        ResolveVersion(version, compression);  // validate before creating the file
         var fs = new EngineeredWood.IO.Local.LocalTableFileSystem(
             System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
         var seq = await fs.CreateAsync(
@@ -156,14 +159,24 @@ public sealed class LanceFileWriter : IAsyncDisposable
     /// since 12.0.0 and lance 14's <c>stable</c> alias. pylance reads v2.2
     /// files from 2.0.0 on; pass <see cref="LanceVersion.V2_1"/> for readers
     /// back to pylance 0.33. A v2.1 file can't hold a Map column, since
-    /// pylance reads maps only from v2.2 files.
+    /// pylance reads maps only from v2.2 files. <see cref="LanceVersion.V2_0"/>
+    /// (or its legacy numbering <see cref="LanceVersion.V2_0_Legacy"/>) writes
+    /// the older v2.0 encodings, for 2.0 datasets; it takes no compression and
+    /// can't hold a Map column or a struct with nulls.
     /// </summary>
-    private static LanceVersion ResolveVersion(LanceVersion? version)
+    private static LanceVersion ResolveVersion(LanceVersion? version, LanceCompressionScheme compression)
     {
         LanceVersion v = version ?? LanceVersion.V2_2;
+        if (v.IsV2_0)
+        {
+            if (compression != LanceCompressionScheme.None)
+                throw new NotSupportedException(
+                    $"LanceFileWriter writes Lance 2.0 files uncompressed only; got compression {compression}.");
+            return LanceVersion.V2_0;
+        }
         if (!v.IsV2_1 && !v.IsV2_2)
             throw new ArgumentOutOfRangeException(
-                nameof(version), v, "LanceFileWriter writes Lance v2.1 and v2.2 files only.");
+                nameof(version), v, "LanceFileWriter writes Lance v2.0, v2.1 and v2.2 files only.");
         return v;
     }
 
@@ -210,6 +223,10 @@ public sealed class LanceFileWriter : IAsyncDisposable
         string name, IReadOnlyList<int[]> valuesPerPage,
         CancellationToken cancellationToken = default)
     {
+        if (_version.IsV2_0)
+            return WriteColumnAsync(
+                name, valuesPerPage.Select(v => (IArrowArray)new Int32Array.Builder().AppendRange(v).Build()).ToList(),
+                cancellationToken);
         var pageBytes = new byte[valuesPerPage.Count][];
         for (int i = 0; i < valuesPerPage.Count; i++)
             pageBytes[i] = MemoryMarshal.AsBytes(valuesPerPage[i].AsSpan()).ToArray();
@@ -225,6 +242,12 @@ public sealed class LanceFileWriter : IAsyncDisposable
         string name, IReadOnlyList<StringArray> pagesValues,
         CancellationToken cancellationToken = default)
     {
+        if (_version.IsV2_0)
+        {
+            await WriteColumnAsync(name, pagesValues.Cast<IArrowArray>().ToList(), cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
         ThrowIfFinalized();
         int totalItems = 0;
         foreach (var p in pagesValues) totalItems += p.Length;
@@ -341,6 +364,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
     public Task WriteColumnAsync(string name, IArrowArray array, CancellationToken cancellationToken = default)
     {
         if (array is null) throw new ArgumentNullException(nameof(array));
+        if (_version.IsV2_0) return WriteV20ColumnAsync(name, array, cancellationToken);
 
         // StringArray inherits from BinaryArray, so test it first; the only
         // wire-level difference is the schema's logical_type string.
@@ -496,6 +520,11 @@ public sealed class LanceFileWriter : IAsyncDisposable
             throw new NotSupportedException(
                 $"Multi-page writing is not yet supported for nested types ({firstType}); " +
                 "pass a single array to WriteColumnAsync.");
+        }
+        if (_version.IsV2_0)
+        {
+            await WriteV20PagedColumnAsync(name, pageArrays, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         int totalRows = 0;
@@ -850,9 +879,13 @@ public sealed class LanceFileWriter : IAsyncDisposable
         int numItems, byte[] valueBytes,
         byte[]? validityBitmap, int nullCount,
         CancellationToken cancellationToken)
-        => WriteFixedWidthPageAsync(
-            name, logicalType, bytesPerValue, FlatEncoding(bytesPerValue * 8),
-            numItems, valueBytes, validityBitmap, nullCount, cancellationToken);
+        // Only the typed span overloads reach here on a 2.0 writer, without nulls;
+        // WriteColumnAsync routes Arrow arrays to the 2.0 path first.
+        => _version.IsV2_0
+            ? WriteV20FlatColumnAsync(name, logicalType, bytesPerValue, numItems, valueBytes, cancellationToken)
+            : WriteFixedWidthPageAsync(
+                name, logicalType, bytesPerValue, FlatEncoding(bytesPerValue * 8),
+                numItems, valueBytes, validityBitmap, nullCount, cancellationToken);
 
     /// <summary>
     /// Plans a multi-chunk page for any value encoding that lays out
@@ -1364,16 +1397,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
             .ConfigureAwait(false);
 
         // Register one column for this leaf.
-        var columnEncodingProto = new ColumnEncoding { Values = new Empty() };
-        var columnAny = new Any
-        {
-            TypeUrl = "/lance.encodings.ColumnEncoding",
-            Value = columnEncodingProto.ToByteString(),
-        };
-        var columnEncoding = new Proto.V2.Encoding
-        {
-            Direct = new DirectEncoding { Encoding = columnAny.ToByteString() },
-        };
+        var columnEncoding = ValuesColumnEncoding();
         var columnMeta = new ColumnMetadata { Encoding = columnEncoding };
         columnMeta.Pages.Add(page);
         _columns.Add(columnMeta);
@@ -1798,16 +1822,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
             .ConfigureAwait(false);
 
         // Register column metadata + the leaf's schema field.
-        var columnEncodingProto = new ColumnEncoding { Values = new Empty() };
-        var columnAny = new Any
-        {
-            TypeUrl = "/lance.encodings.ColumnEncoding",
-            Value = columnEncodingProto.ToByteString(),
-        };
-        var columnEncoding = new Proto.V2.Encoding
-        {
-            Direct = new DirectEncoding { Encoding = columnAny.ToByteString() },
-        };
+        var columnEncoding = ValuesColumnEncoding();
         var columnMeta = new ColumnMetadata { Encoding = columnEncoding };
         columnMeta.Pages.Add(page);
         _columns.Add(columnMeta);
@@ -2914,6 +2929,24 @@ public sealed class LanceFileWriter : IAsyncDisposable
         return page;
     }
 
+    /// <summary>
+    /// The column-level encoding of a non-blob column, which lance-rs's reader unwraps:
+    /// <c>ColumnEncoding { values = Empty }</c> in an <c>Any</c> inside <c>DirectEncoding</c>.
+    /// </summary>
+    private static Proto.V2.Encoding ValuesColumnEncoding()
+    {
+        var columnEncodingProto = new ColumnEncoding { Values = new Empty() };
+        var columnAny = new Any
+        {
+            TypeUrl = "/lance.encodings.ColumnEncoding",
+            Value = columnEncodingProto.ToByteString(),
+        };
+        return new Proto.V2.Encoding
+        {
+            Direct = new DirectEncoding { Encoding = columnAny.ToByteString() },
+        };
+    }
+
     private void RegisterColumn(
         string name, string logicalType, CompressiveEncoding valueEncoding,
         IEnumerable<ColumnMetadata.Types.Page> pages)
@@ -2923,16 +2956,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
         // column_encoding = Values(Empty) }, then wraps it in Any and
         // stores Any-bytes inside DirectEncoding.encoding. The wrapping
         // layers exactly mirror the per-page Encoding above.
-        var columnEncodingProto = new ColumnEncoding { Values = new Empty() };
-        var columnAny = new Any
-        {
-            TypeUrl = "/lance.encodings.ColumnEncoding",
-            Value = columnEncodingProto.ToByteString(),
-        };
-        var columnEncoding = new Proto.V2.Encoding
-        {
-            Direct = new DirectEncoding { Encoding = columnAny.ToByteString() },
-        };
+        var columnEncoding = ValuesColumnEncoding();
 
         // --- Build the ColumnMetadata + accumulate the schema field ---
         var columnMeta = new ColumnMetadata { Encoding = columnEncoding };
@@ -2976,16 +3000,7 @@ public sealed class LanceFileWriter : IAsyncDisposable
         int parentId = -1,
         string itemName = "item")
     {
-        var columnEncodingProto = new ColumnEncoding { Values = new Empty() };
-        var columnAny = new Any
-        {
-            TypeUrl = "/lance.encodings.ColumnEncoding",
-            Value = columnEncodingProto.ToByteString(),
-        };
-        var columnEncoding = new Proto.V2.Encoding
-        {
-            Direct = new DirectEncoding { Encoding = columnAny.ToByteString() },
-        };
+        var columnEncoding = ValuesColumnEncoding();
 
         var columnMeta = new ColumnMetadata { Encoding = columnEncoding };
         foreach (var page in pages) columnMeta.Pages.Add(page);
@@ -3161,7 +3176,9 @@ public sealed class LanceFileWriter : IAsyncDisposable
             GboTableOffset: gboTableOffset,
             NumGlobalBuffers: 1,
             NumColumns: _columns.Count,
-            Version: _version);
+            // lance writes 2.0 files with the legacy footer numbers (lance-file
+            // to_embedded_footer_numbers), and so does pylance 14.0.3.
+            Version: _version.IsV2_0 ? LanceVersion.V2_0_Legacy : _version);
         byte[] footerBytes = new byte[LanceFooter.Size];
         footer.WriteTo(footerBytes);
         await _file.WriteAsync(footerBytes, cancellationToken).ConfigureAwait(false);

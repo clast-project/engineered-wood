@@ -11,6 +11,7 @@
 #   python generate_test_data.py base_paths   # only base_paths_v21/
 #   python generate_test_data.py schema_evolution   # only the #995 fixtures
 #   python generate_test_data.py index_section      # only the #991 fixtures
+#   python generate_test_data.py v20                # only the #1000 fixtures
 #
 # The generated directories are committed to source control so tests can
 # run without invoking pylance.
@@ -297,6 +298,33 @@ def write_index_section_fixtures(version="2.1"):
               f"txns {sorted(os.listdir(os.path.join(target, '_transactions')))}")
 
 
+def write_v20_fixtures():
+    """A Lance 2.0 dataset with nested columns (#1000), for EW's 2.0 writer to
+    append to, update and compact. Two fragments; no struct nulls, which 2.0
+    cannot hold."""
+    target = os.path.join(THIS_DIR, "nested_v20")
+    if os.path.exists(target):
+        shutil.rmtree(target)
+    struct_type = pa.struct([("x", pa.int32()), ("y", pa.string())])
+
+    def rows(ids):
+        return pa.table({
+            "id": pa.array(ids, type=pa.int64()),
+            "name": pa.array([None if i % 3 == 1 else f"n{i}" for i in ids], type=pa.string()),
+            "s": pa.array([{"x": i, "y": None if i % 2 else f"y{i}"} for i in ids], type=struct_type),
+            "l": pa.array([None if i % 4 == 2 else list(range(i % 3)) for i in ids],
+                          type=pa.list_(pa.int64())),
+            "f": pa.array([[float(i), None if i % 2 else 0.5] for i in ids],
+                          type=pa.list_(pa.float32(), 2)),
+            "b": pa.array([i % 2 == 0 for i in ids], type=pa.bool_()),
+        })
+
+    lance.write_dataset(rows([1, 2, 3]), target, data_storage_version="2.0")
+    lance.write_dataset(rows([4, 5]), target, data_storage_version="2.0", mode="append")
+    ds = lance.dataset(target)
+    print(f"  nested_v20: {ds.data_storage_version}, rows {ds.to_table().to_pylist()}")
+
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] == ["base_paths"]:
@@ -305,8 +333,11 @@ if __name__ == "__main__":
         write_schema_evolution_fixtures()
     elif sys.argv[1:] == ["index_section"]:
         write_index_section_fixtures()
+    elif sys.argv[1:] == ["v20"]:
+        write_v20_fixtures()
     else:
         main()
         write_base_paths_fixtures()
         write_schema_evolution_fixtures()
         write_index_section_fixtures()
+        write_v20_fixtures()
