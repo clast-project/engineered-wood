@@ -198,21 +198,28 @@ internal sealed class DeltaFileLocator
     private static bool IsAsciiLetter(char c) => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z';
 
     /// <summary>
-    /// Decodes a relative action path, refusing one that is rooted (see the type's remarks). The DECODED path is
-    /// checked, so an encoded <c>%2F</c> or drive does not pass for relative.
+    /// Decodes a relative action path, refusing one that is rooted (see the type's remarks), or one that ends with a
+    /// separator: an action names a file, and <c>data/x.parquet/</c> is another object store key, or a directory on
+    /// a local disk (#984, as for an absolute path). The DECODED path is checked, so an encoded <c>%2F</c> or drive
+    /// does not pass for relative, nor an encoded trailing <c>%2F</c> for a file name. Both checks treat <c>\</c> as
+    /// a separator on every operating system, so a table names the same files wherever it is read.
     /// </summary>
     private static string DecodeRelative(string encodedPath)
     {
         string decoded = DeltaPath.Decode(encodedPath);
         bool rooted = decoded.Length > 0 && (decoded[0] is '/' or '\\')
             || decoded.Length >= 2 && IsAsciiLetter(decoded[0]) && decoded[1] == ':';
-        if (!rooted)
-            return decoded;
-        throw new DeltaFormatException(
-            DeltaErrorCodes.InvalidFilePath,
-            $"The file path '{encodedPath}' is rooted but has no URI scheme. A Delta file path is either relative "
-            + "to the table root or an absolute URI (such as 's3://bucket/key' or 'file:/tmp/t/x.parquet'); "
-            + "engines disagree on which file a rooted path without a scheme names, so it is not read.");
+        if (rooted)
+            throw new DeltaFormatException(
+                DeltaErrorCodes.InvalidFilePath,
+                $"The file path '{encodedPath}' is rooted but has no URI scheme. A Delta file path is either relative "
+                + "to the table root or an absolute URI (such as 's3://bucket/key' or 'file:/tmp/t/x.parquet'); "
+                + "engines disagree on which file a rooted path without a scheme names, so it is not read.");
+        if (decoded.Length > 0 && decoded[decoded.Length - 1] is '/' or '\\')
+            throw new DeltaFormatException(
+                DeltaErrorCodes.InvalidFilePath,
+                $"The file path '{encodedPath}' ends with a separator, so it names a directory or prefix, not a file.");
+        return decoded;
     }
 
     private static StorageLocation? LocationOf(ITableFileSystem fs)
