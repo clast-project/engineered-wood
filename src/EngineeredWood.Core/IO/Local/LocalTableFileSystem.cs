@@ -220,7 +220,9 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
             Directory.CreateDirectory(directory);
         }
 
-        string tempPath = fullPath + ".tmp." + Guid.NewGuid().ToString("N");
+        // Hidden, and in the shape a streamed write stages under, so listings skip it (a commit in flight is not a
+        // file yet) and a cleanup such as Lance vacuum can find one a crash left behind.
+        string tempPath = LocalSequentialFile.TempPathFor(fullPath);
         try
         {
             File.WriteAllBytes(tempPath, data.ToArray());

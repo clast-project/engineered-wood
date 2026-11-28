@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
@@ -1912,6 +1913,14 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <see cref="LanceVacuumOptions.DeleteUnverified"/> says no write is running. This is lance's cleanup rule
     /// (<c>UNVERIFIED_THRESHOLD_DAYS</c>, <c>delete_unverified</c>; #1005).
     /// <see cref="LanceVacuumResult.UnverifiedDeleted"/> lists the files deleted on age alone.</para>
+    ///
+    /// <para><b>Temporary files</b>: a temporary file a write staged and never published (a crash leaves one) is
+    /// unverified in the same way. On Windows one a write still holds open is never deleted, as the delete fails; on
+    /// other platforms nothing stops the delete, and that write then fails to publish, so set
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/> only when no write is running.
+    /// <see cref="LanceVacuumResult.TemporaryFilesDeleted"/> lists the names vacuum recognizes (#1011). A dataset with
+    /// no version yet, as a first write that crashed leaves one, is vacuumed as well: every file in it is
+    /// unverified.</para>
     /// </summary>
     public static ValueTask<LanceVacuumResult> VacuumAsync(
         string datasetPath, LanceVacuumOptions? options = null,
@@ -1956,10 +1965,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // List manifests newest-first via the resolver. Anything beyond the
         // first RetainVersions entries is a candidate for deletion.
         var fs = new EngineeredWood.IO.Local.LocalTableFileSystem(datasetPath);
+        // A dataset with no version yet (its first write crashed, say, after creating _versions/ and data/) is
+        // vacuumed too: nothing is retained or dropped, so every file in it is unverified.
         var allEntries = await ManifestPathResolver.ListAllAsync(fs, cancellationToken)
             .ConfigureAwait(false);
-        if (allEntries.Count == 0)
-            return new LanceVacuumResult();
 
         int retainCount = Math.Min(options.RetainVersions, allEntries.Count);
         var retainedEntries = allEntries.Take(retainCount).ToArray();
@@ -2021,9 +2030,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // A version committed since the listing is retained as well: list again, and keep everything a version in
         // this second listing names. One that commits after it, while its versions are read or files deleted, is
         // not seen (#1005). Only the versions listed above as dropped are ever deleted.
-        ulong listedLatest = allEntries[0].Version;
+        ulong? listedLatest = allEntries.Count == 0 ? null : allEntries[0].Version;
         var committedSince = (await ManifestPathResolver.ListAllAsync(fs, cancellationToken).ConfigureAwait(false))
-            .Where(e => e.Version > listedLatest)
+            .Where(e => listedLatest is null || e.Version > listedLatest.Value)
             .ToArray();
         foreach (var entry in committedSince)
         {
@@ -2165,12 +2174,61 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             return true;
         }
 
+        // A temporary file a write stages before it publishes (#1011) is never named by a manifest, so it is always
+        // unverified: deleted only once old enough, and on Windows never while in use. A write in progress there holds
+        // its temp open without delete sharing, so the delete fails, and that file is left as the live one it is.
+        // (Elsewhere the delete succeeds and that write then fails to publish: with DeleteUnverified the caller has
+        // said no write is running.)
+        var temporaryDeleted = new List<string>();
+        long bytesDeleted = 0;
+        // A name a kept version names is live whatever its shape: a fragment may name any file (an imported one,
+        // say), and the keep-set always wins.
+        void SweepTemporaries(string directory, string relativeDirectory, Func<string, bool> isTemporary,
+            Func<string, bool> isLive)
+        {
+            if (!Directory.Exists(directory)) return;
+            foreach (string file in Directory.EnumerateFiles(directory))
+            {
+                string baseName = Path.GetFileName(file);
+                if (!isTemporary(baseName) || isLive(baseName)) continue;
+                // One that is gone was published (or cleaned up) since the listing; it has no times of its own left.
+                var info = new FileInfo(file);
+                if (!info.Exists || info.LastWriteTimeUtc > unverifiedCutoffUtc) continue;
+                long size = info.Length;
+                if (!TryDeleteTemporary(file)) continue;
+                string relativePath = relativeDirectory + "/" + baseName;
+                temporaryDeleted.Add(relativePath);
+                unverifiedDeleted.Add(relativePath);
+                bytesDeleted += size;
+            }
+        }
+
+        // A dry run deletes nothing, so it asks whether the delete would succeed. On Windows that is whether the file
+        // opens for DELETE access, which fails exactly when another handle denies delete sharing (a read-only open
+        // would succeed against a handle that shares reading but not deleting). Elsewhere neither an open handle nor
+        // the file's own permissions block an unlink (the directory's do), so the file existing is the answer: any
+        // probe that opens it would refuse an unreadable file the delete removes.
+        bool TryDeleteTemporary(string file)
+        {
+            try
+            {
+                if (!options.DryRun)
+                    File.Delete(file);
+                else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    return WindowsFileProbe.CanOpenForDelete(file);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         var deletedDataFiles = new List<string>();
         var deletedManifests = new List<string>();
         var deletedTxnFiles = new List<string>();
         var deletedDeletionFiles = new List<string>();
         var deletedIndexDirectories = new List<string>();
-        long bytesDeleted = 0;
 
         // Walk data/ — anything not referenced by a retained manifest is
         // orphaned. Skip non-.lance files (the dir might also hold deletion
@@ -2189,6 +2247,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
+        SweepTemporaries(dataDir, "data", LanceTemporaryFiles.IsTemporary,
+            name => IsLive(tableLocation.Combine("data"), name));
 
         // Drop the manifests of the versions listed as dropped, and no others: a manifest that is not in the
         // listing was committed since, and deleting it would lose that commit.
@@ -2202,6 +2262,18 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             deletedManifests.Add(baseName);
             bytesDeleted += size;
         }
+
+        // lance's manifest staging is reclaimed only once its version's slot is taken (a {stem}.manifest was listed
+        // or exists): the staging then either won and was renamed, or lost. Until then a commit may still own it, and
+        // lance's external-manifest-store commit even reads a staged manifest as the version itself.
+        var listedManifests = new HashSet<string>(
+            allEntries.Concat(committedSince).Select(e => Path.GetFileName(e.Path)), StringComparer.Ordinal);
+        SweepTemporaries(versionsDir, "_versions", name =>
+            LanceTemporaryFiles.IsTemporary(name)
+            || (LanceTemporaryFiles.TryParseManifestStaging(name, out string manifestName)
+                && (listedManifests.Contains(manifestName) || File.Exists(Path.Combine(versionsDir, manifestName)))),
+            // No manifest names a file in _versions/.
+            isLive: _ => false);
 
         // Walk _transactions/ — drop transactions not referenced by any
         // retained manifest.
@@ -2219,6 +2291,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
+        SweepTemporaries(txnDir, "_transactions", LanceTemporaryFiles.IsTemporary, liveTxnFiles.Contains);
 
         // Walk _deletions/ — drop deletion files not referenced by any
         // retained manifest's fragment.
@@ -2227,6 +2300,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             foreach (string file in Directory.EnumerateFiles(deletionsDir))
             {
                 string baseName = Path.GetFileName(file);
+                // A temporary is not a deletion file yet: it is swept below, as one.
+                if (LanceTemporaryFiles.IsTemporary(baseName)) continue;
                 if (IsLive(tableLocation.Combine("_deletions"), baseName)) continue;
                 if (!ShouldDelete(file, IsVerified(tableLocation.Combine("_deletions"), baseName),
                         "_deletions/" + baseName))
@@ -2237,6 +2312,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 bytesDeleted += size;
             }
         }
+        SweepTemporaries(deletionsDir, "_deletions", LanceTemporaryFiles.IsTemporary,
+            name => IsLive(tableLocation.Combine("_deletions"), name));
 
         // Walk _indices/ — drop the directory of every index no retained
         // version lists. A directory whose name is not a uuid is not an
@@ -2276,6 +2353,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             DeletionFilesDeleted = deletedDeletionFiles,
             IndexDirectoriesDeleted = deletedIndexDirectories,
             UnverifiedDeleted = unverifiedDeleted,
+            TemporaryFilesDeleted = temporaryDeleted,
             BytesDeleted = bytesDeleted,
             DryRun = options.DryRun,
         };
@@ -2414,12 +2492,26 @@ public sealed record LanceVacuumResult
     /// The entries of the lists above that no dropped version named, so were deleted because they were older than
     /// <see cref="LanceVacuumOptions.UnverifiedRetention"/> or because
     /// <see cref="LanceVacuumOptions.DeleteUnverified"/> was set, as root-relative paths (<c>data/{name}</c>,
-    /// <c>_transactions/{name}</c>, <c>_deletions/{name}</c>, <c>_indices/{uuid}</c>). Lance's
-    /// <c>CleanupFile.unverified</c>.
+    /// <c>_transactions/{name}</c>, <c>_deletions/{name}</c>, <c>_indices/{uuid}</c>), together with every entry of
+    /// <see cref="TemporaryFilesDeleted"/>. Lance's <c>CleanupFile.unverified</c>.
     /// </summary>
     public IReadOnlyList<string> UnverifiedDeleted { get; init; }
         = System.Array.Empty<string>();
-    /// <summary>Total bytes reclaimed across all five buckets.</summary>
+    /// <summary>
+    /// Temporary files a write staged and never published, as a crash leaves them, that were deleted, as
+    /// root-relative paths (<c>data/{name}</c>, <c>_versions/{name}</c>, <c>_transactions/{name}</c>,
+    /// <c>_deletions/{name}</c>). These are EW's <c>.{name}.{32 hex}.tmp</c>, lance's <c>.tmp</c> followed by six
+    /// letters or digits, and lance's manifest staging <c>{stem}.manifest-{uuid}</c> (and <c>...#{n}</c>) once that
+    /// version's manifest exists. No manifest names one, so each is unverified: deleted only once older than
+    /// <see cref="LanceVacuumOptions.UnverifiedRetention"/> or with <see cref="LanceVacuumOptions.DeleteUnverified"/>,
+    /// on Windows never while a write holds it open (elsewhere that write then fails to publish: see
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/>), and listed in <see cref="UnverifiedDeleted"/> as well
+    /// (#1011). lance's own cleanup reclaims only its <c>data/</c> and <c>_versions/</c> temporaries, and counts them
+    /// as data files.
+    /// </summary>
+    public IReadOnlyList<string> TemporaryFilesDeleted { get; init; }
+        = System.Array.Empty<string>();
+    /// <summary>Total bytes reclaimed across all six buckets.</summary>
     public long BytesDeleted { get; init; }
     /// <summary>
     /// True if vacuum ran in dry-run mode — the file lists describe what
