@@ -1916,7 +1916,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     ///
     /// <para><b>Temporary files</b>: a temporary file a write staged and never published (a crash leaves one) is
     /// unverified in the same way, and is never deleted while a write holds it open.
-    /// <see cref="LanceVacuumResult.TemporaryFilesDeleted"/> lists the names vacuum recognizes (#1011).</para>
+    /// <see cref="LanceVacuumResult.TemporaryFilesDeleted"/> lists the names vacuum recognizes (#1011). A dataset with
+    /// no version yet, as a first write that crashed leaves one, is vacuumed as well: every file in it is
+    /// unverified.</para>
     /// </summary>
     public static ValueTask<LanceVacuumResult> VacuumAsync(
         string datasetPath, LanceVacuumOptions? options = null,
@@ -1961,10 +1963,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // List manifests newest-first via the resolver. Anything beyond the
         // first RetainVersions entries is a candidate for deletion.
         var fs = new EngineeredWood.IO.Local.LocalTableFileSystem(datasetPath);
+        // A dataset with no version yet (its first write crashed, say, after creating _versions/ and data/) is
+        // vacuumed too: nothing is retained or dropped, so every file in it is unverified.
         var allEntries = await ManifestPathResolver.ListAllAsync(fs, cancellationToken)
             .ConfigureAwait(false);
-        if (allEntries.Count == 0)
-            return new LanceVacuumResult();
 
         int retainCount = Math.Min(options.RetainVersions, allEntries.Count);
         var retainedEntries = allEntries.Take(retainCount).ToArray();
@@ -2026,9 +2028,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // A version committed since the listing is retained as well: list again, and keep everything a version in
         // this second listing names. One that commits after it, while its versions are read or files deleted, is
         // not seen (#1005). Only the versions listed above as dropped are ever deleted.
-        ulong listedLatest = allEntries[0].Version;
+        ulong? listedLatest = allEntries.Count == 0 ? null : allEntries[0].Version;
         var committedSince = (await ManifestPathResolver.ListAllAsync(fs, cancellationToken).ConfigureAwait(false))
-            .Where(e => e.Version > listedLatest)
+            .Where(e => listedLatest is null || e.Version > listedLatest.Value)
             .ToArray();
         foreach (var entry in committedSince)
         {
@@ -2201,8 +2203,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
 
         // A dry run deletes nothing, so it asks whether the delete would succeed. On Windows that is whether the file
         // opens for DELETE access, which fails exactly when another handle denies delete sharing (a read-only open
-        // would succeed against a handle that shares reading but not deleting). Elsewhere an open file does not
-        // block a delete, and the probe only checks the file is still there and readable.
+        // would succeed against a handle that shares reading but not deleting). Elsewhere neither an open handle nor
+        // the file's own permissions block an unlink (the directory's do), so the file existing is the answer: any
+        // probe that opens it would refuse an unreadable file the delete removes.
         bool TryDeleteTemporary(string file)
         {
             try
@@ -2211,11 +2214,6 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                     File.Delete(file);
                 else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
                     return WindowsFileProbe.CanOpenForDelete(file);
-                else
-                {
-                    using var probe = new FileStream(file, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete);
-                }
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

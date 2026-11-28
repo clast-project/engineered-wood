@@ -10,7 +10,7 @@ namespace EngineeredWood.Lance.Table.Tests;
 /// <summary>
 /// Vacuum reclaims the temporary files a crashed write leaves behind, EW's and lance's, as unverified files: only once
 /// older than <see cref="LanceVacuumOptions.UnverifiedRetention"/> or with
-/// <see cref="LanceVacuumOptions.DeleteUnverified"/>, and never one a write still holds open (#1011).
+/// <see cref="LanceVacuumOptions.DeleteUnverified"/>, and never while a write still holds it open (#1011).
 /// </summary>
 public class VacuumTemporaryFilesTests : IDisposable
 {
@@ -212,6 +212,56 @@ public class VacuumTemporaryFilesTests : IDisposable
         Assert.Empty(result.TemporaryFilesDeleted);
         Assert.True(File.Exists(Full("data/.tmpAbC123")));
     }
+
+    [Fact]
+    public async Task ADatasetWithNoVersion_IsVacuumedToo()
+    {
+        // A first write that crashed: the writer had created _versions/ and data/, published one data file and staged
+        // another, and committed nothing.
+        Directory.CreateDirectory(Path.Combine(_path, "_versions"));
+        Directory.CreateDirectory(Path.Combine(_path, "data"));
+        string published = Guid.NewGuid().ToString("N") + ".lance";
+        File.WriteAllBytes(Full("data/" + published), [1, 2, 3, 4]);
+        string temp = Relative(LocalSequentialFile.TempPathFor(Path.Combine(_path, "data", "x.lance")));
+        File.WriteAllBytes(Full(temp), [1, 2, 3, 4]);
+
+        var kept = await LanceDatasetWriter.VacuumAsync(_path);
+        Assert.Empty(kept.UnverifiedDeleted);
+
+        var result = await LanceDatasetWriter.VacuumAsync(_path, new LanceVacuumOptions { DeleteUnverified = true });
+        Assert.Equal([published], result.DataFilesDeleted);
+        Assert.Equal([temp], result.TemporaryFilesDeleted);
+        Assert.Equal(Sorted(["data/" + published, temp]), Sorted(result.UnverifiedDeleted));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_path, "data")));
+
+        // The directory can then become a dataset.
+        await using (var writer = await LanceDatasetWriter.OverwriteAsync(_path))
+        {
+            await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 7 });
+            await writer.FinishAsync();
+        }
+        await AssertReadsAsync(7);
+    }
+
+#if NET7_0_OR_GREATER
+    [Fact]
+    public async Task OnPosix_ADryRunReportsATemporaryItCannotRead()
+    {
+        // An unlink needs write access to the directory, not read access to the file, and root reads everything.
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        await CreateAsync(1, 2, 3);
+        File.WriteAllBytes(Full("data/.tmpAbC123"), [1]);
+        File.SetUnixFileMode(Full("data/.tmpAbC123"), UnixFileMode.UserWrite);
+
+        var dryRun = await LanceDatasetWriter.VacuumAsync(_path,
+            new LanceVacuumOptions { DeleteUnverified = true, DryRun = true });
+        Assert.Equal(["data/.tmpAbC123"], dryRun.TemporaryFilesDeleted);
+
+        var result = await LanceDatasetWriter.VacuumAsync(_path, new LanceVacuumOptions { DeleteUnverified = true });
+        Assert.Equal(["data/.tmpAbC123"], result.TemporaryFilesDeleted);
+        Assert.False(File.Exists(Full("data/.tmpAbC123")));
+    }
+#endif
 
     // One temporary of each kind vacuum reclaims, as root-relative paths, each 4 bytes long.
     private string[] WriteTemporaries()
