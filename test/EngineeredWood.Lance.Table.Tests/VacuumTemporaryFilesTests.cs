@@ -10,7 +10,7 @@ namespace EngineeredWood.Lance.Table.Tests;
 /// <summary>
 /// Vacuum reclaims the temporary files a crashed write leaves behind, EW's and lance's, as unverified files: only once
 /// older than <see cref="LanceVacuumOptions.UnverifiedRetention"/> or with
-/// <see cref="LanceVacuumOptions.DeleteUnverified"/>, and never while a write still holds it open (#1011).
+/// <see cref="LanceVacuumOptions.DeleteUnverified"/>, and on Windows never while a write still holds it open (#1011).
 /// </summary>
 public class VacuumTemporaryFilesTests : IDisposable
 {

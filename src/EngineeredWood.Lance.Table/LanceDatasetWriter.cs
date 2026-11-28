@@ -1915,7 +1915,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <see cref="LanceVacuumResult.UnverifiedDeleted"/> lists the files deleted on age alone.</para>
     ///
     /// <para><b>Temporary files</b>: a temporary file a write staged and never published (a crash leaves one) is
-    /// unverified in the same way, and is never deleted while a write holds it open.
+    /// unverified in the same way. On Windows one a write still holds open is never deleted, as the delete fails; on
+    /// other platforms nothing stops the delete, and that write then fails to publish, so set
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/> only when no write is running.
     /// <see cref="LanceVacuumResult.TemporaryFilesDeleted"/> lists the names vacuum recognizes (#1011). A dataset with
     /// no version yet, as a first write that crashed leaves one, is vacuumed as well: every file in it is
     /// unverified.</para>
@@ -2173,10 +2175,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         }
 
         // A temporary file a write stages before it publishes (#1011) is never named by a manifest, so it is always
-        // unverified: deleted only once old enough, and never while in use. On Windows a write in progress holds its
-        // temp open without delete sharing, so the delete fails, and that file is left as the live one it is. (On
-        // Linux the delete succeeds, and that write then fails to publish, rather than publishing nothing: with
-        // DeleteUnverified the caller has said no write is running.)
+        // unverified: deleted only once old enough, and on Windows never while in use. A write in progress there holds
+        // its temp open without delete sharing, so the delete fails, and that file is left as the live one it is.
+        // (Elsewhere the delete succeeds and that write then fails to publish: with DeleteUnverified the caller has
+        // said no write is running.)
         var temporaryDeleted = new List<string>();
         long bytesDeleted = 0;
         // A name a kept version names is live whatever its shape: a fragment may name any file (an imported one,
@@ -2502,8 +2504,10 @@ public sealed record LanceVacuumResult
     /// letters or digits, and lance's manifest staging <c>{stem}.manifest-{uuid}</c> (and <c>...#{n}</c>) once that
     /// version's manifest exists. No manifest names one, so each is unverified: deleted only once older than
     /// <see cref="LanceVacuumOptions.UnverifiedRetention"/> or with <see cref="LanceVacuumOptions.DeleteUnverified"/>,
-    /// never while a write holds it open, and listed in <see cref="UnverifiedDeleted"/> as well (#1011). lance's
-    /// own cleanup reclaims only its <c>data/</c> and <c>_versions/</c> temporaries, and counts them as data files.
+    /// on Windows never while a write holds it open (elsewhere that write then fails to publish: see
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/>), and listed in <see cref="UnverifiedDeleted"/> as well
+    /// (#1011). lance's own cleanup reclaims only its <c>data/</c> and <c>_versions/</c> temporaries, and counts them
+    /// as data files.
     /// </summary>
     public IReadOnlyList<string> TemporaryFilesDeleted { get; init; }
         = System.Array.Empty<string>();
