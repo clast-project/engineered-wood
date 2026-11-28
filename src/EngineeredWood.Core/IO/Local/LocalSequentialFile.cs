@@ -40,13 +40,7 @@ public sealed class LocalSequentialFile : ISequentialFile
     {
         _path = Path.GetFullPath(path);
         _overwrite = overwrite;
-        string directory = Path.GetDirectoryName(_path) ?? ".";
-        // The target's name is kept only as a hint for whoever finds a temp file a crash left behind, and is
-        // cut short so the temp name stays within a 255-byte component limit however long the target's is.
-        string name = Path.GetFileName(_path);
-        if (name.Length > MaxNameHintLength)
-            name = name.Substring(0, MaxNameHintLength);
-        _tempPath = Path.Combine(directory, "." + name + "." + Guid.NewGuid().ToString("N") + TempSuffix);
+        _tempPath = TempPathFor(_path);
         _stream = new FileStream(_tempPath, FileMode.CreateNew, FileAccess.Write,
             FileShare.None, bufferSize: 81920, useAsync: false);
     }
@@ -59,6 +53,22 @@ public sealed class LocalSequentialFile : ISequentialFile
     /// name stays under the common 255-byte component limit.
     /// </summary>
     private const int MaxNameHintLength = 64;
+
+    /// <summary>
+    /// A new temp path beside <paramref name="fullPath"/>, <c>.&lt;name&gt;.&lt;32 hex digits&gt;.tmp</c>, which
+    /// <see cref="IsTempFileName"/> recognizes. <see cref="LocalTableFileSystem.TryWriteAllBytesAsync"/> stages its
+    /// writes under the same shape, so listings hide both and a cleanup can find both.
+    /// </summary>
+    internal static string TempPathFor(string fullPath)
+    {
+        string directory = Path.GetDirectoryName(fullPath) ?? ".";
+        // The target's name is kept only as a hint for whoever finds a temp file a crash left behind, and is
+        // cut short so the temp name stays within a 255-byte component limit however long the target's is.
+        string name = Path.GetFileName(fullPath);
+        if (name.Length > MaxNameHintLength)
+            name = name.Substring(0, MaxNameHintLength);
+        return Path.Combine(directory, "." + name + "." + Guid.NewGuid().ToString("N") + TempSuffix);
+    }
 
     /// <summary>
     /// Whether <paramref name="fileName"/> is the temp file of a write still in flight (or abandoned by a
