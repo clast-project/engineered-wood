@@ -170,6 +170,16 @@ internal sealed class LanceFileLocator
     }
 
     /// <summary>
+    /// Where an index's directory is, without reaching it: what <see cref="ResolveIndexDirectory"/> would read, as a
+    /// location. Needs <see cref="TableLocation"/>.
+    /// </summary>
+    public StorageLocation LocateIndexDirectory(IndexMetadata index, Guid uuid) =>
+        index.HasBaseId
+            ? LocateBaseIndexDirectory(index, uuid)
+            : Combine(RequireTableLocation().Combine(IndicesDirectory), uuid.ToString("D"),
+                $"index '{index.Name}' ({uuid:D})");
+
+    /// <summary>
     /// The path of an index's directory under its base, without reaching it: <c>_indices/{uuid}</c> under the dataset
     /// root or a dataset-root base, <c>{uuid}</c> under any other base. Checks the base as <see cref="Validate"/>
     /// checks a data file's, so a based index whose base EW cannot place is refused when the dataset opens, while one
