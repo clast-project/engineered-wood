@@ -118,6 +118,37 @@ public class LanceFileWriterSlicedTests
     }
 
     [Fact]
+    public async Task EmptyMapWhoseEntryChildrenAreLongerThanItsEntries()
+    {
+        // Zero rows and zero entries, but the key and value children still hold three items each: the
+        // check must look past the empty entries struct to see them.
+        var map = new MapArray(new ArrayData(
+            new MapType(new StructType(new[]
+            {
+                new Field("key", StringType.Default, nullable: false),
+                new Field("value", Int32Type.Default, nullable: true),
+            })), 0, 0, 0,
+            new[] { ArrowBuffer.Empty, Int32Buffer(0) },
+            new[] { EntriesOverLongerChildren() }));
+
+        string actual = await RoundTripAsync(LanceVersion.V2_2, w => w.WriteColumnAsync("c", map));
+
+        Assert.Equal("", actual);
+    }
+
+    private static ArrayData EntriesOverLongerChildren() => new(
+        new StructType(new[]
+        {
+            new Field("key", StringType.Default, nullable: false),
+            new Field("value", Int32Type.Default, nullable: true),
+        }),
+        0, 0, 0, new[] { ArrowBuffer.Empty }, new[]
+        {
+            new StringArray.Builder().Append("a").Append("b").Append("c").Build().Data,
+            new Int32Array.Builder().Append(1).Append(2).Append(3).Build().Data,
+        });
+
+    [Fact]
     public async Task UnslicedArrayIsWrittenAsIs()
     {
         // The rebase is skipped for an array already at offset 0; it must still round-trip.

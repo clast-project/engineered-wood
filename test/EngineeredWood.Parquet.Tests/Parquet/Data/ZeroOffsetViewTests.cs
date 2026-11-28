@@ -190,6 +190,21 @@ public class ZeroOffsetViewTests : IDisposable
     }
 
     [Fact]
+    public void IsZeroOffset_LooksPastAnEmptyListsEmptyChild()
+    {
+        // An empty list of structs whose struct is empty too, but whose field is not.
+        var ints = new Int32Array.Builder().AppendRange(Enumerable.Range(0, 4)).Build();
+        var structType = new StructType(new[] { new Field("x", Int32Type.Default, true) });
+        var emptyStruct = new ArrayData(structType, 0, 0, 0, new[] { ArrowBuffer.Empty }, new[] { ints.Data });
+        var list = new ListArray(new ArrayData(
+            new ListType(new Field("item", structType, true)), 0, 0, 0,
+            new[] { ArrowBuffer.Empty, new ArrowBuffer(new byte[4]) }, new[] { emptyStruct }));
+
+        Assert.False(ZeroOffsetView.IsZeroOffset(list));
+        Assert.True(ZeroOffsetView.IsZeroOffset(ZeroOffsetView.TrySlice(list, 0, 0)!));
+    }
+
+    [Fact]
     public void FixedWidthValues_AreViewedNotCopied()
     {
         var array = Ints(seed: 3);

@@ -85,7 +85,7 @@ internal static class ZeroOffsetView
             {
                 var child = data.Children[0];
                 if (data.Length == 0)
-                    return child.Length == 0;
+                    return child.Length == 0 && IsZeroOffset(child); // an empty child can still have longer children
                 var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
                 return offsets[0] == 0 && child.Length == offsets[data.Length] && IsZeroOffset(child);
             }
@@ -94,7 +94,7 @@ internal static class ZeroOffsetView
             {
                 var child = data.Children[0];
                 if (data.Length == 0)
-                    return child.Length == 0;
+                    return child.Length == 0 && IsZeroOffset(child); // an empty child can still have longer children
                 var offsets = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span);
                 return offsets[0] == 0 && child.Length == offsets[data.Length] && IsZeroOffset(child);
             }
