@@ -55,33 +55,41 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
             : PathNameConstraints.None;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <para>As on an object store, the prefix is a string prefix of the whole root-relative path, not a directory:
+    /// <c>wh</c> lists <c>wh/a.json</c>, <c>wh-other/b.json</c> and <c>whx.json</c>, and <c>wh/</c> lists only what
+    /// lies under <c>wh</c> (#985). On Windows the part after the last separator matches ignoring case, as the file
+    /// system matches the directories before it.</para>
+    /// </remarks>
     public async IAsyncEnumerable<TableFileInfo> ListAsync(
         string prefix,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         string directory;
-        string searchPattern;
+        string? namePrefix;
 
         if (string.IsNullOrEmpty(prefix))
         {
             directory = _rootPath;
-            searchPattern = "*";
+            namePrefix = null;
         }
         else
         {
             string fullPrefix = ResolvePath(prefix);
-            if (fullPrefix.Length == _rootPath.Length || EndsWithDotSegment(prefix))
+            if (fullPrefix.Length == _rootPath.Length || EndsWithDotSegment(prefix) || EndsWithSeparator(prefix))
             {
-                // "." or "a/..", or "wh/." from a subtree over this one: a directory, which GetFullPath spells
-                // without a trailing separator. Taken as a file-name prefix it would list the directory's siblings
-                // whose names start with its name, and for the root itself those are outside the root (#962).
-                directory = fullPrefix;
-                searchPattern = "*";
+                // "wh/" lists the directory wh. So do "." and "a/..", and "wh/." from a subtree over this one: they
+                // name a directory, which GetFullPath spells without a trailing separator, and taken as a name prefix
+                // they would list the directory's siblings, which for the root itself lie outside the root (#962).
+                directory = fullPrefix.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (directory.Length < _rootPath.Length)
+                    directory = _rootPath;
+                namePrefix = null;
             }
             else
             {
                 directory = Path.GetDirectoryName(fullPrefix) ?? _rootPath;
-                searchPattern = Path.GetFileName(fullPrefix) + "*";
+                namePrefix = Path.GetFileName(fullPrefix);
             }
         }
 
@@ -90,27 +98,55 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
 
         // DirectoryInfo's enumeration fills each FileInfo from the directory entry it read, so the length and
         // time below cost no further call per file (a FileInfo built from a path stats the file again).
-        var entries = new DirectoryInfo(directory)
-            .EnumerateFiles(searchPattern, SearchOption.AllDirectories)
-            .OrderBy(f => f.FullName, StringComparer.Ordinal);
+        var root = new DirectoryInfo(directory);
+        IEnumerable<FileInfo> files;
+        if (namePrefix is null)
+        {
+            files = root.EnumerateFiles("*", SearchOption.AllDirectories);
+        }
+        else
+        {
+            // The files beside the prefix whose names start with its last part, and everything under the
+            // directories whose names do. A search pattern would match only file names, at every depth.
+            StringComparison comparison = Path.DirectorySeparatorChar == '\\'
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            files = root.EnumerateFileSystemInfos("*", SearchOption.TopDirectoryOnly)
+                .Where(entry => entry.Name.StartsWith(namePrefix, comparison))
+                .SelectMany<FileSystemInfo, FileInfo>(static entry => entry switch
+                {
+                    FileInfo file => new[] { file },
+                    DirectoryInfo sub => sub.EnumerateFiles("*", SearchOption.AllDirectories),
+                    _ => Enumerable.Empty<FileInfo>(),
+                });
+        }
 
-        foreach (var info in entries)
+        // Ordered by the '/'-separated path the caller sees, as an object store orders keys: ordering by the native
+        // path would put "a\b" after "a-b" on Windows, where '\' sorts after '-' and '/' before it.
+        var entries = files
+            .Where(static info => !LocalSequentialFile.IsTempFileName(info.Name)) // a streamed write in flight
+            .Select(info => (Info: info, Path: ToListedPath(GetRelativePath(_rootPath, info.FullName))))
+            .OrderBy(static entry => entry.Path, StringComparer.Ordinal);
+
+        foreach (var (info, relativePath) in entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            // A streamed write in flight is not a file yet, as on an object store.
-            if (LocalSequentialFile.IsTempFileName(info.Name))
-                continue;
-
-            string fullPath = info.FullName;
-            string relativePath = GetRelativePath(_rootPath, fullPath)
-                .Replace('\\', '/');
-
             yield return new TableFileInfo(
                 relativePath,
                 info.Length,
                 new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero));
         }
+    }
+
+    /// <summary>A native relative path in <c>/</c> form. Off Windows a <c>\</c> is part of a file name, and stays.</summary>
+    private static string ToListedPath(string relativePath) =>
+        Path.DirectorySeparatorChar == '\\' ? relativePath.Replace('\\', '/') : relativePath;
+
+    /// <summary>Whether <paramref name="prefix"/> ends with a separator, so that it names a directory's contents.</summary>
+    private static bool EndsWithSeparator(string prefix)
+    {
+        char last = prefix[prefix.Length - 1];
+        return last == '/' || last == Path.DirectorySeparatorChar;
     }
 
     /// <summary>Whether the last segment of <paramref name="prefix"/> is <c>.</c> or <c>..</c>, so that it names a

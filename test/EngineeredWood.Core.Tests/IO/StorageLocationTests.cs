@@ -22,15 +22,188 @@ public class StorageLocationTests
     [InlineData("file:/tmp/wh/t", "file://localhost/tmp/wh/t")]
     [InlineData("file:/tmp/wh/t", "/tmp/wh/t")]
     [InlineData("file:/tmp/wh/t", "/tmp/wh/x/../t/.")]
-    [InlineData("file:/C:/wh/t", "C:\\wh\\t")]
     [InlineData("file:/C:/wh/t", "file:///C:/wh/t/")]
-    [InlineData("file://server/share/t", "\\\\server\\share\\t")]
+    [InlineData("https://acct.blob.core.windows.net:443/c/a", "abfss://c@acct.dfs.core.windows.net/a")]
+    [InlineData("https://example.com:443/t", "https://example.com/t")]
+    [InlineData("http://example.com:80/t", "http://example.com/t")]
+    [InlineData("http://[::1]:80/t", "http://[::1]/t")]
+    [InlineData("https://acct.blob.core.windows.net:00443/c/a", "abfss://c@acct.dfs.core.windows.net/a")]
+    [InlineData("https://example.com:0443/t", "https://example.com/t")]
+    [InlineData("https://example.com:08443/t", "https://example.com:8443/t")]
+    [InlineData("http://[0:0::1]:10000/t", "http://[::1]:10000/t")]
+    [InlineData("http://[::FFFF]/t", "http://[::ffff]/t")]
+    [InlineData("hdfs://nn:08020/t", "hdfs://nn:8020/t")]
+    [InlineData("abfss://c@127.0.0.1:010000/t", "abfss://c@127.0.0.1:10000/t")]
     public void SpellingsOfOneLocationAreEqual(string a, string b)
     {
         var left = StorageLocation.Parse(a);
         var right = StorageLocation.Parse(b);
         Assert.Equal(left, right);
         Assert.Equal(left.GetHashCode(), right.GetHashCode());
+    }
+
+    [Theory]
+    [InlineData("file:/C:/wh/t", "C:\\wh\\t")]
+    [InlineData("file:/C:/wh/t", "C:/wh/t")]
+    [InlineData("file://server/share/t", "\\\\server\\share\\t")]
+    [InlineData("file:/tmp/wh/t", "\\tmp\\wh\\t")]
+    public void WindowsSpellingsOfOneLocationAreEqualOnWindows(string a, string b)
+    {
+        if (!IsWindows)
+            return;
+        Assert.Equal(StorageLocation.Parse(a), StorageLocation.Parse(b));
+    }
+
+    /// <summary>#992: off Windows only a path starting with <c>/</c> is rooted, so a Windows form names nothing that
+    /// system opens: it would be a path relative to the working directory.</summary>
+    [Theory]
+    [InlineData("C:\\wh\\t")]
+    [InlineData("C:/wh/t")]
+    [InlineData("C:\\")]
+    [InlineData("\\\\server\\share\\t")]
+    [InlineData("\\tmp\\wh\\t")]
+    public void WindowsFormsOfABarePathAreRefusedElsewhere(string text)
+    {
+        if (IsWindows)
+        {
+            Assert.True(StorageLocation.Parse(text).IsFile);
+            return;
+        }
+
+        Assert.Throws<NotSupportedException>(() => StorageLocation.Parse(text));
+        Assert.False(StorageLocation.TryParse(text, out _));
+        Assert.True(StorageLocation.LooksAbsolute(text));
+    }
+
+    /// <summary>#992: off Windows <c>\</c> is a file-name character in a bare path too, as in a file URI, so
+    /// <c>/tmp/t\src</c> is one directory under <c>/tmp</c>.</summary>
+    [Fact]
+    public void ABackslashInABarePathSeparatesOnlyOnWindows()
+    {
+        var location = StorageLocation.Parse("/tmp/t\\src");
+        var tmp = StorageLocation.Parse("/tmp");
+        if (IsWindows)
+        {
+            Assert.Equal(StorageLocation.Parse("/tmp/t/src"), location);
+            Assert.Equal("t/src", location.RelativeTo(tmp));
+        }
+        else
+        {
+            Assert.NotEqual(StorageLocation.Parse("/tmp/t/src"), location);
+            Assert.False(location.IsUnder(StorageLocation.Parse("/tmp/t")));
+            Assert.Equal("t\\src", location.RelativeTo(tmp));
+            Assert.Equal("/tmp/t\\src", location.LocalPath);
+            Assert.Equal(StorageLocation.Parse("file:///tmp/t\\src"), location);
+        }
+    }
+
+    /// <summary>#984: an authority holds only what its scheme allows there, so a port or user information is not
+    /// read as part of a bucket's name, and an unbalanced bracket is not read as a host.</summary>
+    [Theory]
+    [InlineData("s3://user@bucket/x")]
+    [InlineData("s3://bucket:9000/x")]
+    [InlineData("s3://[::1]/x")]
+    [InlineData("s3://[::1/x")]
+    [InlineData("s3a://bu cket/x")]
+    [InlineData("gs://bucket:443/x")]
+    [InlineData("abfss://c:d@acct.dfs.core.windows.net/x")]
+    [InlineData("abfss://c@user@acct.dfs.core.windows.net/x")]
+    [InlineData("abfss://c@acct.dfs.core.windows.net:x/p")]
+    [InlineData("https://user@example.com/x")]
+    [InlineData("https://user:pw@example.com/x")]
+    [InlineData("https://example.com:/x")]
+    [InlineData("https://example.com:99999/x")]
+    [InlineData("https://example.com:44a/x")]
+    [InlineData("http://[::1/x")]
+    [InlineData("http://[::1]x/x")]
+    [InlineData("http://[]/x")]
+    [InlineData("http://[::1%25eth0]/x")]
+    [InlineData("http://[deadbeef]/x")] // the right characters, but not an IPv6 address
+    [InlineData("http://[127.0.0.1]/x")]
+    [InlineData("http://[1:2:3:4:5:6:7]/x")]
+    [InlineData("http://[1::2::3]/x")]
+    [InlineData("https://example.com:0065536/x")]
+    [InlineData("https://example.com:0000099999/x")]
+    [InlineData("hdfs://user@nn:8020/x")]
+    [InlineData("hdfs://:8020/x")]
+    public void MalformedAuthoritiesAreRefused(string location)
+    {
+        Assert.Throws<FormatException>(() => StorageLocation.Parse(location));
+        Assert.Throws<FormatException>(() => StorageLocation.ParsePercentEncoded(location.Replace(" ", "%20")));
+        Assert.False(StorageLocation.TryParse(location, out _));
+    }
+
+    [Theory]
+    [InlineData("s3://my.bucket-name_1/x")]
+    [InlineData("s3://Bucket/x")]
+    [InlineData("gs://bucket/x")]
+    [InlineData("abfss://$web@acct.dfs.core.windows.net/x")]
+    [InlineData("abfss://c@127.0.0.1:10000/x")]
+    [InlineData("http://127.0.0.1:10000/devstoreaccount1/c")]
+    [InlineData("http://[::1]:10000/devstoreaccount1/c")]
+    [InlineData("http://[::ffff:127.0.0.1]/x")]
+    [InlineData("http://[2001:db8::8a2e:370:7334]:443/x")]
+    [InlineData("https://example.com:8443/x")]
+    [InlineData("https://example.com:000000443/x")]
+    [InlineData("https://bücher.example/x")]
+    [InlineData("hdfs://nn:8020/x")]
+    [InlineData("memory://wh/t")]
+    public void WellFormedAuthoritiesAreAccepted(string location) =>
+        Assert.True(StorageLocation.TryParse(location, out _));
+
+    [Theory]
+    [InlineData("https://example.com:80/t", "https://example.com/t")]
+    [InlineData("http://example.com:443/t", "http://example.com/t")]
+    [InlineData("http://example.com:8080/t", "http://example.com/t")]
+    [InlineData("hdfs://nn:8020/t", "hdfs://nn/t")]
+    public void OnlyTheSchemesOwnDefaultPortIsDropped(string a, string b) =>
+        Assert.NotEqual(StorageLocation.Parse(a), StorageLocation.Parse(b));
+
+    [Fact]
+    public void ADefaultPortKeepsItsSpelling() =>
+        Assert.Equal("https://example.com:443/t", StorageLocation.Parse("https://example.com:443/t/").ToString());
+
+    /// <summary>#984: a trailing separator is not part of the location, but it is recorded, so a caller that must
+    /// name a file can refuse it rather than reach the object without it.</summary>
+    [Theory]
+    [InlineData("s3://bucket/t/x/", true)]
+    [InlineData("s3://bucket/t/x", false)]
+    [InlineData("s3://bucket/", true)]
+    [InlineData("abfss://c@acct.dfs.core.windows.net/t/", true)]
+    [InlineData("file:///tmp/t/", true)]
+    [InlineData("/tmp/t/", true)]
+    [InlineData("/tmp/t", false)]
+    public void ATrailingSeparatorIsRecorded(string text, bool expected)
+    {
+        var location = StorageLocation.Parse(text);
+        Assert.Equal(expected, location.EndsWithSeparator);
+        Assert.Equal(expected, StorageLocation.ParsePercentEncoded(text).EndsWithSeparator);
+        Assert.Equal(StorageLocation.Parse(text.TrimEnd('/')), location);
+    }
+
+    [Fact]
+    public void ATrailingBackslashIsASeparatorOnlyWhereItSeparates()
+    {
+        if (IsWindows)
+        {
+            Assert.True(StorageLocation.Parse("C:\\t\\x\\").EndsWithSeparator);
+            Assert.True(StorageLocation.Parse("file:///C:/t/x\\").EndsWithSeparator);
+            Assert.True(StorageLocation.Parse("C:\\t").Combine("x\\").EndsWithSeparator);
+        }
+        else
+        {
+            Assert.False(StorageLocation.Parse("/tmp/x\\").EndsWithSeparator);
+            Assert.False(StorageLocation.Parse("/tmp").Combine("x\\").EndsWithSeparator);
+        }
+    }
+
+    [Fact]
+    public void CombineRecordsATrailingSeparator()
+    {
+        var table = StorageLocation.Parse("s3://bucket/t/");
+        Assert.True(table.Combine("x/").EndsWithSeparator);
+        Assert.False(table.Combine("x").EndsWithSeparator);
+        Assert.Equal(table.Combine("x"), table.Combine("x/"));
     }
 
     [Theory]
@@ -111,16 +284,37 @@ public class StorageLocationTests
     }
 
     /// <summary>Below a root, Windows takes a drive as a new root (<c>Path.Combine("C:/t", "D:/x")</c> is
-    /// <c>D:/x</c>), so a drive anywhere but first would let a path under one location reach another.</summary>
+    /// <c>D:/x</c>), so a drive anywhere but first would let a path under one location reach another. Elsewhere
+    /// <c>C:</c> is an ordinary name.</summary>
     [Theory]
     [InlineData("file:///C:/safe/table/C:/outside/dv.bin")]
-    [InlineData("C:/a/D:/x")]
     [InlineData("/tmp/C:/x")]
     [InlineData("file://server/C:/x")]
-    public void DrivesBelowTheRootAreRefused(string location)
+    public void DrivesBelowTheRootAreRefusedOnWindows(string location)
     {
-        Assert.Throws<FormatException>(() => StorageLocation.Parse(location));
-        Assert.Throws<ArgumentException>(() => StorageLocation.Parse("file:///C:/safe/table").Combine("sub/D:/x"));
+        var table = StorageLocation.Parse("file:///C:/safe/table");
+        if (IsWindows)
+        {
+            Assert.Throws<FormatException>(() => StorageLocation.Parse(location));
+            Assert.Throws<ArgumentException>(() => table.Combine("sub/D:/x"));
+        }
+        else
+        {
+            Assert.True(StorageLocation.Parse(location).IsFile);
+            Assert.Equal("sub/D:/x", table.Combine("sub/D:/x").RelativeTo(table));
+        }
+    }
+
+    /// <summary>Off Windows a file URI's <c>/C:/x</c> is the directory <c>/C:/x</c>, as Hadoop reads it there, and
+    /// not a drive path, which that system would open relative to the working directory.</summary>
+    [Fact]
+    public void AFileUriDriveIsADirectoryOffWindows()
+    {
+        var location = StorageLocation.Parse("file:/C:/wh/t");
+        Assert.Equal(IsWindows ? "C:\\wh\\t" : "/C:/wh/t", location.LocalPath);
+        Assert.True(location.IsUnder(StorageLocation.Parse("file:///C:")));
+        if (!IsWindows)
+            Assert.Equal(StorageLocation.Parse("/"), StorageLocation.Parse("file:/C:/.."));
     }
 
     [Fact]
@@ -184,7 +378,7 @@ public class StorageLocationTests
         var dv = StorageLocation.ParsePercentEncoded("http://[::1]:10000/devstoreaccount1/container/dv.bin");
         Assert.Equal(StorageLocation.Parse("http://[::1]:10000/devstoreaccount1/container/dv.bin"), dv);
         Assert.True(dv.IsUnder(StorageLocation.Parse("http://[::1]:10000/devstoreaccount1/container")));
-        Assert.Equal(StorageLocation.Parse("s3://[::1]/b/dv.bin"), StorageLocation.ParsePercentEncoded("s3://[::1]/b/dv.bin"));
+        Assert.Throws<FormatException>(() => StorageLocation.ParsePercentEncoded("s3://[::1]/b/dv.bin")); // not a bucket
 
         Assert.Throws<FormatException>(() => StorageLocation.ParsePercentEncoded("http://[::1]:10000/c/a[1].bin"));
         Assert.Throws<FormatException>(() => StorageLocation.ParsePercentEncoded("s3://bucket/t/a]b"));
@@ -217,9 +411,6 @@ public class StorageLocationTests
     [InlineData("s3:///x")]
     [InlineData("file:relative")]
     [InlineData("/tmp/../../x")]
-    [InlineData("C:/..")]
-    [InlineData("\\\\?\\C:\\x")]
-    [InlineData("\\\\.\\C:\\x")]
     [InlineData("file://?/C:/x")]
     [InlineData("file://./C:/x")]
     [InlineData("s3://bucket/a\nb")]
@@ -229,23 +420,45 @@ public class StorageLocationTests
         Assert.Throws<FormatException>(() => StorageLocation.Parse(text));
     }
 
+    /// <summary>Malformed on Windows; off Windows, where no Windows form of a bare path is read, unsupported.</summary>
+    [Theory]
+    [InlineData("C:/..")]
+    [InlineData("\\\\?\\C:\\x")]
+    [InlineData("\\\\.\\C:\\x")]
+    [InlineData("\\\\server:80\\share\\x")]
+    public void MalformedWindowsPathsAreRefused(string text)
+    {
+        Assert.False(StorageLocation.TryParse(text, out _));
+        if (IsWindows)
+            Assert.Throws<FormatException>(() => StorageLocation.Parse(text));
+        else
+            Assert.Throws<NotSupportedException>(() => StorageLocation.Parse(text));
+    }
+
     [Theory]
     [InlineData("s3://bucket/a/b", "s3://bucket/a/b")]
     [InlineData("s3a://bucket/t/", "s3a://bucket/t")]
     [InlineData("file:/C:/wh/t", "file:/C:/wh/t")]
     [InlineData("file:///tmp/wh/t", "file:///tmp/wh/t")]
     [InlineData("/tmp/wh/t", "file:///tmp/wh/t")]
-    [InlineData("C:\\wh\\t", "file:///C:/wh/t")]
-    [InlineData("\\\\server\\share\\t", "file://server/share/t")]
     [InlineData("/", "file:///")]
     public void ToStringKeepsTheSpellingOfAUri(string text, string expected) =>
         Assert.Equal(expected, StorageLocation.Parse(text).ToString());
 
     [Theory]
-    [InlineData("file:/C:/wh/t", "C:\\wh\\t", "C:/wh/t")]
+    [InlineData("C:\\wh\\t", "file:///C:/wh/t")]
+    [InlineData("\\\\server\\share\\t", "file://server/share/t")]
+    public void ToStringFormatsAWindowsPathAsAUri(string text, string expected)
+    {
+        if (IsWindows)
+            Assert.Equal(expected, StorageLocation.Parse(text).ToString());
+    }
+
+    [Theory]
+    [InlineData("file:/C:/wh/t", "C:\\wh\\t", "/C:/wh/t")]
     [InlineData("file:///tmp/wh/t", "\\tmp\\wh\\t", "/tmp/wh/t")]
     [InlineData("file://server/share/t", "\\\\server\\share\\t", "//server/share/t")]
-    [InlineData("C:\\", "C:\\", "C:/")]
+    [InlineData("file:///C:/", "C:\\", "/C:")]
     public void LocalPathIsWhatTheOperatingSystemOpens(string text, string windows, string posix) =>
         Assert.Equal(IsWindows ? windows : posix, StorageLocation.Parse(text).LocalPath);
 
@@ -340,7 +553,6 @@ public class StorageLocationTests
     [InlineData("file://serv?er/share/x")]
     [InlineData("file://server#f")]
     [InlineData("file://server#f/share/x")]
-    [InlineData("\\\\server:80\\share\\x")]
     public void FileServersWithAPortOrUserInfoAreRefused(string location) =>
         Assert.Throws<FormatException>(() => StorageLocation.Parse(location));
 

@@ -54,9 +54,10 @@ internal static class DeletionVectorPath
             throw new DeltaFormatException(
                 DeltaErrorCodes.InvalidDeletionVector,
                 $"Deletion vector storage type 'p' must hold an absolute URI, but it holds '{text}'.");
+        StorageLocation location;
         try
         {
-            return StorageLocation.ParsePercentEncoded(text);
+            location = StorageLocation.ParsePercentEncoded(text);
         }
         catch (FormatException ex)
         {
@@ -64,6 +65,13 @@ internal static class DeletionVectorPath
                 DeltaErrorCodes.InvalidDeletionVector,
                 $"Deletion vector path '{text}' is not a valid absolute location: {ex.Message}", ex);
         }
+
+        // A vector is a file; with a trailing '/' the location would resolve to the object without it (#984).
+        if (location.EndsWithSeparator)
+            throw new DeltaFormatException(
+                DeltaErrorCodes.InvalidDeletionVector,
+                $"Deletion vector path '{text}' ends with a separator, so it names a directory or prefix, not a file.");
+        return location;
     }
 
     /// <summary>

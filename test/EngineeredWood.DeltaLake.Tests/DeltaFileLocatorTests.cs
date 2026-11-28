@@ -106,10 +106,30 @@ public sealed class DeltaFileLocatorTests : IDisposable
         Assert.Throws<DeltaFormatException>(() => locator.TableRelativePath(path));
     }
 
+    /// <summary>#984: an action names a file; with a trailing separator a relative path names another object store
+    /// key, or a directory on a local disk.</summary>
+    [Theory]
+    [InlineData("part-0.parquet/")]
+    [InlineData("p=a/part-0.parquet/")]
+    [InlineData("p=a/part-0.parquet%2F")]
+    [InlineData("p=a/part-0.parquet\\")]
+    [InlineData("p=a/")]
+    public void Relative_WithATrailingSeparator_IsRefused(string path)
+    {
+        var locator = new DeltaFileLocator(_table, resolver: null);
+        var ex = Assert.Throws<DeltaFormatException>(() => locator.Resolve(path));
+        Assert.Equal(DeltaErrorCodes.InvalidFilePath, ex.ErrorCode);
+        Assert.Throws<DeltaFormatException>(() => locator.TableRelativePath(path));
+        Assert.Throws<DeltaFormatException>(() => locator.EncodedDirectoryForRewrite(path));
+    }
+
     [Theory]
     [InlineData("s3://bucket/t/../x.parquet")]
     [InlineData("s3://bucket/t/%2E%2E/x.parquet")]
     [InlineData("s3://bucket/t/x%zz.parquet")]
+    [InlineData("s3://user@bucket/t/x.parquet")] // #984: no user information in a bucket
+    [InlineData("s3://bucket/t/x.parquet/")] // #984: names a prefix, and would resolve to t/x.parquet
+    [InlineData("file:/tmp/t/x.parquet/")]
     public void Absolute_ThatNoLocationNames_IsRefused(string path)
     {
         var ex = Assert.Throws<DeltaFormatException>(() => new DeltaFileLocator(_table, null).Resolve(path));

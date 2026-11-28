@@ -26,8 +26,29 @@ internal sealed class LocationFileSystem : ITableFileSystem
 
     public StorageResolver Resolver => _resolver;
 
-    /// <summary>The file system and path an absolute location resolves to.</summary>
+    /// <summary>
+    /// The file system and path the absolute location of a FILE resolves to. A location with a trailing <c>/</c> is
+    /// refused: it would resolve to the key without it, which is a different object (#984).
+    /// </summary>
     public ResolvedStorageLocation Resolve(string location)
+    {
+        var parsed = ParseAbsolute(location);
+        if (parsed.EndsWithSeparator)
+            throw new ArgumentException(
+                $"'{location}' ends with a separator, so it names a directory or prefix, not a file. Iceberg names " +
+                "no file that way.", nameof(location));
+        return _resolver.Resolve(parsed);
+    }
+
+    /// <summary>
+    /// True when <paramref name="text"/> is a location <see cref="Resolve"/> reads as a file: absolute, and without
+    /// a trailing separator (#984). Metadata is checked with this before it is committed or loaded, so a table never
+    /// names a file that its first read would refuse.
+    /// </summary>
+    public static bool IsFileLocation(string? text) =>
+        StorageLocation.TryParse(text, out var location) && !location!.EndsWithSeparator;
+
+    private static StorageLocation ParseAbsolute(string location)
     {
         if (location is null)
             throw new ArgumentNullException(nameof(location));
@@ -35,7 +56,7 @@ internal sealed class LocationFileSystem : ITableFileSystem
             throw new ArgumentException(
                 $"'{location}' is not an absolute location. Iceberg names every file by an absolute location, and " +
                 "a relative one has no defined base.", nameof(location));
-        return _resolver.Resolve(StorageLocation.Parse(location));
+        return StorageLocation.Parse(location);
     }
 
     /// <summary>
@@ -48,11 +69,16 @@ internal sealed class LocationFileSystem : ITableFileSystem
         string prefix, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         // A listing prefix is a directory location here ("<table>/metadata/"), never a partial file name.
-        var location = StorageLocation.Parse(prefix);
-        var resolved = Resolve(prefix);
+        var location = ParseAbsolute(prefix);
+        var resolved = _resolver.Resolve(location);
         string listPrefix = resolved.Path.Length == 0 ? "" : resolved.Path + "/";
         await foreach (var file in resolved.FileSystem.ListAsync(listPrefix, cancellationToken).ConfigureAwait(false))
         {
+            // Every backend lists by string prefix, so this holds; it is checked because the trim below would
+            // otherwise turn a sibling's path into a wrong one. A local file system on Windows may spell the
+            // prefix in another case, which names the same directory there.
+            if (!file.Path.StartsWith(listPrefix, location.SegmentComparison))
+                continue;
             string relative = file.Path.Substring(listPrefix.Length);
             yield return file with { Path = location.Combine(relative).ToString() };
         }

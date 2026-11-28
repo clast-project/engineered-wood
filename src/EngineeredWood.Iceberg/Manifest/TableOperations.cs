@@ -545,20 +545,21 @@ public sealed class TableOperations
     /// <summary>
     /// Refuses a file whose location, or the data file a delete file references, is not an absolute location: the
     /// spec (v1 to v3) makes every file location absolute, and a relative one in a manifest would be read against
-    /// whatever base each engine chose, or not at all.
+    /// whatever base each engine chose, or not at all. A location with a trailing <c>/</c> is refused too: it names
+    /// a directory or prefix, and would resolve to the key without the <c>/</c> (#984).
     /// </summary>
     private static void ThrowIfNotAbsolute(IReadOnlyList<DataFile> files)
     {
         foreach (var file in files)
         {
-            if (!StorageLocation.TryParse(file.FilePath, out _))
+            if (!LocationFileSystem.IsFileLocation(file.FilePath))
                 throw new ArgumentException(
-                    $"Cannot add '{file.FilePath}': a file's location must be absolute (s3://..., file:/...).",
-                    nameof(files));
-            if (file.ReferencedDataFile is { } referenced && !StorageLocation.TryParse(referenced, out _))
+                    $"Cannot add '{file.FilePath}': a file's location must be absolute (s3://..., file:/...) and " +
+                    "cannot end with a separator.", nameof(files));
+            if (file.ReferencedDataFile is { } referenced && !LocationFileSystem.IsFileLocation(referenced))
                 throw new ArgumentException(
                     $"Cannot add '{file.FilePath}': the data file it references, '{referenced}', must be an absolute " +
-                    "location.", nameof(files));
+                    "location that does not end with a separator.", nameof(files));
         }
     }
 
