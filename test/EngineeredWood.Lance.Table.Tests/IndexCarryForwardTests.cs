@@ -279,6 +279,44 @@ public sealed class IndexCarryForwardTests : IDisposable
     }
 
     [Fact]
+    public async Task Vacuum_ADroppedIndexUnderAnotherBase_DoesNotVerifyALocalDirectoryOfTheSameUuid()
+    {
+        // Every version names the index's directory under an external base, so the fixture's own _indices/{uuid}
+        // is named by no manifest: to vacuum it looks like an index being built here. That a dropped version lists
+        // the same uuid elsewhere proves nothing about it, so it waits for the unverified cutoff (#1010 review).
+        string dataset = Copy("index_vacuumed_v21");
+        Guid uuid = (await IndicesAsync(dataset)).Single().Uuid;
+        string localDir = Path.Combine(dataset, "_indices", uuid.ToString("D"));
+        string elsewhere = Path.Combine(_root, "elsewhere");
+        LanceBasePathsTests.RewriteManifests(dataset,
+            m => m.BasePaths.Add(new Proto.BasePath { Id = 9, Path = elsewhere, IsDatasetRoot = false }));
+        IndexSectionTests.RewriteIndexSection(dataset, section => section.Indices[0].BaseId = 9);
+        // Overwrite carries no index, so every version that lists it is now dropped.
+        await using (var writer = await LanceDatasetWriter.OverwriteAsync(dataset))
+        {
+            await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 5 });
+            await writer.FinishAsync();
+        }
+        SetWriteTime(localDir, DateTime.UtcNow);
+
+        var result = await LanceDatasetWriter.VacuumAsync(dataset);
+        Assert.Empty(result.IndexDirectoriesDeleted);
+        Assert.True(Directory.Exists(localDir));
+
+        SetWriteTime(localDir, DateTime.UtcNow.AddDays(-8));
+        result = await LanceDatasetWriter.VacuumAsync(dataset);
+        Assert.Equal([uuid.ToString("D")], result.IndexDirectoriesDeleted);
+        Assert.Equal(["_indices/" + uuid.ToString("D")], result.UnverifiedDeleted);
+    }
+
+    private static void SetWriteTime(string directory, DateTime utc)
+    {
+        foreach (string file in Directory.GetFiles(directory, "*", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(file, utc);
+        Directory.SetLastWriteTimeUtc(directory, utc);
+    }
+
+    [Fact]
     public async Task Vacuum_KeepsACarriedIndex_AndDeletesADroppedOneOnceNoVersionListsIt()
     {
         string dataset = Copy("index_vacuumed_v21");

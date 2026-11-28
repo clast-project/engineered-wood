@@ -1997,7 +1997,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // when no kept version names it. Anything else no manifest names waits for the unverified cutoff.
         var verifiedFiles = new HashSet<StorageLocation>();
         var verifiedTxnFiles = new HashSet<string>(StringComparer.Ordinal);
-        var verifiedIndexUuids = new HashSet<Guid>();
+        // By where each dropped index's directory IS, as for data and deletion files: a dropped index under another
+        // base proves nothing about a directory of the same uuid under this root. (The live set stays keyed by uuid,
+        // which only ever keeps more.)
+        var verifiedIndexDirectories = new HashSet<StorageLocation>();
         foreach (var entry in retainedEntries)
             await AddVersionAsync(entry, live: true).ConfigureAwait(false);
         foreach (var entry in droppedEntries)
@@ -2057,13 +2060,26 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 }
             }
             var uuids = new List<Guid>();
+            var indexDirectories = new List<StorageLocation>();
             bool uuidsKnown = true;
             if (indices is not null)
             {
                 foreach (var index in indices.Indices)
                 {
                     if (EngineeredWood.Lance.Table.Indices.IndexCatalog.TryGetUuid(index, out var uuid))
+                    {
                         uuids.Add(uuid);
+                        // An index whose directory cannot be placed (an unregistered base, say) verifies no
+                        // directory, and leaves the rest of its version's files verified.
+                        try
+                        {
+                            indexDirectories.Add(locator.LocateIndexDirectory(index, uuid));
+                        }
+                        catch (Exception ex) when (ex is LanceTableFormatException or ArgumentException
+                                                       or NotSupportedException or FormatException)
+                        {
+                        }
+                    }
                     else
                         uuidsKnown = false;
                 }
@@ -2090,7 +2106,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             {
                 foreach (var (location, _, _) in files)
                     verifiedFiles.Add(location);
-                verifiedIndexUuids.UnionWith(uuids);
+                verifiedIndexDirectories.UnionWith(indexDirectories);
                 if (txnName is not null)
                     verifiedTxnFiles.Add(txnName);
             }
@@ -2117,6 +2133,18 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             try
             {
                 return verifiedFiles.Contains(directory.Combine(name));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or FormatException)
+            {
+                return false;
+            }
+        }
+
+        bool IsVerifiedIndex(string name)
+        {
+            try
+            {
+                return verifiedIndexDirectories.Contains(tableLocation.Combine("_indices").Combine(name));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or FormatException)
             {
@@ -2231,7 +2259,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                     size += new FileInfo(file).Length;
                     oldEnough &= OldEnough(file);
                 }
-                bool verified = verifiedIndexUuids.Contains(uuid);
+                bool verified = IsVerifiedIndex(baseName);
                 if (!verified && !oldEnough) continue;
                 if (!verified) unverifiedDeleted.Add("_indices/" + baseName);
                 if (!options.DryRun) Directory.Delete(directory, recursive: true);
