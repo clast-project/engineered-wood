@@ -743,7 +743,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// built by a builder, read back by the parquet reader, or gathered by <c>ArrowCompute.Take</c> all start
     /// at 0.</para>
     ///
-    /// <para>Most columns are re-based by <see cref="ZeroOffsetView"/>, which views the same value buffers from
+    /// <para>Most columns are re-based by <see cref="EngineeredWood.Arrow.ZeroOffsetView"/>, which views the same value buffers from
     /// the slice's first row and rebuilds only offsets and unaligned bitmaps (#667). The rest are gathered by
     /// <c>Take</c> with the identity selection, which applies the source's offset in every one of its per-type
     /// gathers. A type it cannot gather raises <see cref="NotSupportedException"/> from there rather than
@@ -776,7 +776,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
             }
 
             // A view at offset 0 where the type allows one, copying no values (#667); a gather otherwise.
-            if (ZeroOffsetView.TrySlice(column, 0, column.Length) is { } view)
+            if (EngineeredWood.Arrow.ZeroOffsetView.TrySlice(column, 0, column.Length) is { } view)
             {
                 columns[i] = view;
                 continue;
@@ -898,7 +898,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     {
         // Most types are re-based in place, copying no values, with every child cut to the slice's rows: the
         // layout the cases below build by copying (#667). They remain for the types it declines.
-        if (ZeroOffsetView.TrySlice(array, offset, length) is { } view)
+        if (EngineeredWood.Arrow.ZeroOffsetView.TrySlice(array, offset, length) is { } view)
             return view;
 
         // A NESTED column is gathered rather than sliced, and — unlike the flat cases below — it is gathered
