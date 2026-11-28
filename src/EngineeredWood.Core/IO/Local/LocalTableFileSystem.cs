@@ -262,22 +262,13 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
         try
         {
             File.WriteAllBytes(tempPath, data.ToArray());
-            try
-            {
-                File.Move(tempPath, fullPath);
-                return new ValueTask<bool>(true);
-            }
-            catch (IOException) when (File.Exists(fullPath))
-            {
-                return new ValueTask<bool>(false);
-            }
+            return new ValueTask<bool>(NoReplaceMove.TryMove(tempPath, fullPath));
         }
         finally
         {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
+            // Absent after a publish, except where the link fallback could not remove its second name; present
+            // after a lost race or a failed write. Either way the result is already decided.
+            LocalSequentialFile.DeleteTempBestEffort(tempPath);
         }
     }
 
