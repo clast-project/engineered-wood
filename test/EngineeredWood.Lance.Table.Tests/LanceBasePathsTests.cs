@@ -538,11 +538,10 @@ public sealed class LanceBasePathsTests : IDisposable
         Assert.Equal(before, ListFiles(_root));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Pylance_ReadsTheWrittenClone_AndAgreesWithEW()
     {
-        if (!IsPylanceAvailable())
-            return;
+        Pylance.Require();
 
         // Every fragment EW writes here holds an even number of rows, and the update writes two 4-character
         // values: pylance 14.0.3 refuses an EW Flat buffer whose length is not a multiple of 8 (EW declares the
@@ -746,60 +745,20 @@ public sealed class LanceBasePathsTests : IDisposable
             .ToArray();
     }
 
-    private static bool IsPylanceAvailable()
-    {
-        try
-        {
-            using var proc = Process.Start(new ProcessStartInfo("python", "-c \"import lance\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            });
-            if (proc is null) return false;
-            proc.WaitForExit(30_000);
-            return proc.ExitCode == 0;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return false;
-        }
-    }
-
     /// <summary>The rows pylance reads from <paramref name="dataset"/>, as id to v.</summary>
     private static async Task<SortedDictionary<int, string>> PylanceRowsAsync(string dataset)
     {
         string script = "import sys, json, lance\n"
             + "t = lance.dataset(sys.argv[1]).to_table()\n"
             + "sys.stdout.write(json.dumps([t['id'].to_pylist(), t['v'].to_pylist()]))\n";
-        string scriptPath = Path.Combine(Path.GetTempPath(), "ew-lance-read-" + Guid.NewGuid().ToString("N") + ".py");
-        File.WriteAllText(scriptPath, script);
-        try
-        {
-            var psi = new ProcessStartInfo("python", $"-I \"{scriptPath}\" \"{dataset}\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            using var proc = Process.Start(psi)!;
-            var stdout = proc.StandardOutput.ReadToEndAsync();
-            var stderr = proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
-            Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}: {await stderr}");
-
-            using var json = System.Text.Json.JsonDocument.Parse(await stdout);
-            var ids = json.RootElement[0].EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            var values = json.RootElement[1].EnumerateArray().Select(e => e.GetString()!).ToArray();
-            var rows = new SortedDictionary<int, string>();
-            for (int i = 0; i < ids.Length; i++)
-                rows.Add(ids[i], values[i]);
-            return rows;
-        }
-        finally
-        {
-            File.Delete(scriptPath);
-        }
+        string stdout = await Pylance.RunCheckedAsync(script, dataset);
+        using var json = System.Text.Json.JsonDocument.Parse(stdout);
+        var ids = json.RootElement[0].EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        var values = json.RootElement[1].EnumerateArray().Select(e => e.GetString()!).ToArray();
+        var rows = new SortedDictionary<int, string>();
+        for (int i = 0; i < ids.Length; i++)
+            rows.Add(ids[i], values[i]);
+        return rows;
     }
 
     private static async Task<int[]> ReadIdsAsync(LanceTable table)

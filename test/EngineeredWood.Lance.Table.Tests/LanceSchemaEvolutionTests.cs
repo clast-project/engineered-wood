@@ -85,7 +85,7 @@ public class LanceSchemaEvolutionTests
             await ReadJsonAsync(table));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ManifestOrderDiffersFromFileOrder_ReadsByFieldId()
     {
         // The file holds v (field 0) then id (field 1); the manifest lists id first.
@@ -103,7 +103,7 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ManifestOrderDiffersFromFileOrder_DeleteUpdateCompactUseFieldIds()
     {
         string path = await MakeReorderedDatasetAsync();
@@ -130,7 +130,7 @@ public class LanceSchemaEvolutionTests
 
     // In the 2.0 fixture Update and Compact write 2.0 files (#1000), as lance requires every data file to share
     // the dataset's version.
-    [Theory]
+    [SkippableTheory]
     [InlineData("dropped_column_v21")]
     [InlineData("dropped_column_v20")]
     public async Task DroppedColumn_DeleteUpdateCompactUseFieldIds(string fixture)
@@ -170,7 +170,7 @@ public class LanceSchemaEvolutionTests
 
     // Append numbers its files' fields as the manifest does (#1016): [1, 2] here, not the writer's own [0, 1].
     // Two fragments, so NewFragmentAsync's file is renumbered too.
-    [Theory]
+    [SkippableTheory]
     [InlineData("dropped_column_v21")]
     [InlineData("dropped_column_v20")]
     public async Task DroppedColumn_AppendCarriesTheManifestsIds(string fixture)
@@ -205,7 +205,7 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task DroppedNestedField_V21_AppendCarriesTheManifestsIds()
     {
         string path = CopyFixture("dropped_nested_v21");
@@ -265,7 +265,7 @@ public class LanceSchemaEvolutionTests
     }
 
     // Without data_format, lance infers the version from the data files, so a rewrite of a 2.0 dataset writes 2.0.
-    [Fact]
+    [SkippableFact]
     public async Task DroppedColumn_V20_WithoutDataFormat_RewritesAs20()
     {
         string path = CopyFixture("dropped_column_v20");
@@ -293,7 +293,7 @@ public class LanceSchemaEvolutionTests
 
     // lance reads a DataFile's (0,3) and (2,0) both as 2.0, and refuses a manifest
     // data_format of "0.3", so EW must neither call them a mix nor record "0.3".
-    [Fact]
+    [SkippableFact]
     public async Task DroppedColumn_V20_LegacyFileNumbers_AreTheSameVersion()
     {
         string path = CopyFixture("dropped_column_v20");
@@ -335,7 +335,7 @@ public class LanceSchemaEvolutionTests
         Assert.Equal(1L, updated);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task DroppedNestedField_V21_UpdateRewritesWithTheManifestsIds()
     {
         string path = CopyFixture("dropped_nested_v21");
@@ -358,7 +358,7 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task StructDataset_ListsOnlyLeavesAndIsReadableByPylance()
     {
         // Before #995 EW gave the struct parent a column of its own, which lance-rs refuses in a 2.1+ file
@@ -472,7 +472,7 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ListChildNamedElement_SurvivesARewrite()
     {
         // pylance list<element: int64>; EW's file writer used to name every list child "item".
@@ -605,31 +605,13 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    /// <summary>When pylance is installed, checks that it reads <paramref name="path"/> as
-    /// <paramref name="expectedJson"/>; otherwise does nothing (CI has no pylance).</summary>
+    /// <summary>Checks that pylance reads <paramref name="path"/> as <paramref name="expectedJson"/>; skips the test
+    /// without pylance.</summary>
     private static async Task AssertPylanceReadsAsync(string path, string expectedJson)
     {
         string script = "import sys, json, lance\n"
             + $"t = lance.dataset(r'{path}').to_table()\n"
             + "sys.stdout.write(json.dumps(t.to_pylist(), separators=(',', ':')))\n";
-        var psi = new ProcessStartInfo("python", "-c \"" + script.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        Process? proc;
-        try { proc = Process.Start(psi); }
-        catch (System.ComponentModel.Win32Exception) { return; } // no python
-        if (proc is null) return;
-        using (proc)
-        {
-            string stdout = await proc.StandardOutput.ReadToEndAsync();
-            string stderr = await proc.StandardError.ReadToEndAsync();
-            proc.WaitForExit();
-            if (proc.ExitCode != 0 && stderr.Contains("No module named 'lance'")) return;
-            Assert.True(proc.ExitCode == 0, $"pylance exited {proc.ExitCode}; stderr: {stderr}");
-            Assert.Equal(expectedJson, stdout);
-        }
+        Assert.Equal(expectedJson, await Pylance.RunCheckedAsync(script));
     }
 }
