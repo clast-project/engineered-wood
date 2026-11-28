@@ -147,8 +147,10 @@ high-water mark and keeps `max_fragment_id` (lance's
 `update_max_fragment_id`). Before #1002 EW numbered them after the
 largest live id, so an append after a compaction that dropped the last
 fragment reused its id. A commit whose high-water mark would not fit
-`max_fragment_id`'s u32 is refused before anything is published (lance
-never writes such an id). A segment on a field the schema lacks is
+`max_fragment_id`'s u32 is refused before it writes any file (lance
+never writes such an id). A commit that would carry an index EW's reader
+refuses (no 16-byte uuid, an unlisted base) is refused too; overwrite,
+which carries none, still works. A segment on a field the schema lacks is
 dropped. When the section holds a system index (`__lance_frag_reuse`,
 `__lance_mem_wal`), whose state follows lance's own rewrites, nothing is
 carried. Reads are then unpruned, never wrong. Indices that need a

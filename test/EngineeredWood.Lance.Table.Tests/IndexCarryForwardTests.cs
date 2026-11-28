@@ -137,7 +137,7 @@ public sealed class IndexCarryForwardTests : IDisposable
     }
 
     [Fact]
-    public async Task ACommitWhoseNewFragmentWouldPassU32_IsRefusedBeforeThePublish()
+    public async Task ACommitWhoseNewFragmentWouldPassU32_IsRefusedBeforeWritingAnything()
     {
         string dataset = Copy("btree_index_v21");
         LanceBasePathsTests.RewriteManifests(dataset, m => m.MaxFragmentId = uint.MaxValue);
@@ -148,11 +148,76 @@ public sealed class IndexCarryForwardTests : IDisposable
         var afterDelete = await LatestManifestAsync(dataset);
         Assert.Equal(version + 1, afterDelete.Version);
         Assert.Equal(uint.MaxValue, afterDelete.MaxFragmentId);
+        var files = AllFiles(dataset);
 
-        // An append's fragment would be 2^32.
+        // Each of these would add fragment 2^32: refused, and no file is left behind.
         await Assert.ThrowsAsync<NotSupportedException>(() => AppendAsync(dataset, 7));
+        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        {
+            await using var writer = await LanceDatasetWriter.OverwriteAsync(dataset);
+        });
+        await Assert.ThrowsAsync<NotSupportedException>(() => LanceDatasetWriter.UpdateAsync(
+            dataset, Equal("x", LiteralValue.Of(2)),
+            new Dictionary<string, Expression> { ["x"] = new LiteralExpression(LiteralValue.Of(3)) }).AsTask());
+        await Assert.ThrowsAsync<NotSupportedException>(() => LanceDatasetWriter.CompactAsync(dataset).AsTask());
+
         Assert.Equal(version + 1, (await LatestManifestAsync(dataset)).Version);
+        Assert.Equal(files, AllFiles(dataset));
     }
+
+    [Fact]
+    public async Task AFragmentPastU32InOneAppend_IsRefusedAtNewFragment_AndTheRestCommits()
+    {
+        string dataset = Copy("btree_index_v21");
+        LanceBasePathsTests.RewriteManifests(dataset, m => m.MaxFragmentId = uint.MaxValue - 1);
+
+        await using (var writer = await LanceDatasetWriter.AppendAsync(dataset))
+        {
+            await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 7 });
+            await Assert.ThrowsAsync<NotSupportedException>(() => writer.NewFragmentAsync());
+            await writer.FinishAsync();
+        }
+
+        var manifest = await LatestManifestAsync(dataset);
+        Assert.Equal((ulong)uint.MaxValue, manifest.Fragments[^1].Id);
+        Assert.Equal(uint.MaxValue, manifest.MaxFragmentId);
+        await using var table = await LanceTable.OpenAsync(dataset);
+        Assert.Equal(new[] { 7 }, (await ReadXAsync(table, Equal("x", LiteralValue.Of(7)))).Values);
+    }
+
+    [Theory]
+    [InlineData("no uuid")]
+    [InlineData("unknown base")]
+    public async Task AnIndexEWCannotRead_RefusesACommitThatWouldCarryIt(string defect)
+    {
+        // EW's reader refuses such a dataset; carrying the entry would publish another version it refuses.
+        string dataset = Copy("index_vacuumed_v21");
+        IndexSectionTests.RewriteIndexSection(dataset, section =>
+        {
+            if (defect == "no uuid") section.Indices[0].Uuid = null;
+            else section.Indices[0].BaseId = 7;
+        });
+        var files = AllFiles(dataset);
+
+        await Assert.ThrowsAsync<LanceTableFormatException>(() => AppendAsync(dataset, 7));
+        await Assert.ThrowsAsync<LanceTableFormatException>(
+            () => LanceDatasetWriter.DeleteAsync(dataset, Equal("x", LiteralValue.Of(1))).AsTask());
+        await Assert.ThrowsAsync<LanceTableFormatException>(
+            () => LanceDatasetWriter.CompactAsync(dataset).AsTask());
+        Assert.Equal(files, AllFiles(dataset));
+
+        // Overwrite carries no index, so it is the way out.
+        await using (var writer = await LanceDatasetWriter.OverwriteAsync(dataset))
+        {
+            await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 5 });
+            await writer.FinishAsync();
+        }
+        await using var table = await LanceTable.OpenAsync(dataset);
+        Assert.Empty(await table.GetIndicesAsync());
+    }
+
+    private static string[] AllFiles(string dataset) =>
+        Directory.GetFiles(dataset, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToArray();
 
     [Fact]
     public async Task Overwrite_DropsEveryIndex_AndKeepsNumberingFragments()

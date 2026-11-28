@@ -11,6 +11,7 @@ using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.IO;
 using EngineeredWood.Lance.Format;
 using EngineeredWood.Lance.Table.Deletions;
+using EngineeredWood.Lance.Table.Indices;
 using EngineeredWood.Lance.Table.Manifest;
 using EngineeredWood.Lance.Table.Proto;
 using Google.Protobuf;
@@ -228,6 +229,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             (baseManifest, baseIndices) = await ManifestReader.ReadWithIndicesAsync(fs, entry.Path, cancellationToken)
                 .ConfigureAwait(false);
             ThrowIfUnwritable(baseManifest, datasetPath);
+            ThrowIfIndicesUnreadable(baseManifest, baseIndices, new LanceFileLocator(fs, baseManifest, resolver: null));
             readVersion = baseManifest.Version;
             basePaths = baseManifest.BasePaths;
             previousManifest = baseManifest;
@@ -258,6 +260,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 Directory.CreateDirectory(datasetPath);
             }
         }
+
+        // The first fragment's id must fit max_fragment_id, checked before any file is created.
+        ThrowIfNoFragmentIdLeft(previousManifest, fragmentsAdded: 1, datasetPath);
 
         // Append keeps the dataset's version (and v2.2 for a Map schema), so its
         // columns can be written in schema order. lance refuses a dataset whose
@@ -348,6 +353,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // The next fragment starts at this one's version, which a Map column
         // may have raised to v2.2, so the fragments agree and its columns can
         // be written in the same order.
+        // Before closing the current fragment, so a refusal leaves this writer able to finish without the new one.
+        ThrowIfNoFragmentIdLeft(_previousManifest, _completedFragments.Count + 2, _datasetPath);
         LanceVersion version = _currentFileWriter.Version;
         await CloseCurrentFragmentAsync(cancellationToken).ConfigureAwait(false);
 
@@ -1296,6 +1303,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 ? perColumnSlices[i][0]
                 : ArrowCompute.Concatenate(perColumnSlices[i]);
 
+        ThrowIfNoFragmentIdLeft(manifest, fragmentsAdded: 1, datasetPath);
         Directory.CreateDirectory(Path.Combine(datasetPath, "data"));
         Directory.CreateDirectory(Path.Combine(datasetPath, "_deletions"));
         Directory.CreateDirectory(Path.Combine(datasetPath, "_transactions"));
@@ -1542,6 +1550,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                     ? perColumnSlices[i][0]
                     : ArrowCompute.Concatenate(perColumnSlices[i]);
 
+            ThrowIfNoFragmentIdLeft(manifest, fragmentsAdded: 1, datasetPath);
             string newDataFileName = Guid.NewGuid().ToString("N") + ".lance";
             string newDataFilePath = Path.Combine(datasetPath, "data", newDataFileName);
             LanceVersion newFileVersion;
@@ -1636,6 +1645,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         ThrowIfUnreadableLayout(manifest, datasetPath);
         var locator = new LanceFileLocator(fs, manifest, resolver);
         locator.Validate(manifest);
+        ThrowIfIndicesUnreadable(manifest, indices, locator);
         return (fs, manifest, locator, indices);
     }
 
@@ -1659,6 +1669,38 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 $"Cannot write the Lance dataset at '{datasetPath}': its manifest (version {manifest.Version}) has "
                 + $"fragment id {high}, beyond the u32 max_fragment_id lance records, so a commit could not avoid "
                 + "reusing a fragment id.");
+    }
+
+    /// <summary>
+    /// Refuses a commit that would add <paramref name="fragmentsAdded"/> fragments on top of
+    /// <paramref name="previous"/> when the last one's id would not fit <c>max_fragment_id</c>'s u32, before the
+    /// commit writes any file. <see cref="ApplyMaxFragmentId"/> refuses the same at the manifest; checking first
+    /// keeps a refused commit from leaving data, deletion or transaction files behind.
+    /// </summary>
+    private static void ThrowIfNoFragmentIdLeft(LanceManifest? previous, int fragmentsAdded, string datasetPath)
+    {
+        ulong last = NextFragmentId(previous) + (ulong)(fragmentsAdded - 1);
+        if (last > uint.MaxValue)
+            throw new NotSupportedException(
+                $"Cannot write the Lance dataset at '{datasetPath}': a new fragment would need id {last}, beyond "
+                + "the u32 max_fragment_id lance records, so a later commit could not avoid reusing an id.");
+    }
+
+    /// <summary>
+    /// Refuses a commit that would carry <paramref name="indices"/> (<see cref="CarryIndices"/>) when EW's reader
+    /// would refuse them: an entry without a 16-byte uuid, or naming a base the manifest does not list. Carrying it
+    /// would publish a version EW cannot open. Before #1002 the writer dropped every index, which hid the defect.
+    /// Checked with <see cref="IndexCatalog.FromManifest"/>, the reader's own check, before anything is written.
+    /// A section with a system index is not carried, so it is not checked; overwrite carries none and never checks.
+    /// </summary>
+    private static void ThrowIfIndicesUnreadable(
+        LanceManifest manifest, IndexSection? indices, LanceFileLocator locator)
+    {
+        if (indices is null || indices.Indices.Count == 0)
+            return;
+        if (indices.Indices.Any(i => i.Name is FragReuseIndexName or MemWalIndexName))
+            return;
+        IndexCatalog.FromManifest(manifest, indices, locator);
     }
 
     /// <summary>
