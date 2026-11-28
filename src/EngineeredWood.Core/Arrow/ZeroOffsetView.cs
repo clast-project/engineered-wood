@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 using Apache.Arrow;
 using Apache.Arrow.Types;
 
-namespace EngineeredWood.Parquet.Data;
+namespace EngineeredWood.Arrow;
 
 /// <summary>
 /// Restates a sliced Arrow array in the layout the write path reads: every node at offset 0 and every child
@@ -25,9 +25,10 @@ namespace EngineeredWood.Parquet.Data;
 /// and the CALLER must keep the source reachable until it is done with the view: a view holds the memory but
 /// not Arrow's reference count on it. In Apache.Arrow 23 that count is released by a finalizer, so a source
 /// the GC collects frees its native buffers under a live view (apache/arrow-dotnet#397). Seen on .NET
-/// Framework as a NullReferenceException out of a read of the freed buffer. The write path roots the caller's
-/// batch for the whole write; see <c>ParquetFileWriter.WriteRowGroupAsync</c>. It never disposes a view, and
-/// disposing one would free nothing.</para>
+/// Framework as a NullReferenceException out of a read of the freed buffer. The Parquet write path roots the caller's
+/// batch for the whole write (see <c>ParquetFileWriter.WriteRowGroupAsync</c>), and the Lance writer roots the
+/// caller's array until its column is written (<c>LanceFileWriter.RebaseForWrite</c>). Neither disposes a
+/// view, and disposing one would free nothing.</para>
 /// </summary>
 internal static class ZeroOffsetView
 {
@@ -45,6 +46,68 @@ internal static class ZeroOffsetView
 
         var data = Rebase(array.Data.Slice(offset, length));
         return data is null ? null : Apache.Arrow.ArrowArrayFactory.BuildArray(data);
+    }
+
+    /// <summary>
+    /// True when <paramref name="array"/> already has the layout <see cref="TrySlice"/> gives, so a caller can
+    /// skip rebuilding its offsets: every node at offset 0, every offsets buffer starting at 0, and every child
+    /// exactly as long as its parent's rows need.
+    /// </summary>
+    public static bool IsZeroOffset(IArrowArray array) =>
+        IsZeroOffset(array is ExtensionArray extension ? extension.Storage.Data : array.Data);
+
+    private static bool IsZeroOffset(ArrayData data)
+    {
+        if (data.Offset != 0)
+            return false;
+
+        var layout = data.DataType;
+        while (layout is ExtensionType extension)
+            layout = extension.StorageType;
+
+        switch (layout.TypeId)
+        {
+            case ArrowTypeId.String or ArrowTypeId.Binary:
+                return data.Length == 0 || MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span)[0] == 0;
+
+            case ArrowTypeId.LargeString or ArrowTypeId.LargeBinary:
+                return data.Length == 0 || MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span)[0] == 0;
+
+            case ArrowTypeId.Struct:
+                foreach (var child in data.Children)
+                {
+                    if (child.Length != data.Length || !IsZeroOffset(child))
+                        return false;
+                }
+                return true;
+
+            case ArrowTypeId.List or ArrowTypeId.Map:
+            {
+                var child = data.Children[0];
+                if (data.Length == 0)
+                    return child.Length == 0;
+                var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+                return offsets[0] == 0 && child.Length == offsets[data.Length] && IsZeroOffset(child);
+            }
+
+            case ArrowTypeId.LargeList:
+            {
+                var child = data.Children[0];
+                if (data.Length == 0)
+                    return child.Length == 0;
+                var offsets = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span);
+                return offsets[0] == 0 && child.Length == offsets[data.Length] && IsZeroOffset(child);
+            }
+
+            case ArrowTypeId.FixedSizeList:
+            {
+                var child = data.Children[0];
+                return child.Length == (long)data.Length * ((FixedSizeListType)layout).ListSize && IsZeroOffset(child);
+            }
+
+            default:
+                return true;
+        }
     }
 
     /// <summary>The same node at offset 0, its children cut to its rows; null if any node cannot be.</summary>

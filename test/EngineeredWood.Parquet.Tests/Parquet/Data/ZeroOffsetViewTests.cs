@@ -153,6 +153,42 @@ public class ZeroOffsetViewTests : IDisposable
     private static RecordBatch GatheredBatch(string[] names) =>
         Batch(names, names.Select(n => ArrowCompute.Take(Columns[n](), Enumerable.Range(5, 50).ToArray())).ToArray());
 
+    public static TheoryData<string> ColumnNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var name in Columns.Keys)
+            data.Add(name);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ColumnNames))]
+    public void IsZeroOffset_HoldsForABuiltArrayAndItsView_NotForASlice(string name)
+    {
+        var array = Columns[name]();
+        var slice = Apache.Arrow.ArrowArrayFactory.BuildArray(array.Data.Slice(3, 20));
+
+        Assert.True(ZeroOffsetView.IsZeroOffset(array));
+        Assert.False(ZeroOffsetView.IsZeroOffset(slice));
+        Assert.True(ZeroOffsetView.IsZeroOffset(ZeroOffsetView.TrySlice(array, 3, 20)!));
+    }
+
+    [Fact]
+    public void IsZeroOffset_IsFalseForOffsetsPastZeroOrChildrenPastTheRows()
+    {
+        var ints = new Int32Array.Builder().AppendRange(Enumerable.Range(0, 10)).Build();
+        var list = new ListArray(new ArrayData(
+            new ListType(new Field("item", Int32Type.Default, true)), 2, 0, 0,
+            new[] { ArrowBuffer.Empty, new ArrowBuffer(MemoryMarshal.AsBytes(new[] { 2, 4, 7 }.AsSpan()).ToArray()) },
+            new[] { ints.Data }));
+        var structArr = new StructArray(new ArrayData(
+            new StructType(new[] { new Field("x", Int32Type.Default, true) }), 3, 0, 0,
+            new[] { ArrowBuffer.Empty }, new[] { ints.Data }));
+
+        Assert.False(ZeroOffsetView.IsZeroOffset(list));
+        Assert.False(ZeroOffsetView.IsZeroOffset(structArr));
+    }
+
     [Fact]
     public void FixedWidthValues_AreViewedNotCopied()
     {

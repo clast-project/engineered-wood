@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using Apache.Arrow;
 using Apache.Arrow.Types;
+using EngineeredWood.Arrow;
 using EngineeredWood.IO;
 using EngineeredWood.Lance.Format;
 using EngineeredWood.Lance.Proto;
@@ -367,6 +368,43 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
         ThrowIfUnrepresentable(name, array.Data.DataType);
         if (_version.IsV2_0) return WriteV20ColumnAsync(name, array, cancellationToken);
 
+        var rebased = RebaseForWrite(array);
+        if (ReferenceEquals(rebased, array))
+            return WriteColumnCoreAsync(name, array, cancellationToken);
+        return KeepAliveAsync(WriteColumnCoreAsync(name, rebased, cancellationToken), array);
+    }
+
+    /// <summary>
+    /// <paramref name="array"/> in the layout the 2.1/2.2 encoders read (#1015): every node at offset 0, every
+    /// offsets buffer starting at 0, every child exactly its parent's rows. The encoders index buffers from
+    /// slot 0, so a sliced array would otherwise be written with its validity, values or children taken from
+    /// the wrong rows. Unsliced input is returned as is. A rebased array is a view onto the source's memory
+    /// that does not keep it alive (see <see cref="ZeroOffsetView"/>), so the caller must root the source
+    /// until the write is done.
+    /// </summary>
+    private static IArrowArray RebaseForWrite(IArrowArray array)
+    {
+        if (ZeroOffsetView.IsZeroOffset(array))
+            return array;
+        if (ZeroOffsetView.TrySlice(array, 0, array.Length) is { } view)
+            return view;
+
+        // The view rebases every type this writer accepts. It declines only a node that reports nulls without
+        // a bitmap, and types (dictionary, views, unions) the dispatch goes on to refuse; gather those.
+        var identity = new int[array.Length];
+        for (int i = 0; i < identity.Length; i++)
+            identity[i] = i;
+        return ArrowCompute.Take(array, identity);
+    }
+
+    private static async Task KeepAliveAsync(Task write, IArrowArray source)
+    {
+        await write.ConfigureAwait(false);
+        GC.KeepAlive(source);
+    }
+
+    private Task WriteColumnCoreAsync(string name, IArrowArray array, CancellationToken cancellationToken)
+    {
         // StringArray inherits from BinaryArray, so test it first; the only
         // wire-level difference is the schema's logical_type string.
         if (array is StringArray sa)
@@ -545,8 +583,10 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
         long priority = 0;
         foreach (var arr in pageArrays)
         {
+            // A sliced page (e.g. one of a batch split into pages) is rebased first, #1015. The source stays
+            // rooted by pageArrays, which the KeepAlive below holds past the last write.
             (var page, string lt, var enc) = await BuildLeafPageProtoAsync(
-                arr, cancellationToken).ConfigureAwait(false);
+                RebaseForWrite(arr), cancellationToken).ConfigureAwait(false);
             page.Priority = (ulong)priority;
             priority += arr.Length;
             pages.Add(page);
@@ -555,6 +595,7 @@ public sealed partial class LanceFileWriter : IAsyncDisposable
         }
 
         RegisterColumn(name, logicalType, encoding!, pages);
+        GC.KeepAlive(pageArrays);
     }
 
     /// <summary>
