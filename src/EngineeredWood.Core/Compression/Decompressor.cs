@@ -44,6 +44,15 @@ internal static class Decompressor
         };
     }
 
+    /// <summary>
+    /// Decompresses data in the LZ4 frame format (Arrow IPC's <c>LZ4_FRAME</c>), which no
+    /// <see cref="CompressionCodec"/> names: Parquet's <see cref="CompressionCodec.Lz4"/> is a raw block, and
+    /// <see cref="CompressionCodec.Lz4Hadoop"/> guesses among framings. See <see cref="Lz4FrameDecoder"/>.
+    /// </summary>
+    /// <returns>The number of bytes written to <paramref name="destination"/>.</returns>
+    public static int DecompressLz4Frame(ReadOnlySpan<byte> source, Span<byte> destination)
+        => Lz4FrameDecoder.Decode(source, destination);
+
     private static int DecompressUncompressed(ReadOnlySpan<byte> source, Span<byte> destination)
     {
         source.CopyTo(destination);
@@ -274,7 +283,8 @@ internal static class Decompressor
         if (TryDecompressHadoopFramed(source, destination, out int written))
             return written;
 
-        if (TryDecompressLz4Frame(source, destination, out written))
+        // LZ4 frame format, as parquet-go writes under this codec.
+        if (Lz4FrameDecoder.TryDecode(source, destination, out written))
             return written;
 
         // Last fallback: treat as raw LZ4 block (some writers label raw LZ4 as Hadoop LZ4)
@@ -320,93 +330,6 @@ internal static class Decompressor
 
             srcOffset += (int)compSize;
             dstOffset += (int)decompSize;
-        }
-
-        bytesWritten = dstOffset;
-        return bytesWritten > 0;
-    }
-
-    /// <summary>
-    /// LZ4 frame format magic number. On disk: 04 22 4D 18; as LE uint32: 0x184D2204.
-    /// Used by some writers (e.g. parquet-go) with the deprecated LZ4 codec.
-    /// </summary>
-    private const uint Lz4FrameMagic = 0x184D2204;
-
-    /// <summary>
-    /// Attempts to decompress LZ4 frame format data (magic 0x04224D18).
-    /// Format: magic (4) + FLG (1) + BD (1) + [content size (8)] + HC (1) + blocks + end mark (4) + [checksum (4)].
-    /// Each block: 4-byte LE size (bit 31 = uncompressed flag) + data.
-    /// </summary>
-    private static bool TryDecompressLz4Frame(
-        ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
-    {
-        bytesWritten = 0;
-
-        // Minimum: magic(4) + FLG(1) + BD(1) + HC(1) + end_mark(4) = 11
-        if (source.Length < 11)
-            return false;
-
-        // Check magic number
-        if (BinaryPrimitives.ReadUInt32LittleEndian(source) != Lz4FrameMagic)
-            return false;
-
-        int srcOffset = 4;
-        byte flg = source[srcOffset++];
-
-        // Version must be 01 (bits 7-6)
-        if ((flg >> 6) != 1)
-            return false;
-
-        bool hasBlockChecksum = (flg & 0x10) != 0;
-        bool hasContentSize = (flg & 0x08) != 0;
-        bool hasContentChecksum = (flg & 0x04) != 0;
-
-        srcOffset++; // skip BD byte
-        if (hasContentSize)
-            srcOffset += 8; // skip content size
-        srcOffset++; // skip HC (header checksum)
-
-        if (srcOffset >= source.Length)
-            return false;
-
-        int dstOffset = 0;
-
-        // Read blocks until end mark (block size = 0)
-        while (srcOffset + 4 <= source.Length)
-        {
-            uint blockHeader = BinaryPrimitives.ReadUInt32LittleEndian(source.Slice(srcOffset));
-            srcOffset += 4;
-
-            if (blockHeader == 0)
-                break; // end mark
-
-            bool isUncompressed = (blockHeader & 0x80000000) != 0;
-            int blockSize = (int)(blockHeader & 0x7FFFFFFF);
-
-            if (srcOffset + blockSize > source.Length)
-                return false;
-
-            if (isUncompressed)
-            {
-                if (dstOffset + blockSize > destination.Length)
-                    return false;
-                source.Slice(srcOffset, blockSize).CopyTo(destination.Slice(dstOffset));
-                dstOffset += blockSize;
-            }
-            else
-            {
-                int decoded = LZ4Codec.Decode(
-                    source.Slice(srcOffset, blockSize),
-                    destination.Slice(dstOffset));
-                if (decoded < 0)
-                    return false;
-                dstOffset += decoded;
-            }
-
-            srcOffset += blockSize;
-
-            if (hasBlockChecksum)
-                srcOffset += 4; // skip block checksum
         }
 
         bytesWritten = dstOffset;
