@@ -1883,13 +1883,21 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// Setting <see cref="LanceVacuumOptions.DryRun"/> = true reports
     /// what would be deleted without actually deleting anything.</para>
     ///
-    /// <para>This is a one-shot maintenance operation; it does not
-    /// coordinate with concurrent writers and assumes exclusive access
-    /// to the dataset directory while it runs.</para>
+    /// <para><b>Concurrent commits</b>: vacuum deletes only the manifests of the versions it listed as dropped,
+    /// never one committed since, and keeps every file that a version committed before it starts deleting names.
+    /// It does not yet protect a write that is still in progress, or one that commits while vacuum deletes: that
+    /// write's files look unreferenced and are deleted (#1005).</para>
     /// </summary>
-    public static async ValueTask<LanceVacuumResult> VacuumAsync(
+    public static ValueTask<LanceVacuumResult> VacuumAsync(
         string datasetPath, LanceVacuumOptions? options = null,
         CancellationToken cancellationToken = default)
+        => VacuumCoreAsync(datasetPath, options, afterListing: null, cancellationToken);
+
+    /// <param name="afterListing">Test seam: runs once the retained versions are read and before vacuum looks
+    /// for versions committed since, so a test can commit while vacuum runs.</param>
+    internal static async ValueTask<LanceVacuumResult> VacuumCoreAsync(
+        string datasetPath, LanceVacuumOptions? options, Func<ValueTask>? afterListing,
+        CancellationToken cancellationToken)
     {
         if (datasetPath is null) throw new ArgumentNullException(nameof(datasetPath));
         options ??= new LanceVacuumOptions();
@@ -1949,6 +1957,31 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         var liveIndexUuids = new HashSet<Guid>();
         bool indexDirectoriesKnown = true;
         foreach (var entry in retainedEntries)
+            await AddLiveVersionAsync(entry).ConfigureAwait(false);
+        if (afterListing is not null)
+            await afterListing().ConfigureAwait(false);
+
+        // A version committed since the listing is retained as well: re-list just before deleting, and keep
+        // everything such a version names. Only the versions listed above as dropped are ever deleted.
+        ulong listedLatest = allEntries[0].Version;
+        var committedSince = (await ManifestPathResolver.ListAllAsync(fs, cancellationToken).ConfigureAwait(false))
+            .Where(e => e.Version > listedLatest)
+            .ToArray();
+        foreach (var entry in committedSince)
+        {
+            try
+            {
+                await AddLiveVersionAsync(entry).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"Version {entry.Version} was committed while vacuum ran and could not be read; vacuum deleted "
+                    + "nothing. Retry once the commit completes.", ex);
+            }
+        }
+
+        async Task AddLiveVersionAsync(ManifestFileEntry entry)
         {
             var (manifest, indices) = await ManifestReader.ReadWithIndicesAsync(fs, entry.Path, cancellationToken)
                 .ConfigureAwait(false);
@@ -2025,16 +2058,15 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             }
         }
 
-        // Walk _versions/ — drop manifests not in retainedEntries.
-        var retainedManifestPaths = new HashSet<string>(
-            retainedEntries.Select(e => Path.GetFileName(e.Path)),
-            StringComparer.Ordinal);
-        foreach (string file in Directory.EnumerateFiles(versionsDir, "*.manifest"))
+        // Drop the manifests of the versions listed as dropped, and no others: a manifest that is not in the
+        // listing was committed since, and deleting it would lose that commit.
+        foreach (var entry in droppedEntries)
         {
-            string baseName = Path.GetFileName(file);
-            if (retainedManifestPaths.Contains(baseName)) continue;
-            long size = new FileInfo(file).Length;
-            if (!options.DryRun) File.Delete(file);
+            string baseName = Path.GetFileName(entry.Path);
+            var info = new FileInfo(Path.Combine(versionsDir, baseName));
+            if (!info.Exists) continue;
+            long size = info.Length;
+            if (!options.DryRun) info.Delete();
             deletedManifests.Add(baseName);
             bytesDeleted += size;
         }
