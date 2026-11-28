@@ -128,10 +128,15 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    [Fact]
-    public async Task DroppedColumn_DeleteUpdateCompactUseFieldIds()
+    // In the 2.0 fixture Update and Compact write 2.0 files (#1000), as lance requires every data file to share
+    // the dataset's version.
+    [Theory]
+    [InlineData("dropped_column_v21")]
+    [InlineData("dropped_column_v20")]
+    public async Task DroppedColumn_DeleteUpdateCompactUseFieldIds(string fixture)
     {
-        string path = CopyFixture("dropped_column_v21");
+        string path = CopyFixture(fixture);
+        string version = fixture.EndsWith("_v20", StringComparison.Ordinal) ? "2.0" : "2.1";
         try
         {
             // By position, "b = 20" would test the dropped a column and delete nothing.
@@ -151,6 +156,11 @@ public class LanceSchemaEvolutionTests
             await using (var table = await LanceTable.OpenAsync(path))
                 Assert.Equal(compacted, await ReadJsonAsync(table));
             await AssertPylanceReadsAsync(path, compacted);
+
+            var manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
+            Assert.Equal(version, manifest.DataFormat.Version);
+            foreach (var file in manifest.Fragments.SelectMany(f => f.Files))
+                Assert.Equal(version, $"{file.FileMajorVersion}.{file.FileMinorVersion}");
         }
         finally
         {
@@ -158,55 +168,26 @@ public class LanceSchemaEvolutionTests
         }
     }
 
-    // EW writes only 2.1 and 2.2 files, which lance refuses in a 2.0 dataset (#996), so it writes no data files
-    // there until #1000. Delete writes only a deletion file, and still uses the field ids.
+    // Without data_format, lance infers the version from the data files, so a rewrite of a 2.0 dataset writes 2.0.
     [Fact]
-    public async Task DroppedColumn_V20_DeleteWorks_DataFileWritesAreRefused()
-    {
-        string path = CopyFixture("dropped_column_v20");
-        try
-        {
-            await LanceDatasetWriter.DeleteAsync(path, Equal("b", LiteralValue.Of(20L)));
-            const string expected = "[{\"b\":10,\"c\":100},{\"b\":30,\"c\":300}]";
-            await AssertPylanceReadsAsync(path, expected);
-            string[] versions = Directory.GetFiles(Path.Combine(path, "_versions"));
-
-            var update = await Assert.ThrowsAsync<NotSupportedException>(async () =>
-                await LanceDatasetWriter.UpdateAsync(path, Equal("c", LiteralValue.Of(300L)),
-                    new Dictionary<string, Expression> { ["b"] = new LiteralExpression(LiteralValue.Of(99L)) }));
-            Assert.Contains("2.0 dataset", update.Message);
-            await Assert.ThrowsAsync<NotSupportedException>(async () => await LanceDatasetWriter.CompactAsync(path));
-            await Assert.ThrowsAsync<NotSupportedException>(async () => await LanceDatasetWriter.AppendAsync(path));
-
-            // Nothing was committed, and pylance still reads it.
-            Assert.Equal(versions, Directory.GetFiles(Path.Combine(path, "_versions")));
-            await using (var table = await LanceTable.OpenAsync(path))
-                Assert.Equal(expected, await ReadJsonAsync(table));
-            await AssertPylanceReadsAsync(path, expected);
-        }
-        finally
-        {
-            DeleteDirectory(path);
-        }
-    }
-
-    // Without data_format, lance infers the version from the data files, so a 2.0 dataset is still refused.
-    [Fact]
-    public async Task DroppedColumn_V20_WithoutDataFormat_IsStillRefused()
+    public async Task DroppedColumn_V20_WithoutDataFormat_RewritesAs20()
     {
         string path = CopyFixture("dropped_column_v20");
         try
         {
             LanceBasePathsTests.RewriteManifests(path, m => m.DataFormat = null);
-            var ex = await Assert.ThrowsAsync<NotSupportedException>(async () =>
-                await LanceDatasetWriter.AppendAsync(path));
-            Assert.Contains("2.0 dataset", ex.Message);
 
-            // Delete is still allowed, and records the files' own version, not a guessed 2.1.
+            // Delete records the files' own version, not a guessed 2.1.
             await LanceDatasetWriter.DeleteAsync(path, Equal("b", LiteralValue.Of(20L)));
             var manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
             Assert.Equal("2.0", manifest.DataFormat.Version);
-            await AssertPylanceReadsAsync(path, "[{\"b\":10,\"c\":100},{\"b\":30,\"c\":300}]");
+
+            LanceBasePathsTests.RewriteManifests(path, m => m.DataFormat = null);
+            await UpdateCAsync(path);
+            manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
+            Assert.Equal("2.0", manifest.DataFormat.Version);
+            Assert.All(manifest.Fragments.SelectMany(f => f.Files), f => Assert.Equal((2u, 0u), (f.FileMajorVersion, f.FileMinorVersion)));
+            await AssertPylanceReadsAsync(path, "[{\"b\":10,\"c\":100},{\"b\":99,\"c\":300}]");
         }
         finally
         {
@@ -234,19 +215,28 @@ public class LanceSchemaEvolutionTests
             });
             Assert.True(files > 0);
 
-            var ex = await Assert.ThrowsAsync<NotSupportedException>(async () =>
-                await LanceDatasetWriter.AppendAsync(path));
-            Assert.Contains("2.0 dataset", ex.Message);
-
             await LanceDatasetWriter.DeleteAsync(path, Equal("b", LiteralValue.Of(20L)));
             var manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
             Assert.Equal("2.0", manifest.DataFormat.Version);
             await AssertPylanceReadsAsync(path, "[{\"b\":10,\"c\":100},{\"b\":30,\"c\":300}]");
+
+            LanceBasePathsTests.RewriteManifests(path, m => m.DataFormat = null);
+            await UpdateCAsync(path);
+            manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
+            Assert.Equal("2.0", manifest.DataFormat.Version);
+            await AssertPylanceReadsAsync(path, "[{\"b\":10,\"c\":100},{\"b\":99,\"c\":300}]");
         }
         finally
         {
             DeleteDirectory(path);
         }
+    }
+
+    private static async Task UpdateCAsync(string path)
+    {
+        var (updated, _) = await LanceDatasetWriter.UpdateAsync(path, Equal("c", LiteralValue.Of(300L)),
+            new Dictionary<string, Expression> { ["b"] = new LiteralExpression(LiteralValue.Of(99L)) });
+        Assert.Equal(1L, updated);
     }
 
     [Fact]

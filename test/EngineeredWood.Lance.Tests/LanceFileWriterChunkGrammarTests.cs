@@ -251,7 +251,7 @@ public class LanceFileWriterChunkGrammarTests
     {
         string path = TempPath();
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            async () => await LanceFileWriter.CreateAsync(path, version: LanceVersion.V2_0));
+            async () => await LanceFileWriter.CreateAsync(path, version: new LanceVersion(2, 3)));
         Assert.False(File.Exists(path));
     }
 

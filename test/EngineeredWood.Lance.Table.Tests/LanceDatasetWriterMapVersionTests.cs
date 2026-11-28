@@ -260,7 +260,7 @@ public class LanceDatasetWriterMapVersionTests
         try
         {
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
-                await LanceDatasetWriter.CreateAsync(path, fileVersion: LanceVersion.V2_0));
+                await LanceDatasetWriter.CreateAsync(path, fileVersion: new LanceVersion(2, 3)));
             Assert.False(Directory.Exists(path));
 
             await using var ds = await LanceDatasetWriter.CreateAsync(path);

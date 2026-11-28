@@ -144,7 +144,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <see cref="OverwriteAsync"/> for those cases. <paramref name="fileVersion"/>
     /// is the data files' Lance version (default <see cref="LanceVersion.V2_2"/>);
     /// pass <see cref="LanceVersion.V2_1"/> for readers older than pylance
-    /// 2.0.0. A v2.1 dataset can't hold a Map column.
+    /// 2.0.0. A v2.1 dataset can't hold a Map column. <see cref="LanceVersion.V2_0"/>
+    /// makes a 2.0 dataset: uncompressed, with no Map column and no struct nulls.
     /// </summary>
     public static ValueTask<LanceDatasetWriter> CreateAsync(
         string datasetPath, CancellationToken cancellationToken = default,
@@ -189,9 +190,15 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         if (datasetPath is null) throw new ArgumentNullException(nameof(datasetPath));
         // Before anything is created: a refused Create must leave nothing behind
         // that would make a retry see "already contains a Lance dataset".
-        if (fileVersion is { } requestedVersion && !requestedVersion.IsV2_1 && !requestedVersion.IsV2_2)
+        if (fileVersion is { } requestedVersion && !requestedVersion.IsSupported)
             throw new ArgumentOutOfRangeException(
-                nameof(fileVersion), requestedVersion, "LanceDatasetWriter writes Lance v2.1 and v2.2 files only.");
+                nameof(fileVersion), requestedVersion, "LanceDatasetWriter writes Lance v2.0, v2.1 and v2.2 files only.");
+        // A 2.0 writer takes no compression (LanceFileWriter refuses it); refused here, before any directory exists.
+        if (fileVersion is { IsV2_0: true } && compression != LanceCompressionScheme.None)
+            throw new NotSupportedException(
+                $"LanceDatasetWriter writes Lance 2.0 files uncompressed only; got compression {compression}.");
+        // The two spellings of 2.0 name the same version; the writer records it as (2, 0).
+        if (fileVersion is { IsV2_0: true }) fileVersion = LanceVersion.V2_0;
 
         LanceManifest? baseManifest = null;
         LanceManifest? previousManifest = null;
@@ -273,6 +280,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         if (mode == LanceWriteMode.Append)
         {
             version = FileVersionFor(baseManifest!, schema: null, datasetPath);
+            if (version.IsV2_0 && compression != LanceCompressionScheme.None)
+                throw new NotSupportedException(
+                    $"Cannot append compressed files to the Lance 2.0 dataset at '{datasetPath}': "
+                    + "LanceDatasetWriter writes Lance 2.0 files uncompressed only.");
             if (fileVersion is { } requested && requested != version)
                 throw new ArgumentException(
                     $"Cannot append Lance v{requested} files to the dataset at '{datasetPath}', whose data "
@@ -686,7 +697,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                     $"The new fragments mix Lance v{newVersion} and v{fragment.Version} data files.");
         if (_mode == LanceWriteMode.Append
             && DatasetVersion(_baseManifest!, _datasetPath) is { } datasetVersion
-            && datasetVersion != $"{newVersion.Major}.{newVersion.Minor}")
+            && NormalizeManifestVersion(datasetVersion) != $"{newVersion.Major}.{newVersion.Minor}")
             throw new InvalidOperationException(
                 $"The appended fragments are Lance v{newVersion} files, but the dataset's are v{datasetVersion}.");
 
@@ -695,7 +706,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             Version = nextVersion,
             TransactionFile = transactionFileName,
             DataFormat = _mode == LanceWriteMode.Append && _baseManifest!.DataFormat is { } baseFormat
-                ? baseFormat.Clone()
+                ? NormalizedClone(baseFormat)
                 : new LanceManifest.Types.DataStorageFormat
                 {
                     FileFormat = "lance",
@@ -1730,10 +1741,10 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// a dataset whose data files don't all share the manifest's
     /// <c>data_format.version</c>, so that version is the file version, and a
     /// version this writer can't produce is refused before anything is written:
-    /// 2.0 (#996; writing 2.0 files is #1000), a Map column in a 2.1 dataset
-    /// (Map needs 2.2), and anything newer than 2.2. A manifest without a data
-    /// format or data files gets v2.2, and the rewrite's manifest then records
-    /// that version.
+    /// a Map column in a 2.0 or 2.1 dataset (Map needs 2.2), and anything newer
+    /// than 2.2. A 2.0 dataset (data format "2.0", or the legacy "0.3" footer
+    /// numbering) gets 2.0 files (#1000). A manifest without a data format or
+    /// data files gets v2.2, and the rewrite's manifest then records that version.
     /// </summary>
     private static LanceVersion FileVersionFor(
         LanceManifest manifest, Apache.Arrow.Schema? schema, string datasetPath)
@@ -1757,16 +1768,16 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 throw new NotSupportedException(
                     $"Cannot write to the Lance dataset at '{datasetPath}': it is a 2.1 dataset with a Map "
                     + "column, and Map columns need 2.2 data files, which lance refuses in a 2.1 dataset.");
+            case "2.0" or "0.3" when !hasMap:
+                return LanceVersion.V2_0;
             case "2.0" or "0.3":
                 throw new NotSupportedException(
-                    $"Cannot write data files to the Lance dataset at '{datasetPath}': it is a Lance 2.0 dataset, "
-                    + "and LanceDatasetWriter writes only 2.1 and 2.2 files, which lance refuses in a 2.0 dataset "
-                    + "(https://github.com/clast-project/engineered-wood/issues/1000). Delete still works; "
-                    + "OverwriteAsync replaces the dataset with 2.1 or 2.2 files.");
+                    $"Cannot write to the Lance dataset at '{datasetPath}': it is a 2.0 dataset with a Map "
+                    + "column, and Map columns need 2.2 data files, which lance refuses in a 2.0 dataset.");
             default:
                 throw new NotSupportedException(
                     $"Cannot write data files to the Lance dataset at '{datasetPath}': its data storage version "
-                    + $"is {declared}, and LanceDatasetWriter writes only 2.1 and 2.2 files.");
+                    + $"is {declared}, and LanceDatasetWriter writes only 2.0, 2.1 and 2.2 files.");
         }
 
         static bool HasMap(IArrowType type) => type switch
@@ -1808,6 +1819,21 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// through (0,2) are all the legacy "0.1". lance 14 refuses a manifest
     /// <c>data_format</c> of "0.3", so a 2.0 file must never be recorded that way.
     /// </summary>
+    /// <summary>A manifest version with the legacy "0.3" spelling of 2.0 read as "2.0".</summary>
+    private static string NormalizeManifestVersion(string version) => version == "0.3" ? "2.0" : version;
+
+    /// <summary>
+    /// A copy of a base manifest's <c>data_format</c> for a new manifest, with "0.3" recorded as "2.0": lance refuses
+    /// a manifest that declares "0.3" (lance-file <c>LanceFileVersion::from_manifest_string</c> accepts only canonical versions), so a new version must not carry
+    /// it forward.
+    /// </summary>
+    private static LanceManifest.Types.DataStorageFormat NormalizedClone(LanceManifest.Types.DataStorageFormat format)
+    {
+        var clone = format.Clone();
+        clone.Version = NormalizeManifestVersion(clone.Version);
+        return clone;
+    }
+
     private static string ManifestVersionOf(uint major, uint minor) => (major, minor) switch
     {
         (0, <= 2) => "0.1",
@@ -1826,7 +1852,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     private static LanceManifest.Types.DataStorageFormat? DataFormatFor(
         LanceManifest manifest, LanceVersion? written, string datasetPath)
     {
-        if (manifest.DataFormat is { Version.Length: > 0 } format) return format.Clone();
+        if (manifest.DataFormat is { Version.Length: > 0 } format) return NormalizedClone(format);
         string? version = written is { } w ? $"{w.Major}.{w.Minor}" : DatasetVersion(manifest, datasetPath);
         return version is null
             ? null

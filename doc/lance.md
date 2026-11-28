@@ -33,15 +33,28 @@ v0.1 and any future v2.3+ are rejected with explicit errors.
 
 - `LanceFileWriter.CreateAsync(path)` writes a v2.2 file containing one
   or more columns; `version: LanceVersion.V2_1` writes v2.1 instead (no
-  Map columns). `LanceDatasetWriter.CreateAsync`/`OverwriteAsync` take the
-  same choice as `fileVersion`; Append, Update and Compact write the
-  dataset's own version. Which pylance releases read each (measured on EW
+  Map columns), and `LanceVersion.V2_0` writes v2.0 (see below).
+  `LanceDatasetWriter.CreateAsync`/`OverwriteAsync` take the same choice
+  as `fileVersion`; Append, Update and Compact write the dataset's own
+  version, since lance refuses a dataset whose data files don't all share
+  the manifest's version. Which pylance releases read each (measured on EW
   and pylance 14.0.3 output alike):
 
   | Version | Read by pylance |
   |---|---|
+  | v2.0 | 4.0.2 and 14.0.3 measured |
   | v2.1 | ≥ 0.33.0 (Aug 2025; 0.30.0 refuses) |
   | v2.2 | ≥ 2.0.0 (Feb 2026; 1.0.4 and older refuse or panic) |
+- v2.0 files (#1000) use the older v2.0 encodings, laid out as pylance
+  14.0.3 writes them with `version="2.0"`: every field, struct and list
+  parents included, has its own column; leaves are `Nullable(Flat)`,
+  strings and binary `Binary` with u64 offsets, structs a `SimpleStruct`
+  header column, lists a `List` offsets column, fixed-size lists
+  `Nullable(FixedSizeList(Nullable(Flat)))`; the footer carries `(0, 3)`
+  and the dataset records `(2, 0)`. They are uncompressed, and a Map
+  column, a struct with nulls (2.0 has no struct validity; pylance
+  refuses it too) and a fixed-size list of non-fixed-width items are
+  refused before anything is written.
 - `WriteColumnAsync(name, IArrowArray)` for single-page columns;
   `WriteColumnAsync(name, IReadOnlyList<IArrowArray>)` for explicit
   multi-page leaf columns. Each call appends to the schema in order.
@@ -232,9 +245,8 @@ update and compact also refuse a column-split fragment (more than one data
 file). Both checks happen before anything is written. They read a data
 file's columns by field id, as `LanceTable` does, and a file they write
 carries the manifest's field ids, which `drop_columns` leaves with gaps.
-EW writes only 2.1+ files, and lance refuses a 2.1 file in a dataset whose
-files are 2.0, so pylance cannot read a 2.0 dataset after an EW update or
-compact (measured), nor after any EW write that adds a file.
+In a 2.0 dataset they write 2.0 files (#1000), as append does; lance
+refuses a dataset that mixes 2.0 and 2.1+ files.
 
 ## Type coverage
 
@@ -250,7 +262,8 @@ compact (measured), nor after any EW write that adds a file.
 | List, LargeList | yes | yes | writer: primitive / string / binary inner; inner-element nulls supported |
 | Struct (recursive) | yes | yes | writer: nested struct, FSL, list children all supported |
 | Map (v2.2) | yes | yes | |
-| HalfFloat (Float16), LargeString, LargeBinary, Union | not yet | not yet | |
+| LargeString, LargeBinary | v2.0 | v2.0 | |
+| HalfFloat (Float16), Union | not yet | not yet | |
 
 ## v2.0 encoding coverage
 
@@ -268,6 +281,9 @@ compact (measured), nor after any EW write that adds a file.
 | `SimpleStruct` (multi-column shred) | yes |
 | `List` / `LargeList` (with `null_offset_adjustment`) | yes |
 | `PackedStruct`, `Fsst`, miniblock-only encodings (`Rle`, `InlineBitpacking`, `OutOfLineBitpacking`, `GeneralMiniBlock`, `ByteStreamSplit`, `Block`) | reader: not yet |
+
+The writer emits `Flat`, `Nullable`, `Binary`, `FixedSizeList`,
+`SimpleStruct` and `List` only, uncompressed.
 
 ## v2.1 / v2.2 encoding coverage
 
