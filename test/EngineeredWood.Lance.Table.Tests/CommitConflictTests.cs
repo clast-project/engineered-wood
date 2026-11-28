@@ -3,6 +3,8 @@
 
 using System.Diagnostics;
 using Apache.Arrow;
+using EngineeredWood.Expressions;
+using static EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.Lance.Table.Tests;
 
@@ -58,6 +60,50 @@ public class CommitConflictTests : IDisposable
         await using var table = await LanceTable.OpenAsync(_path);
         Assert.Equal(new[] { 2, 3 }, await ReadSortedAsync(table));
     }
+
+    [Fact]
+    public async Task ADeleteRowsThatLoses_LeavesTheWinnersDeletionFileIntact()
+    {
+        // Both rewrite fragment 0's mask at read version 1. The loser stages its mask after the winner committed, so
+        // a shared deletion-file name would replace the mask the winner's version names.
+        await CreateAsync(1, 2, 3);
+
+        var ex = await Assert.ThrowsAsync<LanceCommitConflictException>(async () =>
+            await LanceDatasetWriter.DeleteRowsCoreAsync(_path, Offsets(1), resolver: null, CancellationToken.None,
+                afterRead: WinnerDeletesRowZeroAsync));
+
+        Assert.Equal(2UL, ex.AttemptedVersion);
+        await AssertWinnerStandsAsync();
+    }
+
+    [Fact]
+    public async Task AnUpdateThatLoses_LeavesTheWinnersDeletionFileIntact()
+    {
+        await CreateAsync(1, 2, 3);
+
+        var ex = await Assert.ThrowsAsync<LanceCommitConflictException>(async () =>
+            await LanceDatasetWriter.UpdateCoreAsync(_path, Equal("x", LiteralValue.Of(2)),
+                new Dictionary<string, Expression> { ["x"] = new LiteralExpression(LiteralValue.Of(20)) },
+                resolver: null, CancellationToken.None, afterRead: WinnerDeletesRowZeroAsync));
+
+        Assert.Equal(2UL, ex.AttemptedVersion);
+        await AssertWinnerStandsAsync();
+    }
+
+    private async ValueTask WinnerDeletesRowZeroAsync() =>
+        await LanceDatasetWriter.DeleteRowsAsync(_path, Offsets(0));
+
+    private async Task AssertWinnerStandsAsync()
+    {
+        await using var table = await LanceTable.OpenAsync(_path);
+        Assert.Equal(2UL, table.Version);
+        Assert.Equal(new[] { 2, 3 }, await ReadSortedAsync(table));
+        // The winner's mask and the loser's, under different names.
+        Assert.Equal(2, Directory.GetFiles(Path.Combine(_path, "_deletions")).Length);
+    }
+
+    private static Dictionary<ulong, IReadOnlyList<int>> Offsets(int offset) =>
+        new() { [0] = new[] { offset } };
 
     [Fact]
     public async Task APylanceCommit_MakesTheEWCommitRefuse_AndPylanceReadsItsOwnVersion()

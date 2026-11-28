@@ -415,7 +415,11 @@ public class LanceDatasetWriterTests
                 Path.Combine(path, "_deletions"), "*.arrow");
             Assert.Single(delFiles);
             string delName = Path.GetFileName(delFiles[0]);
-            Assert.StartsWith("0-1-2", delName);  // {fragId}-{readVersion}-{newId}
+            // {fragId}-{readVersion}-{id}, the id random as lance's (#1009), so it is not the version.
+            Assert.StartsWith("0-1-", delName);
+            Assert.True(ulong.TryParse(Path.GetFileNameWithoutExtension(delName).Substring("0-1-".Length),
+                System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _),
+                delName);
         }
         finally
         {

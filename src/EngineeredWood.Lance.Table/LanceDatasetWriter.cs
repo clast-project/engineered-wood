@@ -820,11 +820,14 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         return DeleteRowsCoreAsync(datasetPath, deletedOffsetsByFragment, options.StorageResolver, cancellationToken);
     }
 
-    private static async ValueTask<long> DeleteRowsCoreAsync(
+    /// <param name="afterRead">Test seam: runs once the base version is read and before any file is written, so a
+    /// test can commit a competing operation at the same read version.</param>
+    internal static async ValueTask<long> DeleteRowsCoreAsync(
         string datasetPath,
         IReadOnlyDictionary<ulong, IReadOnlyList<int>> deletedOffsetsByFragment,
         StorageResolver? resolver,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<ValueTask>? afterRead = null)
     {
         if (datasetPath is null) throw new ArgumentNullException(nameof(datasetPath));
         if (deletedOffsetsByFragment is null)
@@ -839,6 +842,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         var (_, baseManifest, locator, baseIndices) = await OpenLatestAsync(datasetPath, resolver, cancellationToken)
             .ConfigureAwait(false);
         ulong readVersion = baseManifest.Version;
+        if (afterRead is not null)
+            await afterRead().ConfigureAwait(false);
 
         // Filter out empty work and validate fragment ids upfront.
         var work = deletedOffsetsByFragment
@@ -858,12 +863,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         }
 
         ulong newVersion = readVersion + 1;
-        // The DeletionFile.id field is opaque per the proto comment ("used
-        // to differentiate this file from others written by concurrent
-        // writers"). Using newVersion is a stable, monotonic, unique-
-        // per-version choice — concurrent writers would conflict at the
-        // manifest filename level first anyway.
-        ulong newDeletionId = newVersion;
+        ulong newDeletionId = NewDeletionFileId();
 
         // Merge each affected fragment's offsets with its existing deletion
         // mask. Every existing mask is read before any file is written, so a
@@ -1178,11 +1178,14 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         return UpdateCoreAsync(datasetPath, predicate, assignments, options.StorageResolver, cancellationToken);
     }
 
-    private static async ValueTask<(long RowsUpdated, long Version)> UpdateCoreAsync(
+    /// <param name="afterRead">Test seam: runs once the base version is read and before any file is written, so a
+    /// test can commit a competing operation at the same read version.</param>
+    internal static async ValueTask<(long RowsUpdated, long Version)> UpdateCoreAsync(
         string datasetPath, Predicate predicate,
         IReadOnlyDictionary<string, Expression> assignments,
         StorageResolver? resolver,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<ValueTask>? afterRead = null)
     {
         if (datasetPath is null) throw new ArgumentNullException(nameof(datasetPath));
         if (predicate is null) throw new ArgumentNullException(nameof(predicate));
@@ -1197,6 +1200,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
 
         var (_, manifest, locator, baseIndices) = await OpenLatestAsync(datasetPath, resolver, cancellationToken)
             .ConfigureAwait(false);
+        if (afterRead is not null)
+            await afterRead().ConfigureAwait(false);
 
         var lanceSchema = new EngineeredWood.Lance.Proto.Schema();
         lanceSchema.Fields.AddRange(manifest.Fields);
@@ -1331,7 +1336,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
 
         // ── Write deletion files for affected fragments ──
         ulong newVersion = manifest.Version + 1;
-        ulong newDeletionId = newVersion;
+        ulong newDeletionId = NewDeletionFileId();
 
         var newFragmentsList = new List<DataFragment>(manifest.Fragments.Count + 1);
         foreach (var oldFrag in manifest.Fragments)
@@ -1843,6 +1848,14 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// schema of <c>{ row_id: uint32 }</c> and reject anything else as a
     /// "corrupt file". Match pylance.
     /// </summary>
+    /// <summary>
+    /// A deletion file's id, random as lance's (lance-table 14.0.3 <c>io/deletion.rs</c> draws a random u64), so two
+    /// operations that rewrite the same fragment's mask at the same read version write different files
+    /// (<c>{fragment}-{read_version}-{id}</c>). An id derived from the version, as before, gave both the same name,
+    /// and the one that lost the commit overwrote the mask the winner had already committed.
+    /// </summary>
+    private static ulong NewDeletionFileId() => BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(), 0);
+
     private static async Task WriteDeletionFileArrowAsync(
         string path, IReadOnlyCollection<int> deletedOffsets,
         CancellationToken cancellationToken)
@@ -1864,7 +1877,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // FileStream became IAsyncDisposable in net5+, so `await using` won't
         // compile on netstandard2.0. The IPC writer flushes synchronously on
         // disposal anyway, so plain `using` is equivalent here.
-        using FileStream fs = File.Create(path);
+        // CreateNew: a deletion file another writer may already have committed is never replaced.
+        using FileStream fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         using (var writer = new ArrowFileWriter(fs, schema))
         {
             await writer.WriteRecordBatchAsync(batch, cancellationToken)
