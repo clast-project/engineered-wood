@@ -156,14 +156,8 @@ public sealed class LocalSequentialFile : ISequentialFile
     {
         if (!_overwrite)
         {
-            try
-            {
-                File.Move(_tempPath, _path);
-            }
-            catch (IOException) when (File.Exists(_path))
-            {
+            if (!NoReplaceMove.TryMove(_tempPath, _path))
                 throw new IOException($"File already exists: {_path}");
-            }
             return;
         }
 

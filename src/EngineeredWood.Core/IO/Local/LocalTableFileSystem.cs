@@ -262,15 +262,7 @@ public sealed class LocalTableFileSystem : ITableFileSystem, ILocatedFileSystem
         try
         {
             File.WriteAllBytes(tempPath, data.ToArray());
-            try
-            {
-                File.Move(tempPath, fullPath);
-                return new ValueTask<bool>(true);
-            }
-            catch (IOException) when (File.Exists(fullPath))
-            {
-                return new ValueTask<bool>(false);
-            }
+            return new ValueTask<bool>(NoReplaceMove.TryMove(tempPath, fullPath));
         }
         finally
         {
