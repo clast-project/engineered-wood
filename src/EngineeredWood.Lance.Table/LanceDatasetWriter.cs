@@ -1902,11 +1902,16 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// Setting <see cref="LanceVacuumOptions.DryRun"/> = true reports
     /// what would be deleted without actually deleting anything.</para>
     ///
-    /// <para><b>Concurrent commits</b>: vacuum deletes only the manifests of the versions it listed as dropped,
-    /// never one committed since. Once it has read the retained versions it lists the manifests a second time,
-    /// and keeps every file that a version in that second listing names. It does not yet protect a write that is
-    /// still in progress, or one that commits after that second listing, even before any file is deleted: that
-    /// write's files look unreferenced and are deleted (#1005).</para>
+    /// <para><b>Concurrent writes</b>: vacuum deletes only the manifests of the versions it listed as dropped,
+    /// never one committed since. Once it has read the listed versions it lists the manifests a second time, and
+    /// keeps every file that a version in that second listing names. Of the files no kept version names, it deletes
+    /// at once only those a dropped version names: they belong to a committed version, not to a write in progress.
+    /// A file NO manifest names may be a write still in progress (its commit not yet landed, or landing after the
+    /// second listing), so vacuum deletes it only once it was last written at least
+    /// <see cref="LanceVacuumOptions.UnverifiedRetention"/> ago (7 days by default), unless
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/> says no write is running. This is lance's cleanup rule
+    /// (<c>UNVERIFIED_THRESHOLD_DAYS</c>, <c>delete_unverified</c>; #1005).
+    /// <see cref="LanceVacuumResult.UnverifiedDeleted"/> lists the files deleted on age alone.</para>
     /// </summary>
     public static ValueTask<LanceVacuumResult> VacuumAsync(
         string datasetPath, LanceVacuumOptions? options = null,
@@ -1925,6 +1930,13 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             throw new ArgumentOutOfRangeException(
                 nameof(options),
                 "RetainVersions must be at least 1; vacuum always keeps the latest version.");
+        if (options.UnverifiedRetention < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                nameof(options), "UnverifiedRetention must not be negative.");
+        // A file no manifest names is deleted only if it was last written at or before this moment.
+        DateTime unverifiedCutoffUtc = options.DeleteUnverified
+            ? DateTime.MaxValue
+            : DateTime.UtcNow - options.UnverifiedRetention;
 
         string versionsDir = Path.Combine(datasetPath, "_versions");
         string dataDir = Path.Combine(datasetPath, "data");
@@ -1976,8 +1988,25 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         // valid uuid leaves every index directory in place, rather than guess which is its.
         var liveIndexUuids = new HashSet<Guid>();
         bool indexDirectoriesKnown = true;
+        // What the dropped versions name: proof that a file belongs to a committed version, so it is deleted at once
+        // when no kept version names it. Anything else no manifest names waits for the unverified cutoff.
+        var verifiedFiles = new HashSet<StorageLocation>();
+        var verifiedTxnFiles = new HashSet<string>(StringComparer.Ordinal);
+        var verifiedIndexUuids = new HashSet<Guid>();
         foreach (var entry in retainedEntries)
-            await AddLiveVersionAsync(entry).ConfigureAwait(false);
+            await AddVersionAsync(entry, live: true).ConfigureAwait(false);
+        foreach (var entry in droppedEntries)
+        {
+            // A dropped manifest that is gone (another vacuum removed it) or that cannot be read proves nothing:
+            // its files are then unverified, and wait for the cutoff, rather than refusing the vacuum.
+            try
+            {
+                await AddVersionAsync(entry, live: false).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+        }
         if (afterListing is not null)
             await afterListing().ConfigureAwait(false);
 
@@ -1992,7 +2021,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         {
             try
             {
-                await AddLiveVersionAsync(entry).ConfigureAwait(false);
+                await AddVersionAsync(entry, live: true).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -2002,42 +2031,64 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             }
         }
 
-        async Task AddLiveVersionAsync(ManifestFileEntry entry)
+        // Collects what one version names: into the live sets for a kept version, or the verified sets for a
+        // dropped one. A version is read in full before anything is added, so one that fails part way adds nothing.
+        async Task AddVersionAsync(ManifestFileEntry entry, bool live)
         {
             var (manifest, indices) = await ManifestReader.ReadWithIndicesAsync(fs, entry.Path, cancellationToken)
                 .ConfigureAwait(false);
+            var locator = new LanceFileLocator(fs, manifest, resolver: null);
+            locator.Validate(manifest);
+            var files = new List<(StorageLocation Location, string Path, bool ThroughBase)>();
+            foreach (var fragment in manifest.Fragments)
+            {
+                foreach (var file in fragment.Files)
+                    files.Add((locator.LocateDataFile(fragment, file), file.Path, file.HasBaseId));
+                if (fragment.DeletionFile is not null)
+                {
+                    string deletionName = DeletionFileReader.FileName(fragment.Id, fragment.DeletionFile);
+                    files.Add((locator.LocateDeletionFile(fragment, deletionName), deletionName,
+                        fragment.DeletionFile.HasBaseId));
+                }
+            }
+            var uuids = new List<Guid>();
+            bool uuidsKnown = true;
             if (indices is not null)
             {
                 foreach (var index in indices.Indices)
                 {
                     if (EngineeredWood.Lance.Table.Indices.IndexCatalog.TryGetUuid(index, out var uuid))
-                        liveIndexUuids.Add(uuid);
+                        uuids.Add(uuid);
                     else
-                        indexDirectoriesKnown = false;
+                        uuidsKnown = false;
                 }
             }
-            var locator = new LanceFileLocator(fs, manifest, resolver: null);
-            locator.Validate(manifest);
-            foreach (var fragment in manifest.Fragments)
-            {
-                foreach (var file in fragment.Files)
-                    AddLive(locator.LocateDataFile(fragment, file), file.Path, file.HasBaseId);
-                if (fragment.DeletionFile is not null)
-                {
-                    string deletionName = DeletionFileReader.FileName(fragment.Id, fragment.DeletionFile);
-                    AddLive(locator.LocateDeletionFile(fragment, deletionName), deletionName,
-                        fragment.DeletionFile.HasBaseId);
-                }
-            }
-            if (!string.IsNullOrEmpty(manifest.TransactionFile))
-                liveTxnFiles.Add(Path.GetFileName(manifest.TransactionFile));
-        }
+            string? txnName = string.IsNullOrEmpty(manifest.TransactionFile)
+                ? null
+                : Path.GetFileName(manifest.TransactionFile);
 
-        void AddLive(StorageLocation location, string path, bool throughBase)
-        {
-            liveFiles.Add(location);
-            if (throughBase && location.IsFile)
-                liveAliasNames.Add(Path.GetFileName(path));
+            if (live)
+            {
+                foreach (var (location, path, throughBase) in files)
+                {
+                    liveFiles.Add(location);
+                    if (throughBase && location.IsFile)
+                        liveAliasNames.Add(Path.GetFileName(path));
+                }
+                liveIndexUuids.UnionWith(uuids);
+                if (!uuidsKnown)
+                    indexDirectoriesKnown = false;
+                if (txnName is not null)
+                    liveTxnFiles.Add(txnName);
+            }
+            else
+            {
+                foreach (var (location, _, _) in files)
+                    verifiedFiles.Add(location);
+                verifiedIndexUuids.UnionWith(uuids);
+                if (txnName is not null)
+                    verifiedTxnFiles.Add(txnName);
+            }
         }
 
         // A listed file is kept unless its location is known and no retained
@@ -2056,6 +2107,31 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             }
         }
 
+        bool IsVerified(StorageLocation directory, string name)
+        {
+            try
+            {
+                return verifiedFiles.Contains(directory.Combine(name));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or FormatException)
+            {
+                return false;
+            }
+        }
+
+        bool OldEnough(string file) => File.GetLastWriteTimeUtc(file) <= unverifiedCutoffUtc;
+
+        // Whether to delete a file no kept version names: at once when a dropped version names it (verified),
+        // otherwise only once it is old enough, and then it is reported as unverified.
+        var unverifiedDeleted = new List<string>();
+        bool ShouldDelete(string file, bool verified, string relativePath)
+        {
+            if (verified) return true;
+            if (!OldEnough(file)) return false;
+            unverifiedDeleted.Add(relativePath);
+            return true;
+        }
+
         var deletedDataFiles = new List<string>();
         var deletedManifests = new List<string>();
         var deletedTxnFiles = new List<string>();
@@ -2072,6 +2148,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             {
                 string baseName = Path.GetFileName(file);
                 if (IsLive(tableLocation.Combine("data"), baseName)) continue;
+                if (!ShouldDelete(file, IsVerified(tableLocation.Combine("data"), baseName), "data/" + baseName))
+                    continue;
                 long size = new FileInfo(file).Length;
                 if (!options.DryRun) File.Delete(file);
                 deletedDataFiles.Add(baseName);
@@ -2100,6 +2178,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             {
                 string baseName = Path.GetFileName(file);
                 if (liveTxnFiles.Contains(baseName)) continue;
+                if (!ShouldDelete(file, verifiedTxnFiles.Contains(baseName), "_transactions/" + baseName))
+                    continue;
                 long size = new FileInfo(file).Length;
                 if (!options.DryRun) File.Delete(file);
                 deletedTxnFiles.Add(baseName);
@@ -2115,6 +2195,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             {
                 string baseName = Path.GetFileName(file);
                 if (IsLive(tableLocation.Combine("_deletions"), baseName)) continue;
+                if (!ShouldDelete(file, IsVerified(tableLocation.Combine("_deletions"), baseName),
+                        "_deletions/" + baseName))
+                    continue;
                 long size = new FileInfo(file).Length;
                 if (!options.DryRun) File.Delete(file);
                 deletedDeletionFiles.Add(baseName);
@@ -2135,8 +2218,17 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                     || liveIndexUuids.Contains(uuid))
                     continue;
                 long size = 0;
+                // A directory is deleted whole, so an unverified one waits until it and every file in it are old
+                // enough (lance decides file by file).
+                bool oldEnough = Directory.GetLastWriteTimeUtc(directory) <= unverifiedCutoffUtc;
                 foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+                {
                     size += new FileInfo(file).Length;
+                    oldEnough &= OldEnough(file);
+                }
+                bool verified = verifiedIndexUuids.Contains(uuid);
+                if (!verified && !oldEnough) continue;
+                if (!verified) unverifiedDeleted.Add("_indices/" + baseName);
                 if (!options.DryRun) Directory.Delete(directory, recursive: true);
                 deletedIndexDirectories.Add(baseName);
                 bytesDeleted += size;
@@ -2150,6 +2242,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             TransactionsDeleted = deletedTxnFiles,
             DeletionFilesDeleted = deletedDeletionFiles,
             IndexDirectoriesDeleted = deletedIndexDirectories,
+            UnverifiedDeleted = unverifiedDeleted,
             BytesDeleted = bytesDeleted,
             DryRun = options.DryRun,
         };
@@ -2213,6 +2306,20 @@ public sealed record LanceVacuumOptions
     /// anything. Useful for previewing the effect.
     /// </summary>
     public bool DryRun { get; init; } = false;
+
+    /// <summary>
+    /// How long a file no manifest names must go unwritten before vacuum deletes it. Such a file may belong to a
+    /// write still in progress, whose commit has not landed. Default 7 days, lance's
+    /// <c>UNVERIFIED_THRESHOLD_DAYS</c>. Must not be negative. Files that a dropped version names are deleted
+    /// whatever their age.
+    /// </summary>
+    public TimeSpan UnverifiedRetention { get; init; } = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// When true, the caller guarantees that no write is running, and vacuum deletes every file no kept version
+    /// names, whatever its age (lance's <c>delete_unverified</c>). Default false.
+    /// </summary>
+    public bool DeleteUnverified { get; init; } = false;
 }
 
 /// <summary>
@@ -2269,6 +2376,15 @@ public sealed record LanceVacuumResult
     /// them: those of indices no retained version lists, such as one an overwrite dropped.
     /// </summary>
     public IReadOnlyList<string> IndexDirectoriesDeleted { get; init; }
+        = System.Array.Empty<string>();
+    /// <summary>
+    /// The entries of the lists above that no dropped version named, so were deleted because they were older than
+    /// <see cref="LanceVacuumOptions.UnverifiedRetention"/> or because
+    /// <see cref="LanceVacuumOptions.DeleteUnverified"/> was set, as root-relative paths (<c>data/{name}</c>,
+    /// <c>_transactions/{name}</c>, <c>_deletions/{name}</c>, <c>_indices/{uuid}</c>). Lance's
+    /// <c>CleanupFile.unverified</c>.
+    /// </summary>
+    public IReadOnlyList<string> UnverifiedDeleted { get; init; }
         = System.Array.Empty<string>();
     /// <summary>Total bytes reclaimed across all five buckets.</summary>
     public long BytesDeleted { get; init; }

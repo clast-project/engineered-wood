@@ -311,6 +311,8 @@ public sealed class IndexCarryForwardTests : IDisposable
         Assert.False(Directory.Exists(indexDir));
         Assert.True(Directory.Exists(other));
         Assert.True(result.BytesDeleted > 0);
+        // A dropped version listed it, so it went at once rather than on age (#1005).
+        Assert.Empty(result.UnverifiedDeleted);
     }
 
     [Fact]

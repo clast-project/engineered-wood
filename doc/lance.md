@@ -142,6 +142,12 @@ and exposes the read side via `LanceTable`.
 - `VacuumAsync(path, options)` — removes data, manifest, transaction,
   and deletion files and `_indices/{uuid}` directories no longer
   referenced by any retained version (`RetainVersions`, `DryRun`).
+  As in lance's cleanup (#1005), a file a dropped version names goes at
+  once, but one that NO manifest names may belong to a write in progress,
+  so it goes only once it was last written at least `UnverifiedRetention`
+  ago (default 7 days) or when `DeleteUnverified` is set; an index
+  directory waits until every file in it is that old.
+  `LanceVacuumResult.UnverifiedDeleted` lists what went on age alone.
 
 Every commit path stamps `manifest.timestamp` for time travel.
 
