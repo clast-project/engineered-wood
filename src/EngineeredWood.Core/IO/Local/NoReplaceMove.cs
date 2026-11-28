@@ -25,8 +25,9 @@ internal static unsafe class NoReplaceMove
     private static readonly bool IsWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
     private static readonly bool IsLinux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
 
-    // renameat2 is absent before glibc 2.28 and in some other C libraries; once missing, stop asking.
-    private static volatile bool s_renameat2Unavailable;
+    // renameat2 is absent before glibc 2.28 and in some other C libraries; once missing, stop asking. Tests set
+    // it to drive the link fallback on a Linux whose renameat2 works.
+    internal static volatile bool s_renameat2Unavailable;
 
     // EEXIST and EINVAL have these values on every Unix .NET runs on; the others are Linux's, used only there.
     private const int EEXIST = 17;

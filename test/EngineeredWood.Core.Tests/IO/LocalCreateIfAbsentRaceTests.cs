@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Runtime.InteropServices;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.Core.Tests.IO;
@@ -47,6 +48,23 @@ public class LocalCreateIfAbsentRaceTests : IDisposable
         }
 
         Assert.DoesNotContain(Directory.EnumerateFiles(_root), f => LocalSequentialFile.IsTempFileName(Path.GetFileName(f)));
+    }
+
+    /// <summary>The <c>link</c> fallback, which Linux reaches only without a working <c>renameat2</c>.</summary>
+    [SkippableFact]
+    public async Task TryWriteAllBytes_LinkFallback_ExactlyOneWriterWins()
+    {
+        Skip.If(RuntimeInformation.IsOSPlatform(OSPlatform.Windows), "Windows publishes with MoveFileEx");
+        bool was = NoReplaceMove.s_renameat2Unavailable;
+        NoReplaceMove.s_renameat2Unavailable = true;
+        try
+        {
+            await TryWriteAllBytes_ExactlyOneWriterWins();
+        }
+        finally
+        {
+            NoReplaceMove.s_renameat2Unavailable = was;
+        }
     }
 
     [Fact]
