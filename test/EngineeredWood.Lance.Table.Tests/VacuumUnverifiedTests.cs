@@ -78,6 +78,29 @@ public class VacuumUnverifiedTests : IDisposable
     }
 
     [Fact]
+    public async Task TheLongestUnverifiedRetention_KeepsOrphansForEver_AndStillReclaimsADroppedVersion()
+    {
+        await CreateAsync(1, 2, 3);
+        await using (var writer = await LanceDatasetWriter.OverwriteAsync(_path))
+        {
+            await writer.FileWriter.WriteInt32ColumnAsync("x", new[] { 100 });
+            await writer.FinishAsync();
+        }
+        var orphans = WriteOrphans();
+        Backdate(orphans, TimeSpan.FromDays(365 * 100));
+
+        // Now minus TimeSpan.MaxValue lies before DateTime.MinValue: the cutoff stops there rather than throwing.
+        var result = await LanceDatasetWriter.VacuumAsync(_path,
+            new LanceVacuumOptions { UnverifiedRetention = TimeSpan.MaxValue });
+
+        Assert.Empty(result.UnverifiedDeleted);
+        Assert.All(orphans.Files, f => Assert.True(File.Exists(f), f));
+        // The overwritten version's data file goes at once, as a dropped version names it.
+        Assert.Single(result.DataFilesDeleted);
+        Assert.DoesNotContain(Path.GetFileName(orphans.Files[0]), result.DataFilesDeleted);
+    }
+
+    [Fact]
     public async Task ANegativeUnverifiedRetention_IsRefused()
     {
         await CreateAsync(1, 2, 3);

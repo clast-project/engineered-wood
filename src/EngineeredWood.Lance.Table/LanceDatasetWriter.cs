@@ -1933,10 +1933,15 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         if (options.UnverifiedRetention < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(
                 nameof(options), "UnverifiedRetention must not be negative.");
-        // A file no manifest names is deleted only if it was last written at or before this moment.
+        // A file no manifest names is deleted only if it was last written at or before this moment. A retention
+        // longer than all of time (TimeSpan.MaxValue, say: keep such files for ever) would subtract past
+        // DateTime.MinValue and throw, so the cutoff stops there.
+        DateTime nowUtc = DateTime.UtcNow;
         DateTime unverifiedCutoffUtc = options.DeleteUnverified
             ? DateTime.MaxValue
-            : DateTime.UtcNow - options.UnverifiedRetention;
+            : options.UnverifiedRetention >= nowUtc - DateTime.MinValue
+                ? DateTime.MinValue
+                : nowUtc - options.UnverifiedRetention;
 
         string versionsDir = Path.Combine(datasetPath, "_versions");
         string dataDir = Path.Combine(datasetPath, "data");
