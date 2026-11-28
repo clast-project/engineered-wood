@@ -404,9 +404,11 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         IReadOnlyList<LanceField> sessionFields = _sessionFields!;
         if (_mode == LanceWriteMode.Append)
         {
+            // Not the encoding: lance's own append compares Arrow schemas, which carry none, and pylance gives a
+            // struct NONE where this writer gives it PLAIN (#1016).
             ValidateSchemaMatches(
                 _baseManifest!.Fields, sessionFields,
-                "the appended fragments");
+                "the appended fragments", compareEncoding: false);
         }
 
         // --- Build the transaction proto ---
@@ -722,6 +724,12 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
 
     private async Task CloseCurrentFragmentAsync(CancellationToken cancellationToken)
     {
+        // An appended file carries the dataset's field ids, which drop_columns leaves with gaps (#1016), as Update and
+        // Compact's files do (#995). A file whose fields don't match the manifest's shape keeps its own ids, and
+        // FinishAsync refuses it (ValidateSchemaMatches) before anything is committed.
+        if (_mode == LanceWriteMode.Append
+            && DataFileColumns.TryManifestIdsFor(_baseManifest!.Fields, _currentFileWriter.SchemaFields, out _) is { } ids)
+            _currentFileWriter.RenumberFields(ids);
         await _currentFileWriter.FinishAsync(cancellationToken).ConfigureAwait(false);
         // Capture metadata BEFORE disposing the writer (FinalSizeBytes is
         // valid only after FinishAsync).
@@ -753,12 +761,14 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <summary>
     /// Validate that <paramref name="actual"/>'s field list matches
     /// <paramref name="expected"/> exactly (same length, same id, name,
-    /// parent_id, logical_type, encoding per field).
+    /// parent_id, logical_type, and unless <paramref name="compareEncoding"/>
+    /// is false, encoding per field).
     /// </summary>
     private static void ValidateSchemaMatches(
         IReadOnlyList<LanceField> expected,
         IReadOnlyList<LanceField> actual,
-        string subject)
+        string subject,
+        bool compareEncoding = true)
     {
         if (expected.Count != actual.Count)
             throw new InvalidOperationException(
@@ -769,7 +779,7 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
             if (e.Id != a.Id || e.ParentId != a.ParentId
                 || !string.Equals(e.Name, a.Name, StringComparison.Ordinal)
                 || !string.Equals(e.LogicalType, a.LogicalType, StringComparison.Ordinal)
-                || e.Encoding != a.Encoding)
+                || (compareEncoding && e.Encoding != a.Encoding))
             {
                 throw new InvalidOperationException(
                     $"Schema mismatch in {subject} at field {i}: " +
