@@ -112,6 +112,49 @@ public sealed class IndexCarryForwardTests : IDisposable
     }
 
     [Fact]
+    public async Task AFragmentIdBeyond32Bits_RefusesEveryCommit_BeforeWritingAnything()
+    {
+        // max_fragment_id is a u32. Left unset, the high-water mark would be lost, and once those fragments were
+        // compacted away a later commit could take ids x_idx covers again.
+        string dataset = Copy("btree_index_v21");
+        LanceBasePathsTests.RewriteManifests(dataset, m =>
+        {
+            if (m.Fragments.Count == 3) m.Fragments[2].Id = 1UL << 33;
+        });
+        int dataFiles = Directory.GetFiles(Path.Combine(dataset, "data")).Length;
+        ulong version = (await LatestManifestAsync(dataset)).Version;
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => AppendAsync(dataset, 7));
+        await Assert.ThrowsAsync<NotSupportedException>(
+            () => LanceDatasetWriter.DeleteAsync(dataset, Equal("x", LiteralValue.Of(1))).AsTask());
+        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        {
+            await using var writer = await LanceDatasetWriter.OverwriteAsync(dataset);
+        });
+
+        Assert.Equal(version, (await LatestManifestAsync(dataset)).Version);
+        Assert.Equal(dataFiles, Directory.GetFiles(Path.Combine(dataset, "data")).Length);
+    }
+
+    [Fact]
+    public async Task ACommitWhoseNewFragmentWouldPassU32_IsRefusedBeforeThePublish()
+    {
+        string dataset = Copy("btree_index_v21");
+        LanceBasePathsTests.RewriteManifests(dataset, m => m.MaxFragmentId = uint.MaxValue);
+        ulong version = (await LatestManifestAsync(dataset)).Version;
+
+        // A delete adds no fragment, so the mark still fits.
+        await LanceDatasetWriter.DeleteAsync(dataset, Equal("x", LiteralValue.Of(1)));
+        var afterDelete = await LatestManifestAsync(dataset);
+        Assert.Equal(version + 1, afterDelete.Version);
+        Assert.Equal(uint.MaxValue, afterDelete.MaxFragmentId);
+
+        // An append's fragment would be 2^32.
+        await Assert.ThrowsAsync<NotSupportedException>(() => AppendAsync(dataset, 7));
+        Assert.Equal(version + 1, (await LatestManifestAsync(dataset)).Version);
+    }
+
+    [Fact]
     public async Task Overwrite_DropsEveryIndex_AndKeepsNumberingFragments()
     {
         string dataset = Copy("index_vacuumed_v21");

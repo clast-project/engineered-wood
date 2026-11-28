@@ -517,17 +517,25 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// Sets <paramref name="manifest"/>'s <c>max_fragment_id</c> to the highest fragment id it or
     /// <paramref name="previous"/> has used, as lance-table 14.0.3 carries it forward and raises it
     /// (<c>update_max_fragment_id</c>), so a fragment dropped from the end keeps its id from being taken again. It
-    /// stays unset when nothing has used an id, or (as lance cannot represent it) when the id does not fit its u32.
+    /// stays unset only when nothing has used an id. A high-water mark that does not fit the field's u32 refuses the
+    /// commit before the manifest is written: left unset, it would let a later commit take ids again from the
+    /// fragments that remain, or from 0, and a carried index would claim those fragments' rows.
     /// </summary>
     private static void ApplyMaxFragmentId(LanceManifest manifest, LanceManifest? previous)
     {
         ulong? high = FragmentHighWater(manifest);
         if (FragmentHighWater(previous) is { } before && (high is not { } h || before > h))
             high = before;
-        if (high is { } value && value <= uint.MaxValue)
-            manifest.MaxFragmentId = (uint)value;
-        else
+        if (high is not { } value)
+        {
             manifest.ClearMaxFragmentId();
+            return;
+        }
+        if (value > uint.MaxValue)
+            throw new NotSupportedException(
+                $"Cannot commit version {manifest.Version}: its fragment ids reach {value}, beyond the u32 "
+                + "max_fragment_id lance records, so later commits could not avoid reusing an id.");
+        manifest.MaxFragmentId = (uint)value;
     }
 
     /// <summary>
@@ -1634,7 +1642,8 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// <summary>
     /// Refuses a manifest whose writer feature flags this writer does not honour: stable row ids (2), which it would
     /// commit without the flag, <c>next_row_id</c> or the new fragments' row id sequences, table config (8), which
-    /// it would drop, and any flag it does not know. Checked before anything is written.
+    /// it would drop, and any flag it does not know; and a fragment id beyond u32, which <c>max_fragment_id</c> cannot
+    /// record (<see cref="ApplyMaxFragmentId"/>). Checked before anything is written.
     /// </summary>
     private static void ThrowIfUnwritable(LanceManifest manifest, string datasetPath)
     {
@@ -1644,6 +1653,12 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
                 $"Cannot write the Lance dataset at '{datasetPath}': its manifest (version {manifest.Version}) needs "
                 + $"writer feature flags 0x{unsupported:X} (2 = stable row ids, 8 = table config), which "
                 + "LanceDatasetWriter does not maintain; committing would silently drop them.");
+        // Every commit would be refused at the manifest (ApplyMaxFragmentId); refuse before writing any file.
+        if (FragmentHighWater(manifest) is { } high && high > uint.MaxValue)
+            throw new NotSupportedException(
+                $"Cannot write the Lance dataset at '{datasetPath}': its manifest (version {manifest.Version}) has "
+                + $"fragment id {high}, beyond the u32 max_fragment_id lance records, so a commit could not avoid "
+                + "reusing a fragment id.");
     }
 
     /// <summary>
