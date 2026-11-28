@@ -216,12 +216,25 @@ internal sealed class DataFileColumns
     /// own fields by name and parent, so a file that does not match the manifest's shape fails here, not on read.
     /// </summary>
     internal static int[] ManifestIdsFor(IEnumerable<LanceField> manifestFields, IReadOnlyList<LanceField> fileFields)
+        => TryManifestIdsFor(manifestFields, fileFields, out var order) is { } ids
+            ? ids
+            : throw new InvalidOperationException(
+                $"The written file's fields [{string.Join(", ", fileFields.Select(f => f.Name))}] do not match the "
+                + $"manifest's fields [{string.Join(", ", order.Select(f => f.Name))}].");
+
+    /// <summary>
+    /// <see cref="ManifestIdsFor"/>, but <see langword="null"/> when the file's fields do not match the manifest's
+    /// shape; <paramref name="order"/> is the manifest's fields in file order either way.
+    /// </summary>
+    internal static int[]? TryManifestIdsFor(
+        IEnumerable<LanceField> manifestFields, IReadOnlyList<LanceField> fileFields, out IReadOnlyList<LanceField> order)
     {
+        var visited = new List<LanceField>();
+        order = visited;
         var (roots, children) = BuildTree(manifestFields);
-        var order = new List<LanceField>();
         void Visit(LanceField f)
         {
-            order.Add(f);
+            visited.Add(f);
             if (children.TryGetValue(f.Id, out var list))
                 foreach (var c in list) Visit(c);
         }
@@ -229,22 +242,18 @@ internal sealed class DataFileColumns
 
         var fileIndexOfId = new Dictionary<int, int>(fileFields.Count);
         for (int i = 0; i < fileFields.Count; i++) fileIndexOfId[fileFields[i].Id] = i;
-        var manifestIndexOfId = new Dictionary<int, int>(order.Count);
-        for (int i = 0; i < order.Count; i++) manifestIndexOfId[order[i].Id] = i;
+        var manifestIndexOfId = new Dictionary<int, int>(visited.Count);
+        for (int i = 0; i < visited.Count; i++) manifestIndexOfId[visited[i].Id] = i;
 
-        bool same = order.Count == fileFields.Count;
-        for (int i = 0; same && i < order.Count; i++)
+        bool same = visited.Count == fileFields.Count;
+        for (int i = 0; same && i < visited.Count; i++)
         {
-            bool manifestRoot = !manifestIndexOfId.TryGetValue(order[i].ParentId, out int mParent);
+            bool manifestRoot = !manifestIndexOfId.TryGetValue(visited[i].ParentId, out int mParent);
             bool fileRoot = !fileIndexOfId.TryGetValue(fileFields[i].ParentId, out int fParent);
-            same = string.Equals(order[i].Name, fileFields[i].Name, StringComparison.Ordinal)
+            same = string.Equals(visited[i].Name, fileFields[i].Name, StringComparison.Ordinal)
                 && manifestRoot == fileRoot && (manifestRoot || mParent == fParent);
         }
-        if (!same)
-            throw new InvalidOperationException(
-                $"The written file's fields [{string.Join(", ", fileFields.Select(f => f.Name))}] do not match the "
-                + $"manifest's fields [{string.Join(", ", order.Select(f => f.Name))}].");
-        return order.Select(f => f.Id).ToArray();
+        return same ? visited.Select(f => f.Id).ToArray() : null;
     }
 
     /// <summary>

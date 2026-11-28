@@ -168,6 +168,102 @@ public class LanceSchemaEvolutionTests
         }
     }
 
+    // Append numbers its files' fields as the manifest does (#1016): [1, 2] here, not the writer's own [0, 1].
+    // Two fragments, so NewFragmentAsync's file is renumbered too.
+    [Theory]
+    [InlineData("dropped_column_v21")]
+    [InlineData("dropped_column_v20")]
+    public async Task DroppedColumn_AppendCarriesTheManifestsIds(string fixture)
+    {
+        string path = CopyFixture(fixture);
+        try
+        {
+            await using (var ds = await LanceDatasetWriter.AppendAsync(path))
+            {
+                await ds.FileWriter.WriteInt64ColumnAsync("b", new long[] { 40 });
+                await ds.FileWriter.WriteInt64ColumnAsync("c", new long[] { 400 });
+                await ds.NewFragmentAsync();
+                await ds.FileWriter.WriteInt64ColumnAsync("b", new long[] { 50 });
+                await ds.FileWriter.WriteInt64ColumnAsync("c", new long[] { 500 });
+                await ds.FinishAsync();
+            }
+
+            const string expected = "[{\"b\":10,\"c\":100},{\"b\":20,\"c\":200},{\"b\":30,\"c\":300},"
+                + "{\"b\":40,\"c\":400},{\"b\":50,\"c\":500}]";
+            await using (var table = await LanceTable.OpenAsync(path))
+                Assert.Equal(expected, await ReadJsonAsync(table));
+            await AssertPylanceReadsAsync(path, expected);
+
+            var manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
+            Assert.Equal(new[] { 1, 2 }, manifest.Fields.Select(f => f.Id));
+            foreach (var file in manifest.Fragments.Skip(1).SelectMany(f => f.Files))
+                Assert.Equal(new[] { 1, 2 }, file.Fields);
+        }
+        finally
+        {
+            DeleteDirectory(path);
+        }
+    }
+
+    [Fact]
+    public async Task DroppedNestedField_V21_AppendCarriesTheManifestsIds()
+    {
+        string path = CopyFixture("dropped_nested_v21");
+        try
+        {
+            var y = new StringArray.Builder().Append("t").Build();
+            var s = new StructArray(
+                new StructType([new Field("y", StringType.Default, nullable: true)]), 1, [y], ArrowBuffer.Empty);
+            var lb = new ListArray.Builder(Int64Type.Default);
+            lb.Append();
+            ((Int64Array.Builder)lb.ValueBuilder).Append(4).Append(5);
+            await using (var ds = await LanceDatasetWriter.AppendAsync(path))
+            {
+                await ds.FileWriter.WriteColumnAsync("s", s);
+                await ds.FileWriter.WriteColumnAsync("l", lb.Build());
+                await ds.FileWriter.WriteInt64ColumnAsync("c", new long[] { 400 });
+                await ds.FinishAsync();
+            }
+
+            const string expected =
+                "[{\"s\":{\"y\":\"p\"},\"l\":[1],\"c\":100},{\"s\":{\"y\":\"q\"},\"l\":[2,3],\"c\":200},"
+                + "{\"s\":{\"y\":\"r\"},\"l\":[],\"c\":300},{\"s\":{\"y\":\"t\"},\"l\":[4,5],\"c\":400}]";
+            await using (var table = await LanceTable.OpenAsync(path))
+                Assert.Equal(expected, await ReadJsonAsync(table));
+            await AssertPylanceReadsAsync(path, expected);
+
+            // The new file's leaves are the manifest's s.y, l.item and c.
+            var manifest = await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path);
+            var leafIds = manifest.Fields.Where(f => !manifest.Fields.Any(c => c.ParentId == f.Id))
+                .Select(f => f.Id).ToArray();
+            Assert.Equal(leafIds, manifest.Fragments[^1].Files.Single().Fields);
+        }
+        finally
+        {
+            DeleteDirectory(path);
+        }
+    }
+
+    [Fact]
+    public async Task DroppedColumn_AppendOfAnotherSchema_IsStillRefused()
+    {
+        string path = CopyFixture("dropped_column_v21");
+        try
+        {
+            await using var ds = await LanceDatasetWriter.AppendAsync(path);
+            await ds.FileWriter.WriteInt64ColumnAsync("a", new long[] { 4 });
+            await ds.FileWriter.WriteInt64ColumnAsync("b", new long[] { 40 });
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ds.FinishAsync());
+            Assert.Contains("Schema mismatch", ex.Message);
+            // Nothing was committed: the dataset still has only its fixture fragment.
+            Assert.Single((await LanceDatasetWriterMapVersionTests.LatestManifestAsync(path)).Fragments);
+        }
+        finally
+        {
+            DeleteDirectory(path);
+        }
+    }
+
     // Without data_format, lance infers the version from the data files, so a rewrite of a 2.0 dataset writes 2.0.
     [Fact]
     public async Task DroppedColumn_V20_WithoutDataFormat_RewritesAs20()
