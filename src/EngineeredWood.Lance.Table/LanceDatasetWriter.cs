@@ -1842,13 +1842,6 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     }
 
     /// <summary>
-    /// Write a Lance Arrow-IPC deletion file: a single record batch with
-    /// one column of deleted row offsets in ascending order. The proto
-    /// comment says "Int32Array" but pylance / lance-rs require a strict
-    /// schema of <c>{ row_id: uint32 }</c> and reject anything else as a
-    /// "corrupt file". Match pylance.
-    /// </summary>
-    /// <summary>
     /// A deletion file's id, random as lance's (lance-table 14.0.3 <c>io/deletion.rs</c> draws a random u64), so two
     /// operations that rewrite the same fragment's mask at the same read version write different files
     /// (<c>{fragment}-{read_version}-{id}</c>). An id derived from the version, as before, gave both the same name,
@@ -1856,6 +1849,13 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// </summary>
     private static ulong NewDeletionFileId() => BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(), 0);
 
+    /// <summary>
+    /// Write a Lance Arrow-IPC deletion file: a single record batch with
+    /// one column of deleted row offsets in ascending order. The proto
+    /// comment says "Int32Array" but pylance / lance-rs require a strict
+    /// schema of <c>{ row_id: uint32 }</c> and reject anything else as a
+    /// "corrupt file". Match pylance.
+    /// </summary>
     private static async Task WriteDeletionFileArrowAsync(
         string path, IReadOnlyCollection<int> deletedOffsets,
         CancellationToken cancellationToken)
