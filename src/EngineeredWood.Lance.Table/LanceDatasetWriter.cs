@@ -1884,8 +1884,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
     /// what would be deleted without actually deleting anything.</para>
     ///
     /// <para><b>Concurrent commits</b>: vacuum deletes only the manifests of the versions it listed as dropped,
-    /// never one committed since, and keeps every file that a version committed before it starts deleting names.
-    /// It does not yet protect a write that is still in progress, or one that commits while vacuum deletes: that
+    /// never one committed since. Once it has read the retained versions it lists the manifests a second time,
+    /// and keeps every file that a version in that second listing names. It does not yet protect a write that is
+    /// still in progress, or one that commits after that second listing, even before any file is deleted: that
     /// write's files look unreferenced and are deleted (#1005).</para>
     /// </summary>
     public static ValueTask<LanceVacuumResult> VacuumAsync(
@@ -1961,8 +1962,9 @@ public sealed class LanceDatasetWriter : IAsyncDisposable
         if (afterListing is not null)
             await afterListing().ConfigureAwait(false);
 
-        // A version committed since the listing is retained as well: re-list just before deleting, and keep
-        // everything such a version names. Only the versions listed above as dropped are ever deleted.
+        // A version committed since the listing is retained as well: list again, and keep everything a version in
+        // this second listing names. One that commits after it, while its versions are read or files deleted, is
+        // not seen (#1005). Only the versions listed above as dropped are ever deleted.
         ulong listedLatest = allEntries[0].Version;
         var committedSince = (await ManifestPathResolver.ListAllAsync(fs, cancellationToken).ConfigureAwait(false))
             .Where(e => e.Version > listedLatest)
