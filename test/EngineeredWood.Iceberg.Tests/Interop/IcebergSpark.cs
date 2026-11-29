@@ -1,0 +1,110 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+using EngineeredWood.Tests.Interop;
+
+namespace EngineeredWood.Iceberg.Tests.Interop;
+
+/// <summary>
+/// <para>The Spark tier of the Iceberg suite (#953 item 6), through <c>Interop/iceberg_spark_driver.py</c>: Spark 4.1
+/// with <c>iceberg-spark-runtime-4.1_2.13:1.12.0</c>, the reference implementation and the only engine that writes
+/// all of v3. EW and Spark commit to the same tables in Hadoop catalogs, a layout both read and write.</para>
+///
+/// <para><b>Cost.</b> A SparkSession takes 15-35 seconds to start, so the driver runs in serve mode (one session for
+/// the whole run), and its commands are whole steps of a scenario. This tier runs nightly
+/// (<c>interop-nightly.yml</c>), not per commit.</para>
+///
+/// <para><b>Setup.</b> A JDK 17+ (<c>JAVA_HOME</c>) and <c>pip install pyspark==4.1.2</c>. The Iceberg runtime
+/// comes from Maven through Ivy unless <c>EW_ICEBERG_SPARK_JAR</c> names a local jar. On Windows, <c>HADOOP_HOME</c>
+/// must hold <c>bin\winutils.exe</c> and <c>hadoop.dll</c>. <c>EW_ICEBERG_SPARK_PYTHON</c> names an interpreter to
+/// use instead of the one on PATH. Without these the tests skip, unless
+/// <c>EW_REQUIRE_ICEBERG_SPARK_INTEROP=1</c>.</para>
+/// </summary>
+internal static class IcebergSpark
+{
+    /// <summary>The versions these tests were established against. Recorded, not enforced.</summary>
+    public const string ValidatedAgainstVersion = "pyspark 4.1.2 / iceberg-spark-runtime-4.1_2.13 1.12.0";
+
+    private const string InterpreterOverrideEnvVar = "EW_ICEBERG_SPARK_PYTHON";
+
+    private static readonly InteropDriver Driver = new(
+        scriptName: "iceberg_spark_driver.py",
+        // The runtime jar is built for one Spark minor; another one fails deep inside the first command.
+        probeExpression: "import json, pyspark; "
+            + "assert pyspark.__version__.startswith('4.1.'), 'pyspark 4.1.x (iceberg-spark-runtime-4.1)'; "
+            + "print(json.dumps({'v': pyspark.__version__}))",
+        requireEnvVar: "EW_REQUIRE_ICEBERG_SPARK_INTEROP",
+        // A cold start pays JVM boot plus, without EW_ICEBERG_SPARK_JAR, Ivy resolution of the runtime jar.
+        timeoutMs: 600_000,
+        environment: BuildEnvironment,
+        preflight: Preflight,
+        persistent: true,
+        interpreterOverrideEnvVar: InterpreterOverrideEnvVar);
+
+    public static void Require() => Driver.Require();
+
+    /// <summary>Builds <paramref name="scenario"/>'s target and stage tables in a Hadoop catalog over
+    /// <paramref name="warehouse"/>, and returns what Spark reads of each.</summary>
+    public static JsonElement Create(string warehouse, string scenario) =>
+        Driver.Invoke("create", new { warehouse, scenario });
+
+    /// <summary>What Spark reads of the target table now.</summary>
+    public static JsonElement Describe(string warehouse, string scenario) =>
+        Driver.Invoke("describe", new { warehouse, scenario });
+
+    /// <summary>Spark commits the scenario's next change to the target, then rewrites its manifests; returns what it
+    /// reads after each.</summary>
+    public static JsonElement CommitOnTop(string warehouse, string scenario) =>
+        Driver.Invoke("commit_on_top", new { warehouse, scenario });
+
+    /// <summary>The same prerequisites as the Delta suite's Spark tier, checked before a session fails deep inside
+    /// the JVM with an error that does not name them.</summary>
+    private static string? Preflight()
+    {
+        string? javaHome = System.Environment.GetEnvironmentVariable("JAVA_HOME");
+        bool javaOnPath = (System.Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator)
+            .Any(dir => !string.IsNullOrWhiteSpace(dir) && JavaExistsIn(dir));
+        if (string.IsNullOrEmpty(javaHome) && !javaOnPath)
+            return "no JDK found (set JAVA_HOME, or put java on PATH); Spark 4.1 needs Java 17+";
+        if (!string.IsNullOrEmpty(javaHome) && !JavaExistsIn(Path.Combine(javaHome, "bin")))
+            return $"JAVA_HOME is set to '{javaHome}' but no java executable is under its bin directory";
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            string? hadoopHome = System.Environment.GetEnvironmentVariable("HADOOP_HOME");
+            if (string.IsNullOrEmpty(hadoopHome))
+                return "HADOOP_HOME is not set; Spark on Windows needs winutils.exe + hadoop.dll";
+            // Both: without hadoop.dll, Spark fails later with UnsatisfiedLinkError (NativeIO$Windows.access0).
+            foreach (string file in new[] { "winutils.exe", "hadoop.dll" })
+            {
+                if (!File.Exists(Path.Combine(hadoopHome, "bin", file)))
+                    return $"HADOOP_HOME is set to '{hadoopHome}' but bin\\{file} is missing";
+            }
+        }
+
+        if (System.Environment.GetEnvironmentVariable("EW_ICEBERG_SPARK_JAR") is { Length: > 0 } jar && !File.Exists(jar))
+            return $"EW_ICEBERG_SPARK_JAR is set to '{jar}', which does not exist";
+
+        return null;
+    }
+
+    private static bool JavaExistsIn(string dir) =>
+        File.Exists(Path.Combine(dir, "java.exe")) || File.Exists(Path.Combine(dir, "java"));
+
+    private static IReadOnlyDictionary<string, string> BuildEnvironment()
+    {
+        // PYSPARK_PYTHON is not set here: the driver sets it to its own interpreter, whichever one the probe chose.
+        var env = new Dictionary<string, string>();
+
+        // hadoop.dll must be on PATH, not only under HADOOP_HOME, or the first directory listing throws
+        // UnsatisfiedLinkError (NativeIO$Windows.access0).
+        if (System.Environment.GetEnvironmentVariable("HADOOP_HOME") is { Length: > 0 } hadoopHome)
+            env["PATH"] = Path.Combine(hadoopHome, "bin") + Path.PathSeparator + System.Environment.GetEnvironmentVariable("PATH");
+
+        return env;
+    }
+}
