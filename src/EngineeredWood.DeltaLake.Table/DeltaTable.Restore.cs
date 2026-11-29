@@ -464,12 +464,64 @@ public sealed partial class DeltaTable
         {
             var (v, modified) = commits[i];
             var actions = await _log.ReadCommitAsync(v, cancellationToken).ConfigureAwait(false);
-            long timestamp = InCommitTimestamp.GetTimestampFromActions(actions) ?? modified;
-            if (previous is { } p && timestamp <= p)
-                timestamp = p + 1;
+            long timestamp = CommitTimestamp(actions, modified, previous);
             previous = timestamp;
             yield return (v, timestamp);
         }
+    }
+
+    /// <summary>
+    /// One commit's time in the walk, as time travel resolves it below the in-commit-timestamp range and as
+    /// <see cref="GetHistoryAsync"/> reports it there: the in-commit timestamp, else <c>commitInfo.timestamp</c>, else
+    /// <paramref name="modified"/> (the commit file's modification time); raised to one past
+    /// <paramref name="previous"/>, the previous commit's result, where it is not already later. Shared so that the
+    /// time history shows for a version resolves back to that version (#1024).
+    /// </summary>
+    private static long CommitTimestamp(IReadOnlyList<DeltaAction> actions, long modified, long? previous)
+    {
+        long timestamp = InCommitTimestamp.GetTimestampFromActions(actions) ?? modified;
+        return previous is { } p && timestamp <= p ? p + 1 : timestamp;
+    }
+
+    /// <summary>
+    /// The index in <paramref name="commits"/> where the in-commit-timestamp range begins, as time travel decides it
+    /// (<see cref="FindCommitAtTimestampAsync"/>), and so as <see cref="GetHistoryAsync"/> reports it: from that index
+    /// on, a commit's time is its own <c>inCommitTimestamp</c>, unadjusted; below it, the walk's. Null when there is
+    /// no such range and every commit is walked.
+    /// </summary>
+    /// <remarks>
+    /// <para>The first commit at or after <see cref="InCommitTimestamp.EnablementVersionKey"/>, or the first commit when
+    /// none is recorded, read without a commit read. <paramref name="configuration"/> must be the latest version's
+    /// (<see cref="LatestConfigurationAsync"/>).</para>
+    ///
+    /// <para><b>A writer that never recorded where they began.</b> With no enablement recorded, the first listed commit
+    /// is read: one without an <c>inCommitTimestamp</c> says a writer turned them on mid-life without recording where,
+    /// and its unstamped commits form a prefix of the listing (cleanup removes the oldest first), so this one read
+    /// finds them. There is then no range: a search could probe only the stamped suffix and miss that the walk raises
+    /// it past a later informational timestamp before it (#690 review).</para>
+    /// </remarks>
+    private async ValueTask<int?> InCommitTimestampRangeStartAsync(
+        List<(long Version, long Modified)> commits, IReadOnlyDictionary<string, string>? configuration,
+        CancellationToken cancellationToken)
+    {
+        if (!InCommitTimestamp.IsEnabled(configuration))
+            return null;
+
+        if (InCommitTimestamp.GetEnablement(configuration) is { } enablement)
+        {
+            int rangeStart = 0;
+            while (rangeStart < commits.Count && commits[rangeStart].Version < enablement.Version)
+                rangeStart++;
+            return rangeStart;
+        }
+
+        if (commits.Count > 0
+            && InCommitTimestamp.GetStrictTimestamp(
+                await _log.ReadCommitAsync(commits[0].Version, cancellationToken).ConfigureAwait(false)) is null)
+        {
+            return null;
+        }
+        return 0;
     }
 
     /// <summary>
@@ -518,41 +570,22 @@ public sealed partial class DeltaTable
     /// reach back over a later disable and re-enable, and if the re-enabled run was stamped by a clock set back, the
     /// search can skip the unstamped gap and answer from the earlier run (#690 review).</para>
     ///
-    /// <para><b>A writer that never recorded where they began.</b> With no enablement recorded, the first listed commit
-    /// is read first: one without an <c>inCommitTimestamp</c> means the range is not what the configuration claims,
-    /// and the whole log is walked as before. A probe without one does the same.</para>
+    /// <para><b>Where the range begins</b> is <see cref="InCommitTimestampRangeStartAsync"/>'s answer, which history
+    /// shares. Without a range, or where a probe finds a commit without an <c>inCommitTimestamp</c>, the whole log is
+    /// walked.</para>
     /// </remarks>
     private async ValueTask<(long Version, long Timestamp)?> FindCommitAtTimestampAsync(
         List<(long Version, long Modified)> commits, IReadOnlyDictionary<string, string>? configuration,
         long targetMs, CancellationToken cancellationToken)
     {
         int end = commits.Count;
-        if (InCommitTimestamp.IsEnabled(configuration))
+        if (await InCommitTimestampRangeStartAsync(commits, configuration, cancellationToken).ConfigureAwait(false)
+            is { } rangeStart)
         {
-            var enablement = InCommitTimestamp.GetEnablement(configuration);
-            int rangeStart = 0;
-            if (enablement is { } e)
-            {
-                while (rangeStart < commits.Count && commits[rangeStart].Version < e.Version)
-                    rangeStart++;
-            }
-
             InCommitTimestampSearch search;
-            if (enablement is { } en && targetMs < en.Timestamp)
+            if (InCommitTimestamp.GetEnablement(configuration) is { } en && targetMs < en.Timestamp)
             {
                 search = InCommitTimestampSearch.BeforeFirst;
-            }
-            else if (enablement is null && commits.Count > 0
-                     && InCommitTimestamp.GetStrictTimestamp(
-                         await _log.ReadCommitAsync(commits[0].Version, cancellationToken).ConfigureAwait(false))
-                         is null)
-            {
-                // No enablement recorded claims every commit is stamped. A first commit that is not says a writer
-                // turned them on mid-life without recording where, and its unstamped commits form a prefix of the
-                // listing (cleanup removes the oldest first), so this one read finds them. The search could otherwise
-                // probe only the stamped suffix and miss that the walk raises it past a later informational
-                // timestamp before it (#690 review).
-                search = InCommitTimestampSearch.Unsearchable;
             }
             else
             {
