@@ -168,8 +168,8 @@ class V2Typed:
         _sql(f"INSERT INTO {t} VALUES {_typed_rows(1, 4)}")
         _sql(f"INSERT INTO {t} VALUES {_typed_rows(5, 4)}")
         _sql(f"ALTER TABLE {t} CREATE TAG before_ew")
-        catalog, _, table = t.partition(".")
-        _sql(f"CALL {catalog}.system.compute_table_stats(table => '{table}')")
+        catalog, _, in_catalog = t.partition(".")  # "w....db.target" -> "w...", "db.target"
+        _sql(f"CALL {catalog}.system.compute_table_stats(table => '{in_catalog}')")
 
     more = [("insert", None, f"VALUES {_typed_rows(20, 3)}")]
 

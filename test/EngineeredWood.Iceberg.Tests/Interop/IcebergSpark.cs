@@ -78,8 +78,12 @@ internal static class IcebergSpark
             string? hadoopHome = System.Environment.GetEnvironmentVariable("HADOOP_HOME");
             if (string.IsNullOrEmpty(hadoopHome))
                 return "HADOOP_HOME is not set; Spark on Windows needs winutils.exe + hadoop.dll";
-            if (!File.Exists(Path.Combine(hadoopHome, "bin", "winutils.exe")))
-                return $"HADOOP_HOME is set to '{hadoopHome}' but bin\\winutils.exe is missing";
+            // Both: without hadoop.dll, Spark fails later with UnsatisfiedLinkError (NativeIO$Windows.access0).
+            foreach (string file in new[] { "winutils.exe", "hadoop.dll" })
+            {
+                if (!File.Exists(Path.Combine(hadoopHome, "bin", file)))
+                    return $"HADOOP_HOME is set to '{hadoopHome}' but bin\\{file} is missing";
+            }
         }
 
         if (System.Environment.GetEnvironmentVariable("EW_ICEBERG_SPARK_JAR") is { Length: > 0 } jar && !File.Exists(jar))

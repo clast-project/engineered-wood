@@ -53,6 +53,9 @@ public sealed class IcebergSparkInteropTests : IDisposable
         var before = created.GetProperty("target");
         var staged = created.GetProperty("stage");
         var beforeJson = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!;
+        // The scenario holds a statistics file, or the metadata comparison below has none to keep.
+        if (scenario == "v2_typed")
+            Assert.NotEmpty(beforeJson["statistics"]?.AsArray() ?? []);
 
         var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
         var ops = new TableOperations(catalog.Resolver);
