@@ -93,13 +93,8 @@ internal static class IcebergSpark
 
     private static IReadOnlyDictionary<string, string> BuildEnvironment()
     {
-        // Spark starts its Python workers by name: they must be the driver's interpreter, or pyspark's version
-        // check fails with an error that reads like a Spark bug.
-        var env = new Dictionary<string, string>
-        {
-            ["PYSPARK_PYTHON"] = System.Environment.GetEnvironmentVariable(InterpreterOverrideEnvVar) is { Length: > 0 } py
-                ? py : "python",
-        };
+        // PYSPARK_PYTHON is not set here: the driver sets it to its own interpreter, whichever one the probe chose.
+        var env = new Dictionary<string, string>();
 
         // hadoop.dll must be on PATH, not only under HADOOP_HOME, or the first directory listing throws
         // UnsatisfiedLinkError (NativeIO$Windows.access0).

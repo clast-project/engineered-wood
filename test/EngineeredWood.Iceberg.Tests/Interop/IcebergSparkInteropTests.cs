@@ -94,7 +94,7 @@ public sealed class IcebergSparkInteropTests : IDisposable
 
         AssertOnlyCommitFieldsChanged(beforeJson, JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!);
 
-        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, ewSnapshot, lineage: false);
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, ewSnapshot, lineageBefore: null);
     }
 
     /// <summary>
@@ -146,7 +146,7 @@ public sealed class IcebergSparkInteropTests : IDisposable
         Assert.Equal(0, snapshot["added-rows"]!.GetValue<long>());
         AssertOtherRefsUnchanged(before, after, committed.Metadata.CurrentSnapshotId!.Value);
 
-        var top = await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, lineage: true);
+        var top = await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
         var rowIds = Items(top, "lineage").Select(r => r.GetProperty("_row_id").GetInt64()).ToList();
         Assert.Equal(rowIds.Count, rowIds.Distinct().Count());
         var newRows = Items(top, "lineage").Where(r => r.GetProperty("id").GetInt64() >= 300).ToList();
@@ -155,21 +155,43 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
-    /// Spark commits the scenario's next change on top of EW's commit, then rewrites every manifest, which reads
-    /// each entry EW wrote. Its rows and pruning hold through the rewrite, and EW reads the files Spark lists.
-    /// Returns what Spark reads after the rewrite.
+    /// <para>Spark commits the scenario's next change (inserts and deletes) on top of EW's commit, then rewrites every
+    /// manifest, which reads each entry EW wrote.</para>
+    ///
+    /// <para>After its commit, main holds exactly the rows the driver derives from EW's snapshot with plain DataFrame
+    /// operations, outside Iceberg: EW's rows survive Spark's commit unless Spark deleted them. In v3, every row that
+    /// survives keeps the <c>_row_id</c>, <c>_last_updated_sequence_number</c> and <c>_file</c> it had in
+    /// <paramref name="lineageBefore"/>. The rewrite then changes no row and no row id, pruning holds after both, and
+    /// EW reads the files Spark lists. Returns what Spark reads after the rewrite.</para>
     /// </summary>
     private async Task<JsonElement> AssertSparkCommitsOnTopAsync(
-        string scenario, FileSystemCatalog catalog, TableOperations ops, long ewSnapshot, bool lineage)
+        string scenario, FileSystemCatalog catalog, TableOperations ops, long ewSnapshot, List<JsonElement>? lineageBefore)
     {
         var top = IcebergSpark.CommitOnTop(_warehouse, scenario);
         var afterCommit = top.GetProperty("after_commit");
         var afterRewrite = top.GetProperty("after_rewrite");
+        Assert.Equal(ewSnapshot, top.GetProperty("base_snapshot_id").GetInt64());
+        AssertSameRows(Items(top, "expected_rows"), Items(afterCommit, "rows"));
+        if (lineageBefore is not null)
+        {
+            var earlier = lineageBefore.ToDictionary(r => r.GetProperty("id").GetInt64());
+            int survivors = 0;
+            foreach (var row in Items(afterCommit, "lineage"))
+            {
+                if (!earlier.TryGetValue(row.GetProperty("id").GetInt64(), out var before))
+                    continue;
+                Assert.Equal(Canonical([before]), Canonical([row]));
+                survivors++;
+            }
+
+            Assert.True(survivors > 0);
+        }
+
         // to_json leaves a null field out: the first snapshot has no parent_id at all.
         Assert.Contains(Items(afterCommit, "snapshots"),
             s => s.TryGetProperty("parent_id", out var parent) && parent.GetInt64() == ewSnapshot);
         AssertSameRows(Items(afterCommit, "rows"), Items(afterRewrite, "rows"));
-        if (lineage)
+        if (lineageBefore is not null)
             AssertSameRows(Items(afterCommit, "lineage"), Items(afterRewrite, "lineage"));
         AssertPrunesAsItScans(afterCommit);
         AssertPrunesAsItScans(afterRewrite);

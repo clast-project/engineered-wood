@@ -44,6 +44,10 @@ def _spark():
 
     from pyspark.sql import SparkSession
 
+    # Spark starts its Python workers by name. They must be this interpreter: another one fails pyspark's version
+    # check, or is not there at all (a PATH with python3 but no python).
+    os.environ["PYSPARK_PYTHON"] = sys.executable
+
     builder = (
         SparkSession.builder.appName("ew-iceberg-interop")
         .master("local[1]")
@@ -103,6 +107,10 @@ def _sql(text):
 # metadata-only), and the metadata around them is EW's. `predicates` are filters Spark evaluates with its own
 # pruning (partition summaries, partition values, column bounds) and again over the collected rows without any,
 # so a manifest EW summarized wrongly shows up as a row Spark skipped.
+#
+# `more` is the change Spark commits on top of EW's commit: ("insert", ref, query) and ("delete", ref, predicate),
+# ref None for main or a branch name. Declarative, so the rows main must hold afterwards can be derived without
+# Iceberg (see _commit).
 
 TYPED_COLUMNS = (
     "id BIGINT, i INT, d DECIMAL(10, 2), s STRING, bin BINARY, dt DATE, "
@@ -163,9 +171,7 @@ class V2Typed:
         catalog, _, table = t.partition(".")
         _sql(f"CALL {catalog}.system.compute_table_stats(table => '{table}')")
 
-    @staticmethod
-    def more(t):
-        _sql(f"INSERT INTO {t} VALUES {_typed_rows(20, 3)}")
+    more = [("insert", None, f"VALUES {_typed_rows(20, 3)}")]
 
 
 class V2Partitioned:
@@ -182,9 +188,7 @@ class V2Partitioned:
                  TBLPROPERTIES ({_props(2)})""")
         _sql(f"INSERT INTO {t} VALUES {_typed_rows(9, 6) if staged else _typed_rows(1, 8)}")
 
-    @staticmethod
-    def more(t):
-        _sql(f"INSERT INTO {t} VALUES {_typed_rows(20, 3)}")
+    more = [("insert", None, f"VALUES {_typed_rows(20, 3)}"), ("delete", None, "id = 3")]
 
 
 class V2Evolved:
@@ -207,9 +211,7 @@ class V2Evolved:
         _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT), CAST(id % 7 AS INT) "
              f"FROM range({start}, {end})")
 
-    @staticmethod
-    def more(t):
-        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), 1, 9 FROM range(60, 63)")
+    more = [("insert", None, "SELECT id, concat('row', id), 1, 9 FROM range(60, 63)"), ("delete", None, "id = 45")]
 
 
 class V2PositionDeletes:
@@ -231,9 +233,7 @@ class V2PositionDeletes:
         _sql(f"DELETE FROM {t} WHERE id % 5 = 0")
         _sql(f"UPDATE {t} SET s = 'updated' WHERE id % 9 = 0")
 
-    @staticmethod
-    def more(t):
-        _sql(f"DELETE FROM {t} WHERE id % 10 = 1")
+    more = [("delete", None, "id % 10 = 1")]
 
 
 class V2Branches:
@@ -255,10 +255,8 @@ class V2Branches:
         _sql(f"INSERT INTO {t}.branch_b1 SELECT id, 'b1' FROM range(100, 103)")
         _sql(f"INSERT INTO {t} SELECT id, 'main' FROM range(5, 8)")
 
-    @staticmethod
-    def more(t):
-        _sql(f"INSERT INTO {t} SELECT id, 'main' FROM range(8, 10)")
-        _sql(f"INSERT INTO {t}.branch_b1 SELECT id, 'b1' FROM range(103, 105)")
+    more = [("insert", None, "SELECT id, 'main' FROM range(8, 10)"),
+            ("insert", "b1", "SELECT id, 'b1' FROM range(103, 105)")]
 
 
 class V3DeletionVectors:
@@ -281,10 +279,7 @@ class V3DeletionVectors:
         _sql(f"DELETE FROM {t} WHERE id % 7 = 0")
         _sql(f"UPDATE {t} SET s = 'updated' WHERE id IN (1, 101, 201)")
 
-    @staticmethod
-    def more(t):
-        _sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range(300, 310)")
-        _sql(f"DELETE FROM {t} WHERE id = 2")
+    more = [("insert", None, "SELECT id, concat('row', id) FROM range(300, 310)"), ("delete", None, "id = 2")]
 
 
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors)}
@@ -368,16 +363,44 @@ def cmd_describe(args):
     return _describe(args["warehouse"], args.get("table", "target"), scenario)
 
 
+def _commit(t, ops):
+    """Runs a scenario's `more` against `t`, and returns the snapshot it started from with the rows main must hold
+    afterwards. Those are derived from that snapshot's rows with plain DataFrame operations (a union for an insert,
+    a filter for a delete), so a commit that lost or changed rows it should have kept does not also move the
+    expected answer."""
+    from pyspark.sql import functions as F
+
+    main_snapshot = _sql(f"SELECT snapshot_id FROM {t}.refs WHERE name = 'main'").collect()[0].snapshot_id
+    expected = _sql(f"SELECT * FROM {t} VERSION AS OF {main_snapshot}")
+    schema = expected.schema
+    for kind, ref, text in ops:
+        target = t if ref is None else f"{t}.branch_{ref}"
+        if kind == "insert":
+            _sql(f"INSERT INTO {target} {text}")
+            if ref is None:
+                expected = expected.unionAll(_sql(text).toDF(*schema.names).select(
+                    *[F.col(f.name).cast(f.dataType) for f in schema.fields]))
+        elif kind == "delete":
+            _sql(f"DELETE FROM {target} WHERE {text}")
+            if ref is None:
+                expected = expected.filter(f"NOT coalesce({text}, false)")
+        else:
+            raise ValueError(f"unknown operation {kind}")
+    return main_snapshot, _rows(expected.orderBy("id"))
+
+
 def cmd_commit_on_top(args):
-    """Spark commits on top of the target as it now stands (EW's commit included), then rewrites every manifest,
-    which reads each entry EW wrote, and returns what it reads afterwards."""
+    """Spark commits the scenario's change on top of main as it now stands (EW's commit), then rewrites every
+    manifest, which reads each entry EW wrote. Returns the snapshot Spark started from, the rows main must then
+    hold, and what Spark reads after its commit and after the rewrite."""
     scenario = SCENARIOS[args["scenario"]]
     catalog = _catalog(args["warehouse"])
     t = f"{catalog}.{NS}.target"
-    scenario.more(t)
-    before = _describe(args["warehouse"], "target", scenario)
+    base, expected = _commit(t, scenario.more)
+    after_commit = _describe(args["warehouse"], "target", scenario)
     _sql(f"CALL {catalog}.system.rewrite_manifests(table => '{NS}.target')")
-    return {"after_commit": before, "after_rewrite": _describe(args["warehouse"], "target", scenario)}
+    return {"base_snapshot_id": base, "expected_rows": expected,
+            "after_commit": after_commit, "after_rewrite": _describe(args["warehouse"], "target", scenario)}
 
 
 COMMANDS = {
