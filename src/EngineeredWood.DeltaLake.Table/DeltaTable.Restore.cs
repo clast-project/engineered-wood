@@ -464,7 +464,7 @@ public sealed partial class DeltaTable
         {
             var (v, modified) = commits[i];
             var actions = await _log.ReadCommitAsync(v, cancellationToken).ConfigureAwait(false);
-            long timestamp = CommitTimestampWalk.Walked(actions, modified, previous);
+            long timestamp = InCommitTimestamp.WalkedTimestamp(actions, modified, previous);
             previous = timestamp;
             yield return (v, timestamp);
         }

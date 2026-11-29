@@ -267,10 +267,19 @@ public static class InCommitTimestamp
     /// snapshot's own, or, when it has none and the commit will be timestamped, read from the base version's commit.
     /// </summary>
     /// <remarks>
-    /// A snapshot that ends on a checkpoint has no timestamp unless the table already had in-commit timestamps (the
-    /// snapshot builder reads one only then). A commit that turns them on is the case left: its floor is the commit
-    /// before it, as Spark's is (<c>snapshot.timestamp</c>). Read only when the commit will carry a timestamp, so
-    /// no other commit pays for it. Null when it cannot be read; the timestamp is then the clock's alone.
+    /// <para>A snapshot that ends on a checkpoint has no timestamp unless the table already had in-commit timestamps
+    /// (the snapshot builder reads one only then). A commit that turns them on is the case left. Read only when the
+    /// commit will carry a timestamp, so no other commit pays for it. Null when it cannot be read; the timestamp is
+    /// then the clock's alone.</para>
+    ///
+    /// <para><b>A commit that turns them on mid-life is floored at the previous commit's RAISED time</b> (#1033), the
+    /// time time travel and history give it (<see cref="ReadRaisedTimestampAsync"/>), not its stored one. Below the
+    /// enablement point those raise a tie or a backwards step to one past the commit before, so the raised time can
+    /// be later than the stored one. Floored at the stored time, the enablement timestamp could reach the raised
+    /// time, and time travel to that time answers from the in-commit-timestamp range: the earlier commit could not be
+    /// reached by timestamp. Spark floors at <c>snapshot.timestamp</c>, the previous commit file's raw modification
+    /// time, and keeps that boundary. This reads every listed commit, once, on a rare operation; where that fails the
+    /// previous commit's stored time is used, as before.</para>
     /// </remarks>
     internal static async ValueTask<long?> ResolvePreviousTimestampAsync(
         TransactionLog log, Snapshot.Snapshot? baseSnapshot, IReadOnlyList<DeltaAction> actions,
@@ -278,16 +287,35 @@ public static class InCommitTimestamp
     {
         if (baseSnapshot is null)
             return null;
-        if (baseSnapshot.InCommitTimestamp is { } known)
-            return known;
-
         MetadataAction? installed = null;
         foreach (var action in actions)
         {
             if (action is MetadataAction metadata)
                 installed = metadata;
         }
-        if (!IsEnabled(installed is null ? baseSnapshot.Metadata.Configuration : installed.Configuration))
+        bool timestamped = IsEnabled(installed is null ? baseSnapshot.Metadata.Configuration : installed.Configuration);
+
+        // Before the snapshot's own timestamp: on a table without in-commit timestamps that is the stored
+        // commitInfo.timestamp, which is the floor this replaces.
+        if (timestamped && !IsEnabled(baseSnapshot.Metadata.Configuration))
+        {
+            try
+            {
+                if (await ReadRaisedTimestampAsync(log, baseSnapshot.Version, cancellationToken).ConfigureAwait(false)
+                    is { } raised)
+                {
+                    return raised;
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Falls back to the previous commit's stored time below.
+            }
+        }
+
+        if (baseSnapshot.InCommitTimestamp is { } known)
+            return known;
+        if (!timestamped)
             return null;
 
         try
@@ -300,6 +328,66 @@ public static class InCommitTimestamp
             return null;
         }
     }
+
+    /// <summary>How many commit reads <see cref="ReadRaisedTimestampAsync"/> keeps in flight.</summary>
+    private const int RaisedTimestampReadsInFlight = 16;
+
+    /// <summary>
+    /// The time of the commit at <paramref name="version"/> as the walk gives it (<see cref="WalkedTimestamp"/>),
+    /// from the first listed commit: the time time travel and history report for a commit below the
+    /// in-commit-timestamp range. Null when <paramref name="version"/>'s commit file is not listed.
+    /// </summary>
+    /// <remarks>
+    /// The walk starts at the first commit still listed, as time travel's does, so on a log that cleanup has
+    /// shortened it gives the time time travel will see. Each commit's time depends on every one before it, so every
+    /// commit up to <paramref name="version"/> is read: a few at a time, applied in order.
+    /// </remarks>
+    internal static async ValueTask<long?> ReadRaisedTimestampAsync(
+        TransactionLog log, long version, CancellationToken cancellationToken)
+    {
+        var modified = new SortedDictionary<long, long>();
+        await foreach (var file in LogDirectory.ListAsync(log.FileSystem, cancellationToken).ConfigureAwait(false))
+        {
+            if (DeltaVersion.TryParseCommitVersion(Path.GetFileName(file.Path), out long v) && v <= version)
+                modified[v] = file.LastModified.ToUnixTimeMilliseconds();
+        }
+        if (!modified.ContainsKey(version))
+            return null;
+
+        var commits = modified.ToList();
+        long? previous = null;
+        for (int start = 0; start < commits.Count; start += RaisedTimestampReadsInFlight)
+        {
+            var batch = commits.GetRange(start, Math.Min(RaisedTimestampReadsInFlight, commits.Count - start));
+            var read = await Task.WhenAll(
+                batch.Select(c => log.ReadCommitAsync(c.Key, cancellationToken).AsTask())).ConfigureAwait(false);
+            for (int i = 0; i < batch.Count; i++)
+                previous = WalkedTimestamp(read[i], batch[i].Value, previous);
+        }
+        return previous;
+    }
+
+    /// <summary>
+    /// One commit's time in the walk time travel and history use below the in-commit-timestamp range: the in-commit
+    /// timestamp, else <c>commitInfo.timestamp</c>, else <paramref name="modified"/> (the commit file's modification
+    /// time); raised to one past <paramref name="previous"/>, the previous commit's result, where it is not already
+    /// later. Spark uses the modification time where this library uses <c>commitInfo.timestamp</c>. The two differ by
+    /// the time the commit took to write, unless the log was copied, and preferring <c>commitInfo.timestamp</c> lets
+    /// a copied log still resolve.
+    /// </summary>
+    internal static long WalkedTimestamp(IReadOnlyList<DeltaAction> actions, long modified, long? previous)
+    {
+        long timestamp = GetTimestampFromActions(actions) ?? modified;
+        return previous is { } p && timestamp <= p ? p + 1 : timestamp;
+    }
+
+    /// <summary>
+    /// <paramref name="previous"/>, the floor of a commit being rebased, moved past one concurrent commit of
+    /// <paramref name="actions"/> that landed below it: to that commit's walked time (<see cref="WalkedTimestamp"/>).
+    /// For a commit without a timestamp, whose modification time is not at hand here, one past.
+    /// </summary>
+    internal static long? AdvancePastConcurrent(long? previous, IReadOnlyList<DeltaAction> actions) =>
+        GetTimestampFromActions(actions) is { } stored ? WalkedTimestamp(actions, stored, previous) : previous + 1;
 
     /// <summary>
     /// Prepends a <see cref="CommitInfo"/> (the first action) to a commit, recording <c>operation</c> and a
@@ -343,8 +431,9 @@ public static class InCommitTimestamp
     /// <param name="operationMetrics">Written as <c>commitInfo.operationMetrics</c>, a map of strings as Spark
     /// writes it. A commitInfo the actions already carry keeps its own if it has one.</param>
     /// <param name="previousCommitTimestamp">The timestamp of the commit at <paramref name="version"/> - 1, when
-    /// known: its in-commit timestamp, or its <c>commitInfo.timestamp</c> if it has none. The in-commit timestamp
-    /// written here is kept strictly after it.</param>
+    /// known: its in-commit timestamp, or its <c>commitInfo.timestamp</c> if it has none; for a commit that turns
+    /// in-commit timestamps on mid-life, the time time travel gives it (<see cref="ResolvePreviousTimestampAsync"/>).
+    /// The in-commit timestamp written here is kept strictly after it.</param>
     /// <param name="txnId">The transaction's <see cref="TxnIdKey"/>, the same on every attempt of it; null mints one.
     /// A commitInfo the actions already carry keeps its own if it has one.</param>
     /// <exception cref="ArgumentException"><paramref name="commitProperties"/> names a key the commitInfo

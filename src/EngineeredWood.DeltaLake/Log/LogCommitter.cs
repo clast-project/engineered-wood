@@ -113,7 +113,7 @@ public sealed class LogCommitter
         // id is what lets a committer recognise its own commit after a lost reply.
         string txnId = InCommitTimestamp.NewTxnId();
         // The timestamp of the commit just below `attemptVersion`, which an in-commit timestamp must come after.
-        // Moves with each rebase to the newest concurrent commit, as Spark's resolveTimestampOrderingConflicts does.
+        // Moves with each rebase past the concurrent commits, as Spark's resolveTimestampOrderingConflicts does.
         long? previousTimestamp = await InCommitTimestamp.ResolvePreviousTimestampAsync(
             _log, baseSnapshot, stagedActions, cancellationToken).ConfigureAwait(false);
         for (int attempt = 0; ; attempt++)
@@ -280,11 +280,10 @@ public sealed class LogCommitter
                         attemptedVersion: attemptVersion);
                 }
 
-                if (concurrent.Count > 0
-                    && InCommitTimestamp.GetTimestampFromActions(concurrent[concurrent.Count - 1].Item2) is { } newest)
-                {
-                    previousTimestamp = previousTimestamp is { } p && p > newest ? p : newest;
-                }
+                // Past each concurrent commit in turn, as the walk dates them (#1033): one tied with the floor, or
+                // stepped back below it, still moves the floor one past.
+                foreach (var (_, concurrentActions) in concurrent)
+                    previousTimestamp = InCommitTimestamp.AdvancePastConcurrent(previousTimestamp, concurrentActions);
                 attemptVersion = latest + 1; // no conflict — rebase and retry
             }
         }
