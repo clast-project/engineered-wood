@@ -345,12 +345,7 @@ public static class InCommitTimestamp
     internal static async ValueTask<long?> ReadRaisedTimestampAsync(
         TransactionLog log, long version, CancellationToken cancellationToken)
     {
-        var modified = new SortedDictionary<long, long>();
-        await foreach (var file in LogDirectory.ListAsync(log.FileSystem, cancellationToken).ConfigureAwait(false))
-        {
-            if (DeltaVersion.TryParseCommitVersion(Path.GetFileName(file.Path), out long v) && v <= version)
-                modified[v] = file.LastModified.ToUnixTimeMilliseconds();
-        }
+        var modified = await ListCommitModificationTimesAsync(log, version, cancellationToken).ConfigureAwait(false);
         if (!modified.ContainsKey(version))
             return null;
 
@@ -365,6 +360,22 @@ public static class InCommitTimestamp
                 previous = WalkedTimestamp(read[i], batch[i].Value, previous);
         }
         return previous;
+    }
+
+    /// <summary>
+    /// The modification time of each listed commit file up to <paramref name="maxVersion"/>, by version, ascending:
+    /// the time the walk falls back to for a commit with no timestamp. One listing.
+    /// </summary>
+    internal static async ValueTask<SortedDictionary<long, long>> ListCommitModificationTimesAsync(
+        TransactionLog log, long maxVersion, CancellationToken cancellationToken)
+    {
+        var modified = new SortedDictionary<long, long>();
+        await foreach (var file in LogDirectory.ListAsync(log.FileSystem, cancellationToken).ConfigureAwait(false))
+        {
+            if (DeltaVersion.TryParseCommitVersion(Path.GetFileName(file.Path), out long v) && v <= maxVersion)
+                modified[v] = file.LastModified.ToUnixTimeMilliseconds();
+        }
+        return modified;
     }
 
     /// <summary>
@@ -384,10 +395,15 @@ public static class InCommitTimestamp
     /// <summary>
     /// <paramref name="previous"/>, the floor of a commit being rebased, moved past one concurrent commit of
     /// <paramref name="actions"/> that landed below it: to that commit's walked time (<see cref="WalkedTimestamp"/>).
-    /// For a commit without a timestamp, whose modification time is not at hand here, one past.
+    /// <paramref name="modified"/> is its commit file's modification time, which the walk uses when the commit
+    /// carries no timestamp; the caller lists it only then (#1046 review). Without either, one past.
     /// </summary>
-    internal static long? AdvancePastConcurrent(long? previous, IReadOnlyList<DeltaAction> actions) =>
-        GetTimestampFromActions(actions) is { } stored ? WalkedTimestamp(actions, stored, previous) : previous + 1;
+    internal static long? AdvancePastConcurrent(long? previous, IReadOnlyList<DeltaAction> actions, long? modified)
+    {
+        if ((GetTimestampFromActions(actions) ?? modified) is { } time)
+            return WalkedTimestamp(actions, time, previous);
+        return previous + 1;
+    }
 
     /// <summary>
     /// Prepends a <see cref="CommitInfo"/> (the first action) to a commit, recording <c>operation</c> and a

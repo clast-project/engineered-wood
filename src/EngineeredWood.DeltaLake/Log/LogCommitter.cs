@@ -281,11 +281,44 @@ public sealed class LogCommitter
                 }
 
                 // Past each concurrent commit in turn, as the walk dates them (#1033): one tied with the floor, or
-                // stepped back below it, still moves the floor one past.
-                foreach (var (_, concurrentActions) in concurrent)
-                    previousTimestamp = InCommitTimestamp.AdvancePastConcurrent(previousTimestamp, concurrentActions);
+                // stepped back below it, still moves the floor one past. Only those from this attempt's version on:
+                // `concurrent` starts at the base on every collision, and an earlier rebase already moved the floor
+                // past the ones below (#1046 review).
+                SortedDictionary<long, long>? modified = null;
+                foreach (var (version, concurrentActions) in concurrent)
+                {
+                    if (version < attemptVersion)
+                        continue;
+                    long? fileTime = null;
+                    if (InCommitTimestamp.GetTimestampFromActions(concurrentActions) is null)
+                    {
+                        // The walk dates a commit without a timestamp by its file's modification time. Listed once,
+                        // and only for such a commit, which this library never writes.
+                        modified ??= await ListModificationTimesOrEmptyAsync(latest, cancellationToken)
+                            .ConfigureAwait(false);
+                        fileTime = modified.TryGetValue(version, out long m) ? m : null;
+                    }
+                    previousTimestamp = InCommitTimestamp.AdvancePastConcurrent(
+                        previousTimestamp, concurrentActions, fileTime);
+                }
                 attemptVersion = latest + 1; // no conflict — rebase and retry
             }
+        }
+    }
+
+    // The commit files' modification times up to `maxVersion`; empty when the listing fails, which leaves the floor
+    // one past a commit without a timestamp rather than failing the commit.
+    private async ValueTask<SortedDictionary<long, long>> ListModificationTimesOrEmptyAsync(
+        long maxVersion, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await InCommitTimestamp.ListCommitModificationTimesAsync(_log, maxVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new SortedDictionary<long, long>();
         }
     }
 }

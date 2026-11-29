@@ -7,6 +7,7 @@ using Apache.Arrow;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Log;
+using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -312,6 +313,107 @@ public class InCommitTimestampMidLifeTests : IDisposable
         AssertEnablementStamped(4);
         Assert.Equal(t + 4, InCommitTimestampOf(4));
         Assert.Equal([t, t + 1, t + 2, t + 3, t + 4], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// #1046 review: rebased twice, over two concurrent commits tied at T, one per collision. Each collision lists
+    /// the concurrent commits from the base, so the second must not walk the first again: T + 5, not T + 6.
+    /// </summary>
+    [Fact]
+    public async Task EnablingRebasedTwice_CountsEachConcurrentCommitOnce()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await (await PlainCommitsAtAsync(t, t, t)).DisposeAsync();
+        var inner = new LocalTableFileSystem(_tempDir);
+        var log = new TransactionLog(inner);
+        var racing = new CommitRacingFileSystem(inner, races: 2, async version =>
+            await log.WriteCommitAsync(version, [InCommitTimestamp.CreateCommitInfo(t, "WRITE", includeInCommitTimestamp: false)]));
+
+        await using (var table = await DeltaTable.OpenAsync(racing))
+        {
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+            Assert.Equal(5, table.CurrentSnapshot.Version);
+        }
+
+        AssertEnablementStamped(5);
+        Assert.Equal(t + 5, InCommitTimestampOf(5));
+        Assert.Equal([t, t + 1, t + 2, t + 3, t + 4, t + 5], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// #1046 review: a concurrent commit with no timestamp at all, from another writer, is dated by its file's
+    /// modification time, as the walk dates it. Moving the floor only one past it stamped T + 4, before that time,
+    /// and v3 could not be reached by timestamp.
+    /// </summary>
+    [Fact]
+    public async Task EnablingRebasedOverAConcurrentCommitWithoutATimestamp_FloorsAtItsFileTime()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await (await PlainCommitsAtAsync(t, t, t)).DisposeAsync();
+        var inner = new LocalTableFileSystem(_tempDir);
+        var racing = new CommitRacingFileSystem(inner, races: 1, async version =>
+        {
+            string file = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+            Assert.True(await inner.TryWriteAllBytesAsync(
+                $"_delta_log/{version:D20}.json", System.Text.Encoding.UTF8.GetBytes("{\"commitInfo\":{\"operation\":\"WRITE\"}}\n")));
+            File.SetLastWriteTimeUtc(file, DateTimeOffset.FromUnixTimeMilliseconds(t + 1_000).UtcDateTime);
+        });
+
+        await using (var table = await DeltaTable.OpenAsync(racing))
+        {
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+            Assert.Equal(4, table.CurrentSnapshot.Version);
+        }
+
+        Assert.Equal(t + 1_001, InCommitTimestampOf(4));
+        Assert.Equal([t, t + 1, t + 2, t + 1_000, t + 1_001], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// Runs <c>race</c> with the version just before each of this handle's first <c>races</c> commit-file writes,
+    /// so another writer takes that version first.
+    /// </summary>
+    private sealed class CommitRacingFileSystem(ITableFileSystem inner, int races, Func<long, Task> race)
+        : ITableFileSystem
+    {
+        private int _left = races;
+
+        public PathNameConstraints PathConstraints => inner.PathConstraints;
+
+        public async ValueTask<bool> TryWriteAllBytesAsync(
+            string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            if (path.StartsWith("_delta_log/", StringComparison.Ordinal)
+                && DeltaVersion.TryParseCommitVersion(Path.GetFileName(path), out long version)
+                && Interlocked.Decrement(ref _left) >= 0)
+            {
+                await race(version);
+            }
+            return await inner.TryWriteAllBytesAsync(path, data, cancellationToken);
+        }
+
+        public ValueTask<IRandomAccessFile> OpenReadAsync(string path, CancellationToken cancellationToken = default)
+            => inner.OpenReadAsync(path, cancellationToken);
+
+        public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken cancellationToken = default)
+            => inner.ListAsync(prefix, cancellationToken);
+
+        public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default)
+            => inner.ReadAllBytesAsync(path, cancellationToken);
+
+        public ValueTask<ISequentialFile> CreateAsync(
+            string path, bool overwrite = false, CancellationToken cancellationToken = default)
+            => inner.CreateAsync(path, overwrite, cancellationToken);
+
+        public ValueTask DeleteAsync(string path, CancellationToken cancellationToken = default)
+            => inner.DeleteAsync(path, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(string path, CancellationToken cancellationToken = default)
+            => inner.ExistsAsync(path, cancellationToken);
+
+        public ValueTask WriteAllBytesAsync(
+            string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+            => inner.WriteAllBytesAsync(path, data, cancellationToken);
     }
 
     [Fact]
