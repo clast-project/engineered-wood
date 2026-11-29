@@ -6592,11 +6592,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .ConfigureAwait(false);
 
         // One listing serves both the range and the commit times, which are history's (#1032): the same listing,
-        // and the same in-commit-timestamp range start, that GetHistoryAsync uses.
+        // and the in-commit-timestamp range start GetHistoryAsync uses. The range start comes from the handle's
+        // snapshot, not from LatestConfigurationAsync as history's does: the feed reads nothing past the snapshot,
+        // and bringing the configuration up to date would read the newer commits (#1044 review). The feed's times
+        // are the same either way unless a newer commit turned in-commit timestamps off: one that turned them on
+        // starts the range after the feed's end, so the commits in the feed are walked under both.
         var commits = await ListCommitsAsync(cancellationToken).ConfigureAwait(false);
         int? ictRangeStart = await InCommitTimestampRangeStartAsync(
-                commits, await LatestConfigurationAsync(commits, cancellationToken).ConfigureAwait(false),
-                cancellationToken)
+                commits, snapshot.Metadata.Configuration, cancellationToken)
             .ConfigureAwait(false);
 
         var emitted = ChangeDataFeed.CdfReader.ReadChangesAsync(
