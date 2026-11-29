@@ -740,13 +740,20 @@ implemented.
 **Catalogs.** Only `FileSystemCatalog` and `InMemoryCatalog`. No REST, Glue,
 Hive, JDBC, Nessie, Polaris or Snowflake Open Catalog.
 
-**Delete files are not applied.** `ScanResult.DeleteFiles` lists them, but
-nothing filters rows by position or equality deletes, sequence numbers, or
-V3 deletion vectors.
+**Delete files are not applied.** `TableScan` attaches to each
+`FileScanTask` the deletes that apply to its data file (by sequence number,
+partition and referenced data file, with a deletion vector replacing the
+file's position deletes), but nothing reads them yet: there is no data read
+path (#954 items 9 and 10).
 
-**Scan planning.** `TableScan` has no `AsOfTimestamp()` (it exists in
-`TimeTravel`), incremental scans, per-file residuals, branch/tag selection,
-or split planning.
+**Scan planning (#954 item 8).** `TableScan` prunes data files by column
+metrics only: not yet by manifest partition summaries or partition tuples,
+so a partition filter plans more files than Iceberg Java does (never
+fewer). Each task's residual is the whole filter. It also attaches an
+equality delete whose key ranges cannot overlap the data file's, which Java
+skips. `AsOfTime` picks the latest snapshot of any branch at or before the
+time (`TimeTravel.AsOfTimestamp`), where Java follows the main branch's
+snapshot log. No incremental scans or split planning.
 
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
 reorder, nested add, or `FIRST`/`AFTER`. No format-version upgrade.

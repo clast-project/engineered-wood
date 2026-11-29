@@ -30,7 +30,7 @@ public class ManifestValuesTests
     }
 
     [Fact]
-    public void UuidBounds_AreNotUsedForPlanning()
+    public async Task UuidBounds_AreNotUsedForPlanning()
     {
         // Iceberg Java orders UUIDs by signed 64-bit halves: from its point of view this range holds
         // 00000000-0000-0000-0000-000000000000 (the low half 0 lies between 0x8000... and 0x0000...0001's
@@ -47,10 +47,19 @@ public class ManifestValuesTests
         Assert.False(decoded.ColumnUpperBounds!.ContainsKey(2));
         Assert.True(decoded.ColumnLowerBounds.ContainsKey(1));
 
-        var metadata = TableMetadata.Create(TableSchema, location: Path.GetTempPath());
         var filter = EngineeredWood.Iceberg.Expressions.Expressions.Equal(
             new UnboundReference("key"), new LiteralExpression(LiteralValue.Of(Guid.Empty)));
-        var planned = new TableScan(metadata, TestResolvers.For(new LocalTableFileSystem(Path.GetTempPath()))).Filter(filter).PlanFiles([decoded]);
-        Assert.Single(planned.DataFiles);
+        string dir = Path.Combine(Path.GetTempPath(), $"iceberg-uuid-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var planned = await Tests.Expressions.ScanTestTables.PlanAsync(
+                new LocalTableFileSystem(dir), TableSchema, Path.Combine(dir, "t"), [file], s => s.Filter(filter));
+            Assert.Single(planned.Tasks);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

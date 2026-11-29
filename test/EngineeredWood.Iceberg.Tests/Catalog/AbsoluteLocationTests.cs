@@ -68,7 +68,7 @@ public class AbsoluteLocationTests : IDisposable
 
         var reloaded = await new FileSystemCatalog(new LocalTableFileSystem(_root)).LoadTableAsync(table.Identifier);
         var scan = await new TableScan(reloaded.Metadata, catalog.Resolver).PlanFilesAsync();
-        Assert.Equal(table.Location + "/data/a.parquet", scan.DataFiles.Single().FilePath);
+        Assert.Equal(table.Location + "/data/a.parquet", scan.Tasks.Single().File.FilePath);
     }
 
     /// <summary>A warehouse under a broader registration (one client for a whole bucket, say) works as one of its own.</summary>

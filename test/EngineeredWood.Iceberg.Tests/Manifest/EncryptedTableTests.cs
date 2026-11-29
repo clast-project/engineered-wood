@@ -134,7 +134,7 @@ public class EncryptedTableTests : IDisposable
         var md = await TableWithOneSnapshotAsync();
         Assert.False(md.IsEncrypted);
         var result = await new TableScan(md, TestResolvers.For(_fs)).PlanFilesAsync();
-        Assert.Single(result.DataFiles);
+        Assert.Single(result.Tasks);
     }
 
     [Fact]
@@ -149,14 +149,6 @@ public class EncryptedTableTests : IDisposable
             async () => await _ops.ListDataFilesAsync(md));
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
             async () => await _ops.ListDeleteFilesAsync(md));
-    }
-
-    [Theory]
-    [MemberData(nameof(Encryptions))]
-    public async Task PlanningCallerSuppliedFiles_IsRefused(string how)
-    {
-        var md = Encrypt(await TableWithOneSnapshotAsync(), how);
-        Assert.Throws<UnsupportedTableFeatureException>(() => new TableScan(md, TestResolvers.For(_fs)).PlanFiles([File1]));
     }
 
     [Theory]

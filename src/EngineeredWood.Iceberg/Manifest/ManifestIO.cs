@@ -202,18 +202,28 @@ public static class ManifestIO
     /// <see cref="ReadSnapshotManifestListAsync"/>, and <see cref="UnsupportedTableFeatureException"/> when the
     /// manifest or a file it lists is encrypted.
     /// </summary>
+    internal static ValueTask<List<ManifestEntry>> ReadSnapshotManifestAsync(
+        ITableFileSystem fs, TableMetadata metadata, Snapshot snapshot, ManifestListEntry manifest, CancellationToken ct) =>
+        ReadSnapshotManifestAsync(fs, metadata, snapshot, manifest, boundsSchema: null, ct);
+
+    /// <summary>
+    /// As <see cref="ReadSnapshotManifestAsync(ITableFileSystem, TableMetadata, Snapshot, ManifestListEntry, CancellationToken)"/>,
+    /// with the column bounds decoded against <paramref name="boundsSchema"/>: the schema a scan binds its filter
+    /// to, which is the snapshot's when time-travelling. Null means the table's current schema.
+    /// </summary>
     internal static async ValueTask<List<ManifestEntry>> ReadSnapshotManifestAsync(
-        ITableFileSystem fs, TableMetadata metadata, Snapshot snapshot, ManifestListEntry manifest, CancellationToken ct)
+        ITableFileSystem fs, TableMetadata metadata, Snapshot snapshot, ManifestListEntry manifest, Schema? boundsSchema,
+        CancellationToken ct)
     {
         var decoded = await ReadSnapshotManifestDecodedAsync(fs, metadata, snapshot, manifest, ct).ConfigureAwait(false);
-        // Bounds are decoded against the current schema, which planning binds filters to.
-        var columnTypes = ManifestValues.BoundColumnTypes(metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId));
+        var columnTypes = ManifestValues.BoundColumnTypes(
+            boundsSchema ?? metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId));
         return ManifestCodec.Inherit(decoded, manifest)
             .Select(e => e with { DataFile = ManifestValues.WithDecodedBounds(e.DataFile, columnTypes) })
             .ToList();
     }
 
-    /// <summary>As <see cref="ReadSnapshotManifestAsync"/>, but before inheritance and with what a rewrite needs to know.</summary>
+    /// <summary>As <see cref="ReadSnapshotManifestAsync(ITableFileSystem, TableMetadata, Snapshot, ManifestListEntry, Schema, CancellationToken)"/>, but before inheritance and with what a rewrite needs to know.</summary>
     internal static async ValueTask<DecodedManifest> ReadSnapshotManifestDecodedAsync(
         ITableFileSystem fs, TableMetadata metadata, Snapshot snapshot, ManifestListEntry manifest, CancellationToken ct)
     {

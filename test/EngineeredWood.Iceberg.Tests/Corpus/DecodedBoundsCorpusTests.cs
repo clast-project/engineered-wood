@@ -66,12 +66,12 @@ public class DecodedBoundsCorpusTests
         foreach (var file in files)
         {
             var result = await new TableScan(md, Corpus.Resolver).Filter(Ex.Equal("id", Bound(file.ColumnLowerBounds))).PlanFilesAsync();
-            Assert.Contains(result.DataFiles, f => f.FilePath == file.FilePath);
-            Assert.True(result.DataFiles.Count < files.Count, "a point filter prunes some files");
+            Assert.Contains(result.Tasks, t => t.File.FilePath == file.FilePath);
+            Assert.True(result.Tasks.Count < files.Count, "a point filter prunes some files");
         }
 
         long max = files.Max(f => Bound(f.ColumnUpperBounds));
-        Assert.Empty((await new TableScan(md, Corpus.Resolver).Filter(Ex.GreaterThan("id", max)).PlanFilesAsync()).DataFiles);
+        Assert.Empty((await new TableScan(md, Corpus.Resolver).Filter(Ex.GreaterThan("id", max)).PlanFilesAsync()).Tasks);
     }
 
     private static int Compare(JsonElement metric, string key, IcebergType type, int fieldId,

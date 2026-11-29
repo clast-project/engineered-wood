@@ -219,11 +219,9 @@ public class TableOperationsTests : IDisposable
 
         await Assert.ThrowsAsync<InvalidDataException>(
             async () => await new EngineeredWood.Iceberg.Expressions.TableScan(dangling, TestResolvers.For(_fs)).PlanFilesAsync());
-        Assert.Throws<InvalidDataException>(
-            () => new EngineeredWood.Iceberg.Expressions.TableScan(dangling, TestResolvers.For(_fs)).PlanFiles([]));
         await Assert.ThrowsAsync<InvalidDataException>(async () => await _ops.ListDataFilesAsync(dangling));
 
         // A table with no current snapshot is still empty.
-        Assert.Empty((await new EngineeredWood.Iceberg.Expressions.TableScan(CreateTable(), TestResolvers.For(_fs)).PlanFilesAsync()).DataFiles);
+        Assert.Empty((await new EngineeredWood.Iceberg.Expressions.TableScan(CreateTable(), TestResolvers.For(_fs)).PlanFilesAsync()).Tasks);
     }
 }

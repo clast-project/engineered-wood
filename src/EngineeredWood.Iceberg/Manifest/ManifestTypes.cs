@@ -99,7 +99,10 @@ public sealed record DataFile
     public long? BlockSizeInBytes { get; init; }
     /// <summary>Per-column sizes in bytes, keyed by field ID.</summary>
     public IReadOnlyDictionary<int, long>? ColumnSizes { get; init; }
-    /// <summary>Per-column non-null value counts, keyed by field ID.</summary>
+    /// <summary>
+    /// Per-column value counts, keyed by field ID: every value, null and NaN ones included (spec field 109). A
+    /// column's non-null count is this minus its <see cref="NullValueCounts"/>.
+    /// </summary>
     public IReadOnlyDictionary<int, long>? ValueCounts { get; init; }
     /// <summary>Per-column null value counts, keyed by field ID.</summary>
     public IReadOnlyDictionary<int, long>? NullValueCounts { get; init; }
