@@ -149,7 +149,8 @@ public class HistoryTests : IDisposable
 
     // Writes commits at the given stored timestamps, with in-commit timestamps turned on mid-life at `ictFrom`
     // (its enablement point recorded), so the history before and inside the in-commit-timestamp range can be set.
-    private async Task WriteMidLifeIctTableAsync(long[] timestamps, int ictFrom)
+    // Versions in `unstamped` carry no inCommitTimestamp even inside the range: a log the configuration misdescribes.
+    private async Task WriteMidLifeIctTableAsync(long[] timestamps, int ictFrom, int[]? unstamped = null)
     {
         const string schema =
             """{"type":"struct","fields":[{"name":"id","type":"long","nullable":true,"metadata":{}}]}""";
@@ -159,7 +160,8 @@ public class HistoryTests : IDisposable
             var actions = new List<DeltaAction>
             {
                 InCommitTimestamp.CreateCommitInfo(
-                    timestamps[v], v == 0 ? "CREATE TABLE" : "WRITE", includeInCommitTimestamp: v >= ictFrom),
+                    timestamps[v], v == 0 ? "CREATE TABLE" : "WRITE",
+                    includeInCommitTimestamp: v >= ictFrom && unstamped?.Contains(v) != true),
             };
             if (v == 0)
             {
@@ -228,6 +230,19 @@ public class HistoryTests : IDisposable
                 DateTimeOffset.FromUnixTimeMilliseconds(history[(int)version].TimestampMs));
             Assert.Equal(expected, snapshot.Version);
         }
+    }
+
+    // #1031 review: a commit inside the in-commit-timestamp range without an inCommitTimestamp. A search that probes
+    // it walks the whole log instead, raising v3's stored T + 2 past v2's T + 5. History reported v3's stored time,
+    // which is before the enablement timestamp, so time travel walked below the range and gave v1. History now
+    // reports the walk's times from the unstamped commit on.
+    [Fact]
+    public async Task History_UnstampedCommitInsideTheRange_ReportsTheWalksTimesFromThere()
+    {
+        const long t = 1_700_000_000_000;
+        await WriteMidLifeIctTableAsync([t, t, t + 5, t + 2], ictFrom: 2, unstamped: [2]);
+
+        await AssertHistoryResolvesAsync([t, t + 1, t + 5, t + 6]);
     }
 
     [Fact]

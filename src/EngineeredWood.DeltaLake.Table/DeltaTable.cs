@@ -3056,6 +3056,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // ahead of the consumer, and the entries still come out in version order, which the timestamp adjustment
         // needs: each commit's time depends on the one before it.
         long? previous = null;
+        bool rangeBroken = false;
         await foreach (var (index, version, modified, actions) in BoundedParallel.SelectInOrderAsync(
                            ListedCommitsAsync(commits),
                            EffectiveConcurrentRequests,
@@ -3063,11 +3064,17 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                await _log.ReadCommitAsync(c.Version, ct).ConfigureAwait(false)),
                            cancellationToken).ConfigureAwait(false))
         {
-            // In the range, the search answers with the stored in-commit timestamp. A commit there without one
-            // makes the search walk instead, so it gets the walk's time.
-            long ts = index >= rangeStart && Log.InCommitTimestamp.GetStrictTimestamp(actions) is { } stamped
-                ? stamped
-                : CommitTimestamp(actions, modified, previous);
+            // In the range, the search answers with the stored in-commit timestamp. A commit there without one is a
+            // range the configuration misdescribes: a search that probes it gives up and walks the whole log, so
+            // from that commit on history reports the walk's times (#1031 review). A search that misses the gap can
+            // still answer from the stored timestamps; no single set of times matches every probe path on such a
+            // log, and this one matches the walk the search falls back to.
+            long? stamped = index >= rangeStart && !rangeBroken
+                ? Log.InCommitTimestamp.GetStrictTimestamp(actions)
+                : null;
+            if (index >= rangeStart && stamped is null)
+                rangeBroken = true;
+            long ts = stamped ?? CommitTimestamp(actions, modified, previous);
             previous = ts;
             string? op = null;
             string? opParams = null;
