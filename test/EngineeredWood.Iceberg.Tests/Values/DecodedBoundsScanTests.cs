@@ -5,6 +5,7 @@ using System.Numerics;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Tests.Expressions;
 using EngineeredWood.Iceberg.Values;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
@@ -16,10 +17,26 @@ namespace EngineeredWood.Iceberg.Tests.Values;
 /// <summary>
 /// Bounds as a manifest carries them, bytes per field id, decoded with
 /// <see cref="SingleValueBinary.TryDecodeBound"/> and handed to <see cref="TableScan"/>, which prunes with the
-/// shared <see cref="StatisticsEvaluator"/>. This is the path the manifest codec (#586) feeds.
+/// shared <see cref="StatisticsEvaluator"/>. This is the path the manifest codec (#586) feeds: the files are
+/// committed with their raw bounds, and the planner decodes them against the scan's schema.
 /// </summary>
-public class DecodedBoundsScanTests
+public class DecodedBoundsScanTests : IDisposable
 {
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"iceberg-bounds-{Guid.NewGuid():N}");
+    private readonly LocalTableFileSystem _fs;
+
+    public DecodedBoundsScanTests()
+    {
+        Directory.CreateDirectory(_tempDir);
+        _fs = new LocalTableFileSystem(_tempDir);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+            Directory.Delete(_tempDir, recursive: true);
+    }
+
     private static readonly DateTimeOffset Epoch = new(1970, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // The current schema. "id" was an int when the old file was written, "ts" a date; both promoted since.
@@ -51,13 +68,13 @@ public class DecodedBoundsScanTests
 
     private static readonly DataFile[] Files = [OldFile, NewFile, OddFile];
 
-    private static ScanResult Plan(Predicate filter)
-    {
-        var metadata = TableMetadata.Create(CurrentSchema, location: "memory://table");
-        return new TableScan(metadata, TestResolvers.For(new LocalTableFileSystem(Path.GetTempPath()))).Filter(filter).PlanFiles(Files);
-    }
+    private ScanPlan Plan(Predicate filter) => Plan(CurrentSchema, Files, filter);
 
-    private static string[] Paths(ScanResult r) => r.DataFiles.Select(f => f.FilePath).ToArray();
+    private ScanPlan Plan(Schema schema, IReadOnlyList<DataFile> files, Predicate filter) =>
+        ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, Guid.NewGuid().ToString("N")), files, s => s.Filter(filter))
+            .GetAwaiter().GetResult();
+
+    private static string[] Paths(ScanPlan r) => r.Tasks.Select(t => t.File.FilePath.Substring(ScanTestTables.DataDirectory.Length)).ToArray();
 
     /// <summary>
     /// A truncated upper bound is stored already incremented: Iceberg Java 1.12 truncates <c>[00 FF]</c> to one byte
@@ -79,35 +96,23 @@ public class DecodedBoundsScanTests
             RecordCount = 1,
             FileSizeInBytes = 100,
             NullValueCounts = new Dictionary<int, long> { [1] = 0, [2] = 0 },
-            ColumnLowerBounds = DecodeAll(schema, new() { [1] = "00", [2] = "616263" }), // 00, "abc"
-            ColumnUpperBounds = DecodeAll(schema, new() { [1] = "01", [2] = "616264" }), // 01, "abd"
+            LowerBounds = Raw(new() { [1] = "00", [2] = "616263" }), // 00, "abc"
+            UpperBounds = Raw(new() { [1] = "01", [2] = "616264" }), // 01, "abd"
         };
 
-        ScanResult Plan(Predicate p) => new TableScan(TableMetadata.Create(schema, location: "memory://table"),
-            new StorageResolver()).Filter(p).PlanFiles([file]);
+        ScanPlan PlanOne(Predicate p) => Plan(schema, [file], p);
 
         // The file holds fx = [00 FF] and s = "abcdef".
-        Assert.Single(Plan(Cmp("fx", ComparisonOperator.GreaterThan, LiteralValue.Of(new byte[] { 0x00 }))).DataFiles);
-        Assert.Single(Plan(Cmp("fx", ComparisonOperator.Equal, LiteralValue.Of(new byte[] { 0x00, 0xFF }))).DataFiles);
-        Assert.Single(Plan(Cmp("s", ComparisonOperator.GreaterThan, LiteralValue.Of("abc"))).DataFiles);
-        Assert.Single(Plan(Cmp("s", ComparisonOperator.Equal, LiteralValue.Of("abcdef"))).DataFiles);
+        Assert.Single(PlanOne(Cmp("fx", ComparisonOperator.GreaterThan, LiteralValue.Of(new byte[] { 0x00 }))).Tasks);
+        Assert.Single(PlanOne(Cmp("fx", ComparisonOperator.Equal, LiteralValue.Of(new byte[] { 0x00, 0xFF }))).Tasks);
+        Assert.Single(PlanOne(Cmp("s", ComparisonOperator.GreaterThan, LiteralValue.Of("abc"))).Tasks);
+        Assert.Single(PlanOne(Cmp("s", ComparisonOperator.Equal, LiteralValue.Of("abcdef"))).Tasks);
 
         // And the bounds still prune what is truly outside them.
-        Assert.Empty(Plan(Cmp("fx", ComparisonOperator.GreaterThan, LiteralValue.Of(new byte[] { 0x01 }))).DataFiles);
-        Assert.Empty(Plan(Cmp("s", ComparisonOperator.Equal, LiteralValue.Of("abz"))).DataFiles);
+        Assert.Empty(PlanOne(Cmp("fx", ComparisonOperator.GreaterThan, LiteralValue.Of(new byte[] { 0x01 }))).Tasks);
+        Assert.Empty(PlanOne(Cmp("s", ComparisonOperator.Equal, LiteralValue.Of("abz"))).Tasks);
     }
 
-    private static Dictionary<int, LiteralValue> DecodeAll(Schema schema, Dictionary<int, string> raw)
-    {
-        var bounds = new Dictionary<int, LiteralValue>();
-        foreach (var (id, hex) in raw)
-        {
-            Assert.True(SingleValueBinary.TryDecodeBound(schema.Fields.Single(f => f.Id == id).Type, FromHex(hex), out var b));
-            bounds[id] = b;
-        }
-
-        return bounds;
-    }
 
     [Fact]
     public void PromotedIntBounds_PruneALongPredicate()
@@ -148,7 +153,7 @@ public class DecodedBoundsScanTests
     private static Predicate Cmp(string column, ComparisonOperator op, LiteralValue value) =>
         new ComparisonPredicate(new UnboundReference(column), op, new LiteralExpression(value));
 
-    // ── Building files as a manifest would ──
+    // Building files as a manifest holds them: raw bounds, decoded by the planner.
 
     private static DataFile File(string path, Dictionary<int, string> lower, Dictionary<int, string> upper) => new()
     {
@@ -156,22 +161,12 @@ public class DecodedBoundsScanTests
         RecordCount = 10,
         FileSizeInBytes = 1000,
         NullValueCounts = new Dictionary<int, long> { [1] = 0, [2] = 0, [3] = 0, [4] = 0, [5] = 0 },
-        ColumnLowerBounds = Decode(lower),
-        ColumnUpperBounds = Decode(upper),
+        LowerBounds = Raw(lower),
+        UpperBounds = Raw(upper),
     };
 
-    private static Dictionary<int, LiteralValue> Decode(Dictionary<int, string> raw)
-    {
-        var bounds = new Dictionary<int, LiteralValue>();
-        foreach (var (id, hex) in raw)
-        {
-            var type = CurrentSchema.Fields.Single(f => f.Id == id).Type;
-            if (SingleValueBinary.TryDecodeBound(type, FromHex(hex), out var bound))
-                bounds[id] = bound;
-        }
-
-        return bounds;
-    }
+    private static Dictionary<int, byte[]> Raw(Dictionary<int, string> hex) =>
+        hex.ToDictionary(b => b.Key, b => FromHex(b.Value));
 
     private static string I32(int v) => ToHex(BitConverter.GetBytes(v));
 

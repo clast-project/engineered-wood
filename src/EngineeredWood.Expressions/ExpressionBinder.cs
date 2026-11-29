@@ -19,7 +19,7 @@ namespace EngineeredWood.Expressions;
 /// </remarks>
 public sealed class ExpressionBinder
 {
-    private readonly Func<string, int?> _resolver;
+    private readonly Func<UnboundReference, BoundReference?> _resolver;
     private readonly bool _allowUnresolved;
 
     /// <summary>
@@ -36,7 +36,31 @@ public sealed class ExpressionBinder
     /// </param>
     public ExpressionBinder(Func<string, int?> resolver, bool allowUnresolved = false)
     {
-        _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
+        if (resolver is null)
+            throw new ArgumentNullException(nameof(resolver));
+        // The resolver maps a top-level column's name. A struct field's path is not one, though its dotted Name
+        // may spell a top-level column's (#771), so it is never offered.
+        _resolver = u => u.NameParts.Count == 1 && resolver(u.Name) is { } id ? new BoundReference(id, u.Name) : null;
+        _allowUnresolved = allowUnresolved;
+    }
+
+    /// <summary>
+    /// Creates a binder backed by a path resolver, for a schema whose struct fields have ids of their own.
+    /// </summary>
+    /// <param name="resolver">
+    /// Maps a reference's path (<see cref="UnboundReference.NameParts"/>, never its dotted
+    /// <see cref="UnboundReference.Name"/>) to the reference it binds to, or returns null for a path the schema
+    /// does not have. The resolver chooses the bound reference's <see cref="BoundReference.Name"/>.
+    /// </param>
+    /// <param name="allowUnresolved">
+    /// When true, references that the resolver returns null for are left as
+    /// <see cref="UnboundReference"/> rather than throwing. Default: false.
+    /// </param>
+    public ExpressionBinder(Func<IReadOnlyList<string>, BoundReference?> resolver, bool allowUnresolved = false)
+    {
+        if (resolver is null)
+            throw new ArgumentNullException(nameof(resolver));
+        _resolver = u => resolver(u.NameParts);
         _allowUnresolved = allowUnresolved;
     }
 
@@ -105,11 +129,8 @@ public sealed class ExpressionBinder
         switch (expression)
         {
             case UnboundReference u:
-                // The resolver maps a top-level column's name. A struct field's path is not one, though its
-                // dotted Name may spell a top-level column's (#771), so it is never offered.
-                int? id = u.NameParts.Count == 1 ? _resolver(u.Name) : null;
-                if (id.HasValue)
-                    return new BoundReference(id.Value, u.Name);
+                if (_resolver(u) is { } bound)
+                    return bound;
                 if (_allowUnresolved)
                     return u;
                 throw new UnboundReferenceException(u.Name);

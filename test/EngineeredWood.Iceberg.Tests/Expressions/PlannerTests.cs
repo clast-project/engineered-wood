@@ -1,0 +1,225 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using EngineeredWood.Expressions;
+using EngineeredWood.Expressions.Sql;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO.Local;
+using Ex = EngineeredWood.Iceberg.Expressions.Expressions;
+
+namespace EngineeredWood.Iceberg.Tests.Expressions;
+
+/// <summary>
+/// The planner's choice of schema, its binding of struct fields, and the tasks' shape (#954 item 8). The corpus
+/// checks the same against Iceberg Java (<c>SparkPlannerCorpusTests</c>); these pin each rule on its own.
+/// </summary>
+public class PlannerTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly LocalTableFileSystem _fs;
+    private readonly TableOperations _ops;
+
+    private static readonly Schema Base = new(0, [new NestedField(1, "id", IcebergType.Long, true)]);
+
+    public PlannerTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"iceberg-planner-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _fs = new LocalTableFileSystem(_tempDir);
+        _ops = new TableOperations(TestResolvers.For(_fs));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+            Directory.Delete(_tempDir, recursive: true);
+    }
+
+    private static DataFile File(string name, long? lowerId = null, long? upperId = null) => new()
+    {
+        FilePath = "s3://bucket/t/data/" + name, RecordCount = 10, FileSizeInBytes = 100,
+        LowerBounds = lowerId is { } l ? new Dictionary<int, byte[]> { [1] = BitConverter.GetBytes(l) } : null,
+        UpperBounds = upperId is { } u ? new Dictionary<int, byte[]> { [1] = BitConverter.GetBytes(u) } : null,
+    };
+
+    /// <summary>A table with one file under schema 0, then column <c>c</c> added (schema 1) and a second file.</summary>
+    private async Task<(TableMetadata Table, long First)> EvolvedTableAsync()
+    {
+        var md = TableMetadata.Create(Base, location: Path.Combine(_tempDir, "t"));
+        md = await _ops.AppendFilesAsync(md, [File("a.parquet")]);
+        long first = md.CurrentSnapshotId!.Value;
+        md = new SchemaUpdate(md).AddColumn("c", IcebergType.Int).Apply();
+        md = await _ops.AppendFilesAsync(md, [File("b.parquet")]);
+        return (md, first);
+    }
+
+    [Fact]
+    public async Task TimeTravel_BindsToTheSnapshotsSchema()
+    {
+        var (md, first) = await EvolvedTableAsync();
+
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).UseSnapshot(first).PlanFilesAsync();
+        Assert.Equal(0, plan.Schema.SchemaId);
+        Assert.Equal(["s3://bucket/t/data/a.parquet"], plan.Tasks.Select(t => t.File.FilePath));
+
+        // Column c did not exist yet, as Java refuses it.
+        await Assert.ThrowsAsync<UnboundReferenceException>(async () =>
+            await new TableScan(md, TestResolvers.For(_fs)).UseSnapshot(first).Filter(Ex.Equal("c", 1)).PlanFilesAsync());
+
+        var current = await new TableScan(md, TestResolvers.For(_fs)).Filter(Ex.Equal("c", 1)).PlanFilesAsync();
+        Assert.Equal(md.CurrentSchemaId, current.Schema.SchemaId);
+        Assert.Equal(2, current.Tasks.Count);
+    }
+
+    [Fact]
+    public async Task AsOfTime_BindsToTheSnapshotsSchema()
+    {
+        var (md, first) = await EvolvedTableAsync();
+        long at = md.Snapshots.Single(s => s.SnapshotId == first).TimestampMs;
+        // Two commits in one millisecond: AsOfTime picks the later one, which has the later schema too.
+        var expected = md.Snapshots.Where(s => s.TimestampMs <= at).OrderBy(s => s.SequenceNumber).Last();
+
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).AsOfTime(at).PlanFilesAsync();
+        Assert.Equal(expected.SnapshotId, plan.Snapshot!.SnapshotId);
+        Assert.Equal(expected.SchemaId, plan.Schema.SchemaId);
+    }
+
+    // Iceberg Java's SnapshotUtil.schemaFor(table, ref): a tag reads its snapshot's schema, a branch the table's.
+    [Fact]
+    public async Task Refs_TagUsesTheSnapshotsSchema_BranchTheTables()
+    {
+        var (md, first) = await EvolvedTableAsync();
+        md = SnapshotRefs.SetTag(md, "t1", first);
+        md = SnapshotRefs.SetBranch(md, "b1", first);
+
+        var tag = await new TableScan(md, TestResolvers.For(_fs)).UseRef("t1").PlanFilesAsync();
+        Assert.Equal(0, tag.Schema.SchemaId);
+        Assert.Equal(first, tag.Snapshot!.SnapshotId);
+
+        var branch = await new TableScan(md, TestResolvers.For(_fs)).UseRef("b1").Filter(Ex.Equal("c", 1)).PlanFilesAsync();
+        Assert.Equal(md.CurrentSchemaId, branch.Schema.SchemaId);
+        Assert.Equal(first, branch.Snapshot!.SnapshotId);
+
+        var main = await new TableScan(md, TestResolvers.For(_fs)).UseRef("main").PlanFilesAsync();
+        Assert.Equal(md.CurrentSnapshotId, main.Snapshot!.SnapshotId);
+
+        Assert.Throws<ArgumentException>(() => new TableScan(md, TestResolvers.For(_fs)).UseRef("nope"));
+    }
+
+    [Fact]
+    public async Task ChoosingTheSnapshotTwice_IsRefused()
+    {
+        var (md, first) = await EvolvedTableAsync();
+        var scan = new TableScan(md, TestResolvers.For(_fs)).UseSnapshot(first);
+        Assert.Throws<InvalidOperationException>(() => scan.UseSnapshot(first));
+        Assert.Throws<InvalidOperationException>(() => scan.UseRef("main"));
+    }
+
+    private static readonly Schema Nested = new(0, [
+        new NestedField(1, "id", IcebergType.Long, true),
+        new NestedField(10, "st", new StructType([new NestedField(11, "a", IcebergType.Long, false)]), false),
+        new NestedField(20, "l", new ListType(21, new StructType([new NestedField(22, "x", IcebergType.Long, false)]), false), false),
+    ]);
+
+    [Fact]
+    public async Task StructField_PrunesByItsOwnBounds()
+    {
+        DataFile Nest(string name, long lower, long upper) => new()
+        {
+            FilePath = "s3://bucket/t/data/" + name, RecordCount = 10, FileSizeInBytes = 100,
+            ColumnLowerBounds = new Dictionary<int, LiteralValue> { [11] = LiteralValue.Of(lower) },
+            ColumnUpperBounds = new Dictionary<int, LiteralValue> { [11] = LiteralValue.Of(upper) },
+        };
+
+        var plan = await ScanTestTables.PlanAsync(_fs, Nested, Path.Combine(_tempDir, "n"),
+            [Nest("a.parquet", 0, 9), Nest("b.parquet", 10, 19)],
+            s => s.Filter(SparkSqlParser.ParsePredicate("st.a = 12")));
+
+        var task = Assert.Single(plan.Tasks);
+        Assert.Equal("s3://bucket/t/data/b.parquet", task.File.FilePath);
+        Assert.Equal(1, plan.Metrics.SkippedDataFiles);
+        // The residual names the field by its full name, as Java's does.
+        var residual = Assert.IsType<ComparisonPredicate>(task.Residual);
+        Assert.Equal(new BoundReference(11, "st.a"), residual.Left);
+    }
+
+    // A field inside a list has no single value per row, so it is not a column a row filter can name.
+    [Fact]
+    public async Task FieldInsideAList_IsRefused()
+    {
+        await Assert.ThrowsAsync<UnboundReferenceException>(() =>
+            ScanTestTables.PlanAsync(_fs, Nested, Path.Combine(_tempDir, "n"), [File("a.parquet")],
+                s => s.Filter(SparkSqlParser.ParsePredicate("l.element.x = 1"))));
+        await Assert.ThrowsAsync<UnboundReferenceException>(() =>
+            ScanTestTables.PlanAsync(_fs, Nested, Path.Combine(_tempDir, "n2"), [File("a.parquet")],
+                s => s.Filter(SparkSqlParser.ParsePredicate("st.nope = 1"))));
+    }
+
+    // Binding is case-sensitive, as Iceberg Java's scans are by default.
+    [Fact]
+    public async Task Binding_IsCaseSensitive()
+    {
+        await Assert.ThrowsAsync<UnboundReferenceException>(() =>
+            ScanTestTables.PlanAsync(_fs, Base, Path.Combine(_tempDir, "t"), [File("a.parquet")], s => s.Filter(Ex.Equal("ID", 1L))));
+    }
+
+    [Fact]
+    public async Task ValueCounts_DecideAllNull_NotTheRecordCount()
+    {
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        // 10 rows; the value count says 4 values, all null. (A writer writes the value count for every column;
+        // here it is smaller only to show which count decides.)
+        var file = new DataFile
+        {
+            FilePath = "s3://bucket/t/data/a.parquet", RecordCount = 10, FileSizeInBytes = 100,
+            ValueCounts = new Dictionary<int, long> { [1] = 4 },
+            NullValueCounts = new Dictionary<int, long> { [1] = 4 },
+        };
+
+        var plan = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t"), [file], s => s.Filter(Ex.NotNull("id")));
+        Assert.Empty(plan.Tasks);
+    }
+
+    [Fact]
+    public async Task NanCounts_PruneIsNaN()
+    {
+        var schema = new Schema(0, [new NestedField(1, "d", IcebergType.Double, false)]);
+        DataFile F(string name, long nans) => new()
+        {
+            FilePath = "s3://bucket/t/data/" + name, RecordCount = 10, FileSizeInBytes = 100,
+            ValueCounts = new Dictionary<int, long> { [1] = 10 },
+            NullValueCounts = new Dictionary<int, long> { [1] = 0 },
+            NanValueCounts = new Dictionary<int, long> { [1] = nans },
+        };
+
+        var plan = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t"), [F("a.parquet", 0), F("b.parquet", 3)],
+            s => s.Filter(EngineeredWood.Expressions.Expressions.IsNaN(Ex.Ref("d"))));
+        Assert.Equal(["s3://bucket/t/data/b.parquet"], plan.Tasks.Select(t => t.File.FilePath));
+    }
+
+    [Fact]
+    public async Task NoFilter_ResidualIsTrue_AndMetricsCountTheManifests()
+    {
+        var md = TableMetadata.Create(Base, location: Path.Combine(_tempDir, "t"));
+        md = await _ops.AppendFilesAsync(md, [File("a.parquet")]);
+        md = await _ops.AppendFilesAsync(md, [File("b.parquet")]);
+
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).PlanFilesAsync();
+        Assert.All(plan.Tasks, t => Assert.IsType<TruePredicate>(t.Residual));
+        Assert.Equal(2, plan.Metrics.ResultDataFiles);
+        Assert.Equal(200, plan.Metrics.TotalFileSizeInBytes);
+        Assert.Equal(plan.Metrics.TotalDataManifests, plan.Metrics.ScannedDataManifests + plan.Metrics.SkippedDataManifests);
+        Assert.Equal(0, plan.Metrics.TotalDeleteManifests);
+    }
+
+    [Fact]
+    public async Task EmptyTable_PlansNothing()
+    {
+        var md = TableMetadata.Create(Base, location: Path.Combine(_tempDir, "t"));
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).Filter(Ex.Equal("id", 1L)).PlanFilesAsync();
+        Assert.Null(plan.Snapshot);
+        Assert.Empty(plan.Tasks);
+        Assert.Equal(0, plan.Schema.SchemaId);
+    }
+}

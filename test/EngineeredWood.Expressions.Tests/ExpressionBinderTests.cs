@@ -252,6 +252,31 @@ public class ExpressionBinderTests
         Assert.Equal("s.x", ex.Name);
     }
 
+    /// <summary>
+    /// The path resolver gets every reference's parts, never its dotted name, and names the bound reference
+    /// itself: struct field <c>x</c> of <c>s</c> and a top-level column named <c>s.x</c> stay apart.
+    /// </summary>
+    [Fact]
+    public void Bind_PathResolver_SeesThePartsAndNamesTheBinding()
+    {
+        var asked = new List<string>();
+        var binder = new ExpressionBinder((IReadOnlyList<string> path) =>
+        {
+            asked.Add(string.Join("|", path));
+            return path switch
+            {
+                ["s", "x"] => new BoundReference(12, "s.x#12"),
+                ["s.x"] => new BoundReference(1, "s.x#1"),
+                _ => null,
+            };
+        });
+
+        Assert.Equal(new BoundReference(12, "s.x#12"), binder.Bind(UnboundReference.FromParts(["s", "x"])));
+        Assert.Equal(new BoundReference(1, "s.x#1"), binder.Bind(Expressions.Ref("s.x")));
+        Assert.Equal(["s|x", "s.x"], asked);
+        Assert.Throws<UnboundReferenceException>(() => binder.Bind(Expressions.Ref("y")));
+    }
+
     [Fact]
     public void Bind_AStructFieldPath_IsNeverOfferedToTheResolver()
     {
