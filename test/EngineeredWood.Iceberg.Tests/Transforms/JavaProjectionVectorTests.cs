@@ -52,8 +52,171 @@ public class JavaProjectionVectorTests
             .ToList());
         var filter = Filter(type, c.GetProperty("filter"));
 
-        Assert.Equal(c.GetProperty("inclusive").GetString(), Canon(spec, type, PartitionProjection.Inclusive(filter, spec, schema)));
-        Assert.Equal(c.GetProperty("strict").GetString(), Canon(spec, type, PartitionProjection.Strict(filter, spec, schema)));
+        Assert.Equal(c.GetProperty("inclusive").GetString(), Canon(spec, type, WithoutWrapClauses(spec, type, PartitionProjection.Inclusive(filter, spec, schema))));
+        Assert.Equal(c.GetProperty("strict").GetString(), Canon(spec, type, WithoutWrapClauses(spec, type, PartitionProjection.Strict(filter, spec, schema))));
+    }
+
+    /// <summary>
+    /// The one place EW departs from Java on purpose. A truncate of an int or long wraps the type's lowest values
+    /// into a partition near its maximum, and Java's range projections ignore that partition: inclusive
+    /// <c>x &lt; v</c> skips it and loses its rows, and strict <c>x &gt; v</c> certifies it. EW adds
+    /// <c>OR p = wrapped</c> and <c>AND p != wrapped</c> there (see <see cref="TruncateRangesAreSound"/>). This
+    /// removes exactly those clauses so the rest compares with Java. No vector's filter names a value near the
+    /// minimum, so Java's own output never holds the wrapped partition.
+    /// </summary>
+    private static Predicate WithoutWrapClauses(PartitionSpec spec, IcebergType source, Predicate p)
+    {
+        bool IsWrapClause(Predicate child, ComparisonOperator op)
+        {
+            if (child is not ComparisonPredicate { Left: BoundReference r, Right: LiteralExpression l } c || c.Op != op
+                || source is not (IntegerType or LongType)
+                || spec.Fields.Single(f => f.FieldId == r.FieldId).Transform is not TruncateTransform t)
+                return false;
+            var w = t.Apply(source, source is IntegerType ? LiteralValue.Of(int.MinValue) : LiteralValue.Of(long.MinValue));
+            return (source is IntegerType ? w.AsInt32 > 0 : w.AsInt64 > 0) && w.Equals(l.Value);
+        }
+
+        return p switch
+        {
+            OrPredicate o => Shared.Or(o.Children.Where(ch => !IsWrapClause(ch, ComparisonOperator.Equal))
+                .Select(ch => WithoutWrapClauses(spec, source, ch)).ToArray()),
+            AndPredicate a => Shared.And(a.Children.Where(ch => !IsWrapClause(ch, ComparisonOperator.NotEqual))
+                .Select(ch => WithoutWrapClauses(spec, source, ch)).ToArray()),
+            _ => p,
+        };
+    }
+
+    /// <summary>
+    /// Soundness by brute force, independently of Java, for truncate of ints and longs at widths that wrap and
+    /// widths that do not: a row matching the filter lies in a partition the inclusive projection keeps, and a
+    /// partition the strict projection keeps holds only matching rows. Literals and rows sit at both ends of the
+    /// type, where truncate wraps and where v +- 1 overflows.
+    /// </summary>
+    [Theory]
+    [InlineData("int", 10)]
+    [InlineData("int", 3)]
+    [InlineData("int", 16)] // divides 2^31: nothing wraps
+    [InlineData("int", int.MaxValue)]
+    [InlineData("long", 10)]
+    [InlineData("long", 7)]
+    [InlineData("long", 1024)]
+    public void TruncateRangesAreSound(string typeName, int width)
+    {
+        var type = ParseType(typeName);
+        bool isInt = type is IntegerType;
+        long min = isInt ? int.MinValue : long.MinValue, max = isInt ? int.MaxValue : long.MaxValue;
+        long[] points = [min, min + 1, min + 2, min + 7, min + 8, min + 9, min + 10, min + width - 1,
+            -11, -10, -1, 0, 1, 9, 10, max - 9, max - 1, max];
+        LiteralValue Lit(long v) => isInt ? LiteralValue.Of((int)v) : LiteralValue.Of(v);
+
+        var schema = new Schema(0, [new NestedField(SourceId, "x", type, IsRequired: false)]);
+        var transform = Transform.Truncate(width);
+        var spec = new PartitionSpec(0, [new PartitionField(SourceId, 1000, "x_trunc", transform)]);
+        var x = new BoundReference(SourceId, "x");
+
+        var filters = new List<Predicate>();
+        foreach (long v in points)
+        {
+            foreach (var op in new[] { ComparisonOperator.LessThan, ComparisonOperator.LessThanOrEqual, ComparisonOperator.GreaterThan,
+                         ComparisonOperator.GreaterThanOrEqual, ComparisonOperator.Equal, ComparisonOperator.NotEqual })
+                filters.Add(new ComparisonPredicate(x, op, new LiteralExpression(Lit(v))));
+        }
+        filters.Add(new SetPredicate(x, [Lit(min), Lit(0), Lit(max)], SetOperator.In));
+        filters.Add(new SetPredicate(x, [Lit(min), Lit(0), Lit(max)], SetOperator.NotIn));
+
+        foreach (var filter in filters)
+        {
+            var inclusive = PartitionProjection.Inclusive(filter, spec, schema);
+            var strict = PartitionProjection.Strict(filter, spec, schema);
+            foreach (long row in points)
+            {
+                var t = transform.Apply(type, Lit(row));
+                long partition = isInt ? t.AsInt32 : t.AsInt64;
+                bool matches = Eval(filter, SourceId, row);
+                Assert.True(!matches || Eval(inclusive, 1000, partition),
+                    $"inclusive {inclusive} drops row {row} (partition {partition}) of {filter}");
+                Assert.True(!Eval(strict, 1000, partition) || matches,
+                    $"strict {strict} certifies partition {partition}, whose row {row} fails {filter}");
+            }
+        }
+    }
+
+    /// <summary>A bound predicate over one non-null integer column, evaluated exactly.</summary>
+    private static bool Eval(Predicate p, int fieldId, long value)
+    {
+        long Of(LiteralValue v) => v.Type == LiteralValue.Kind.Int32 ? v.AsInt32 : v.AsInt64;
+        switch (p)
+        {
+            case TruePredicate: return true;
+            case FalsePredicate: return false;
+            case AndPredicate a: return a.Children.All(c => Eval(c, fieldId, value));
+            case OrPredicate o: return o.Children.Any(c => Eval(c, fieldId, value));
+            case ComparisonPredicate { Left: BoundReference r, Right: LiteralExpression l } c when r.FieldId == fieldId:
+                return c.Op switch
+                {
+                    ComparisonOperator.LessThan => value < Of(l.Value),
+                    ComparisonOperator.LessThanOrEqual => value <= Of(l.Value),
+                    ComparisonOperator.GreaterThan => value > Of(l.Value),
+                    ComparisonOperator.GreaterThanOrEqual => value >= Of(l.Value),
+                    ComparisonOperator.Equal => value == Of(l.Value),
+                    ComparisonOperator.NotEqual => value != Of(l.Value),
+                    _ => throw new InvalidOperationException(c.ToString()),
+                };
+            case SetPredicate { Operand: BoundReference r } s when r.FieldId == fieldId && s.TryGetLiteralValues(out var vs):
+                return s.Op == SetOperator.In ? vs.Any(v => Of(v) == value) : vs.All(v => Of(v) != value);
+        }
+
+        throw new InvalidOperationException(p.ToString());
+    }
+
+    /// <summary>
+    /// NOT (x IS NAN) keeps a null row in the shared evaluator (IS NAN of null is false), where x IS NOT NAN does
+    /// not (it is null), so the push-down writes x IS NULL OR x IS NOT NAN.
+    /// </summary>
+    [Fact]
+    public void NotIsNaNKeepsNulls()
+    {
+        var schema = new Schema(0, [new NestedField(SourceId, "x", IcebergType.Float, IsRequired: false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(SourceId, 1000, "x", Transform.Identity)]);
+        var x = new BoundReference(SourceId, "x");
+        var p = new BoundReference(1000, "x");
+        var expected = Shared.Or(new UnaryPredicate(p, UnaryOperator.IsNull), new UnaryPredicate(p, UnaryOperator.IsNotNaN));
+        var filter = new NotPredicate(new UnaryPredicate(x, UnaryOperator.IsNaN));
+
+        Assert.Equal(expected, PartitionProjection.Inclusive(filter, spec, schema));
+        Assert.Equal(expected, PartitionProjection.Strict(filter, spec, schema));
+        // The other way round needs no rewrite: NOT (x IS NOT NAN) selects what x IS NAN selects.
+        Assert.Equal(new UnaryPredicate(p, UnaryOperator.IsNaN),
+            PartitionProjection.Inclusive(new NotPredicate(new UnaryPredicate(x, UnaryOperator.IsNotNaN)), spec, schema));
+    }
+
+    /// <summary>
+    /// A bound at the edge of a decimal's precision: stepping it by one unit leaves the type, which projects to
+    /// nothing rather than throwing.
+    /// </summary>
+    [Theory]
+    [InlineData("9999999.99", "lt_eq", "strict")]
+    [InlineData("9999999.99", "gt", "inclusive")]
+    [InlineData("-9999999.99", "lt", "inclusive")]
+    [InlineData("-9999999.99", "gt_eq", "strict")]
+    public void ADecimalStepPastThePrecisionProjectsToNothing(string text, string op, string mode)
+    {
+        var type = IcebergType.Decimal(9, 2);
+        var schema = new Schema(0, [new NestedField(SourceId, "x", type, IsRequired: false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(SourceId, 1000, "x_trunc", Transform.Truncate(10))]);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(text));
+        var filter = new ComparisonPredicate(new BoundReference(SourceId, "x"), op switch
+        {
+            "lt" => ComparisonOperator.LessThan,
+            "lt_eq" => ComparisonOperator.LessThanOrEqual,
+            "gt" => ComparisonOperator.GreaterThan,
+            _ => ComparisonOperator.GreaterThanOrEqual,
+        }, new LiteralExpression(SingleValueJson.Parse(type, doc.RootElement)));
+
+        var projected = mode == "inclusive"
+            ? PartitionProjection.Inclusive(filter, spec, schema)
+            : PartitionProjection.Strict(filter, spec, schema);
+        Assert.Equal(mode == "inclusive" ? Shared.True : Shared.False, projected);
     }
 
     [Fact]

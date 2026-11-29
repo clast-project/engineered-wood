@@ -56,14 +56,18 @@ internal static class PartitionProjection
         AndPredicate a => Shared.Or(a.Children.Select(Negate).ToArray()),
         OrPredicate o => Shared.And(o.Children.Select(Negate).ToArray()),
         ComparisonPredicate c when Inverse(c.Op) is { } inverse => c with { Op = inverse },
+        // The shared evaluator answers false for a null IS NAN but null for a null IS NOT NAN, so NOT (x IS NAN)
+        // keeps a null row that x IS NOT NAN drops. (Java's notNaN is true for null, so Java's rewrite is exact
+        // there.) The other way, NOT (x IS NOT NAN) is null for a null row, which selects what x IS NAN selects.
+        UnaryPredicate { Op: UnaryOperator.IsNaN } u => Shared.Or(
+            u with { Op = UnaryOperator.IsNull }, u with { Op = UnaryOperator.IsNotNaN }),
         UnaryPredicate u => u with
         {
             Op = u.Op switch
             {
                 UnaryOperator.IsNull => UnaryOperator.IsNotNull,
                 UnaryOperator.IsNotNull => UnaryOperator.IsNull,
-                UnaryOperator.IsNaN => UnaryOperator.IsNotNaN,
-                _ => UnaryOperator.IsNaN,
+                _ => UnaryOperator.IsNaN, // IS NOT NAN
             },
         },
         SetPredicate s => s with { Op = s.Op == SetOperator.In ? SetOperator.NotIn : SetOperator.In },
@@ -248,6 +252,10 @@ internal static class PartitionProjection
                 BucketTransform => inclusive ? BucketInclusive(target, transform, source, leaf) : BucketStrict(target, transform, source, leaf),
                 TruncateTransform t when source is StringType or BinaryType =>
                     inclusive ? TruncateArrayInclusive(target, t, source, leaf) : TruncateArrayStrict(target, t, source, leaf),
+                TruncateTransform t when source is IntegerType or LongType && !RangeBoundIsOrdered(t, source, leaf) => null,
+                TruncateTransform t when source is IntegerType or LongType => inclusive
+                    ? AdmitWrapped(OrderedInclusive(target, transform, source, leaf), target, t, source, leaf)
+                    : ExcludeWrapped(OrderedStrict(target, transform, source, leaf), target, t, source, leaf),
                 TruncateTransform => inclusive ? OrderedInclusive(target, transform, source, leaf) : OrderedStrict(target, transform, source, leaf),
                 // day of a date is the date itself, which no writer got wrong, so it is not widened (as in Java)
                 DayTransform when source is DateType =>
@@ -258,12 +266,73 @@ internal static class PartitionProjection
                     : FixStrictTime(OrderedStrict(target, transform, source, leaf)),
             };
         }
-        catch (NotSupportedException)
+        catch (Exception e) when (e is NotSupportedException or ArgumentException)
         {
-            // v ± 1, or its transform, is outside what .NET's date types hold.
+            // v ± 1 is no value of the source type (a decimal one step past its precision), or v ± 1 or its
+            // transform is outside what .NET's date types hold. Projecting nothing is always sound.
             return null;
         }
     }
+
+    // ── truncate of an int or long that wraps (Java's arithmetic, which Transform.Apply keeps) ──
+
+    /// <summary>
+    /// The one partition a truncate of an int or long can wrap into: the values just above the type's minimum
+    /// floor below it, and Java's arithmetic wraps that to near the maximum (truncate[10] of int.MinValue is
+    /// 2147483646). Null when the minimum is itself a multiple of the width, so nothing wraps.
+    /// </summary>
+    private static LiteralValue? WrappedPartition(TruncateTransform t, IcebergType source)
+    {
+        var lowest = source is IntegerType ? LiteralValue.Of(int.MinValue) : LiteralValue.Of(long.MinValue);
+        var p = t.Apply(source, lowest);
+        bool wrapped = source is IntegerType ? p.AsInt32 > 0 : p.AsInt64 > 0;
+        return wrapped ? p : (LiteralValue?)null;
+    }
+
+    /// <summary>
+    /// Whether a range bound projects in order: the width keeps Java's arithmetic from overflowing in general,
+    /// and <c>v</c>, <c>v - 1</c> and <c>v + 1</c> neither overflow nor fall
+    /// in the wrapped partition, whose value says nothing about order (strict <c>x &lt; int.MinValue</c> would
+    /// otherwise become <c>p &lt; 2147483646</c>). Equalities need no such care: the transform is still a function.
+    /// </summary>
+    private static bool RangeBoundIsOrdered(TruncateTransform t, IcebergType source, Leaf leaf)
+    {
+        if (leaf.Op is not (Op.Lt or Op.LtEq or Op.Gt or Op.GtEq))
+            return true;
+        // Past 2^30, an int truncate's (v % W) + W itself overflows for ordinary values (truncate[2147483647] of 9
+        // is -2147483647), so its order means nothing. A long's cannot: W is an int.
+        if (source is IntegerType && t.Width > int.MaxValue / 2)
+            return false;
+        long v = source is IntegerType ? leaf.Value.AsInt32 : leaf.Value.AsInt64;
+        long min = source is IntegerType ? int.MinValue : long.MinValue;
+        long max = source is IntegerType ? int.MaxValue : long.MaxValue;
+        if (v == min || v == max)
+            return false;
+        if (WrappedPartition(t, source) is not { } wrapped)
+            return true;
+        foreach (long bound in new[] { v - 1, v, v + 1 })
+        {
+            var value = source is IntegerType ? LiteralValue.Of((int)bound) : LiteralValue.Of(bound);
+            if (t.Apply(source, value).Equals(wrapped))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// An inclusive range below a bound must keep the wrapped partition, whose rows are the type's lowest
+    /// values. Java's projection skips it, so Java can lose those rows; EW does not follow it there.
+    /// </summary>
+    private static Predicate? AdmitWrapped(Predicate? projected, BoundReference target, TruncateTransform t, IcebergType source, Leaf leaf) =>
+        projected is not null && leaf.Op is Op.Lt or Op.LtEq && WrappedPartition(t, source) is { } wrapped
+            ? Shared.Or(projected, Compare(target, Op.Eq, wrapped))
+            : projected;
+
+    /// <summary>A strict range above a bound must not certify the wrapped partition, whose rows are the lowest values.</summary>
+    private static Predicate? ExcludeWrapped(Predicate? projected, BoundReference target, TruncateTransform t, IcebergType source, Leaf leaf) =>
+        projected is not null && leaf.Op is Op.Gt or Op.GtEq && WrappedPartition(t, source) is { } wrapped
+            ? Shared.And(projected, Compare(target, Op.NotEq, wrapped))
+            : projected;
 
     private static Predicate Same(BoundReference target, Leaf leaf) => leaf.Op switch
     {
