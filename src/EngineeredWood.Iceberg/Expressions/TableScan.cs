@@ -113,25 +113,18 @@ public sealed class TableScan
         if (snapshot is null)
             return new ScanPlan(null, schema, [], new ScanMetrics());
 
-        var deletes = new DeleteIndex(id => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id));
-        var dataFiles = new List<TrackedFile>();
-        var counts = new ManifestCounts();
+        // Data files are pruned as each manifest is read, so only the survivors are held until the delete index
+        // is complete; deletes are attached after that.
+        var walk = new Walk(
+            filter, scanSchema.Accessor, new DeleteIndex(id => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id)));
+        await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
+        var deletes = walk.Deletes;
 
-        var root = new ManifestListNode(_fs, _metadata, snapshot, scanSchema);
-        await VisitChildrenAsync(root, counts, dataFiles, deletes, ct).ConfigureAwait(false);
-
-        var tasks = new List<FileScanTask>(dataFiles.Count);
-        int skippedDataFiles = 0, resultDeleteFiles = 0;
+        var tasks = new List<FileScanTask>(walk.DataFiles.Count);
+        int resultDeleteFiles = 0;
         long totalFileSize = 0, totalDeleteFileSize = 0;
-        foreach (var data in dataFiles)
+        foreach (var data in walk.DataFiles)
         {
-            if (filter is not TruePredicate
-                && StatisticsEvaluator.Evaluate(filter, data.File, scanSchema.Accessor) == FilterResult.AlwaysFalse)
-            {
-                skippedDataFiles++;
-                continue;
-            }
-
             var attached = deletes.For(data);
             tasks.Add(new FileScanTask(
                 data.File, data.SpecId, data.DataSequenceNumber, data.File.FirstRowId,
@@ -147,14 +140,14 @@ public sealed class TableScan
 
         var metrics = new ScanMetrics
         {
-            TotalDataManifests = counts.TotalData,
-            ScannedDataManifests = counts.ScannedData,
-            SkippedDataManifests = counts.TotalData - counts.ScannedData,
-            TotalDeleteManifests = counts.TotalDelete,
-            ScannedDeleteManifests = counts.ScannedDelete,
-            SkippedDeleteManifests = counts.TotalDelete - counts.ScannedDelete,
+            TotalDataManifests = walk.TotalData,
+            ScannedDataManifests = walk.ScannedData,
+            SkippedDataManifests = walk.TotalData - walk.ScannedData,
+            TotalDeleteManifests = walk.TotalDelete,
+            ScannedDeleteManifests = walk.ScannedDelete,
+            SkippedDeleteManifests = walk.TotalDelete - walk.ScannedDelete,
             ResultDataFiles = tasks.Count,
-            SkippedDataFiles = skippedDataFiles,
+            SkippedDataFiles = walk.SkippedDataFiles,
             TotalFileSizeInBytes = totalFileSize,
             ResultDeleteFiles = resultDeleteFiles,
             SkippedDeleteFiles = 0,
@@ -168,39 +161,29 @@ public sealed class TableScan
     }
 
     /// <summary>
-    /// Reads <paramref name="node"/> and every node below it, collecting live data files and indexing live delete
-    /// files. The node itself is not counted; every node below it is a manifest of the scan report.
+    /// Reads <paramref name="node"/> and every node below it: keeps the live data files the filter may match,
+    /// and indexes the live delete files. The node itself is not counted; every node below it is a manifest of
+    /// the scan report.
     /// </summary>
-    private static async ValueTask VisitChildrenAsync(
-        IContentNode node, ManifestCounts counts, List<TrackedFile> dataFiles, DeleteIndex deletes, CancellationToken ct)
+    private static async ValueTask VisitChildrenAsync(IContentNode node, Walk walk, CancellationToken ct)
     {
         var contents = await node.LoadAsync(ct).ConfigureAwait(false);
-        Collect(contents.Files, dataFiles, deletes);
+        foreach (var file in contents.Files)
+            walk.Add(file);
         foreach (var child in contents.Children)
         {
             bool isData = child.Content == ManifestContent.Data;
             if (isData)
-                counts.TotalData++;
+                walk.TotalData++;
             else
-                counts.TotalDelete++;
+                walk.TotalDelete++;
             if (!child.MayHaveLiveFiles)
                 continue;
             if (isData)
-                counts.ScannedData++;
+                walk.ScannedData++;
             else
-                counts.ScannedDelete++;
-            await VisitChildrenAsync(child, counts, dataFiles, deletes, ct).ConfigureAwait(false);
-        }
-    }
-
-    private static void Collect(IReadOnlyList<TrackedFile> files, List<TrackedFile> dataFiles, DeleteIndex deletes)
-    {
-        foreach (var file in files)
-        {
-            if (file.File.Content == FileContent.Data)
-                dataFiles.Add(file);
-            else
-                deletes.Add(file);
+                walk.ScannedDelete++;
+            await VisitChildrenAsync(child, walk, ct).ConfigureAwait(false);
         }
     }
 
@@ -234,8 +217,24 @@ public sealed class TableScan
                 $"Snapshot {snapshot.SnapshotId} of table {_metadata.TableUuid} names schema {id}, which its metadata does not hold.");
     }
 
-    private sealed class ManifestCounts
+    /// <summary>What a walk of the metadata tree collects, and its counts.</summary>
+    private sealed class Walk(Predicate filter, IcebergStatisticsAccessor accessor, DeleteIndex deletes)
     {
-        public int TotalData, ScannedData, TotalDelete, ScannedDelete;
+        public int TotalData, ScannedData, TotalDelete, ScannedDelete, SkippedDataFiles;
+
+        public List<TrackedFile> DataFiles { get; } = [];
+
+        public DeleteIndex Deletes => deletes;
+
+        public void Add(TrackedFile file)
+        {
+            if (file.File.Content != FileContent.Data)
+                deletes.Add(file);
+            else if (filter is not TruePredicate
+                && StatisticsEvaluator.Evaluate(filter, file.File, accessor) == FilterResult.AlwaysFalse)
+                SkippedDataFiles++;
+            else
+                DataFiles.Add(file);
+        }
     }
 }

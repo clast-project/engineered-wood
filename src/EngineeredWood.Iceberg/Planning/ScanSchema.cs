@@ -12,34 +12,44 @@ namespace EngineeredWood.Iceberg.Planning;
 /// <remarks>
 /// <para>A filter binds by path, case-sensitively, as Iceberg Java's scans do by default. A path walks struct
 /// fields only: a field inside a list or map has no single value per row, so it is not a column a row filter
-/// can name (Java refuses it too, having no accessor for it). A path the schema does not have is refused with
+/// can name (Java refuses it too, having no accessor for it). A struct, list or map column itself binds
+/// (<c>st IS NULL</c>), as it does in Java, but has no metrics, so it never prunes a file. A path the schema
+/// does not have is refused with
 /// <see cref="UnboundReferenceException"/>, as Java refuses it with a <c>ValidationException</c>: the
 /// corpus's time-travel captures show Java refusing a column the snapshot's schema does not have yet.</para>
 /// <para>The shared <see cref="StatisticsEvaluator"/> hands an accessor a bound reference's
 /// <see cref="BoundReference.Name"/>, not its id, so every bindable field gets a name of its own: its full
 /// dotted name, which Iceberg requires to be unique. A schema that breaks that rule (a top-level column named
 /// <c>s.x</c> beside struct <c>s</c>'s field <c>x</c>) still binds each path to its own field, and the fields
-/// whose full names collide are named <c>s.x#id</c>, so neither can read the other's metrics (#771).</para>
+/// whose full names collide get an alias, <c>s.x#id</c> (with more <c>#</c>s until it is unused), so neither can
+/// read the other's metrics (#771).</para>
 /// </remarks>
 internal sealed class ScanSchema
 {
-    private readonly Dictionary<int, (string Name, PrimitiveType Type)> _byId = new();
+    private readonly Dictionary<int, (string Name, PrimitiveType? Type)> _byId = new();
     private readonly Dictionary<string, int> _byName = new(StringComparer.Ordinal);
 
     public ScanSchema(Schema schema)
     {
         Schema = schema;
-        var fullNames = new List<(int Id, string FullName, PrimitiveType Type)>();
+        var fullNames = new List<(int Id, string FullName, PrimitiveType? Type)>();
         Collect(schema.Fields, prefix: null);
 
+        // An alias must not take a name some other field has, or one an earlier alias took: a top-level column
+        // may be named "s.x#12" too.
+        var taken = new HashSet<string>(fullNames.Select(f => f.FullName), StringComparer.Ordinal);
         var collisions = new HashSet<string>(
             fullNames.GroupBy(f => f.FullName, StringComparer.Ordinal).Where(g => g.Count() > 1).Select(g => g.Key),
             StringComparer.Ordinal);
         foreach (var (id, fullName, type) in fullNames)
         {
-            string name = collisions.Contains(fullName)
-                ? fullName + "#" + id.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : fullName;
+            string name = fullName;
+            if (collisions.Contains(fullName))
+            {
+                name = fullName + "#" + id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                while (!taken.Add(name))
+                    name += "#";
+            }
             _byId[id] = (name, type);
             _byName[name] = id;
         }
@@ -52,16 +62,11 @@ internal sealed class ScanSchema
             foreach (var field in fields)
             {
                 string fullName = prefix is null ? field.Name : prefix + "." + field.Name;
-                switch (field.Type)
-                {
-                    case StructType s:
-                        Collect(s.Fields, fullName);
-                        break;
-                    case PrimitiveType p:
-                        fullNames.Add((field.Id, fullName, p));
-                        break;
-                    // A list or a map, and everything inside it, is not a row filter's column.
-                }
+                // Every struct-reachable field binds; only a primitive one has metrics. Nothing inside a list or
+                // a map is a row filter's column.
+                fullNames.Add((field.Id, fullName, field.Type as PrimitiveType));
+                if (field.Type is StructType s)
+                    Collect(s.Fields, fullName);
             }
         }
     }
@@ -85,12 +90,15 @@ internal sealed class ScanSchema
     public Predicate Bind(Predicate filter) =>
         filter is TruePredicate ? filter : new ExpressionBinder(Resolve).Bind(filter);
 
-    /// <summary>The field id an accessor is handed for <paramref name="column"/>, the bound name.</summary>
+    /// <summary>
+    /// The primitive field an accessor is handed for <paramref name="column"/>, the bound name. False for a
+    /// struct, list or map column, which has no metrics.
+    /// </summary>
     public bool TryGetField(IReadOnlyList<string> column, out int fieldId, out PrimitiveType type)
     {
-        if (column.Count == 1 && _byName.TryGetValue(column[0], out fieldId))
+        if (column.Count == 1 && _byName.TryGetValue(column[0], out fieldId) && _byId[fieldId].Type is { } primitive)
         {
-            type = _byId[fieldId].Type;
+            type = primitive;
             return true;
         }
         fieldId = 0;

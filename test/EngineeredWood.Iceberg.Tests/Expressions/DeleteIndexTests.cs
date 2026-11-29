@@ -15,9 +15,13 @@ public class DeleteIndexTests
     private static readonly PartitionSpec Unpartitioned = new(0, []);
     private static readonly PartitionSpec ByPart = new(1, [new PartitionField(1, 1000, "p", Transform.Identity)]);
     private static readonly PartitionSpec VoidOnly = new(2, [new PartitionField(1, 1001, "p_void", Transform.Void)]);
+    private static readonly PartitionSpec TwoFields = new(3, [
+        new PartitionField(1, 1002, "a", Transform.Identity),
+        new PartitionField(2, 1003, "b", Transform.Identity),
+    ]);
 
     private static DeleteIndex NewIndex() =>
-        new(id => new[] { Unpartitioned, ByPart, VoidOnly }.FirstOrDefault(s => s.SpecId == id));
+        new(id => new[] { Unpartitioned, ByPart, VoidOnly, TwoFields }.FirstOrDefault(s => s.SpecId == id));
 
     private static PartitionData Part(int value) =>
         new([new PartitionValue(1000, "p", IcebergType.Int, value)]);
@@ -125,6 +129,31 @@ public class DeleteIndexTests
         Assert.Equal(1, index.DeletionVectors);
         Assert.Equal(2, index.PositionDeleteFiles);
         Assert.Equal(1, index.EqualityDeleteFiles);
+    }
+
+    // A manifest whose spec has a transform this library cannot type is decoded in its writer's field order and
+    // names. Two manifests of one spec that lay the tuple out differently still hold the same partition.
+    [Fact]
+    public void PartitionTuples_MatchByFieldId_NotByLayout()
+    {
+        var specOrder = new PartitionData([
+            new PartitionValue(1002, "a", IcebergType.Int, 1), new PartitionValue(1003, "b", IcebergType.String, "x")]);
+        var writerOrder = new PartitionData([
+            new PartitionValue(1003, "b_renamed", IcebergType.String, "x"), new PartitionValue(1002, "a", IcebergType.Long, 1)]);
+
+        var index = NewIndex();
+        index.Add(Delete(FileContent.EqualityDeletes, "eq.parquet", seq: 5, specId: 3, partition: writerOrder));
+        index.Add(Delete(FileContent.PositionDeletes, "ref.parquet", seq: 5, specId: 3, partition: writerOrder, referenced: "a.parquet"));
+
+        Assert.Equal(["eq.parquet", "ref.parquet"], Paths(index.For(Data("a.parquet", seq: 1, specId: 3, partition: specOrder))));
+    }
+
+    [Fact]
+    public void APartitionTupleMissingASpecField_IsRefused()
+    {
+        var partial = new PartitionData([new PartitionValue(1002, "a", IcebergType.Int, 1)]);
+        Assert.Throws<InvalidDataException>(() =>
+            NewIndex().Add(Delete(FileContent.EqualityDeletes, "eq.parquet", seq: 5, specId: 3, partition: partial)));
     }
 
     [Fact]

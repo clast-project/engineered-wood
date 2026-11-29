@@ -164,23 +164,47 @@ internal sealed class DeleteIndex
         return null;
     }
 
-    private bool IsUnpartitioned(int specId)
+    private bool IsUnpartitioned(int specId) => Spec(specId).Fields.All(f => f.Transform is VoidTransform);
+
+    private PartitionSpec Spec(int specId) => _specs(specId) ?? throw new InvalidDataException(
+        $"A file names partition spec {specId}, which the table does not have.");
+
+    /// <summary>
+    /// The file's spec and its partition tuple in that spec's field order, named by the spec, with the types left
+    /// out. Two manifests of one spec need not lay the tuple out alike: one with a transform this library cannot
+    /// type is decoded in its writer's field order, under the writer's names.
+    /// </summary>
+    private (int SpecId, PartitionData Partition) Key(TrackedFile file)
     {
-        var spec = _specs(specId) ?? throw new InvalidDataException(
-            $"A delete file names partition spec {specId}, which the table does not have.");
-        return spec.Fields.All(f => f.Transform is VoidTransform);
+        var tuple = file.File.Partition ?? PartitionData.Empty;
+        var spec = Spec(file.SpecId);
+        if (spec.Fields.Count == 0 && tuple.Values.Count == 0)
+            return (file.SpecId, PartitionData.Empty);
+        if (tuple.Values.Count != spec.Fields.Count)
+            throw new InvalidDataException(
+                $"File '{file.File.FilePath}' has partition {tuple}, which does not fit spec {file.SpecId}'s " +
+                $"{spec.Fields.Count} field(s).");
+        var values = new PartitionValue[spec.Fields.Count];
+        for (int i = 0; i < values.Length; i++)
+        {
+            var field = spec.Fields[i];
+            if (!tuple.TryGetValue(field.FieldId, out var value))
+                throw new InvalidDataException(
+                    $"File '{file.File.FilePath}' has partition {tuple}, which lacks spec {file.SpecId}'s field " +
+                    $"'{field.Name}' ({field.FieldId}).");
+            values[i] = new PartitionValue(field.FieldId, field.Name, IcebergType.Unknown, value);
+        }
+        return (file.SpecId, new PartitionData(values));
     }
 
-    private static (int, PartitionData) Key(TrackedFile file) => (file.SpecId, file.File.Partition ?? PartitionData.Empty);
-
-    private static void ValidatePartitionMatch(TrackedFile delete, TrackedFile data)
+    private void ValidatePartitionMatch(TrackedFile delete, TrackedFile data)
     {
         if (delete.SpecId != data.SpecId)
             throw new InvalidDataException(
                 $"Delete file '{delete.File.FilePath}' (spec {delete.SpecId}) applies to data file " +
                 $"'{data.File.FilePath}' (spec {data.SpecId}): a file-scoped delete must share its data file's spec.");
-        var a = delete.File.Partition ?? PartitionData.Empty;
-        var b = data.File.Partition ?? PartitionData.Empty;
+        var a = Key(delete).Partition;
+        var b = Key(data).Partition;
         if (!a.Equals(b))
             throw new InvalidDataException(
                 $"Delete file '{delete.File.FilePath}' (partition {a}) applies to data file '{data.File.FilePath}' " +

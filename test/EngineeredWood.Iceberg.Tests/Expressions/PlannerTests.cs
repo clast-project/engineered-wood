@@ -156,6 +156,45 @@ public class PlannerTests : IDisposable
                 s => s.Filter(SparkSqlParser.ParsePredicate("st.nope = 1"))));
     }
 
+    // A struct, list or map column binds, as it does in Java, but has no metrics, so it never prunes.
+    [Fact]
+    public async Task NonPrimitiveColumns_Bind_AndKeepTheFile()
+    {
+        foreach (var sql in new[] { "st IS NULL", "st IS NOT NULL", "l IS NULL", "l IS NOT NULL" })
+        {
+            var plan = await ScanTestTables.PlanAsync(_fs, Nested, Path.Combine(_tempDir, Guid.NewGuid().ToString("N")),
+                [File("a.parquet")], s => s.Filter(SparkSqlParser.ParsePredicate(sql)));
+            Assert.Single(plan.Tasks);
+        }
+    }
+
+    // A top-level column named "s.x#12" must not take the alias of struct field s.x (id 12), whose full name
+    // collides with top-level column "s.x": the struct path would then read the other column's bounds.
+    [Fact]
+    public async Task Aliases_NeverTakeAnotherFieldsName()
+    {
+        var schema = new Schema(0, [
+            new NestedField(1, "s.x", IcebergType.Long, false),
+            new NestedField(10, "s", new StructType([new NestedField(12, "x", IcebergType.Long, false)]), false),
+            new NestedField(2, "s.x#12", IcebergType.Long, false),
+        ]);
+        var file = new DataFile
+        {
+            FilePath = "s3://bucket/t/data/a.parquet", RecordCount = 10, FileSizeInBytes = 100,
+            ColumnLowerBounds = new Dictionary<int, LiteralValue> { [12] = LiteralValue.Of(0L), [2] = LiteralValue.Of(1L) },
+            ColumnUpperBounds = new Dictionary<int, LiteralValue> { [12] = LiteralValue.Of(1000L), [2] = LiteralValue.Of(5L) },
+        };
+
+        var plan = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t"), [file],
+            s => s.Filter(SparkSqlParser.ParsePredicate("s.x = 500")));
+        var task = Assert.Single(plan.Tasks);
+        Assert.Equal(12, Assert.IsType<BoundReference>(Assert.IsType<ComparisonPredicate>(task.Residual).Left).FieldId);
+
+        var pruned = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t2"), [file],
+            s => s.Filter(SparkSqlParser.ParsePredicate("`s.x#12` = 500")));
+        Assert.Empty(pruned.Tasks);
+    }
+
     // Binding is case-sensitive, as Iceberg Java's scans are by default.
     [Fact]
     public async Task Binding_IsCaseSensitive()
