@@ -2,10 +2,12 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Log;
+using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -210,6 +212,208 @@ public class InCommitTimestampMidLifeTests : IDisposable
         long end = Of(CommitOnDisk(3), "commitInfo").Single().GetProperty("inCommitTimestamp").GetInt64();
         Assert.Equal(ahead + 1, start);
         Assert.Equal(start + 1, end);
+    }
+
+    // #1033: the commits before a mid-life enablement, stamped at the given times by a clock ahead of this one, so
+    // the floor rather than the clock decides the enabling commit's timestamp.
+    private async Task<DeltaTable> PlainCommitsAtAsync(params long[] timestamps)
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        await using (var table = await DeltaTable.CreateAsync(fs, IdSchema))
+        {
+            for (int v = 1; v < timestamps.Length; v++)
+                await table.WriteAsync([Ids(v)]);
+        }
+        for (int v = 0; v < timestamps.Length; v++)
+            SetCommitTimestamp(v, timestamps[v]);
+        return await DeltaTable.OpenAsync(fs);
+    }
+
+    // Rewrites one commit's commitInfo.timestamp in place.
+    private void SetCommitTimestamp(long version, long timestampMs)
+    {
+        string file = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+        var lines = File.ReadAllLines(file).Where(line => line.Length > 0).Select(line =>
+        {
+            var action = JsonNode.Parse(line)!.AsObject();
+            if (action["commitInfo"] is JsonObject commitInfo)
+                commitInfo["timestamp"] = timestampMs;
+            return action.ToJsonString();
+        });
+        File.WriteAllLines(file, lines.ToArray());
+    }
+
+    private long InCommitTimestampOf(long version) =>
+        Of(CommitOnDisk(version), "commitInfo").Single().GetProperty("inCommitTimestamp").GetInt64();
+
+    // Every version's history time, and each resolves back to its own version by time travel.
+    private async Task<List<long>> AssertHistoryResolvesAsync()
+    {
+        await using var table = await DeltaTable.OpenAsync(new LocalTableFileSystem(_tempDir));
+        var times = new List<long>();
+        await foreach (var entry in table.GetHistoryAsync())
+        {
+            times.Add(entry.TimestampMs);
+            var snapshot = await table.GetSnapshotAtTimestampAsync(
+                DateTimeOffset.FromUnixTimeMilliseconds(entry.TimestampMs));
+            Assert.Equal(entry.Version, snapshot.Version);
+        }
+        return times;
+    }
+
+    /// <summary>
+    /// #1033: commits tied at T are raised to T, T + 1, T + 2 by time travel and history. The enabling commit was
+    /// floored at v2's STORED time, T, and stamped T + 1, which v1's raised time reaches: time travel to it answered
+    /// from the in-commit-timestamp range with v3, and v1 could not be reached by timestamp. It is now floored at
+    /// v2's raised time.
+    /// </summary>
+    [Fact]
+    public async Task EnablingAfterTiedCommits_FloorsAtThePreviousCommitsRaisedTime()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await using (var table = await PlainCommitsAtAsync(t, t, t))
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+
+        AssertEnablementStamped(3);
+        Assert.Equal(t + 3, InCommitTimestampOf(3));
+        Assert.Equal([t, t + 1, t + 2, t + 3], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>#1033: a clock that stepped back before the enablement; v2 is raised past v1, and so is the floor.</summary>
+    [Fact]
+    public async Task EnablingAfterABackwardsStep_FloorsAtThePreviousCommitsRaisedTime()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await using (var table = await PlainCommitsAtAsync(t, t + 1_000, t + 500))
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+
+        Assert.Equal(t + 1_002, InCommitTimestampOf(3));
+        Assert.Equal([t, t + 1_000, t + 1_001, t + 1_002], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// #1033: an enabling commit rebased over a concurrent plain commit, tied with the ones before it. The floor moves
+    /// past that commit's raised time (T + 3), not to its stored one (T).
+    /// </summary>
+    [Fact]
+    public async Task EnablingRebasedOverATiedConcurrentCommit_FloorsAtItsRaisedTime()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await using (var table = await PlainCommitsAtAsync(t, t, t))
+        {
+            var enabling = Enabling(table);
+            // Lands at v3 after this handle read v2.
+            await new TransactionLog(new LocalTableFileSystem(_tempDir))
+                .WriteCommitAsync(3, [InCommitTimestamp.CreateCommitInfo(t, "WRITE", includeInCommitTimestamp: false)]);
+
+            await table.CommitDataFilesAsync([], extraActions: enabling, operation: "SET TBLPROPERTIES");
+            Assert.Equal(4, table.CurrentSnapshot.Version);
+        }
+
+        AssertEnablementStamped(4);
+        Assert.Equal(t + 4, InCommitTimestampOf(4));
+        Assert.Equal([t, t + 1, t + 2, t + 3, t + 4], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// #1046 review: rebased twice, over two concurrent commits tied at T, one per collision. Each collision lists
+    /// the concurrent commits from the base, so the second must not walk the first again: T + 5, not T + 6.
+    /// </summary>
+    [Fact]
+    public async Task EnablingRebasedTwice_CountsEachConcurrentCommitOnce()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await (await PlainCommitsAtAsync(t, t, t)).DisposeAsync();
+        var inner = new LocalTableFileSystem(_tempDir);
+        var log = new TransactionLog(inner);
+        var racing = new CommitRacingFileSystem(inner, races: 2, async version =>
+            await log.WriteCommitAsync(version, [InCommitTimestamp.CreateCommitInfo(t, "WRITE", includeInCommitTimestamp: false)]));
+
+        await using (var table = await DeltaTable.OpenAsync(racing))
+        {
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+            Assert.Equal(5, table.CurrentSnapshot.Version);
+        }
+
+        AssertEnablementStamped(5);
+        Assert.Equal(t + 5, InCommitTimestampOf(5));
+        Assert.Equal([t, t + 1, t + 2, t + 3, t + 4, t + 5], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// #1046 review: a concurrent commit with no timestamp at all, from another writer, is dated by its file's
+    /// modification time, as the walk dates it. Moving the floor only one past it stamped T + 4, before that time,
+    /// and v3 could not be reached by timestamp.
+    /// </summary>
+    [Fact]
+    public async Task EnablingRebasedOverAConcurrentCommitWithoutATimestamp_FloorsAtItsFileTime()
+    {
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await (await PlainCommitsAtAsync(t, t, t)).DisposeAsync();
+        var inner = new LocalTableFileSystem(_tempDir);
+        var racing = new CommitRacingFileSystem(inner, races: 1, async version =>
+        {
+            string file = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+            Assert.True(await inner.TryWriteAllBytesAsync(
+                $"_delta_log/{version:D20}.json", System.Text.Encoding.UTF8.GetBytes("{\"commitInfo\":{\"operation\":\"WRITE\"}}\n")));
+            File.SetLastWriteTimeUtc(file, DateTimeOffset.FromUnixTimeMilliseconds(t + 1_000).UtcDateTime);
+        });
+
+        await using (var table = await DeltaTable.OpenAsync(racing))
+        {
+            await table.CommitDataFilesAsync([], extraActions: Enabling(table), operation: "SET TBLPROPERTIES");
+            Assert.Equal(4, table.CurrentSnapshot.Version);
+        }
+
+        Assert.Equal(t + 1_001, InCommitTimestampOf(4));
+        Assert.Equal([t, t + 1, t + 2, t + 1_000, t + 1_001], await AssertHistoryResolvesAsync());
+    }
+
+    /// <summary>
+    /// Runs <c>race</c> with the version just before each of this handle's first <c>races</c> commit-file writes,
+    /// so another writer takes that version first.
+    /// </summary>
+    private sealed class CommitRacingFileSystem(ITableFileSystem inner, int races, Func<long, Task> race)
+        : ITableFileSystem
+    {
+        private int _left = races;
+
+        public PathNameConstraints PathConstraints => inner.PathConstraints;
+
+        public async ValueTask<bool> TryWriteAllBytesAsync(
+            string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+        {
+            if (path.StartsWith("_delta_log/", StringComparison.Ordinal)
+                && DeltaVersion.TryParseCommitVersion(Path.GetFileName(path), out long version)
+                && Interlocked.Decrement(ref _left) >= 0)
+            {
+                await race(version);
+            }
+            return await inner.TryWriteAllBytesAsync(path, data, cancellationToken);
+        }
+
+        public ValueTask<IRandomAccessFile> OpenReadAsync(string path, CancellationToken cancellationToken = default)
+            => inner.OpenReadAsync(path, cancellationToken);
+
+        public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken cancellationToken = default)
+            => inner.ListAsync(prefix, cancellationToken);
+
+        public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default)
+            => inner.ReadAllBytesAsync(path, cancellationToken);
+
+        public ValueTask<ISequentialFile> CreateAsync(
+            string path, bool overwrite = false, CancellationToken cancellationToken = default)
+            => inner.CreateAsync(path, overwrite, cancellationToken);
+
+        public ValueTask DeleteAsync(string path, CancellationToken cancellationToken = default)
+            => inner.DeleteAsync(path, cancellationToken);
+
+        public ValueTask<bool> ExistsAsync(string path, CancellationToken cancellationToken = default)
+            => inner.ExistsAsync(path, cancellationToken);
+
+        public ValueTask WriteAllBytesAsync(
+            string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+            => inner.WriteAllBytesAsync(path, data, cancellationToken);
     }
 
     [Fact]

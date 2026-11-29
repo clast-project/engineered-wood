@@ -213,7 +213,8 @@ public class HistoryTests : IDisposable
     //
     // v1 itself does not resolve back: its raised time reaches the enablement timestamp, and time travel at or
     // after that answers from the in-commit-timestamp range. Spark behaves the same way; pinned so a change to it
-    // is deliberate.
+    // is deliberate. Only a log written elsewhere looks like this: since #1033 this library floors an enabling commit
+    // at the previous commit's raised time (InCommitTimestampMidLifeTests covers that case).
     [Fact]
     public async Task History_RaisedTimeReachingTheEnablementTimestamp_ResolvesToTheEnablingCommit()
     {
