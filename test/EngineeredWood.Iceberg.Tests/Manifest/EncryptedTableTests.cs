@@ -45,7 +45,7 @@ public class EncryptedTableTests : IDisposable
             new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]),
             location: Path.Combine(_warehouse, "t"),
             formatVersion: 3);
-        return await _ops.AppendToV3Async(md, [File1]);
+        return await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File1]);
     }
 
     private static TableMetadata WithTableKey(TableMetadata md) =>
@@ -91,7 +91,7 @@ public class EncryptedTableTests : IDisposable
     public async Task KeyOnAnOlderSnapshotOnly_StillRefusesWrites()
     {
         // Only a historical snapshot is keyed; the current one is not. The table is still encrypted.
-        var md = await _ops.AppendToV3Async(await TableWithOneSnapshotAsync(), [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]);
+        var md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), await TableWithOneSnapshotAsync(), [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]);
         md = md with { Snapshots = [md.Snapshots[0] with { KeyId = "k1" }, md.Snapshots[1]] };
         var before = FilesUnder(md.Location);
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
@@ -122,7 +122,7 @@ public class EncryptedTableTests : IDisposable
     public async Task ExpireSnapshots_IsRefused()
     {
         var md = await TableWithOneSnapshotAsync();
-        md = WithTableKey(await _ops.AppendToV3Async(md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]));
+        md = WithTableKey(await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]));
         var oldest = md.Snapshots[0].SnapshotId;
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
             async () => await new ExpireSnapshots().ExpireSnapshotId(oldest).ApplyAsync(md, TestResolvers.For(_fs)));
@@ -175,7 +175,7 @@ public class EncryptedTableTests : IDisposable
     public async Task CherryPick_KeepsTheSourceSnapshotsKey()
     {
         var md = await TableWithOneSnapshotAsync();
-        md = await _ops.AppendToV3Async(md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]);
+        md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]);
         var source = md.Snapshots[1];
         md = md with
         {

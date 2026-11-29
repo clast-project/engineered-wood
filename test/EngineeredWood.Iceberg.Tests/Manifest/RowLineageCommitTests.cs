@@ -50,9 +50,9 @@ public class RowLineageCommitTests : IDisposable
     private List<string> FilesUnder(string dir) =>
         Directory.Exists(dir) ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).OrderBy(p => p).ToList() : [];
 
-    /// <summary>A v3 table whose two data files carry no lineage, and whose <c>next-row-id</c> is 37.</summary>
+    /// <summary>A v3 table whose two data files (20 rows) took row ids 37 to 56, so its <c>next-row-id</c> is 57.</summary>
     private async Task<TableMetadata> V3TableWithFilesAsync() =>
-        await _ops.AppendToV3Async(NewTable(3) with { NextRowId = 37 }, [File("a"), File("b")]);
+        await V3TestWriter.AppendAsync(TestResolvers.For(_fs), NewTable(3) with { NextRowId = 37 }, [File("a"), File("b")]);
 
     [Fact]
     public async Task AppendingDataToAV3Table_IsRefused_AndWritesNothing()
@@ -93,15 +93,39 @@ public class RowLineageCommitTests : IDisposable
 
     private static void AssertRowlessV3Snapshot(TableMetadata md)
     {
-        Assert.Equal(37, md.NextRowId);
+        Assert.Equal(57, md.NextRowId);
         var snapshot = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
-        Assert.Equal(37, snapshot.FirstRowId);
+        Assert.Equal(57, snapshot.FirstRowId);
         Assert.Equal(0, snapshot.AddedRows);
 
         // The manifest list's header carries the snapshot's first row id, as Java's v3 writer does.
         byte[] list = System.IO.File.ReadAllBytes(TestResolvers.LocalPath(snapshot.ManifestList));
         var decoded = ManifestCodec.DecodeManifestList(list, snapshot.ManifestList);
-        Assert.Equal("37", Encoding.UTF8.GetString(decoded.Metadata["first-row-id"]));
+        Assert.Equal("57", Encoding.UTF8.GetString(decoded.Metadata["first-row-id"]));
+    }
+
+    /// <summary>
+    /// A table upgraded from v2 holds data manifests without a <c>first_row_id</c>. The first commit after the upgrade
+    /// must assign row ids to their rows, which EW cannot do yet, so even a commit that adds no rows is refused, before
+    /// it writes anything. A manifest whose files are all being removed keeps no rows, so it needs no ids.
+    /// </summary>
+    [Fact]
+    public async Task RowlessCommitsToAnUpgradedTable_AreRefused_UntilEveryLiveRowHasARowId()
+    {
+        var v2 = await _ops.AppendFilesAsync(NewTable(2), [File("a"), File("b")]);
+        var upgraded = v2 with { FormatVersion = 3, NextRowId = 0 };
+        var before = FilesUnder(Path.Combine(_dir, "t"));
+
+        var e = await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
+            async () => await _ops.AppendDeleteFilesAsync(upgraded, [Dv("a", 4)]));
+        Assert.Contains("#955", e.Message);
+        await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
+            async () => await _ops.OverwriteFilesAsync(upgraded, [File("a")], []));
+        Assert.Equal(before, FilesUnder(Path.Combine(_dir, "t")));
+
+        var emptied = await _ops.OverwriteFilesAsync(upgraded, [File("a"), File("b")], []);
+        Assert.Equal(0, emptied.NextRowId);
+        Assert.Equal(0, emptied.Snapshots.Single(s => s.SnapshotId == emptied.CurrentSnapshotId).FirstRowId);
     }
 
     [Theory]

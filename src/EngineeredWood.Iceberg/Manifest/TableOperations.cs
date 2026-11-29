@@ -144,6 +144,11 @@ public sealed class TableOperations
                 $"Cannot delete files the table does not contain: {string.Join(", ", missing.Take(5))}" +
                 (missing.Count > 5 ? $" and {missing.Count - 5} more" : "") + ".");
 
+        if (firstRowId is not null)
+            ThrowIfRowsLackRowIds(current, carried.Select(c => (c.Manifest, c.Rewritten is null
+                ? LiveRows(c.Manifest)
+                : c.Rewritten.Where(e => e.Status != ManifestEntryStatus.Deleted).Sum(e => e.DataFile.RecordCount))));
+
         // Carry the manifests forward, rewriting those that held a deleted file.
         foreach (var (mle, rewritten) in carried)
         {
@@ -306,6 +311,9 @@ public sealed class TableOperations
             manifestListEntries.AddRange(
                 await ManifestIO.ReadSnapshotManifestListForRewriteAsync(_fs, current, currentSnapshot, ct).ConfigureAwait(false));
         }
+
+        if (firstRowId is not null)
+            ThrowIfRowsLackRowIds(current, manifestListEntries.Select(m => (m, LiveRows(m))));
 
         // Write the new files' manifest
         manifestListEntries.Add(await WriteNewManifestAsync(
@@ -497,6 +505,32 @@ public sealed class TableOperations
     /// anyway would leave rows with a null <c>_row_id</c>, and the next engine to commit would hand out ids
     /// those rows should have had.</para>
     /// </summary>
+    /// <summary>
+    /// <para>Refuses a v3 commit whose snapshot would hold a data manifest with live rows and no <c>first_row_id</c>:
+    /// one written before the table was upgraded to v3. "Snapshots that are created after upgrading to v3 must ...
+    /// assign row IDs to existing and added files in the snapshot", so the first commit after an upgrade assigns
+    /// them, and this library does not assign row ids yet (#955).</para>
+    ///
+    /// <para>A manifest whose row counts are unknown (a v1 manifest may omit them) is taken to hold rows.</para>
+    /// </summary>
+    private static void ThrowIfRowsLackRowIds(
+        TableMetadata table, IEnumerable<(ManifestListEntry Manifest, long? LiveRows)> manifests)
+    {
+        foreach (var (manifest, liveRows) in manifests)
+        {
+            if (manifest.Content == ManifestContent.Data && manifest.FirstRowId is null && liveRows is not 0)
+                throw new UnsupportedTableFeatureException(
+                    $"Cannot commit to table {table.TableUuid}: data manifest '{manifest.ManifestPath}' holds rows " +
+                    "without row ids (written before the table was upgraded to v3), and a v3 commit must assign " +
+                    "them, which this library does not do yet (#955).");
+        }
+    }
+
+    /// <summary>The ADDED and EXISTING rows a manifest-list entry counts, or <see langword="null"/> when it leaves either
+    /// count out.</summary>
+    private static long? LiveRows(ManifestListEntry manifest) =>
+        manifest.AddedRowsCount is { } added && manifest.ExistingRowsCount is { } existing ? added + existing : null;
+
     private static long? FirstRowIdOfRowlessCommit(TableMetadata table, bool addsRows)
     {
         if (table.FormatVersion < 3)
