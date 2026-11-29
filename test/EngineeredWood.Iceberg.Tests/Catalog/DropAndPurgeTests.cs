@@ -197,8 +197,9 @@ public class DropAndPurgeTests : IDisposable
         Assert.All(new[] { a, b, c }, f => Assert.False(Exists(f.FilePath)));
         Assert.All(manifests, m => Assert.False(Exists(m)));
         Assert.All(table.Metadata.Snapshots, s => Assert.False(Exists(s.ManifestList)));
-        // Each data file at least once, plus every manifest list and manifest.
-        Assert.True(result.DeletedFileCount >= 3 + manifests.Count + table.Metadata.Snapshots.Count);
+        // a twice (its ADDED entry and the overwrite's DELETED one are in two manifests), b and c once, plus every
+        // manifest list and manifest.
+        Assert.Equal(4 + manifests.Count + table.Metadata.Snapshots.Count, result.DeletedFileCount);
     }
 
     /// <summary>

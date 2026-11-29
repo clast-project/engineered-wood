@@ -63,12 +63,13 @@ internal static class TableFiles
 
     /// <summary>
     /// <para>Reads each of <paramref name="manifests"/> and runs <paramref name="body"/> over the data and delete
-    /// files it lists, in any status (a file a manifest records as deleted may still be on storage). A file several
-    /// manifests list is visited once for each. At most <see cref="Concurrency"/> manifests are read at once, and a
-    /// worker visits its manifest's files one at a time, so memory scales with the manifests in flight rather than
-    /// with the table (#1027). <paramref name="body"/> runs on several workers at once.</para>
+    /// files it lists, in any status (a file a manifest records as deleted may still be on storage), each once per
+    /// manifest: a file several manifests list is visited once for each. At most <see cref="Concurrency"/>
+    /// manifests are read at once, and a worker visits its manifest's files one at a time, so memory scales with the
+    /// manifests in flight rather than with the table (#1027). <paramref name="body"/> runs on several workers at
+    /// once.</para>
     /// <para>A manifest that is missing or cannot be read throws, unless <paramref name="skipMissing"/> and it is
-    /// missing: it is then skipped.</para>
+    /// missing (before or during the read): it is then skipped.</para>
     /// </summary>
     public static ValueTask ForEachContentFileAsync(
         ITableFileSystem fs, TableMetadata metadata, IReadOnlyList<(Snapshot Snapshot, ManifestListEntry Entry)> manifests,
@@ -82,14 +83,22 @@ internal static class TableFiles
                 decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(fs, metadata, snapshot, entry, token)
                     .ConfigureAwait(false);
             }
-            catch (FileNotFoundException) when (skipMissing)
+            catch (Exception ex) when (skipMissing && ex is not OperationCanceledException)
             {
-                return;
+                // A backend reports a file deleted after the existence check in its own way (S3 throws its own
+                // exception, not FileNotFoundException), so whether it is gone is asked again.
+                if (ex is FileNotFoundException || !await fs.ExistsAsync(entry.ManifestPath, token).ConfigureAwait(false))
+                    return;
+                throw;
             }
+            // Deletion vectors share a Puffin file, several of them in one manifest, so a manifest can list a file
+            // more than once.
+            var visited = new HashSet<string>(LocationComparer.Instance);
             foreach (var e in decoded.Entries)
             {
                 token.ThrowIfCancellationRequested();
-                await body(e.DataFile.FilePath, token).ConfigureAwait(false);
+                if (visited.Add(e.DataFile.FilePath))
+                    await body(e.DataFile.FilePath, token).ConfigureAwait(false);
             }
         }, ct);
 
