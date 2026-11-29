@@ -13,31 +13,28 @@ internal static class TableFiles
     private const int Concurrency = 16;
 
     /// <summary>
-    /// Every file the metadata reaches, each once however many snapshots name it: manifest lists, manifests and
-    /// statistics files, and with <paramref name="includeContent"/> the data and delete files the manifests list
-    /// (in any status: a file a manifest records as deleted may still be on storage). Strict, a manifest list or
-    /// manifest that is missing or cannot be read throws, so a caller deleting on this basis learns that it would
-    /// leave files behind before it deletes anything. Not strict, an unreadable one is skipped.
+    /// The files a table's metadata reaches other than its data and delete files, each once however many snapshots
+    /// name it: manifest lists, manifests and statistics files (<see cref="MetadataFiles.Files"/>), and the manifests
+    /// again with the snapshot that lists them, for <see cref="ForEachContentFileAsync"/> to read. Strict, a manifest
+    /// list that is missing or cannot be read throws; not strict, it is skipped.
     /// </summary>
-    public static async ValueTask<List<string>> ReachableAsync(
-        ITableFileSystem fs, TableMetadata metadata, bool includeContent, bool strict, CancellationToken ct)
+    public static async ValueTask<MetadataFiles> MetadataFilesAsync(
+        ITableFileSystem fs, TableMetadata metadata, bool strict, CancellationToken ct)
     {
         var seen = new HashSet<string>(LocationComparer.Instance);
         var files = new List<string>();
-        void Add(string path)
-        {
-            if (seen.Add(path))
-                files.Add(path);
-        }
 
         var lists = metadata.Snapshots.Where(s => seen.Add(s.ManifestList)).ToList();
         foreach (var snapshot in lists)
             files.Add(snapshot.ManifestList);
         foreach (var path in (metadata.Statistics ?? []).Select(s => s.StatisticsPath)
             .Concat((metadata.PartitionStatistics ?? []).Select(s => s.StatisticsPath)))
-            Add(path);
+        {
+            if (seen.Add(path))
+                files.Add(path);
+        }
 
-        // Manifests are shared between snapshots, so the lists are read first and each manifest once after.
+        // Manifests are shared between snapshots, so the lists are read first and each manifest kept once.
         var listed = await MapAsync(lists, async (snapshot, token) =>
         {
             try
@@ -61,27 +58,49 @@ internal static class TableFiles
                 manifests.Add((snapshot, entry));
             }
         }
+        return new MetadataFiles(files, manifests);
+    }
 
-        if (!includeContent)
-            return files;
-
-        var content = await MapAsync(manifests, async (m, token) =>
+    /// <summary>
+    /// <para>Reads each of <paramref name="manifests"/> and runs <paramref name="body"/> over the data and delete
+    /// files it lists, in any status (a file a manifest records as deleted may still be on storage), each once per
+    /// manifest: a file several manifests list is visited once for each. At most <see cref="Concurrency"/>
+    /// manifests are read at once, and a worker visits its manifest's files one at a time, so memory scales with the
+    /// manifests in flight rather than with the table (#1027). <paramref name="body"/> runs on several workers at
+    /// once.</para>
+    /// <para>A manifest that is missing or cannot be read throws, unless <paramref name="skipMissing"/> and it is
+    /// missing (before or during the read): it is then skipped.</para>
+    /// </summary>
+    public static ValueTask ForEachContentFileAsync(
+        ITableFileSystem fs, TableMetadata metadata, IReadOnlyList<(Snapshot Snapshot, ManifestListEntry Entry)> manifests,
+        bool skipMissing, Func<string, CancellationToken, ValueTask> body, CancellationToken ct) =>
+        ForEachAsync(manifests.Count, async (i, token) =>
         {
+            var (snapshot, entry) = manifests[i];
+            DecodedManifest decoded;
             try
             {
-                var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(fs, metadata, m.Snapshot, m.Entry, token)
+                decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(fs, metadata, snapshot, entry, token)
                     .ConfigureAwait(false);
-                return decoded.Entries.Select(e => e.DataFile.FilePath).ToList();
             }
-            catch (Exception ex) when (!strict && ex is not OperationCanceledException)
+            catch (Exception ex) when (skipMissing && ex is not OperationCanceledException)
             {
-                return [];
+                // A backend reports a file deleted after the existence check in its own way (S3 throws its own
+                // exception, not FileNotFoundException), so whether it is gone is asked again.
+                if (ex is FileNotFoundException || !await fs.ExistsAsync(entry.ManifestPath, token).ConfigureAwait(false))
+                    return;
+                throw;
             }
-        }, ct).ConfigureAwait(false);
-        foreach (var path in content.SelectMany(c => c))
-            Add(path);
-        return files;
-    }
+            // Deletion vectors share a Puffin file, several of them in one manifest, so a manifest can list a file
+            // more than once.
+            var visited = new HashSet<string>(LocationComparer.Instance);
+            foreach (var e in decoded.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (visited.Add(e.DataFile.FilePath))
+                    await body(e.DataFile.FilePath, token).ConfigureAwait(false);
+            }
+        }, ct);
 
     /// <summary>Deletes <paramref name="files"/>, several at once.</summary>
     public static ValueTask DeleteAsync(ITableFileSystem fs, IReadOnlyList<string> files, CancellationToken ct) =>
@@ -153,3 +172,9 @@ internal static class TableFiles
         }
     }
 }
+
+/// <summary>What <see cref="TableFiles.MetadataFilesAsync"/> found.</summary>
+/// <param name="Files">The manifest lists, manifests and statistics files, each once.</param>
+/// <param name="Manifests">Each manifest once, with a snapshot that lists it.</param>
+internal sealed record MetadataFiles(
+    List<string> Files, IReadOnlyList<(Snapshot Snapshot, ManifestListEntry Entry)> Manifests);

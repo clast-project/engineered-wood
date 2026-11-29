@@ -397,11 +397,10 @@ public sealed class FileSystemCatalog : ICatalog
         try
         {
             var table = await LoadTableAsync(identifier, ct).ConfigureAwait(false);
-            var reachable = await TableFiles.ReachableAsync(
-                new LocationFileSystem(Resolver), table.Metadata, includeContent: false, strict: false, ct)
-                .ConfigureAwait(false);
+            var found = await TableFiles.MetadataFilesAsync(
+                new LocationFileSystem(Resolver), table.Metadata, strict: false, ct).ConfigureAwait(false);
             // A reference that names no file is skipped: a drop does what it can.
-            (owned, _, _) = Partition(table.Metadata, reachable);
+            (owned, _, _) = Partition(table.Metadata, found.Files);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or FileNotFoundException
             or UnsupportedTableFeatureException)
@@ -424,28 +423,61 @@ public sealed class FileSystemCatalog : ICatalog
     /// read, or the metadata references a file by something that is not a file's location, the purge throws and
     /// the table is left as it was: those files cannot be found or deleted, and would be left behind.
     /// <see cref="DropTableAsync"/> without purge still drops such a table.</para>
-    /// <para>Every referenced path is held in memory at once, so a table with tens of millions of files needs
-    /// gigabytes (#1027).</para>
+    /// <para>The manifests are then read a second time, a few at a time, to delete the files they list, so memory
+    /// scales with the table's manifests rather than with its data files (#1027). A manifest that has disappeared
+    /// by then (a concurrent snapshot expiry can delete one) is skipped.</para>
     /// </summary>
     public async Task<PurgeResult> PurgeTableAsync(TableIdentifier identifier, CancellationToken ct = default)
     {
         var table = await LoadTableAsync(identifier, ct).ConfigureAwait(false);
+        var metadata = table.Metadata;
+        var location = StorageLocation.Parse(metadata.Location);
         var fs = new LocationFileSystem(Resolver);
-        var reachable = await TableFiles.ReachableAsync(fs, table.Metadata, includeContent: true, strict: true, ct)
-            .ConfigureAwait(false);
-        var (owned, outside, invalid) = Partition(table.Metadata, reachable);
+
+        // First pass: check that every manifest list and manifest can be read and that every reference names a
+        // file, keeping only the manifests and the (normally few) files outside the table.
+        var found = await TableFiles.MetadataFilesAsync(fs, metadata, strict: true, ct).ConfigureAwait(false);
+        var (owned, outside, invalid) = Partition(metadata, found.Files);
         // Refused before anything is deleted, as an unreadable manifest is: deleting the rest would end the table
         // while leaving this file, whatever it is, in place.
+        FormatException NotAFile(string reference) => new(
+            $"{identifier}'s metadata references '{reference}', which is not the location of a file, so it cannot " +
+            "be deleted; the table was not purged. DropTableAsync without purge drops it, leaving its data files.");
         if (invalid.Count > 0)
-            throw new FormatException(
-                $"{identifier}'s metadata references '{invalid[0]}', which is not the location of a file, so it cannot " +
-                "be deleted; the table was not purged. DropTableAsync without purge drops it, leaving its data files.");
+            throw NotAFile(invalid[0]);
+        var outsideSeen = new HashSet<string>(outside, LocationComparer.Instance);
+        await TableFiles.ForEachContentFileAsync(fs, metadata, found.Manifests, skipMissing: false, (file, _) =>
+        {
+            if (!LocationFileSystem.IsFileLocation(file))
+                throw NotAFile(file);
+            if (!StorageLocation.Parse(file).IsUnder(location))
+            {
+                lock (outsideSeen)
+                {
+                    if (outsideSeen.Add(file))
+                        outside.Add(file);
+                }
+            }
+            return default;
+        }, ct).ConfigureAwait(false);
 
         // Versions committed while the files were being read are deleted too, but the files they added are not
         // known here and are left behind.
         await RemoveAllVersionsAsync(identifier, ct).ConfigureAwait(false);
+
+        // Second pass: the data and delete files, manifest by manifest, then the files that reach them. A file the
+        // first pass did not see (the manifest changed between the passes) is deleted only if it is under the table.
+        long deleted = 0;
+        await TableFiles.ForEachContentFileAsync(fs, metadata, found.Manifests, skipMissing: true, async (file, token) =>
+        {
+            if (LocationFileSystem.IsFileLocation(file) && StorageLocation.Parse(file).IsUnder(location))
+            {
+                await fs.DeleteAsync(file, token).ConfigureAwait(false);
+                Interlocked.Increment(ref deleted);
+            }
+        }, ct).ConfigureAwait(false);
         await TableFiles.DeleteAsync(fs, owned, ct).ConfigureAwait(false);
-        return new PurgeResult(owned, outside);
+        return new PurgeResult(deleted + owned.Count, outside);
     }
 
     /// <summary>
@@ -454,7 +486,7 @@ public sealed class FileSystemCatalog : ICatalog
     /// file system can delete.
     /// </summary>
     private static (List<string> Owned, List<string> Outside, List<string> Invalid) Partition(
-        TableMetadata metadata, List<string> files)
+        TableMetadata metadata, IEnumerable<string> files)
     {
         var location = StorageLocation.Parse(metadata.Location);
         var owned = new List<string>();
