@@ -192,16 +192,25 @@ public class TableFilesTests : IDisposable
         Assert.Equal(fs.Started, fs.Finished);
     }
 
+    /// <summary>
+    /// The first 15 deletes block and the 16th fails, all while the call is starting its workers on this thread, so
+    /// the failure is recorded before any worker can take another file. A failure further into the list cannot be
+    /// asserted on this way: the worker that claimed it can be descheduled before starting it while the others
+    /// work through every other file, which the contract allows.
+    /// </summary>
     [Fact]
     public async Task AFailure_StopsNewDeletes_AndIsWhatIsThrown()
     {
-        var fs = new BlockingFileSystem(blockFirst: 0) { FailOn = "f3" };
+        var fs = new BlockingFileSystem(blockFirst: 15) { FailOn = "f15" };
         var files = Enumerable.Range(0, 200).Select(i => $"f{i}").ToList();
 
-        var ex = await Assert.ThrowsAsync<IOException>(() => TableFiles.DeleteAsync(fs, files, default).AsTask());
+        var run = TableFiles.DeleteAsync(fs, files, default).AsTask();
+        fs.Release.SetResult(true);
+        var ex = await Assert.ThrowsAsync<IOException>(() => run);
 
-        Assert.Contains("f3", ex.Message);
-        Assert.True(fs.Started < files.Count);
+        Assert.Contains("f15", ex.Message);
+        Assert.Equal(16, fs.Started);
+        Assert.Equal(fs.Started, fs.Finished);
     }
 
     /// <summary>
