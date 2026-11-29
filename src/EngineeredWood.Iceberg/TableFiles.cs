@@ -94,6 +94,8 @@ internal static class TableFiles
     /// <summary>
     /// Runs <paramref name="body"/> over <paramref name="items"/>, at most <see cref="Concurrency"/> at once,
     /// returning the results in order. After a failure no more are started, and the first failure is thrown.
+    /// Whatever ends the run (a failure or cancellation), every operation already started has finished before this
+    /// returns or throws, so none is still running against storage, or against the disposed gate, afterwards.
     /// </summary>
     private static async ValueTask<TResult[]> MapAsync<T, TResult>(
         IReadOnlyList<T> items, Func<T, CancellationToken, ValueTask<TResult>> body, CancellationToken ct)
@@ -102,12 +104,29 @@ internal static class TableFiles
         using var gate = new SemaphoreSlim(Concurrency, Concurrency);
         var tasks = new List<Task>(items.Count);
         var failed = false;
-        for (var i = 0; i < items.Count && !Volatile.Read(ref failed); i++)
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? cancelled = null;
+        try
         {
-            await gate.WaitAsync(ct).ConfigureAwait(false);
-            tasks.Add(RunAsync(i));
+            for (var i = 0; i < items.Count; i++)
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                // An operation can fail while this one waits for its slot.
+                if (Volatile.Read(ref failed))
+                {
+                    gate.Release();
+                    break;
+                }
+                tasks.Add(RunAsync(i));
+            }
         }
+        catch (OperationCanceledException ex)
+        {
+            cancelled = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+        }
+
+        // A failure of an operation is the more useful exception, so it wins over the cancellation.
         await Task.WhenAll(tasks).ConfigureAwait(false);
+        cancelled?.Throw();
         return results;
 
         async Task RunAsync(int index)
