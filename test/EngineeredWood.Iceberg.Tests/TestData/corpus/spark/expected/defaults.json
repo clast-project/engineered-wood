@@ -129,7 +129,7 @@
   }
  ],
  "files_error": {
-  "error": "Py4JJavaError: An error occurred while calling o1627.collectToPython.",
+  "error": "org.apache.spark.SparkException <- java.lang.ClassCastException: Cannot cast java.util.UUID to java.lang.CharSequence",
   "what": "files"
  },
  "format_version": 3,
@@ -195,7 +195,191 @@
    "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/metadata/ed160e5c-7382-4209-a459-4460b6d59cb9-m0.avro"
   }
  ],
+ "metadata_columns": [
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+   "_pos": 0,
+   "_spec_id": 0,
+   "id": 0
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+   "_pos": 1,
+   "_spec_id": 0,
+   "id": 1
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+   "_pos": 2,
+   "_spec_id": 0,
+   "id": 2
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+   "_pos": 3,
+   "_spec_id": 0,
+   "id": 3
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+   "_pos": 4,
+   "_spec_id": 0,
+   "id": 4
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-144-406d7203-ebfa-4696-805b-69b44cd82f37-0-00001.parquet",
+   "_pos": 0,
+   "_spec_id": 0,
+   "id": 100
+  }
+ ],
  "metadata_location": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/metadata/v5.metadata.json",
+ "plan": {
+  "3014353663196627006": {
+   "c_int = 34": {
+    "error": "org.apache.iceberg.exceptions.ValidationException: Cannot find field 'c_int' in struct: struct<1: id: optional long>",
+    "what": "plan@3014353663196627006"
+   },
+   "c_int IS NULL": {
+    "error": "org.apache.iceberg.exceptions.ValidationException: Cannot find field 'c_int' in struct: struct<1: id: optional long>",
+    "what": "plan@3014353663196627006"
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 439
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  },
+  "8158746293375311390": {
+   "c_int = 34": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 1,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 439
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "ref(name=\"c_int\") == 34",
+      "spec_id": 0
+     }
+    ]
+   },
+   "c_int IS NULL": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 1,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 439
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "is_null(ref(name=\"c_int\"))",
+      "spec_id": 0
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 4500
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-143-f14015aa-ff92-4905-862f-ce16213a854f-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/defaults/data/00000-144-406d7203-ebfa-4696-805b-69b44cd82f37-0-00001.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  }
+ },
+ "plan_filters": [
+  "true",
+  "c_int = 34",
+  "c_int IS NULL"
+ ],
  "refs": [
   {
    "name": "main",
@@ -301,6 +485,123 @@
    "id": 100
   }
  ],
+ "rows_by_snapshot": {
+  "3014353663196627006": [
+   {
+    "id": 0
+   },
+   {
+    "id": 1
+   },
+   {
+    "id": 2
+   },
+   {
+    "id": 3
+   },
+   {
+    "id": 4
+   }
+  ],
+  "8158746293375311390": [
+   {
+    "c_binary": "yv4=",
+    "c_bool": true,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 34,
+    "c_long": -9007199254740993,
+    "c_string": "café",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 0
+   },
+   {
+    "c_binary": "yv4=",
+    "c_bool": true,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 34,
+    "c_long": -9007199254740993,
+    "c_string": "café",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 1
+   },
+   {
+    "c_binary": "yv4=",
+    "c_bool": true,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 34,
+    "c_long": -9007199254740993,
+    "c_string": "café",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 2
+   },
+   {
+    "c_binary": "yv4=",
+    "c_bool": true,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 34,
+    "c_long": -9007199254740993,
+    "c_string": "café",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 3
+   },
+   {
+    "c_binary": "yv4=",
+    "c_bool": true,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 34,
+    "c_long": -9007199254740993,
+    "c_string": "café",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 4
+   },
+   {
+    "c_binary": "yv4=",
+    "c_bool": false,
+    "c_date": "2017-11-16",
+    "c_decimal": "14.20",
+    "c_double": "-0.1",
+    "c_fixed": "AAH/",
+    "c_float": "1.5",
+    "c_int": 1,
+    "c_long": -9007199254740993,
+    "c_string": "explicit",
+    "c_ts": "2017-11-16T22:31:08.123456",
+    "c_tstz": "2017-11-16T22:31:08.123456Z",
+    "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+    "id": 100
+   }
+  ]
+ },
  "schema": {
   "fields": [
    {
