@@ -146,7 +146,9 @@ internal sealed class ScanSchema
             {
                 string text = literal.AsString;
                 var wanted = type is TimestampType ? IsoTemporalText.Offset.None : IsoTemporalText.Offset.Zero;
-                if (text.Length < 10 || text[4] != '-' || text[7] != '-'
+                // Only what both grammars read alike: java.time also takes a lower-case t or z and an offset right
+                // after the minutes, which Spark's cast refuses, and Spark keeps at most six fractional digits.
+                if (!StrictTimestamp.IsMatch(text)
                     || !IsoTemporalText.TryParseTimestamp(text, out long days, out long nanos, out var offset)
                     || offset != wanted || nanos % 1000 != 0)
                     return null;
@@ -157,11 +159,18 @@ internal sealed class ScanSchema
                 var (unscaled, scale) = literal.Type == LiteralValue.Kind.Decimal
                     ? Unscaled(literal.AsDecimal)
                     : literal.AsHighPrecisionDecimal;
-                return ExactDouble(unscaled, scale) is { } d ? LiteralValue.Of(d) : (LiteralValue?)null;
+                if (ExactDouble(unscaled, scale) is not { } d)
+                    return null;
+                // A float column's partition values are floats, which a float literal projects onto.
+                return type is FloatType && (double)(float)d == d ? LiteralValue.Of((float)d) : LiteralValue.Of(d);
             }
         }
         return null;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex StrictTimestamp = new(
+        @"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})?\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static (BigInteger Unscaled, int Scale) Unscaled(decimal value)
     {

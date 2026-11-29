@@ -213,4 +213,93 @@ public class PartitionPruningTests : IDisposable
         // 0.1 has no exact double, so the comparison is left to the row evaluator.
         Assert.Single((await PlanAsync(md, "f > 0.1")).Tasks);
     }
+    /// <summary>
+    /// Spark compares <c>d = 0</c> over a <c>decimal(38,38)</c> in <c>decimal(38,37)</c>, where <c>1e-38</c> rounds to
+    /// 0, so the row matches. The partition must be kept and the leaf left in the residual.
+    /// </summary>
+    [Fact]
+    public async Task ADecimalComparisonSparkRoundsDoesNotProjectOntoThePartition()
+    {
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "d", new DecimalType(38, 38), false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "d", new IdentityTransform())]);
+        var md = TableMetadata.Create(schema, spec, location: Path.Combine(_tempDir, "wide"));
+        md = await _ops.AppendFilesAsync(md, [new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + "tiny", RecordCount = 1, FileSizeInBytes = 100,
+            Partition = new PartitionData([new PartitionValue(1000, "d", new DecimalType(38, 38), new System.Numerics.BigInteger(1))]),
+        }]);
+
+        Assert.Single((await PlanAsync(md, "d = 0")).Tasks);
+        var residual = Assert.Single((await PlanAsync(md, "d > 0 OR id = 1")).Tasks).Residual;
+        Assert.IsType<OrPredicate>(residual);
+    }
+
+    [Fact]
+    public async Task ADecimalComparisonThatDoesNotRoundStillProjects()
+    {
+        var schema = new Schema(0, [new NestedField(2, "d", new DecimalType(10, 2), false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "d", new IdentityTransform())]);
+        var md = TableMetadata.Create(schema, spec, location: Path.Combine(_tempDir, "narrow"));
+        md = await _ops.AppendFilesAsync(md, [new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + "one-fifty", RecordCount = 1, FileSizeInBytes = 100,
+            Partition = new PartitionData([new PartitionValue(1000, "d", new DecimalType(10, 2), new System.Numerics.BigInteger(150))]),
+        }]);
+
+        Assert.Empty((await PlanAsync(md, "d = 2.5")).Tasks);
+        Assert.IsType<TruePredicate>(Assert.Single((await PlanAsync(md, "d = 1.5")).Tasks).Residual);
+    }
+
+    /// <summary>Spark's cast refuses these spellings, which java.time reads, so they are not converted.</summary>
+    [Theory]
+    [InlineData("2000-01-01t00:00:00")]
+    [InlineData("2000-01-01T00:00")]
+    [InlineData("2000-01-01T00:00:00.0000000")]
+    [InlineData("2000-01-01T00:00:00\n")]
+    public async Task ATimestampOnlyOneGrammarReadsIsNotConverted(string text)
+    {
+        var schema = new Schema(0, [new NestedField(2, "ts", IcebergType.Timestamp, false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "ts", new IdentityTransform())]);
+        var md = TableMetadata.Create(schema, spec, location: Path.Combine(_tempDir, "ts"));
+        md = await _ops.AppendFilesAsync(md, [new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + "midnight", RecordCount = 1, FileSizeInBytes = 100,
+            Partition = new PartitionData([new PartitionValue(1000, "ts", IcebergType.Timestamp, 946684800000000L)]),
+        }]);
+        var filter = new ComparisonPredicate(
+            new UnboundReference("ts"), ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(text)));
+
+        var task = Assert.Single((await new TableScan(md, TestResolvers.For(_fs)).Filter(filter).PlanFilesAsync()).Tasks);
+        Assert.Same(filter, task.Residual);
+
+        // The strict spelling is converted, and proves the leaf.
+        Assert.IsType<TruePredicate>(Assert.Single((await PlanAsync(md, "ts = '2000-01-01T00:00:00'")).Tasks).Residual);
+    }
+
+    [Fact]
+    public async Task ADecimalComparedWithAFloatPartitionProjectsAsAFloat()
+    {
+        var schema = new Schema(0, [new NestedField(2, "f", IcebergType.Float, false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "f", new IdentityTransform())]);
+        var md = TableMetadata.Create(schema, spec, location: Path.Combine(_tempDir, "floats"));
+        md = await _ops.AppendFilesAsync(md, [
+            new DataFile
+            {
+                FilePath = ScanTestTables.DataDirectory + "half", RecordCount = 1, FileSizeInBytes = 100,
+                Partition = new PartitionData([new PartitionValue(1000, "f", IcebergType.Float, 0.5f)]),
+            },
+            new DataFile
+            {
+                FilePath = ScanTestTables.DataDirectory + "two", RecordCount = 1, FileSizeInBytes = 100,
+                Partition = new PartitionData([new PartitionValue(1000, "f", IcebergType.Float, 2f)]),
+            },
+        ]);
+
+        var plan = await PlanAsync(md, "f > 1.0");
+        Assert.Equal(["two"], Names(plan));
+        Assert.IsType<TruePredicate>(Assert.Single(plan.Tasks).Residual);
+    }
 }

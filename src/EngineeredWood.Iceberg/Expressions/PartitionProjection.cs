@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Numerics;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Values;
@@ -172,7 +173,7 @@ internal static class PartitionProjection
                     _ => (Op?)null,
                 };
                 if (leafOp is null || Source(schema, reference.FieldId) is not { } type
-                    || Coerce(type, literal) is not { } value)
+                    || SparkRounds(type, literal, setMember: false) || Coerce(type, literal) is not { } value)
                     return null;
                 if (leafOp is Op.StartsWith or Op.NotStartsWith && type is not StringType)
                     return null;
@@ -186,7 +187,7 @@ internal static class PartitionProjection
                 var values = new List<LiteralValue>(literals.Count);
                 foreach (var literal in literals)
                 {
-                    if (Coerce(setType, literal) is not { } value)
+                    if (SparkRounds(setType, literal, setMember: true) || Coerce(setType, literal) is not { } value)
                         return null;
                     values.Add(value);
                 }
@@ -209,6 +210,54 @@ internal static class PartitionProjection
 
     private static PrimitiveType? Source(Schema schema, int fieldId) =>
         PartitionTypes.FindField(schema.Fields, fieldId)?.Type as PrimitiveType;
+
+    /// <summary>
+    /// Whether Spark, comparing a <paramref name="source"/> decimal column with <paramref name="literal"/>, compares
+    /// rounded values: it casts both to their least common type, and when that needs more than 38 digits it keeps
+    /// the integral ones and gives up scale. <c>d = 0</c> over a <c>decimal(38,38)</c> holding <c>1e-38</c> is then
+    /// true. The projection compares the real values, so it would prune that row's partition, or prove the leaf
+    /// for a partition whose rows do not all match; such a leaf projects to nothing instead.
+    /// </summary>
+    /// <remarks>
+    /// The common type of <c>decimal(p1, s1)</c> and <c>decimal(p2, s2)</c> has scale <c>max(s1, s2)</c> and
+    /// <c>max(p1 - s1, p2 - s2)</c> integral digits. A literal's integral digits are counted as its digits, as Spark
+    /// types a comparison's literal; a set member resolves through its type, so an integral one counts as a long's
+    /// twenty, and a decimal one is overcounted by its digits, which is conservative.
+    /// </remarks>
+    private static bool SparkRounds(IcebergType source, LiteralValue literal, bool setMember)
+    {
+        if (source is not DecimalType d)
+            return false;
+        BigInteger unscaled;
+        int scale;
+        switch (literal.Type)
+        {
+            case LiteralValue.Kind.Decimal:
+            {
+                int[] bits = decimal.GetBits(literal.AsDecimal);
+                unscaled = new BigInteger((uint)bits[0]) | (new BigInteger((uint)bits[1]) << 32) | (new BigInteger((uint)bits[2]) << 64);
+                scale = (bits[3] >> 16) & 0xFF;
+                break;
+            }
+            case LiteralValue.Kind.HighPrecisionDecimal:
+                (unscaled, scale) = literal.AsHighPrecisionDecimal;
+                break;
+            case LiteralValue.Kind.Int32 or LiteralValue.Kind.Int64:
+                unscaled = literal.Type == LiteralValue.Kind.Int32 ? literal.AsInt32 : literal.AsInt64;
+                scale = 0;
+                if (setMember)
+                    return 20 + d.Scale > 38;
+                break;
+            default:
+                return false; // not an exact numeric: no decimal unification
+        }
+        if (scale < 0)
+            return true;
+        int digits = BigInteger.Abs(unscaled).ToString(System.Globalization.CultureInfo.InvariantCulture).Length;
+        long literalIntegral = setMember ? digits : Math.Max(digits - scale, 1);
+        long integral = Math.Max(literalIntegral, d.Precision - d.Scale);
+        return integral + Math.Max(scale, d.Scale) > 38;
+    }
 
     /// <summary>The literal as a value of <paramref name="type"/>, or null when it is not one (or is null).</summary>
     private static LiteralValue? Coerce(IcebergType type, LiteralValue literal)
