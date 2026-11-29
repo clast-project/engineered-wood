@@ -102,9 +102,10 @@ internal static class TableFiles
     /// <para>Runs <paramref name="body"/> for each index below <paramref name="count"/>, on at most
     /// <see cref="Concurrency"/> workers that each take the next index when they finish one, so the cost is the
     /// same for a million items as for a few.</para>
-    /// <para>After a failure or a cancellation no worker takes another index, and this returns only once every
-    /// operation already started has finished, so none is still running against storage afterwards. A failure of
-    /// an operation is thrown in preference to the cancellation.</para>
+    /// <para>Once a worker sees a failure or a cancellation it starts no further operation; one that another
+    /// worker was starting at the same moment may still run. This returns only once every operation started has
+    /// finished, so none is still running against storage afterwards. A failure of an operation is thrown in
+    /// preference to the cancellation.</para>
     /// </summary>
     private static async ValueTask ForEachAsync(
         int count, Func<int, CancellationToken, ValueTask> body, CancellationToken ct)
@@ -136,7 +137,8 @@ internal static class TableFiles
             {
                 ct.ThrowIfCancellationRequested();
                 var i = Interlocked.Increment(ref next);
-                if (i >= count)
+                // Checked again: another worker can fail between the loop's check and the claim.
+                if (i >= count || Volatile.Read(ref failed) != 0)
                     return;
                 try
                 {
