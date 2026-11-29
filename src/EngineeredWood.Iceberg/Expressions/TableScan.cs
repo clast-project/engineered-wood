@@ -108,6 +108,10 @@ public sealed class TableScan
         var schema = _schema ?? CurrentSchema();
         _metadata.ThrowIfDataInaccessible(snapshot);
 
+        // The filter bound by field id is for pruning only: its references carry the names the statistics
+        // accessor keys on, which are not column paths. A task's residual is the filter as the caller wrote it,
+        // whose references bound exactly (by path, case-sensitively), so a row evaluator resolves them against the
+        // scan schema's columns, nested ones included.
         var scanSchema = new ScanSchema(schema);
         var filter = scanSchema.Bind(_filter);
         if (snapshot is null)
@@ -129,7 +133,7 @@ public sealed class TableScan
             tasks.Add(new FileScanTask(
                 data.File, data.SpecId, data.DataSequenceNumber, data.File.FirstRowId,
                 attached.Select(d => new ScanDeleteFile(d.File, d.SpecId, d.DataSequenceNumber)).ToList(),
-                filter));
+                _filter));
             totalFileSize += data.File.FileSizeInBytes;
             resultDeleteFiles += attached.Count;
             foreach (var d in attached)

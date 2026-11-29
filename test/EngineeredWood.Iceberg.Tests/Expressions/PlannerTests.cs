@@ -139,9 +139,9 @@ public class PlannerTests : IDisposable
         var task = Assert.Single(plan.Tasks);
         Assert.Equal("s3://bucket/t/data/b.parquet", task.File.FilePath);
         Assert.Equal(1, plan.Metrics.SkippedDataFiles);
-        // The residual names the field by its full name, as Java's does.
+        // The residual names the field by its path, which a row evaluator resolves into the struct.
         var residual = Assert.IsType<ComparisonPredicate>(task.Residual);
-        Assert.Equal(new BoundReference(11, "st.a"), residual.Left);
+        Assert.Equal(["st", "a"], Assert.IsType<UnboundReference>(residual.Left).NameParts);
     }
 
     // A field inside a list has no single value per row, so it is not a column a row filter can name.
@@ -187,12 +187,49 @@ public class PlannerTests : IDisposable
 
         var plan = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t"), [file],
             s => s.Filter(SparkSqlParser.ParsePredicate("s.x = 500")));
-        var task = Assert.Single(plan.Tasks);
-        Assert.Equal(12, Assert.IsType<BoundReference>(Assert.IsType<ComparisonPredicate>(task.Residual).Left).FieldId);
+        Assert.Single(plan.Tasks);
 
         var pruned = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, "t2"), [file],
             s => s.Filter(SparkSqlParser.ParsePredicate("`s.x#12` = 500")));
         Assert.Empty(pruned.Tasks);
+    }
+
+    /// <summary>
+    /// A task's residual evaluates over rows of the scan schema: a struct field's path reaches into the struct,
+    /// and a top-level column whose name collides with that path is still its own column. The names the
+    /// statistics accessor keys on (<c>s.x#12</c>) never reach the residual.
+    /// </summary>
+    [Fact]
+    public async Task Residuals_EvaluateOverRowsOfTheScanSchema()
+    {
+        var schema = new Schema(0, [
+            new NestedField(1, "s.x", IcebergType.Long, false),
+            new NestedField(10, "s", new StructType([new NestedField(12, "x", IcebergType.Long, false)]), false),
+        ]);
+        var file = new DataFile { FilePath = "s3://bucket/t/data/a.parquet", RecordCount = 2, FileSizeInBytes = 100 };
+
+        // Row 0: top-level s.x = 500, struct s.x = 1. Row 1: top-level s.x = 1, struct s.x = 500.
+        var topLevel = new Apache.Arrow.Int64Array.Builder().Append(500).Append(1).Build();
+        var inner = new Apache.Arrow.Int64Array.Builder().Append(1).Append(500).Build();
+        var structType = new Apache.Arrow.Types.StructType([new Apache.Arrow.Field("x", Apache.Arrow.Types.Int64Type.Default, true)]);
+        var structColumn = new Apache.Arrow.StructArray(structType, 2, [inner], Apache.Arrow.ArrowBuffer.Empty, nullCount: 0);
+        var batch = new Apache.Arrow.RecordBatch(
+            new Apache.Arrow.Schema([
+                new Apache.Arrow.Field("s.x", Apache.Arrow.Types.Int64Type.Default, true),
+                new Apache.Arrow.Field("s", structType, true),
+            ], null),
+            [topLevel, structColumn], 2);
+
+        async Task<bool[]> Rows(string sql)
+        {
+            var plan = await ScanTestTables.PlanAsync(_fs, schema, Path.Combine(_tempDir, Guid.NewGuid().ToString("N")), [file],
+                s => s.Filter(SparkSqlParser.ParsePredicate(sql)));
+            var mask = new EngineeredWood.Expressions.Arrow.ArrowRowEvaluator().EvaluatePredicate(Assert.Single(plan.Tasks).Residual, batch);
+            return [mask.GetValue(0) == true, mask.GetValue(1) == true];
+        }
+
+        Assert.Equal(new[] { false, true }, await Rows("s.x = 500"));
+        Assert.Equal(new[] { true, false }, await Rows("`s.x` = 500"));
     }
 
     // Binding is case-sensitive, as Iceberg Java's scans are by default.

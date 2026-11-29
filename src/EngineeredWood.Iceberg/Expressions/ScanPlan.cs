@@ -36,8 +36,10 @@ public sealed record ScanPlan(Snapshot? Snapshot, Schema Schema, IReadOnlyList<F
 /// position deletes. Every row they delete must be left out of the file's rows.
 /// </param>
 /// <param name="Residual">
-/// The part of the scan's filter that the file's rows must still be checked against, bound to
-/// <see cref="ScanPlan.Schema"/>. Planning proves nothing per row, so this is the whole filter for now.
+/// The part of the scan's filter that the file's rows must still be checked against. Its column references are
+/// paths into <see cref="ScanPlan.Schema"/> (<see cref="UnboundReference"/>s, which the planner checked bind
+/// exactly), so a row evaluator such as <c>ArrowRowEvaluator</c> resolves them against rows read with that schema,
+/// fields of structs included. Planning proves nothing per row yet, so this is the whole filter for now.
 /// </param>
 public sealed record FileScanTask(
     DataFile File,
