@@ -307,7 +307,7 @@ Items 1, 5 and 6 have no dependencies and can start in parallel.
 ## 5. Decisions (2026-11-25)
 
 1. **REST catalog: in scope.** Item 15 is part of the core plan. It also unlocks DuckDB as a writer oracle.
-2. **Shared DV code: yes, location open.** See §6.
+2. **Shared DV code: yes.** Encodings in Core, shared table-format code in `EngineeredWood.TableFormat`. See §6.
 3. **`EngineeredWood.Iceberg.Table`:** a new package for now, alongside the metadata-only `EngineeredWood.Iceberg`.
 4. **The writer produces v2 and v3.** Format version is per table: we believe Java still defaults to 2, but
    that is unchecked. What differs:
@@ -340,8 +340,8 @@ own when work on it starts.
 - `Core/Encodings/RoaringBitmap.cs` (internal, exposed to the format assemblies through `InternalsVisibleTo`)
   parses 32-bit portable Roaring containers. It takes a flag for the spec vs CRoaring cookie variants.
 - Lance uses it for `BITMAP` deletion files and bitmap indexes.
-- Delta builds its 64-bit `RoaringBitmapArray` on top of it: `RoaringBitmapReader`, `DeletionVectorBuilder`,
-  and `DeletionVectorBitmap`, which is an in-place view implementing Parquet's `IExcludedRows`.
+- The 64-bit `RoaringPositionBitmap` (Core, formerly Delta's `DeletionVectorBitmap`) is built on it: an
+  in-place view implementing `IExcludedRows`. Delta's `RoaringBitmapReader` adds the magic.
 
 **How each format fits:**
 
@@ -356,33 +356,33 @@ Lance's positions are a subset (a single high key of 0). It currently expands de
 (`DeletionMask`), the cost Delta removed in #610. So all three formats want the same thing: build a
 position set from some encoding, then exclude rows with it cheaply during the scan.
 
-**Proposed layering.** It needs no new assembly yet.
+**Decision (2026-11-29).** What belongs in Core is decided by what Core *is*, not by how many formats need
+a thing. Core holds what is defined without tables: byte encodings with their own specs, compression,
+buffers, Arrow helpers, storage I/O and scan budgeting. Nothing in it knows about a snapshot, a data file, a
+delete or a commit. Table-format code that Delta and Iceberg share goes in a new assembly instead.
 
-1. **Encoding layer (Core).** Promote the 64-bit view, the builder, and the Roaring64 portable serializer
-   from Delta into `Core/Encodings` as one `PositionDeleteBitmap` (name TBD). It holds no framing and no
-   Delta types.
-2. **Consumption interface (Core).** Move `IExcludedRows` from Parquet to Core; this is a breaking change,
-   which is fine pre-1.0. Parquet's scan consumes it, and Lance's row filter and Iceberg's equality-delete
-   masks can implement or consume it without a Parquet reference. Lance currently has no Parquet dependency.
-3. **Framing layer (per format).** Delta keeps the version byte, Z85 inline and path encoding. Iceberg adds the
-   Puffin container. Lance keeps the `.arrow` / `.bin` choice.
+1. **Encoding (Core), done in the first Phase 1 PR.** Delta's 64-bit view, builder and serializer are now
+   `EngineeredWood.Encodings.RoaringPositionBitmap`: RoaringFormatSpec's portable 64-bit bitmap, with no
+   magic, framing or Delta types. It reads all four of Iceberg Java's DV vectors and re-serializes them byte
+   for byte from their positions alone.
+2. **Consumption interface (Core), same PR.** `IExcludedRows` moved from Parquet to `EngineeredWood.Scans`.
+   It is a file reader's contract, so it cannot live in a table assembly: Parquet would then depend on it.
+   Lance's row filter can use it without a Parquet reference.
+3. **Shared table-format code: `EngineeredWood.TableFormat`.** A new assembly at the metadata level, depending
+   on Core (and Expressions if needed) but **not on Parquet**, referenced by both `EngineeredWood.DeltaLake` and
+   `EngineeredWood.Iceberg`. It admits a concept only when it has two real call sites. It opens with the
+   `deletion-vector-v1` blob (BE length, magic, bitmap, BE CRC-32), which Delta's file-backed DVs and Iceberg's
+   Puffin DVs share, in the Puffin/DV PR (item 10), its first Iceberg caller. Likely next, each when its
+   Iceberg PR lands: the "planned file + deletes + residual" scan task (Delta's `PlannedFile`), and
+   row-lineage inheritance (`first_row_id + _pos`, data sequence number).
+4. **Framing that stays per format.** Delta keeps the magic check and its error codes, the version byte,
+   Z85 inline DVs and path encoding. Iceberg keeps Puffin until Delta needs it. Lance keeps the `.arrow` /
+   `.bin` choice and stays out of `TableFormat` unless a real overlap appears.
 
-Core is the right home for (1) and (2) because they are encodings and scan contracts, like the Roaring code
-already there. It is the wrong home for the table-format semantics that UniForm and AMT will push towards
-sharing:
-
-- commit protocols and OCC conflict checking;
-- a manifest or metadata-tree model (AMT, #497, is Iceberg v4's tree adopted by Delta);
-- row tracking and lineage assignment;
-- partition transforms and bound encoders;
-- Puffin and statistics files;
-- "planned file + deletes + residual" scan tasks.
-
-**Recommendation.** Do (1)-(2) now, as the first Phase 1 PR. For the rest:
+Still open, for when UniForm lands (the first time Delta code calls Iceberg code): whether commit protocols,
+OCC, the manifest or metadata-tree model (AMT, #497), lineage assignment, transforms and statistics files
+move into `TableFormat`, or whether the Delta and Iceberg assemblies merge. Until then:
 
 - Write the Iceberg pieces with clean, format-neutral seams inside the Iceberg assemblies.
-- Revisit when UniForm lands. That is the first time Delta code calls Iceberg code, and the point at which a
-  shared `EngineeredWood.Table` assembly (or merging the Delta and Iceberg assemblies) can be judged from real
-  call sites rather than guessed.
 - Build the Iceberg manifest abstraction so that a v4 / AMT root manifest can slot in. Don't bake
   "manifest list + Avro manifests" into the planner's interfaces.

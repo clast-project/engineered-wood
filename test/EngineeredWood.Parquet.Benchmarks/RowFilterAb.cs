@@ -12,6 +12,7 @@ using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.Scans;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.Benchmarks;

@@ -290,7 +290,7 @@ public class DeletionVectorRowCountTests : IDisposable
         reader.Reads = 0;
 
         var (hidesEveryRow, stats) = await table.VectorReAddAsync(
-            file, DeletionVectors.DeletionVectorBitmap.FromPositions([1L]), CancellationToken.None);
+            file, EngineeredWood.Encodings.RoaringPositionBitmap.FromPositions([1L]), CancellationToken.None);
 
         Assert.False(hidesEveryRow);
         Assert.Equal(5, (file with { Stats = stats, TypedStats = null }).GetNumRecords());
@@ -315,7 +315,7 @@ public class DeletionVectorRowCountTests : IDisposable
         reader.Reads = 0;
 
         var (hidesEveryRow, stats) = await table.VectorReAddAsync(
-            file, DeletionVectors.DeletionVectorBitmap.FromPositions([0L, 1L]), CancellationToken.None);
+            file, EngineeredWood.Encodings.RoaringPositionBitmap.FromPositions([0L, 1L]), CancellationToken.None);
 
         Assert.False(hidesEveryRow);
         Assert.NotNull(stats);
@@ -341,7 +341,7 @@ public class DeletionVectorRowCountTests : IDisposable
         reader.Reads = 0;
 
         var (hidesEveryRow, stats) = await table.VectorReAddAsync(
-            file, DeletionVectors.DeletionVectorBitmap.FromPositions(hidden), CancellationToken.None);
+            file, EngineeredWood.Encodings.RoaringPositionBitmap.FromPositions(hidden), CancellationToken.None);
 
         Assert.Equal(expectWhole, hidesEveryRow);
         Assert.Equal(expectWhole, stats is null);

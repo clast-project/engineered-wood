@@ -88,6 +88,30 @@ public class RoaringBitmapTests
         return [.. values];
     }
 
+    /// <summary>
+    /// The portable format has two cookies, 12346 and 12347 (RoaringFormatSpec). Any other first word is malformed,
+    /// as Java and CRoaring hold. The parser once read an unknown cookie as a container count, so it accepted
+    /// garbage and a caller could write that garbage back as a valid bitmap.
+    /// </summary>
+    [Theory]
+    [InlineData(1u)]
+    [InlineData(12345u)]
+    [InlineData(12348u)]
+    [InlineData(0x0001_3039u)] // 12345 with a count in the high bits
+    public void UnknownCookie_IsRefused_InBothFormats(uint cookie)
+    {
+        // One container, key 0, one value (7), behind the cookie.
+        byte[] data = [.. BitConverter.GetBytes(cookie), 0, 0, 0, 0, 7, 0];
+        foreach (var format in new[] { RoaringBitmap.RoaringFormat.CRoaring, RoaringBitmap.RoaringFormat.SpecCompliant })
+            Assert.Throws<InvalidDataException>(() => RoaringBitmap.DeserializePortable(data, _ => { }, format));
+    }
+
+    /// <summary>The 64-bit position bitmap refuses the same (the reviewer's example: one 32-bit bitmap, cookie 1).</summary>
+    [Fact]
+    public void PositionBitmap_UnknownCookie_IsRefused() =>
+        Assert.Throws<InvalidDataException>(() =>
+            RoaringPositionBitmap.Deserialize(FromHex("01000000000000000000000001000000000000000700")));
+
     internal static byte[] FromHex(string hex)
     {
         var bytes = new byte[hex.Length / 2];

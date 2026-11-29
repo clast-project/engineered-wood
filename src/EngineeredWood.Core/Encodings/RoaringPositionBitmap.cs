@@ -1,46 +1,61 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Buffers.Binary;
 using System.Collections;
 using System.Runtime.CompilerServices;
-using EngineeredWood.Encodings;
+using EngineeredWood.Scans;
 
-namespace EngineeredWood.DeltaLake.DeletionVectors;
+namespace EngineeredWood.Encodings;
 
 /// <summary>
-/// The rows a deletion vector deletes from one data file, as absolute in-file positions. It keeps the
-/// serialized roaring bitmap as it was read and decodes containers in place on demand: loading costs the
-/// container headers (a few dozen bytes per 65,536 positions), not one entry per deleted row.
+/// A set of row positions in one data file (the rows a deletion vector deletes, say), held as a portable 64-bit
+/// Roaring bitmap: RoaringFormatSpec's 64-bit form, an int64 count of 32-bit bitmaps, then each as its
+/// uint32 high key and a portable 32-bit bitmap. It keeps the serialized bytes as they were read and decodes
+/// containers in place on demand: loading costs the container headers (a few dozen bytes per 65,536
+/// positions), not one entry per position.
+///
+/// <para>Delta's deletion vectors and Iceberg's <c>deletion-vector-v1</c> blobs both store this layout after a
+/// 4-byte magic. The magic and any framing around it belong to the table formats, not to this type.</para>
 ///
 /// <para>A scan asks, per batch covering rows <c>[start, start + length)</c>, whether any row there is
-/// deleted (<see cref="TryGetNext"/>) and, when one is, clears the deleted rows from a selection mask
+/// in the set (<see cref="TryGetNext"/>) and, when one is, clears those rows from a selection mask
 /// (<see cref="ClearDeleted"/>). The mask uses Arrow's bitmap layout, so predicate masks over the same batch
 /// combine with it word by word.</para>
 ///
 /// <para>Instances are immutable and safe to share between threads.</para>
 /// </summary>
-public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Parquet.IExcludedRows
+public sealed class RoaringPositionBitmap : IEnumerable<long>, IExcludedRows
 {
     private const int ContainerSpan = 1 << 16;
     private const uint MaxHighKey = int.MaxValue - 1;
+
+    /// <summary>
+    /// The largest position the bitmap holds. High keys stop at <c>int.MaxValue - 1</c>, as in Delta's
+    /// <c>RoaringBitmapArray</c> and Iceberg Java's <c>RoaringPositionBitmap</c>, so every position is a
+    /// non-negative <see cref="long"/> at least 2^32 below <see cref="long.MaxValue"/>.
+    /// </summary>
+    public const long MaxPosition = ((long)MaxHighKey << 32) | 0xFFFFFFFFL;
 
     private readonly byte[] _data;
     private readonly long[] _base;      // absolute position of each container's value 0, strictly ascending
     private readonly int[] _offset;     // payload offset in _data
     private readonly int[] _length;     // array values / runs / 1024 bitmap words
     private readonly RoaringContainerKind[] _kind;
-    private readonly int _serializedLength; // the RoaringBitmapArray's length in _data, from offset 0
+    private readonly int _start;        // where the serialized bitmap starts in _data
+    private readonly int _end;          // where it ends
 
-    /// <summary>A deletion vector that deletes nothing.</summary>
-    public static DeletionVectorBitmap Empty { get; } = new(
-        DeletionVectorBuilder.EmptyBlob(), [], [], [], [], 0, DeletionVectorBuilder.EmptyBlobLength);
+    /// <summary>The empty set.</summary>
+    public static RoaringPositionBitmap Empty { get; } = new(
+        new byte[RoaringPositionBitmapBuilder.EmptyLength], [], [], [], [], 0, 0, RoaringPositionBitmapBuilder.EmptyLength);
 
-    private DeletionVectorBitmap(
+    private RoaringPositionBitmap(
         byte[] data, long[] bases, int[] offsets, int[] lengths, RoaringContainerKind[] kinds, long count,
-        int serializedLength)
+        int start, int end)
     {
         _data = data;
-        _serializedLength = serializedLength;
+        _start = start;
+        _end = end;
         _base = bases;
         _offset = offsets;
         _length = lengths;
@@ -55,12 +70,39 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
     public bool IsEmpty => Count == 0;
 
     /// <summary>
-    /// Builds the view over a RoaringBitmapArray (Delta's 64-bit form, after the 4-byte magic) whose sub-bitmaps
-    /// start at <paramref name="position"/> in <paramref name="data"/>. Takes ownership of
+    /// Reads the portable 64-bit bitmap in <paramref name="data"/>, which must hold exactly it. Copies
+    /// <paramref name="data"/>.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The bitmap is truncated or malformed, a high key is past
+    /// <c>int.MaxValue - 1</c> or out of order, or bytes follow it.</exception>
+    public static RoaringPositionBitmap Deserialize(ReadOnlySpan<byte> data)
+    {
+        byte[] copy = data.ToArray();
+        var bitmap = Parse(copy, 0, out int end);
+        if (end != copy.Length)
+            throw new InvalidDataException(
+                $"Roaring position bitmap is {end} bytes, but {copy.Length} were given.");
+        return bitmap;
+    }
+
+    /// <summary>
+    /// Builds the view over the portable 64-bit bitmap starting at <paramref name="start"/> in
+    /// <paramref name="data"/>, setting <paramref name="end"/> to where it ends. Takes ownership of
     /// <paramref name="data"/>: it is read in place for the instance's lifetime and must not change.
     /// </summary>
-    internal static DeletionVectorBitmap Parse(byte[] data, int position, long subBitmaps)
+    /// <exception cref="InvalidDataException">The bitmap is truncated or malformed, or a high key is past
+    /// <c>int.MaxValue - 1</c> or out of order.</exception>
+    internal static RoaringPositionBitmap Parse(byte[] data, int start, out int end)
     {
+        if (data is null)
+            throw new ArgumentNullException(nameof(data));
+        if (start < 0 || data.Length - start < 8)
+            throw Invalid("Roaring position bitmap truncated: missing the bitmap count.");
+        long subBitmaps = BinaryPrimitives.ReadInt64LittleEndian(data.AsSpan(start, 8));
+        if (subBitmaps < 0 || subBitmaps > int.MaxValue)
+            throw Invalid($"Roaring position bitmap has an invalid bitmap count: {subBitmaps}.");
+
+        int position = start + 8;
         var containers = new List<RoaringContainer>();
         var bases = new List<long>();
         var offsets = new List<int>();
@@ -71,16 +113,16 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
         for (long s = 0; s < subBitmaps; s++)
         {
             if (data.Length - position < 4)
-                throw Invalid("Deletion vector truncated: missing sub-bitmap key.");
-            uint key = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(position, 4));
+                throw Invalid("Roaring position bitmap truncated: missing a bitmap's high key.");
+            uint key = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(position, 4));
             position += 4;
-            // Delta's RoaringBitmapArray tops out at high key int.MaxValue - 1 (MAX_REPRESENTABLE_VALUE is
-            // composeFromHighLowBytes(Int.MaxValue - 1, Int.MinValue)), so no position here comes within 2^32 of
-            // long.MaxValue: that value is free to mean "none" below, and a window that runs off the end of the
-            // long range holds no deleted row. Ascending keys make the container bases ascend, which every
-            // lookup's binary search relies on.
+            // High keys top out at int.MaxValue - 1 (Delta's MAX_REPRESENTABLE_VALUE is
+            // composeFromHighLowBytes(Int.MaxValue - 1, Int.MinValue); Iceberg Java's RoaringPositionBitmap has
+            // the same bound), so no position here comes within 2^32 of long.MaxValue: that value is free to
+            // mean "none" below, and a window that runs off the end of the long range holds no position.
+            // Ascending keys make the container bases ascend, which every lookup's binary search relies on.
             if (key > MaxHighKey || key <= previousHigh)
-                throw Invalid($"Deletion vector sub-bitmap key {key} is out of range or out of order.");
+                throw Invalid($"Roaring position bitmap high key {key} is out of range or out of order.");
             previousHigh = key;
 
             containers.Clear();
@@ -92,12 +134,11 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
             }
             catch (InvalidDataException ex)
             {
-                throw new DeltaFormatException(
-                    DeltaErrorCodes.InvalidDeletionVector,
-                    $"Deletion vector sub-bitmap could not be decoded: {ex.Message}", ex);
+                throw new InvalidDataException(
+                    $"Roaring position bitmap: a 32-bit bitmap could not be decoded: {ex.Message}", ex);
             }
             if (consumed <= 0)
-                throw Invalid("Deletion vector sub-bitmap could not be decoded.");
+                throw Invalid("Roaring position bitmap: a 32-bit bitmap could not be decoded.");
 
             long high = (long)key << 32;
             foreach (var c in containers)
@@ -111,62 +152,70 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
             position += consumed;
         }
 
+        end = position;
         return count == 0
             ? Empty
-            : new DeletionVectorBitmap(
-                data, bases.ToArray(), offsets.ToArray(), lengths.ToArray(), kinds.ToArray(), count, position);
+            : new RoaringPositionBitmap(
+                data, bases.ToArray(), offsets.ToArray(), lengths.ToArray(), kinds.ToArray(), count, start, position);
     }
 
     /// <summary>
-    /// The deletion vector deleting exactly <paramref name="positions"/> (in any order; duplicates count once).
+    /// The set of exactly <paramref name="positions"/> (in any order; duplicates count once).
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">A position is negative or past the largest one a Delta
-    /// deletion vector can hold.</exception>
-    public static DeletionVectorBitmap FromPositions(IEnumerable<long> positions)
+    /// <exception cref="ArgumentOutOfRangeException">A position is negative or past
+    /// <see cref="MaxPosition"/>.</exception>
+    public static RoaringPositionBitmap FromPositions(IEnumerable<long> positions)
     {
         if (positions is null)
             throw new ArgumentNullException(nameof(positions));
-        return DeletionVectorBuilder.Build(null, DeletionVectorBuilder.SortedDistinct(positions, nameof(positions)), null);
+        return RoaringPositionBitmapBuilder.Build(
+            null, RoaringPositionBitmapBuilder.SortedDistinct(positions, nameof(positions)), null);
     }
 
     /// <summary>
-    /// The deletion vector deleting every row this one does and <paramref name="positions"/> too (in any order;
-    /// duplicates, and rows already deleted, count once). This instance is unchanged.
+    /// The set of every position this one holds and <paramref name="positions"/> too (in any order;
+    /// duplicates, and positions already held, count once). This instance is unchanged.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">A position is negative or past the largest one a Delta
-    /// deletion vector can hold.</exception>
-    public DeletionVectorBitmap Union(IEnumerable<long> positions)
+    /// <exception cref="ArgumentOutOfRangeException">A position is negative or past
+    /// <see cref="MaxPosition"/>.</exception>
+    public RoaringPositionBitmap Union(IEnumerable<long> positions)
     {
         if (positions is null)
             throw new ArgumentNullException(nameof(positions));
-        return DeletionVectorBuilder.Build(this, DeletionVectorBuilder.SortedDistinct(positions, nameof(positions)), null);
+        return RoaringPositionBitmapBuilder.Build(
+            this, RoaringPositionBitmapBuilder.SortedDistinct(positions, nameof(positions)), null);
     }
 
-    /// <summary>The rows this vector deletes and <paramref name="other"/> does not. This instance is
+    /// <summary>The positions this set holds and <paramref name="other"/> does not. This instance is
     /// unchanged.</summary>
-    public DeletionVectorBitmap Except(DeletionVectorBitmap other)
+    public RoaringPositionBitmap Except(RoaringPositionBitmap other)
     {
         if (other is null)
             throw new ArgumentNullException(nameof(other));
-        return DeletionVectorBuilder.Difference(this, other);
+        return RoaringPositionBitmapBuilder.Difference(this, other);
     }
 
     /// <summary>
     /// As <see cref="Union(IEnumerable{long})"/> for positions already ascending and distinct, appending to
-    /// <paramref name="newlyDeleted"/> (when given), in ascending order, each one this vector did not already
-    /// delete.
+    /// <paramref name="newlyDeleted"/> (when given), in ascending order, each one this set did not already
+    /// hold.
     /// </summary>
-    internal DeletionVectorBitmap Union(ReadOnlySpan<long> ascendingDistinct, List<long>? newlyDeleted) =>
-        DeletionVectorBuilder.Build(this, ascendingDistinct, newlyDeleted);
+    internal RoaringPositionBitmap Union(ReadOnlySpan<long> ascendingDistinct, List<long>? newlyDeleted) =>
+        RoaringPositionBitmapBuilder.Build(this, ascendingDistinct, newlyDeleted);
+
+    /// <summary>The length of the serialized bitmap, in bytes.</summary>
+    public int SerializedLength => _end - _start;
+
+    /// <summary>The serialized portable 64-bit bitmap, as a new array.</summary>
+    public byte[] Serialize() => _data.AsSpan(_start, _end - _start).ToArray();
 
     /// <summary>
-    /// The serialized RoaringBitmapArray (magic, sub-bitmap count, sub-bitmaps), as a deletion vector's storage
-    /// holds it. Shares this instance's buffer when it is exactly that long; callers must not change it.
+    /// Writes the serialized bitmap to the start of <paramref name="destination"/>, which must hold
+    /// <see cref="SerializedLength"/> bytes.
     /// </summary>
-    internal byte[] SerializedBytes() =>
-        _data.Length == _serializedLength ? _data : _data.AsSpan(0, _serializedLength).ToArray();
+    public void WriteTo(Span<byte> destination) => _data.AsSpan(_start, _end - _start).CopyTo(destination);
 
-    // ---- container access, for DeletionVectorBuilder ----
+    // ---- container access, for RoaringPositionBitmapBuilder ----
 
     internal int ContainerCount => _base.Length;
 
@@ -376,10 +425,10 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
 
     /// <summary>The deleted rows in ascending order.</summary>
     /// <summary>A Parquet read's excluded rows: the rows this deletes (<see cref="ContainsRange"/>).</summary>
-    bool EngineeredWood.Parquet.IExcludedRows.ExcludesAll(long firstRow, long rowCount) => ContainsRange(firstRow, rowCount);
+    bool IExcludedRows.ExcludesAll(long firstRow, long rowCount) => ContainsRange(firstRow, rowCount);
 
-    /// <summary>A Parquet read's excluded rows: clears this vector's deleted rows (<see cref="ClearDeleted"/>).</summary>
-    void EngineeredWood.Parquet.IExcludedRows.ClearExcluded(long firstRow, int rowCount, Span<ulong> selection) =>
+    /// <summary>A scan's excluded rows: clears the rows this set holds (<see cref="ClearDeleted"/>).</summary>
+    void IExcludedRows.ClearExcluded(long firstRow, int rowCount, Span<ulong> selection) =>
         ClearDeleted(firstRow, rowCount, selection);
 
     public IEnumerator<long> GetEnumerator()
@@ -525,6 +574,5 @@ public sealed class DeletionVectorBitmap : IEnumerable<long>, EngineeredWood.Par
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong U64(int at) => System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(_data.AsSpan(at, 8));
 
-    private static DeltaFormatException Invalid(string message) =>
-        new(DeltaErrorCodes.InvalidDeletionVector, message);
+    private static InvalidDataException Invalid(string message) => new(message);
 }

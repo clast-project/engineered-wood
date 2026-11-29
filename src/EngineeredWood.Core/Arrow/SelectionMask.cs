@@ -13,7 +13,7 @@ namespace EngineeredWood.Arrow;
 /// mask combines with it a word at a time and no form has to be converted into another.
 ///
 /// <para>This is where independent row filters meet: a deletion vector clears its deleted rows
-/// (<c>DeletionVectorBitmap.ClearDeleted</c>), each predicate mask is ANDed in (<see cref="And"/>), and the
+/// (<c>RoaringPositionBitmap.ClearDeleted</c>), each predicate mask is ANDed in (<see cref="And"/>), and the
 /// result says which rows of the remaining columns to materialize — gathered once, by
 /// <see cref="ToIndices"/>, rather than once per filter.</para>
 ///

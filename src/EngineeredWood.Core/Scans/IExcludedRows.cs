@@ -1,11 +1,12 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
-namespace EngineeredWood.Parquet;
+namespace EngineeredWood.Scans;
 
 /// <summary>
 /// Rows of a file a read never returns, by file position (counted from the file's first row): a deletion
-/// vector, or positional deletes. Excluded rows are removed before any <see cref="RowPredicate"/> sees them.
+/// vector, or positional deletes. Excluded rows are removed before any row predicate (Parquet's
+/// <c>RowPredicate</c>, say) sees them.
 /// </summary>
 public interface IExcludedRows
 {

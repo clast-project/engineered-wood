@@ -3,12 +3,13 @@
 
 using System.Buffers.Binary;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Tests;
 
 /// <summary>
-/// Writing deletion vectors: <see cref="DeletionVectorBitmap.FromPositions"/>, <see cref="DeletionVectorBitmap.Union(IEnumerable{long})"/>
-/// and <see cref="DeletionVectorBitmap.Except"/> against plain sets, and the bytes they write against CRoaring's.
+/// Writing deletion vectors: <see cref="RoaringPositionBitmap.FromPositions"/>, <see cref="RoaringPositionBitmap.Union(IEnumerable{long})"/>
+/// and <see cref="RoaringPositionBitmap.Except"/> against plain sets, and the bytes they write against CRoaring's.
 /// </summary>
 public class DeletionVectorBuilderTests
 {
@@ -61,7 +62,7 @@ public class DeletionVectorBuilderTests
     public void ARangeIsOneRunPerContainer(long start, int count)
     {
         long[] positions = Enumerable.Range(0, count).Select(i => start + i).ToArray();
-        var bitmap = DeletionVectorBitmap.FromPositions(positions);
+        var bitmap = RoaringPositionBitmap.FromPositions(positions);
         Assert.Equal(positions, bitmap.ToArray());
         Assert.Equal(count, bitmap.Count);
         int containers = (int)(((start + count - 1) >> 16) - (start >> 16) + 1);
@@ -138,7 +139,7 @@ public class DeletionVectorBuilderTests
     [Fact]
     public void FromPositionsTakesAnyOrderAndDuplicates()
     {
-        var bitmap = DeletionVectorBitmap.FromPositions([70000, 5, 5, 3, 70000, 1L << 32]);
+        var bitmap = RoaringPositionBitmap.FromPositions([70000, 5, 5, 3, 70000, 1L << 32]);
         Assert.Equal([3L, 5, 70000, 1L << 32], bitmap.ToArray());
         Assert.Equal(4, bitmap.Count);
     }
@@ -146,29 +147,29 @@ public class DeletionVectorBuilderTests
     [Fact]
     public void EmptyCases()
     {
-        Assert.Same(DeletionVectorBitmap.Empty, DeletionVectorBitmap.FromPositions([]));
-        Assert.Equal(12, DeletionVectorBitmap.Empty.SerializedBytes().Length);
-        Assert.Empty(RoaringBitmapReader.Deserialize(DeletionVectorBitmap.Empty.SerializedBytes()));
+        Assert.Same(RoaringPositionBitmap.Empty, RoaringPositionBitmap.FromPositions([]));
+        Assert.Equal(12, RoaringPositionBitmap.Empty.SerializedBytes().Length);
+        Assert.Empty(RoaringBitmapReader.Deserialize(RoaringPositionBitmap.Empty.SerializedBytes()));
 
-        var some = DeletionVectorBitmap.FromPositions([1, 2, 3]);
+        var some = RoaringPositionBitmap.FromPositions([1, 2, 3]);
         Assert.Same(some, some.Union([]));
-        Assert.Same(some, some.Except(DeletionVectorBitmap.Empty));
+        Assert.Same(some, some.Except(RoaringPositionBitmap.Empty));
         Assert.True(some.Except(some).IsEmpty);
-        Assert.Equal([1L, 2, 3], DeletionVectorBitmap.Empty.Union([3, 2, 1]).ToArray());
+        Assert.Equal([1L, 2, 3], RoaringPositionBitmap.Empty.Union([3, 2, 1]).ToArray());
     }
 
     [Fact]
     public void RefusesPositionsADeltaVectorCannotHold()
     {
         long max = ((long)(int.MaxValue - 1) << 32) | 0xFFFFFFFFL;
-        Assert.Equal([max], DeletionVectorBitmap.FromPositions([max]).ToArray());
+        Assert.Equal([max], RoaringPositionBitmap.FromPositions([max]).ToArray());
         // Each names the argument its caller passed, not an internal one.
         Assert.Equal("positions",
-            Assert.Throws<ArgumentOutOfRangeException>(() => DeletionVectorBitmap.FromPositions([max + 1])).ParamName);
+            Assert.Throws<ArgumentOutOfRangeException>(() => RoaringPositionBitmap.FromPositions([max + 1])).ParamName);
         Assert.Equal("positions",
-            Assert.Throws<ArgumentOutOfRangeException>(() => DeletionVectorBitmap.FromPositions([-1])).ParamName);
+            Assert.Throws<ArgumentOutOfRangeException>(() => RoaringPositionBitmap.FromPositions([-1])).ParamName);
         Assert.Equal("positions",
-            Assert.Throws<ArgumentOutOfRangeException>(() => DeletionVectorBitmap.Empty.Union([5, -1])).ParamName);
+            Assert.Throws<ArgumentOutOfRangeException>(() => RoaringPositionBitmap.Empty.Union([5, -1])).ParamName);
         var writer = new DeletionVectorWriter(new EngineeredWood.IO.Local.LocalTableFileSystem(Path.GetTempPath()));
         Assert.Equal("deletedRowIndices", Assert.Throws<ArgumentOutOfRangeException>(
             () => writer.CreateAsync(new long[] { -1 }).AsTask().GetAwaiter().GetResult()).ParamName);
@@ -177,7 +178,7 @@ public class DeletionVectorBuilderTests
     [Fact]
     public void TheSpanUnionRequiresAscendingDistinctPositions()
     {
-        var some = DeletionVectorBitmap.FromPositions([1]);
+        var some = RoaringPositionBitmap.FromPositions([1]);
         Assert.Throws<ArgumentException>(() => some.Union(new long[] { 70000, 5 }, null));
         Assert.Throws<ArgumentException>(() => some.Union(new long[] { 5, 5 }, null));
         Assert.Throws<ArgumentException>(() => some.Union(new long[] { 5, 4 }, null));
@@ -192,7 +193,7 @@ public class DeletionVectorBuilderTests
         var dense = Enumerable.Range(0, 30000).Select(i => 65536L + 2 * i);                  // container 1
         var run = Enumerable.Range(0, 20000).Select(i => 2 * 65536L + 100 + i);              // container 2
         long[] existing = [.. array, .. dense, .. run];
-        var bitmap = DeletionVectorBitmap.FromPositions(existing);
+        var bitmap = RoaringPositionBitmap.FromPositions(existing);
         long[] added = [1, 7, 65537, 65538, 2 * 65536 + 99, 2 * 65536 + 150, 2 * 65536 + 20100, 5 * 65536];
 
         var newly = new List<long>();

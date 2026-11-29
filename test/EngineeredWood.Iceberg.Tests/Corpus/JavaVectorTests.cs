@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EngineeredWood.Compression;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.Iceberg.Tests.Corpus;
 
@@ -99,6 +100,33 @@ public class JavaVectorTests
             Assert.Equal(ExpectedPositions(expected), positions);
         if (javaReads && name != "deletes/64mapempty.bin")
             Assert.NotEmpty(positions);
+    }
+
+    /// <summary>
+    /// The shared <see cref="RoaringPositionBitmap"/> reads every portable bitmap Java reads to the positions the
+    /// independent decoder above finds, and writes a DV blob's bitmap back byte for byte, as Java's own tests
+    /// require of Java.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Files))]
+    public void PositionBitmapMatchesJava(string name)
+    {
+        var spec = Vectors.GetProperty(name);
+        string? kind = spec.GetProperty("kind").GetString();
+        if (kind is not ("dv" or "roaring64"))
+            return;
+        byte[] file = Read(name);
+        byte[] bitmap = kind == "dv"
+            ? file.AsSpan(8, BinaryPrimitives.ReadInt32BigEndian(file) - 4).ToArray()
+            : file;
+        var expected = PortableRoaring64.Read(bitmap, out _);
+
+        var read = RoaringPositionBitmap.Deserialize(bitmap);
+        Assert.Equal(expected, read.ToList());
+        Assert.Equal(expected.Count, read.Count);
+        Assert.Equal(bitmap, read.Serialize());
+        if (kind == "dv")
+            Assert.Equal(bitmap, RoaringPositionBitmap.FromPositions(expected).Serialize());
     }
 
     /// <summary>Puffin: magic, blobs, footer (magic, JSON payload, payload size, flags, magic).</summary>

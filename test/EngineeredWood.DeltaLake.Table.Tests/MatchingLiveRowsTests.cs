@@ -3,6 +3,7 @@
 
 using Apache.Arrow;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
@@ -22,7 +23,7 @@ public class MatchingLiveRowsTests
             for (int i = 0; i < rng.Next(0, 3000); i++) deleted.Add(rng.Next(0, 200000));
             long s = rng.Next(0, 200000);
             for (long v = s; v < s + rng.Next(0, 5000); v++) deleted.Add(v); // and a run
-            var bitmap = DeletionVectorBitmap.FromPositions(deleted);
+            var bitmap = RoaringPositionBitmap.FromPositions(deleted);
 
             long firstRow = rng.Next(0, 200000);
             int rows = rng.Next(0, 3000);
@@ -45,6 +46,6 @@ public class MatchingLiveRowsTests
     public void RefusesAMaskOfAnotherLength()
     {
         var mask = new BooleanArray.Builder().Append(true).Build();
-        Assert.Throws<ArgumentException>(() => DeltaTable.MatchingLiveRows(DeletionVectorBitmap.Empty, 0, 2, mask));
+        Assert.Throws<ArgumentException>(() => DeltaTable.MatchingLiveRows(RoaringPositionBitmap.Empty, 0, 2, mask));
     }
 }
