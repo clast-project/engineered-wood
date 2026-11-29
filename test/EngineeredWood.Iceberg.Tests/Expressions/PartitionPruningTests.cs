@@ -302,4 +302,62 @@ public class PartitionPruningTests : IDisposable
         Assert.Equal(["two"], Names(plan));
         Assert.IsType<TruePredicate>(Assert.Single(plan.Tasks).Residual);
     }
+    /// <summary>Java's <c>uniqueValue</c>: a manifest every row of which holds the excluded value is skipped.</summary>
+    [Fact]
+    public async Task AManifestOfOneValueIsPrunedByNotEqualAndNotIn()
+    {
+        var md = await TableAsync([File("a", 1)], [File("b", 2), File("c", 2)], [File("d", 3), File("n", null)]);
+
+        var notEqual = await PlanAsync(md, "p != 2");
+        Assert.Equal(["a", "d"], Names(notEqual));
+        Assert.Equal(1, notEqual.Metrics.SkippedDataManifests);
+
+        var notIn = await PlanAsync(md, "p NOT IN (1, 2)");
+        Assert.Equal(["d"], Names(notIn));
+        Assert.Equal(2, notIn.Metrics.SkippedDataManifests);
+
+        // A manifest holding a null is not one value (as in Java), though its file tuples still prune.
+        var withNull = await PlanAsync(md, "p != 3");
+        Assert.Equal(["a", "b", "c"], Names(withNull));
+        Assert.Equal(0, withNull.Metrics.SkippedDataManifests);
+    }
+
+    private static bool SummaryMayMatch(string filter, PartitionFieldSummary summary)
+    {
+        var schema = new EngineeredWood.Iceberg.Planning.ScanSchema(TableSchema);
+        var unbound = SparkSqlParser.ParsePredicate(filter);
+        var partitions = new EngineeredWood.Iceberg.Planning.PartitionFilter(
+            TableSchema, unbound, schema.Bind(unbound), schema.Bind, id => id == ByP.SpecId ? ByP : null);
+        return partitions.MayMatch(new ManifestListEntry
+        {
+            ManifestPath = "m.avro", ManifestLength = 1, AddedSnapshotId = 1, PartitionSpecId = ByP.SpecId,
+            Partitions = [summary],
+        });
+    }
+
+    private static byte[] Int(int value) => EngineeredWood.Iceberg.Values.SingleValueBinary.Encode(IcebergType.Int, LiteralValue.Of(value));
+
+    /// <summary>Only a summary with neither bound means "all null"; one bound, or an unusable one, proves nothing.</summary>
+    [Fact]
+    public void ASummaryWithOneBoundIsUnknown()
+    {
+        Assert.True(SummaryMayMatch("p = 5", new PartitionFieldSummary(false, null, null, Int(9))));
+        Assert.True(SummaryMayMatch("p = 5", new PartitionFieldSummary(false, null, Int(1), null)));
+        Assert.True(SummaryMayMatch("p IS NOT NULL", new PartitionFieldSummary(true, null, null, Int(9))));
+        Assert.True(SummaryMayMatch("p = 5", new PartitionFieldSummary(false, null, [1, 2, 3], Int(9))));
+
+        Assert.False(SummaryMayMatch("p = 5", new PartitionFieldSummary(true, null, null, null)));
+        Assert.False(SummaryMayMatch("p = 5", new PartitionFieldSummary(false, null, Int(6), Int(9))));
+    }
+
+    [Fact]
+    public void AUniqueValueNeedsNoNullsAndEqualBounds()
+    {
+        Assert.False(SummaryMayMatch("p != 4", new PartitionFieldSummary(false, null, Int(4), Int(4))));
+        Assert.True(SummaryMayMatch("p != 4", new PartitionFieldSummary(true, null, Int(4), Int(4))));
+        Assert.True(SummaryMayMatch("p != 4", new PartitionFieldSummary(false, null, Int(4), Int(5))));
+        Assert.True(SummaryMayMatch("p != 5", new PartitionFieldSummary(false, null, Int(4), Int(4))));
+        Assert.False(SummaryMayMatch("p NOT IN (3, 4)", new PartitionFieldSummary(false, null, Int(4), Int(4))));
+        Assert.True(SummaryMayMatch("p NOT IN (3, 5)", new PartitionFieldSummary(false, null, Int(4), Int(4))));
+    }
 }

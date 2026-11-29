@@ -440,8 +440,8 @@ internal sealed class PartitionFilter
             MayHoldNaN = type is FloatType or DoubleType && summary.ContainsNan != false;
             // Java orders UUIDs by their signed halves when it writes a summary, which is not the order compared
             // here, so a UUID summary bounds nothing. A bound this library cannot decode bounds nothing either.
-            HasBounds = summary.LowerBound is not null && summary.UpperBound is not null;
-            if (HasBounds && type is PrimitiveType and not UuidType
+            NoBounds = summary.LowerBound is null && summary.UpperBound is null;
+            if (summary.LowerBound is not null && summary.UpperBound is not null && type is PrimitiveType and not UuidType
                 && SingleValueBinary.TryDecodeBound(type, summary.LowerBound, out var lower)
                 && SingleValueBinary.TryDecodeBound(type, summary.UpperBound, out var upper))
             {
@@ -456,12 +456,15 @@ internal sealed class PartitionFilter
         public bool MayHoldNaN { get; }
 
         /// <summary>
-        /// Whether the summary has bounds. Without them the field's values are all null or NaN, as Java reads a
-        /// summary.
+        /// Whether the summary has neither bound: the field's values are then all null or NaN, as Java reads a
+        /// summary. A summary with one bound (which no writer should produce) is unknown, not this.
         /// </summary>
-        public bool HasBounds { get; }
+        public bool NoBounds { get; }
 
-        /// <summary>The decoded bounds, or null when there are none or they cannot be used.</summary>
+        /// <summary>
+        /// The decoded bounds, or null when either is missing or cannot be used. Null proves nothing unless
+        /// <see cref="NoBounds"/> holds.
+        /// </summary>
         public LiteralValue? Lower { get; }
 
         public LiteralValue? Upper { get; }
@@ -477,10 +480,10 @@ internal sealed class PartitionFilter
         {
             UnaryPredicate { Op: UnaryOperator.IsNull } => s.ContainsNull,
             // Java's allValuesAreNull: nulls and no bounds (nor NaN, which has none).
-            UnaryPredicate { Op: UnaryOperator.IsNotNull } => !(s.ContainsNull && !f.HasBounds && !f.MayHoldNaN),
+            UnaryPredicate { Op: UnaryOperator.IsNotNull } => !(s.ContainsNull && f.NoBounds && !f.MayHoldNaN),
             UnaryPredicate { Op: UnaryOperator.IsNaN } => f.MayHoldNaN,
             // A null or a NaN is not selected; without bounds, the values are only those.
-            UnaryPredicate => f.HasBounds || !(s.ContainsNull || s.ContainsNan == true),
+            UnaryPredicate => !f.NoBounds || !(s.ContainsNull || s.ContainsNan == true),
             ComparisonPredicate { Right: LiteralExpression { Value: var literal } } c =>
                 ComparisonMayMatch(c.Op, literal, f),
             SetPredicate set => SetMayMatch(set, f),
@@ -497,7 +500,7 @@ internal sealed class PartitionFilter
         if (f.MayHoldNaN && op is not (ComparisonOperator.StartsWith or ComparisonOperator.NotStartsWith)
             && (Compare(LiteralValue.Of(double.NaN), literal) is not { } n || OpHolds(op, n)))
             return true;
-        if (!f.HasBounds)
+        if (f.NoBounds)
             return false; // every value is null (or NaN, decided above)
         if (f.Lower is not { } lower || f.Upper is not { } upper)
             return true;
@@ -521,7 +524,8 @@ internal sealed class PartitionFilter
                 return !(StartsWith(lo, prefix) && StartsWith(hi, prefix));
             }
             case ComparisonOperator.NotEqual:
-                return true;
+                // Java's uniqueValue: every value of the manifest is the literal (a NaN row was answered above).
+                return UniqueValue(f) is not { } unique || Compare(unique, literal) is not 0;
         }
 
         if (Compare(lower, literal) is not { } lo2 || Compare(upper, literal) is not { } hi2)
@@ -539,8 +543,20 @@ internal sealed class PartitionFilter
 
     private static bool SetMayMatch(SetPredicate set, FieldSummary f)
     {
-        if (set.Op == SetOperator.NotIn || !set.TryGetLiteralValues(out var literals))
+        if (!set.TryGetLiteralValues(out var literals))
             return true;
+        if (set.Op == SetOperator.NotIn)
+        {
+            // Java's uniqueValue again: the manifest's one value is in the list. A NaN NOT IN numbers is true.
+            if (f.MayHoldNaN || UniqueValue(f) is not { } unique)
+                return true;
+            foreach (var literal in literals)
+            {
+                if (!literal.IsNull && Compare(unique, literal) is 0)
+                    return false;
+            }
+            return true;
+        }
         foreach (var literal in literals)
         {
             if (ComparisonMayMatch(ComparisonOperator.Equal, literal, f))
@@ -548,6 +564,16 @@ internal sealed class PartitionFilter
         }
         return false;
     }
+
+    /// <summary>
+    /// The one value every row of the manifest holds, as Java's <c>uniqueValue</c> finds it: no nulls, no NaN that
+    /// may hide outside the bounds, and equal bounds. Null otherwise.
+    /// </summary>
+    private static LiteralValue? UniqueValue(FieldSummary f) =>
+        !f.Summary.ContainsNull && !f.MayHoldNaN && f.Lower is { } lower && f.Upper is { } upper
+            && Compare(lower, upper) is 0
+            ? lower
+            : (LiteralValue?)null;
 
     private static bool OpHolds(ComparisonOperator op, int c) => op switch
     {
