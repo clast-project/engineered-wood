@@ -15,17 +15,30 @@ are checked against these files (`Corpus/*Tests.cs`).
 - `wh/`: the tables, exactly as written. Names are short (warehouse `wh`, namespace `db`, partition
   fields like `i_b` and `dt_m`) so the deepest path stays well inside Windows' 260-character limit. `.gitattributes` keeps them byte for byte.
 - `expected/<table>.json`: what the writer reads back.
-  - For Spark: rows per ref, the lineage columns, and the `files`, `all_delete_files`, `manifests`,
-    `snapshots` and `refs` metadata tables. `files` includes the raw bounds and `readable_metrics`.
+  - For Spark:
+    - rows per ref (`rows`, `rows_by_ref`) and per snapshot id (`rows_by_snapshot`, read with `VERSION AS OF`);
+    - the lineage columns, and `metadata_columns` (`id`, `_file`, `_pos`, `_spec_id`, `_partition`);
+    - the `files`, `all_delete_files`, `manifests`, `snapshots` and `refs` metadata tables. `files` includes
+      the raw bounds and `readable_metrics`;
+    - `plan`: Iceberg Java's planner, `table.newScan().useSnapshot(s).filter(e).planFiles()`, at every
+      snapshot for each filter in `plan_filters` (`true` plus the table's entries in the generator's
+      `FILTERS`). Each task records the data file, the delete files attached to it and the residual. `metrics`
+      carries the scan report's counters, such as `skipped-data-files` and `skipped-data-manifests`.
+    - A capture Spark or Java cannot make is recorded as `{"error", "what"}`. For example, `defaults` planned
+      at its first snapshot refuses `c_int`, which that snapshot's schema does not have.
   - For iceberg-go: its `scan` and `describe` output.
 
 ## Regenerating
 
-Regenerating replaces the corpus, and every snapshot id, UUID and file name changes with it. Diff the
-`expected/` files before committing.
-
 - **Spark:** `Interop/spark/generate_corpus.py` (see its docstring for the environment). It takes about 30 s.
   Spark's `owner` table property is pinned to `ew-corpus`, so no user name lands in the metadata.
+  - `--mode capture` copies the committed `wh/` back to the neutral warehouse and rewrites only `expected/`.
+    Use it after changing what is captured. `git diff -- wh/` must stay empty.
+  - `--mode add` writes only the tables in the generator's `TABLES` that `wh/` lacks, and copies just those
+    in. Use it to add a table. The committed tables keep their files and snapshot ids.
+  - `--mode full` (the default) replaces the corpus, and every snapshot id, UUID and file name changes with
+    it. Diff the `expected/` files before committing.
+  - `--only <table> ...` narrows `capture` and `add`; `full` refuses it.
 - **iceberg-go:** build the driver in `Interop/iceberg-go`, then run `Interop/iceberg-go/generate_corpus.py`.
 
 ## Gaps found while generating

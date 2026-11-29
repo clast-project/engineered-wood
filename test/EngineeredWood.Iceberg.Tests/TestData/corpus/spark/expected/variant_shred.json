@@ -173,7 +173,207 @@
    "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/metadata/d94eec56-9012-4d99-b8ca-bcc438f5e9af-m0.avro"
   }
  ],
+ "metadata_columns": [
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 0,
+   "_spec_id": 0,
+   "id": 1
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 1,
+   "_spec_id": 0,
+   "id": 2
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 2,
+   "_spec_id": 0,
+   "id": 3
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 3,
+   "_spec_id": 0,
+   "id": 4
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 4,
+   "_spec_id": 0,
+   "id": 5
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 5,
+   "_spec_id": 0,
+   "id": 6
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 6,
+   "_spec_id": 0,
+   "id": 7
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 7,
+   "_spec_id": 0,
+   "id": 8
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 8,
+   "_spec_id": 0,
+   "id": 9
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 9,
+   "_spec_id": 0,
+   "id": 10
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 10,
+   "_spec_id": 0,
+   "id": 11
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 11,
+   "_spec_id": 0,
+   "id": 12
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 12,
+   "_spec_id": 0,
+   "id": 13
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 13,
+   "_spec_id": 0,
+   "id": 14
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 14,
+   "_spec_id": 0,
+   "id": 15
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 15,
+   "_spec_id": 0,
+   "id": 16
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 16,
+   "_spec_id": 0,
+   "id": 17
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 17,
+   "_spec_id": 0,
+   "id": 18
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 18,
+   "_spec_id": 0,
+   "id": 19
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 19,
+   "_spec_id": 0,
+   "id": 20
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 20,
+   "_spec_id": 0,
+   "id": 21
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+   "_pos": 21,
+   "_spec_id": 0,
+   "id": 22
+  }
+ ],
  "metadata_location": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/metadata/v2.metadata.json",
+ "plan": {
+  "5997685016018726858": {
+   "id > 10": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 2887
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+      "deletes": [],
+      "record_count": 22,
+      "residual": "ref(name=\"id\") > 10",
+      "spec_id": 0
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 2887
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
+      "deletes": [],
+      "record_count": 22,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  }
+ },
+ "plan_filters": [
+  "true",
+  "id > 10"
+ ],
  "refs": [
   {
    "name": "main",
@@ -413,6 +613,240 @@
    "id": 22
   }
  ],
+ "rows_by_snapshot": {
+  "5997685016018726858": [
+   {
+    "id": 1,
+    "v": {
+     "event": "e1",
+     "n": 1,
+     "price": "1.25",
+     "tags": [
+      "t1"
+     ]
+    }
+   },
+   {
+    "id": 2,
+    "v": {
+     "event": "e2",
+     "n": 2,
+     "price": "2.5",
+     "tags": [
+      "t2"
+     ]
+    }
+   },
+   {
+    "id": 3,
+    "v": {
+     "event": "e0",
+     "n": 3,
+     "price": "3.75",
+     "tags": [
+      "t3"
+     ]
+    }
+   },
+   {
+    "id": 4,
+    "v": {
+     "event": "e1",
+     "n": 4,
+     "price": 5,
+     "tags": [
+      "t4"
+     ]
+    }
+   },
+   {
+    "id": 5,
+    "v": {
+     "event": "e2",
+     "n": 5,
+     "price": "6.25",
+     "tags": [
+      "t5"
+     ]
+    }
+   },
+   {
+    "id": 6,
+    "v": {
+     "event": "e0",
+     "n": 6,
+     "price": "7.5",
+     "tags": [
+      "t6"
+     ]
+    }
+   },
+   {
+    "id": 7,
+    "v": {
+     "event": "e1",
+     "n": 7,
+     "price": "8.75",
+     "tags": [
+      "t7"
+     ]
+    }
+   },
+   {
+    "id": 8,
+    "v": {
+     "event": "e2",
+     "n": 8,
+     "price": 10,
+     "tags": [
+      "t8"
+     ]
+    }
+   },
+   {
+    "id": 9,
+    "v": {
+     "event": "e0",
+     "n": 9,
+     "price": "11.25",
+     "tags": [
+      "t9"
+     ]
+    }
+   },
+   {
+    "id": 10,
+    "v": {
+     "event": "e1",
+     "n": 10,
+     "price": "12.5",
+     "tags": [
+      "t10"
+     ]
+    }
+   },
+   {
+    "id": 11,
+    "v": {
+     "event": "e2",
+     "n": 11,
+     "price": "13.75",
+     "tags": [
+      "t11"
+     ]
+    }
+   },
+   {
+    "id": 12,
+    "v": {
+     "event": "e0",
+     "n": 12,
+     "price": 15,
+     "tags": [
+      "t12"
+     ]
+    }
+   },
+   {
+    "id": 13,
+    "v": {
+     "event": "e1",
+     "n": 13,
+     "price": "16.25",
+     "tags": [
+      "t13"
+     ]
+    }
+   },
+   {
+    "id": 14,
+    "v": {
+     "event": "e2",
+     "n": 14,
+     "price": "17.5",
+     "tags": [
+      "t14"
+     ]
+    }
+   },
+   {
+    "id": 15,
+    "v": {
+     "event": "e0",
+     "n": 15,
+     "price": "18.75",
+     "tags": [
+      "t15"
+     ]
+    }
+   },
+   {
+    "id": 16,
+    "v": {
+     "event": "e1",
+     "n": 16,
+     "price": 20,
+     "tags": [
+      "t16"
+     ]
+    }
+   },
+   {
+    "id": 17,
+    "v": {
+     "event": "e2",
+     "n": 17,
+     "price": "21.25",
+     "tags": [
+      "t17"
+     ]
+    }
+   },
+   {
+    "id": 18,
+    "v": {
+     "event": "e0",
+     "n": 18,
+     "price": "22.5",
+     "tags": [
+      "t18"
+     ]
+    }
+   },
+   {
+    "id": 19,
+    "v": {
+     "event": "e1",
+     "n": 19,
+     "price": "23.75",
+     "tags": [
+      "t19"
+     ]
+    }
+   },
+   {
+    "id": 20,
+    "v": {
+     "event": "e2",
+     "n": 20,
+     "price": 25,
+     "tags": [
+      "t20"
+     ]
+    }
+   },
+   {
+    "id": 21,
+    "v": {
+     "event": 7,
+     "other": true
+    }
+   },
+   {
+    "id": 22
+   }
+  ]
+ },
  "schema": {
   "fields": [
    {

@@ -2350,7 +2350,476 @@
    "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/metadata/b52642f5-885d-40fe-b1e2-e5c996ff8295-m0.avro"
   }
  ],
+ "metadata_columns": [
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=1/d_b=2/s_b=0/bin_b=1/dt_b=0/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00001.parquet",
+   "_partition": {
+    "bin_b": 1,
+    "d_b": 2,
+    "dt_b": 0,
+    "i_b": 1,
+    "l_b": 1,
+    "s_b": 0,
+    "ts_b": 1,
+    "tstz_b": 0
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 1
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=2/d_b=0/s_b=1/bin_b=2/dt_b=1/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00002.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 0,
+    "dt_b": 1,
+    "i_b": 1,
+    "l_b": 2,
+    "s_b": 1,
+    "ts_b": 0,
+    "tstz_b": 2
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 2
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00003.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 2,
+    "dt_b": 1,
+    "i_b": 0,
+    "l_b": 0,
+    "s_b": 2,
+    "ts_b": 0,
+    "tstz_b": 2
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 3
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=0/s_b=0/bin_b=0/dt_b=0/ts_b=1/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00004.parquet",
+   "_partition": {
+    "bin_b": 0,
+    "d_b": 0,
+    "dt_b": 0,
+    "i_b": 0,
+    "l_b": 0,
+    "s_b": 0,
+    "ts_b": 1,
+    "tstz_b": 2
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 4
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=2/d_b=1/s_b=1/bin_b=0/dt_b=0/ts_b=2/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00005.parquet",
+   "_partition": {
+    "bin_b": 0,
+    "d_b": 1,
+    "dt_b": 0,
+    "i_b": 2,
+    "l_b": 2,
+    "s_b": 1,
+    "ts_b": 2,
+    "tstz_b": 0
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 5
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=1/d_b=2/s_b=2/bin_b=0/dt_b=2/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00006.parquet",
+   "_partition": {
+    "bin_b": 0,
+    "d_b": 2,
+    "dt_b": 2,
+    "i_b": 2,
+    "l_b": 1,
+    "s_b": 2,
+    "ts_b": 1,
+    "tstz_b": 0
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 6
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=1/bin_b=2/dt_b=2/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00007.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 2,
+    "dt_b": 2,
+    "i_b": 0,
+    "l_b": 1,
+    "s_b": 1,
+    "ts_b": 0,
+    "tstz_b": 0
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 7
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=1/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00008.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 2,
+    "dt_b": 1,
+    "i_b": 0,
+    "l_b": 0,
+    "s_b": 2,
+    "ts_b": 1,
+    "tstz_b": 2
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 8
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=2/s_b=2/bin_b=1/dt_b=2/ts_b=0/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00009.parquet",
+   "_partition": {
+    "bin_b": 1,
+    "d_b": 2,
+    "dt_b": 2,
+    "i_b": 2,
+    "l_b": 0,
+    "s_b": 2,
+    "ts_b": 0,
+    "tstz_b": 1
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 9
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=1/s_b=1/bin_b=1/dt_b=1/ts_b=1/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00010.parquet",
+   "_partition": {
+    "bin_b": 1,
+    "d_b": 1,
+    "dt_b": 1,
+    "i_b": 2,
+    "l_b": 0,
+    "s_b": 1,
+    "ts_b": 1,
+    "tstz_b": 1
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 10
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=0/bin_b=2/dt_b=1/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00011.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 2,
+    "dt_b": 1,
+    "i_b": 0,
+    "l_b": 1,
+    "s_b": 0,
+    "ts_b": 0,
+    "tstz_b": 0
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 11
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=0/s_b=0/bin_b=2/dt_b=0/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00012.parquet",
+   "_partition": {
+    "bin_b": 2,
+    "d_b": 0,
+    "dt_b": 0,
+    "i_b": 0,
+    "l_b": 0,
+    "s_b": 0,
+    "ts_b": 0,
+    "tstz_b": 2
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 12
+  }
+ ],
  "metadata_location": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/metadata/v3.metadata.json",
+ "plan": {
+  "8880293928309821616": {
+   "dt = '1990-04-04'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 11,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 3012
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00003.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"dt\") == \"1990-04-04\"",
+      "spec_id": 1
+     }
+    ]
+   },
+   "i = -63": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 11,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 3006
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=1/d_b=2/s_b=0/bin_b=1/dt_b=0/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00001.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"i\") == -63",
+      "spec_id": 1
+     }
+    ]
+   },
+   "id > 6": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 6,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 6,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 18080
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=0/s_b=0/bin_b=2/dt_b=0/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00012.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=1/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00008.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=0/bin_b=2/dt_b=1/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00011.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=1/bin_b=2/dt_b=2/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00007.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=1/s_b=1/bin_b=1/dt_b=1/ts_b=1/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00010.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=2/s_b=2/bin_b=1/dt_b=2/ts_b=0/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00009.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"id\") > 6",
+      "spec_id": 1
+     }
+    ]
+   },
+   "s IN ('beta1', 'zeta5')": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 10,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 6008
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=1/d_b=2/s_b=0/bin_b=1/dt_b=0/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00001.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"s\") in (\"beta1\", \"zeta5\")",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=2/d_b=1/s_b=1/bin_b=0/dt_b=0/ts_b=2/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00005.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "ref(name=\"s\") in (\"beta1\", \"zeta5\")",
+      "spec_id": 1
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 12,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 36101
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=0/s_b=0/bin_b=0/dt_b=0/ts_b=1/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00004.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=0/s_b=0/bin_b=2/dt_b=0/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00012.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00003.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=0/d_b=2/s_b=2/bin_b=2/dt_b=1/ts_b=1/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00008.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=0/bin_b=2/dt_b=1/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00011.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=0/l_b=1/d_b=2/s_b=1/bin_b=2/dt_b=2/ts_b=0/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00007.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=1/d_b=2/s_b=0/bin_b=1/dt_b=0/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00001.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=1/l_b=2/d_b=0/s_b=1/bin_b=2/dt_b=1/ts_b=0/tstz_b=2/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00002.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=1/s_b=1/bin_b=1/dt_b=1/ts_b=1/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00010.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=0/d_b=2/s_b=2/bin_b=1/dt_b=2/ts_b=0/tstz_b=1/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00009.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=1/d_b=2/s_b=2/bin_b=0/dt_b=2/ts_b=1/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00006.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_bucket/data/i_b=2/l_b=2/d_b=1/s_b=1/bin_b=0/dt_b=0/ts_b=2/tstz_b=0/00000-1-b527aaa1-2110-4cb2-8340-297ee86e876a-0-00005.parquet",
+      "deletes": [],
+      "record_count": 1,
+      "residual": "true",
+      "spec_id": 1
+     }
+    ]
+   }
+  }
+ },
+ "plan_filters": [
+  "true",
+  "i = -63",
+  "s IN ('beta1', 'zeta5')",
+  "dt = '1990-04-04'",
+  "id > 6"
+ ],
  "refs": [
   {
    "name": "main",
@@ -2528,6 +2997,178 @@
    "tstz": "1994-01-05T12:36:12.851852Z"
   }
  ],
+ "rows_by_snapshot": {
+  "8880293928309821616": [
+   {
+    "bin": "njd5sQ==",
+    "d": "2345.67",
+    "db": "-2.125",
+    "dt": "1976-02-02",
+    "f": "-18.5",
+    "flag": true,
+    "i": -63,
+    "id": 1,
+    "l": -3999999993,
+    "s": "beta1",
+    "ts": "1976-06-04T01:07:11.123457",
+    "tstz": "1977-08-06T05:03:01.654321Z"
+   },
+   {
+    "bin": "PG7zYg==",
+    "d": "-5308.66",
+    "db": "-4.375",
+    "dt": "1983-03-03",
+    "f": "-17.0",
+    "flag": true,
+    "i": -26,
+    "id": 2,
+    "l": -2999999986,
+    "s": "gamma2",
+    "ts": "1983-11-07T02:14:22.246914",
+    "tstz": "1984-03-11T10:06:02.308642Z"
+   },
+   {
+    "bin": "2qZtEw==",
+    "d": "7037.01",
+    "db": "-6.625",
+    "dt": "1990-04-04",
+    "f": "-15.5",
+    "flag": false,
+    "i": 11,
+    "id": 3,
+    "l": -1999999979,
+    "s": "delta3",
+    "ts": "1990-04-10T03:21:33.370371",
+    "tstz": "1991-10-16T15:09:03.962963Z"
+   },
+   {
+    "bin": "eN3mxA==",
+    "d": "-617.32",
+    "db": "-8.875",
+    "dt": "1997-05-05",
+    "f": "-14.0",
+    "flag": true,
+    "i": 48,
+    "id": 4,
+    "l": -999999972,
+    "s": "café4",
+    "ts": "1997-09-13T04:28:44.493828",
+    "tstz": "1998-05-21T20:12:04.617284Z"
+   },
+   {
+    "bin": "FxVgdQ==",
+    "d": "-8271.65",
+    "db": "-11.125",
+    "dt": "2004-06-06",
+    "f": "-12.5",
+    "flag": true,
+    "i": 85,
+    "id": 5,
+    "l": 35,
+    "s": "zeta5",
+    "ts": "2004-02-16T05:35:55.617285",
+    "tstz": "2005-12-26T01:15:05.271605Z"
+   },
+   {
+    "bin": "tUzaJg==",
+    "d": "4074.02",
+    "db": "-13.375",
+    "dt": "2011-07-07",
+    "f": "-11.0",
+    "flag": false,
+    "i": -78,
+    "id": 6,
+    "l": 1000000042,
+    "s": "6",
+    "ts": "2011-07-19T06:42:06.740742",
+    "tstz": "2012-07-03T06:18:06.925926Z"
+   },
+   {
+    "bin": "U4RT1w==",
+    "d": "-3580.31",
+    "db": "-15.625",
+    "dt": "2018-08-08",
+    "f": "-9.5",
+    "flag": true,
+    "i": -41,
+    "id": 7,
+    "l": 2000000049,
+    "s": "alpha7",
+    "ts": "2018-12-22T07:49:17.864199",
+    "tstz": "2019-02-08T11:21:07.580247Z"
+   },
+   {
+    "bin": "8bvNiA==",
+    "d": "8765.36",
+    "db": "-17.875",
+    "dt": "2025-09-09",
+    "f": "-8.0",
+    "flag": true,
+    "i": -4,
+    "id": 8,
+    "l": 3000000056,
+    "s": "beta8",
+    "ts": "2025-05-25T08:56:28.987656",
+    "tstz": "2026-09-13T16:24:08.234568Z"
+   },
+   {
+    "bin": "j/NHOQ==",
+    "d": "1111.03",
+    "db": "-20.125",
+    "dt": "1972-10-10",
+    "f": "-6.5",
+    "flag": false,
+    "i": 33,
+    "id": 9,
+    "l": 4000000063,
+    "s": "gamma9",
+    "ts": "1972-10-28T09:03:39.111113",
+    "tstz": "1973-04-18T21:27:09.888889Z"
+   },
+   {
+    "bin": "LirA6g==",
+    "d": "-6543.30",
+    "db": "-22.375",
+    "dt": "1979-11-11",
+    "f": "-5.0",
+    "flag": true,
+    "i": 70,
+    "id": 10,
+    "l": 5000000070,
+    "s": "delta10",
+    "ts": "1979-03-03T10:10:50.234570",
+    "tstz": "1980-11-23T02:30:10.543210Z"
+   },
+   {
+    "bin": "zGI6mw==",
+    "d": "5802.37",
+    "db": "-24.625",
+    "dt": "1986-12-12",
+    "f": "-3.5",
+    "flag": true,
+    "i": -93,
+    "id": 11,
+    "l": 6000000077,
+    "s": "café11",
+    "ts": "1986-08-06T11:17:01.358027",
+    "tstz": "1987-06-28T07:33:11.197531Z"
+   },
+   {
+    "bin": "apm0TA==",
+    "d": "-1851.96",
+    "db": "-26.875",
+    "dt": "1993-01-13",
+    "f": "-2.0",
+    "flag": false,
+    "i": -56,
+    "id": 12,
+    "l": 7000000084,
+    "s": "zeta12",
+    "ts": "1993-01-09T12:24:12.481484",
+    "tstz": "1994-01-05T12:36:12.851852Z"
+   }
+  ]
+ },
  "schema": {
   "fields": [
    {

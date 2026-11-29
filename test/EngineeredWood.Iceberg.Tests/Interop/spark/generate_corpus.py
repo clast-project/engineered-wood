@@ -9,8 +9,10 @@ warehouse, file:/tmp/ew-iceberg-corpus/spark/warehouse (C:\\tmp\\... on Windows)
 path lands in the committed metadata. Tests map that prefix onto the copy in TestData.
 
 Next to the warehouse, expected/<table>.json records what Spark itself reads back from each table: rows
-per ref, the v3 lineage columns, the `files` metadata table (bounds raw and as readable_metrics),
-snapshots and refs. These are the answers EngineeredWood is checked against.
+per ref and per snapshot, the v3 lineage columns, the _file/_pos/_spec_id/_partition metadata columns, the
+`files` metadata table (bounds raw and as readable_metrics), snapshots and refs, and Iceberg Java's own
+scan planning (tasks, attached deletes, residuals, pruning counters) for a fixed set of filters. These are
+the answers EngineeredWood is checked against.
 
 Deliberately absent: timestamp_ns / timestamptz_ns columns (Spark refuses to read them; the iceberg-go
 corpus carries them) and the time type (Spark has none).
@@ -18,8 +20,19 @@ corpus carries them) and the time type (Spark has none).
 Run (Windows; JAVA_HOME = a JDK 17, HADOOP_HOME = a dir whose bin holds winutils.exe and hadoop.dll):
 
     python generate_corpus.py --jar <iceberg-spark-runtime-4.1_2.13-1.12.0.jar> --out <TestData/corpus/spark>
+                              [--mode full|capture|add] [--only <table> ...]
 
-The interpreter must carry pyspark 4.1.x. The output directory is replaced.
+The interpreter must carry pyspark 4.1.x. Modes:
+
+- full (the default): writes every table afresh and replaces the output directory. Every snapshot id,
+  UUID and file name changes.
+- capture: copies the committed wh/ back to the neutral warehouse and re-runs only the "what Spark reads
+  back" step, rewriting expected/. No table file changes.
+- add: copies the committed wh/ back, writes only the tables in TABLES that wh/ does not have yet, and
+  copies just those into wh/. The committed tables are left byte for byte.
+
+--only narrows capture and add to the named tables; it is refused in full mode, which would otherwise
+drop every other table from the output.
 """
 
 import argparse
@@ -238,7 +251,10 @@ def v2_eqdel():
     write_equality_deletes(table, "s", {1: ["row11", "row13"]})
 
 
-def write_equality_deletes(table, column, by_partition):
+def write_equality_deletes(table, column, by_partition, spec=None):
+    """Commits one equality-delete file per partition. `spec` defaults to the table's current spec; an
+    older one writes the deletes under it."""
+    spec = spec or table.spec()
     schema = table.schema()
     names = jvm.java.util.ArrayList()
     names.add(column)
@@ -251,14 +267,14 @@ def write_equality_deletes(table, column, by_partition):
     factory = builder.equalityDeleteRowSchema(delete_schema).equalityFieldIds(ids).build()
     delta = table.newRowDelta()
     for part, values in by_partition.items():
-        key = jvm.org.apache.iceberg.PartitionKey(table.spec(), schema)
+        key = jvm.org.apache.iceberg.PartitionKey(spec, schema)
         row = jvm.org.apache.iceberg.data.GenericRecord.create(schema)
         row.setField("part", jvm.java.lang.Integer.valueOf(part))
         key.partition(jvm.org.apache.iceberg.data.InternalRecordWrapper(schema.asStruct()).wrap(row))
         location = table.locationProvider().newDataLocation(
-            table.spec(), key, f"eq-delete-{column}-{part}-{jvm.java.util.UUID.randomUUID().toString()}.parquet")
+            spec, key, f"eq-delete-{column}-{part}-{jvm.java.util.UUID.randomUUID().toString()}.parquet")
         out = jvm.org.apache.iceberg.encryption.EncryptedFiles.plainAsEncryptedOutput(table.io().newOutputFile(location))
-        writer = factory.newEqualityDeleteWriter(out, table.spec(), key)
+        writer = factory.newEqualityDeleteWriter(out, spec, key)
         for v in values:
             rec = jvm.org.apache.iceberg.data.GenericRecord.create(delete_schema)
             rec.setField(column, v)
@@ -398,11 +414,163 @@ def rows_json(source, order="id", drop=()):
     return [json.loads(r.j, parse_float=str) for r in df.select(F.to_json(F.struct("*"), options).alias("j")).collect()]
 
 
+# ── The Java planner oracle ──
+#
+# Filters are tuples, so one spelling gives both the Java expression and its label in expected/:
+#   ("true",), ("eq"|"lt"|"le"|"gt"|"ge", column, value), ("in", column, [values]),
+#   ("is_null", column), ("starts_with", column, prefix), ("and", left, right).
+# A value is a Python int, float or str, or a tagged tuple: ("dec", "12.34"), ("uuid", "..."),
+# ("bytes", "00ff"). Dates and timestamps are ISO strings, which Iceberg converts to the column's type.
+# Each table is planned with ("true",) plus its own list, at every snapshot.
+
+FILTERS = {
+    # identity / bucket over int, string, date; id is metrics-only (one row per file).
+    "t_bucket": [("eq", "i", -63), ("in", "s", ["beta1", "zeta5"]), ("eq", "dt", "1990-04-04"), ("gt", "id", 6)],
+    # truncate: equality, prefix and range projection; d is a decimal(10, 2).
+    "t_truncate": [("eq", "s", "gamma2"), ("starts_with", "s", "gam"), ("lt", "i", 0), ("ge", "d", ("dec", "0.00"))],
+    # year/month/day/hour over date, timestamp and timestamptz, across the table's four specs.
+    "t_temporal": [("lt", "dt", "1990-01-01"), ("ge", "ts", "2000-01-01T00:00:00"),
+                   ("eq", "tstz", "2026-09-13T16:24:08.234568+00:00"), ("is_null", "dt")],
+    # uuid bucket, fixed identity (plus bucket), and a void-partitioned column (metrics only).
+    "t_javatypes": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")),
+                    ("eq", "fx", ("bytes", "00010203")), ("eq", "s", "a")],
+    # Unpartitioned: metrics-only pruning, with the DVs that survive attached.
+    "dv_multi": [("lt", "id", 50), ("eq", "id", 101)],
+    # identity partition, position deletes matched by partition and sequence number.
+    "v2_posdel": [("eq", "part", 0), ("lt", "id", 40), ("and", ("eq", "part", 1), ("ge", "id", 40))],
+    # equality deletes matched by partition and sequence number.
+    "v2_eqdel": [("eq", "part", 0), ("eq", "part", 1), ("eq", "id", 4)],
+    # v2 position deletes, then DVs that absorb them.
+    "v2_to_v3": [("ge", "id", 60)],
+    # c_int is absent from the files written before it existed.
+    "defaults": [("eq", "c_int", 34), ("is_null", "c_int")],
+    "variant": [("gt", "id", 10)],
+    "variant_shred": [("gt", "id", 10)],
+    "branches": [("ge", "id", 100)],
+    "compacted": [("lt", "id", 10)],
+}
+
+
+def render_value(v):
+    if isinstance(v, tuple):
+        tag, text = v
+        return {"dec": text, "uuid": f"'{text}'", "bytes": f"X'{text}'"}[tag]
+    return f"'{v}'" if isinstance(v, str) else repr(v)
+
+
+def render_filter(f):
+    op = f[0]
+    if op == "true":
+        return "true"
+    if op == "and":
+        return f"({render_filter(f[1])}) AND ({render_filter(f[2])})"
+    if op == "is_null":
+        return f"{f[1]} IS NULL"
+    if op == "in":
+        return f"{f[1]} IN ({', '.join(render_value(v) for v in f[2])})"
+    if op == "starts_with":
+        return f"{f[1]} STARTS WITH {render_value(f[2])}"
+    return f"{f[1]} {dict(eq='=', lt='<', le='<=', gt='>', ge='>=')[op]} {render_value(f[2])}"
+
+
+def java_value(v):
+    if isinstance(v, tuple):
+        tag, text = v
+        if tag == "dec":
+            return jvm.java.math.BigDecimal(text)
+        if tag == "uuid":
+            return jvm.java.util.UUID.fromString(text)
+        return jvm.java.nio.ByteBuffer.wrap(bytes.fromhex(text))
+    return v
+
+
+def java_filter(f):
+    E = jvm.org.apache.iceberg.expressions.Expressions
+    op = f[0]
+    if op == "true":
+        return E.alwaysTrue()
+    if op == "and":
+        return getattr(E, "and")(java_filter(f[1]), java_filter(f[2]))
+    if op == "is_null":
+        return E.isNull(f[1])
+    if op == "in":
+        values = jvm.java.util.ArrayList()
+        for v in f[2]:
+            values.add(java_value(v))
+        return getattr(E, "in")(f[1], values)
+    if op == "starts_with":
+        return E.startsWith(f[1], f[2])
+    name = dict(eq="equal", lt="lessThan", le="lessThanOrEqual", gt="greaterThan", ge="greaterThanOrEqual")[op]
+    return getattr(E, name)(f[1], java_value(f[2]))
+
+
+def plan_files(table, snapshot_id, f):
+    """table.newScan().useSnapshot(s).filter(e).planFiles(): one entry per task, and the scan report's
+    counters (manifests and files scanned and skipped). Timers are dropped; they are not reproducible."""
+    reporter = jvm.org.apache.iceberg.metrics.InMemoryMetricsReporter()
+    scan = table.newScan().useSnapshot(snapshot_id).filter(java_filter(f)).metricsReporter(reporter)
+    tasks = []
+    iterable = scan.planFiles()
+    try:
+        it = iterable.iterator()
+        while it.hasNext():
+            task = it.next()
+            data = task.file()
+            deletes = []
+            for d in task.deletes():
+                ids = d.equalityFieldIds()
+                deletes.append({
+                    "path": d.location(),
+                    "content": d.content().toString(),
+                    "format": d.format().toString(),
+                    "spec_id": d.specId(),
+                    "record_count": d.recordCount(),
+                    "referenced_data_file": d.referencedDataFile(),
+                    "equality_ids": None if ids is None else [int(i) for i in ids],
+                    "content_offset": d.contentOffset(),
+                    "content_size_in_bytes": d.contentSizeInBytes(),
+                })
+            deletes.sort(key=lambda d: (d["path"], d["content_offset"] or 0))
+            tasks.append({
+                "data_file": data.location(),
+                "spec_id": data.specId(),
+                "record_count": data.recordCount(),
+                "deletes": deletes,
+                "residual": task.residual().toString(),
+            })
+    finally:
+        iterable.close()
+    tasks.sort(key=lambda t: t["data_file"])
+    report = json.loads(jvm.org.apache.iceberg.metrics.ScanReportParser.toJson(reporter.scanReport()))
+    counters = {k: v["value"] for k, v in report.get("metrics", {}).items() if "value" in v}
+    return {"tasks": tasks, "metrics": counters}
+
+
+def snapshot_ids(table):
+    snaps = sorted(table.snapshots(), key=lambda s: (s.sequenceNumber(), s.timestampMillis(), s.snapshotId()))
+    return [s.snapshotId() for s in snaps]
+
+
 def try_capture(what, fn):
     try:
         return fn()
     except Exception as e:  # recorded, not fatal: a reader-side gap in Spark is itself an answer
-        return {"error": f"{type(e).__name__}: {str(e).splitlines()[0][:400]}", "what": what}
+        return {"error": error_text(e), "what": what}
+
+
+def error_text(e):
+    """For a py4j error, the Java exception's class and its root cause's message. py4j's own text names a
+    gateway object id, and Spark's job-abort message names stage and task ids and the host, all of which
+    change from run to run. For anything else, the exception's first line."""
+    java = getattr(e, "java_exception", None)
+    if java is None:
+        return f"{type(e).__name__}: {str(e).splitlines()[0][:400]}"
+    root = java
+    while root.getCause() is not None and not root.getCause().equals(root):
+        root = root.getCause()
+    if root.equals(java):
+        return java.toString().splitlines()[0][:400]
+    return f"{java.getClass().getName()} <- {root.toString().splitlines()[0][:400]}"
 
 
 def expected(name):
@@ -444,6 +612,25 @@ def expected(name):
         ref_rows[ref] = try_capture(f"rows@{ref}", lambda s=source: rows_json(s))
     if ref_rows:
         out["rows_by_ref"] = ref_rows
+    # Time travel: Spark reads each snapshot with that snapshot's schema.
+    snaps = snapshot_ids(table)
+    out["rows_by_snapshot"] = {
+        str(s): try_capture(f"rows@{s}", lambda s=s: rows_json(f"(SELECT * FROM {t} VERSION AS OF {s}) AS q"))
+        for s in snaps}
+    out["metadata_columns"] = try_capture("metadata_columns", lambda: rows_json(
+        f"(SELECT id, _file, _pos, _spec_id, _partition FROM {t}) AS q", order="id, _file, _pos"))
+    if "error" in out["metadata_columns"]:
+        # The shredded-variant projection gap again (see lineage): project the variant and drop it.
+        retry = try_capture("metadata_columns", lambda: [
+            {k: v for k, v in r.items() if k != "v"} for r in rows_json(
+                f"(SELECT id, _file, _pos, _spec_id, _partition, v FROM {t}) AS q", order="id, _file, _pos")])
+        if "error" not in retry:
+            out["metadata_columns"] = retry
+    filters = [("true",)] + FILTERS.get(name, [])
+    out["plan_filters"] = [render_filter(f) for f in filters]
+    out["plan"] = {
+        str(s): {render_filter(f): try_capture(f"plan@{s}", lambda s=s, f=f: plan_files(table, s, f)) for f in filters}
+        for s in snaps}
     # The schema as Java serializes it, defaults included: what initial-default / write-default hold.
     out["schema"] = json.loads(jvm.org.apache.iceberg.SchemaParser.toJson(table.schema()))
     return out
@@ -455,35 +642,67 @@ def main():
     parser.add_argument("--jar", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--only", nargs="*")
+    parser.add_argument("--mode", choices=("full", "capture", "add"), default="full")
     args = parser.parse_args()
+
+    names = [build.__name__ for build in TABLES]
+    if args.only:
+        unknown = sorted(set(args.only) - set(names))
+        if unknown:
+            parser.error(f"unknown tables: {unknown}")
+        if args.mode == "full":
+            parser.error("--only in full mode would drop every other table; use --mode capture or --mode add")
+
+    out = os.path.abspath(args.out)
+    committed_db = os.path.join(out, "wh", NS)
+    committed = set(os.listdir(committed_db)) if args.mode != "full" and os.path.isdir(committed_db) else set()
+    if args.mode != "full" and not committed:
+        parser.error(f"--mode {args.mode} needs a committed corpus at {committed_db}")
+
+    if args.mode == "full":
+        to_build, to_capture = names, names
+    elif args.mode == "capture":
+        to_build = []
+        to_capture = [n for n in names if n in committed and (not args.only or n in args.only)]
+    else:
+        to_build = [n for n in names if n not in committed and (not args.only or n in args.only)]
+        to_capture = to_build
 
     local_warehouse = os.path.abspath(WAREHOUSE_DIR)  # C:\tmp\... on Windows
     if os.path.exists(local_warehouse):
         shutil.rmtree(local_warehouse)
+    if args.mode != "full":
+        # The committed tables, back under the neutral location their metadata names.
+        shutil.copytree(os.path.join(out, "wh"), local_warehouse)
 
     spark = session(args.jar)
     jvm = spark._jvm
     sql(f"CREATE NAMESPACE IF NOT EXISTS c.{NS}")
 
+    builders = {build.__name__: build for build in TABLES}
     results, failures = {}, {}
-    for build in TABLES:
-        name = build.__name__
-        if args.only and name not in args.only:
-            continue
+    for name in to_capture:
         print(f"== {name}", flush=True)
         try:
-            build()
+            if name in to_build:
+                builders[name]()
             results[name] = expected(name)
         except Exception:
             failures[name] = traceback.format_exc()
             print(failures[name], file=sys.stderr, flush=True)
 
-    out = os.path.abspath(args.out)
-    if os.path.exists(out):
-        shutil.rmtree(out)
-    shutil.copytree(local_warehouse, os.path.join(out, "wh"),
-                    ignore=shutil.ignore_patterns("*.crc"))
-    os.makedirs(os.path.join(out, "expected"))
+    ignore = shutil.ignore_patterns("*.crc", "_SUCCESS")
+    if args.mode == "full":
+        if os.path.exists(out):
+            shutil.rmtree(out)
+        shutil.copytree(local_warehouse, os.path.join(out, "wh"), ignore=ignore)
+        tables = sorted(results)
+    else:
+        for name in results:
+            if name not in committed:
+                shutil.copytree(os.path.join(local_warehouse, NS, name), os.path.join(committed_db, name), ignore=ignore)
+        tables = sorted(committed | set(results))
+    os.makedirs(os.path.join(out, "expected"), exist_ok=True)
     for name, data in results.items():
         with open(os.path.join(out, "expected", f"{name}.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(data, fh, indent=1, ensure_ascii=False, sort_keys=True)
@@ -496,7 +715,7 @@ def main():
             "java_version": jvm.java.lang.System.getProperty("java.version"),
             "warehouse_uri": WAREHOUSE_URI,
             "namespace": NS,
-            "tables": sorted(results),
+            "tables": tables,
             "failed": sorted(failures),
         }, fh, indent=1)
         fh.write("\n")
