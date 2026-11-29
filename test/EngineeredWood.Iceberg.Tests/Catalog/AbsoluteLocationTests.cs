@@ -154,8 +154,9 @@ public class AbsoluteLocationTests : IDisposable
                 await catalog.CommitTableAsync(table, table.Metadata with { Location = location }));
         }
 
-        foreach (string logged in new[]
+        foreach (string? logged in new[]
                  {
+                     null, // #985: names no file, and must not pass for "nothing wrong"
                      "db/t/metadata/v0.metadata.json",
                      StorageLocation.Parse(_root).Combine("other/metadata/v1.metadata.json").ToString(),
                      "s3://bucket/wh/db/t/metadata/v1.metadata.json",
@@ -164,7 +165,7 @@ public class AbsoluteLocationTests : IDisposable
                  })
         {
             await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
-                table.Metadata with { MetadataLog = [new MetadataLogEntry(0, logged)] }));
+                table.Metadata with { MetadataLog = [new MetadataLogEntry(0, logged!)] }));
         }
 
         var appended = await new TableOperations(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
@@ -175,6 +176,12 @@ public class AbsoluteLocationTests : IDisposable
             appended with { Statistics = [new StatisticsFile(snapshot.SnapshotId, "db/t/metadata/s.stats", 1, 1, [])] }));
         await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
             appended with { PartitionStatistics = [new PartitionStatisticsFile(snapshot.SnapshotId, "db/t/metadata/p.parquet", 1)] }));
+
+        // #985: null names no file at all.
+        await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
+            appended with { Snapshots = [snapshot with { ManifestList = null! }] }));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
+            appended with { Statistics = [new StatisticsFile(snapshot.SnapshotId, null!, 1, 1, [])] }));
 
         // #984: absolute, but with a trailing separator, so each names a prefix that the first read would refuse.
         await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
@@ -271,6 +278,38 @@ public class AbsoluteLocationTests : IDisposable
 
         await catalog.DropTableAsync(table.Identifier);
         Assert.False(await catalog.TableExistsAsync(table.Identifier));
+    }
+
+    /// <summary>A file location that is null in the metadata (or absent from it) names no file, and is refused on
+    /// load as any other location that is not a file's would be, rather than taken for "nothing wrong".</summary>
+    [Theory]
+    [InlineData("metadata-log")]
+    [InlineData("manifest-list")]
+    [InlineData("statistics-path")]
+    public async Task ANullFileLocationIsRefusedOnLoad(string field)
+    {
+        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var appended = await new TableOperations(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
+        var snapshot = appended.Snapshots.Single();
+        table = await catalog.CommitTableAsync(table, appended with
+        {
+            Statistics = [new StatisticsFile(snapshot.SnapshotId, table.Location + "/metadata/s.stats", 1, 1, [])],
+        });
+        string current = StorageLocation.Parse(table.MetadataLocation!).LocalPath!;
+        string original = System.IO.File.ReadAllText(current);
+        await catalog.LoadTableAsync(table.Identifier);
+
+        string target = field switch
+        {
+            "metadata-log" => $"\"metadata-file\":\"{table.Metadata.MetadataLog.Single().MetadataFile}\"",
+            "manifest-list" => $"\"manifest-list\":\"{snapshot.ManifestList}\"",
+            _ => $"\"statistics-path\":\"{table.Location}/metadata/s.stats\"",
+        };
+        string edited = original.Replace(target, target.Substring(0, target.IndexOf(':') + 1) + "null");
+        Assert.NotEqual(original, edited);
+        System.IO.File.WriteAllText(current, edited);
+
+        await Assert.ThrowsAsync<FormatException>(async () => await catalog.LoadTableAsync(table.Identifier));
     }
 
     [Fact]
