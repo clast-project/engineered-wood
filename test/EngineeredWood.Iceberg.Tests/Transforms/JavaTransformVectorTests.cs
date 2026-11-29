@@ -134,6 +134,23 @@ public class JavaTransformVectorTests
         Assert.Throws<NotSupportedException>(() => unknown.Apply(IcebergType.Int, LiteralValue.Of(1)));
     }
 
+    /// <summary>
+    /// The records' constructors and <c>with</c> skip the factories' positive-width checks (metadata parsing
+    /// reads <c>bucket[0]</c> as an unknown transform). Such a transform applies to nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-3)]
+    public void ANonPositiveWidthIsRefused(int width)
+    {
+        foreach (Transform t in new Transform[] { new BucketTransform(width), Transform.Truncate(4) with { Width = width } })
+        {
+            Assert.False(t.CanTransform(IcebergType.String));
+            Assert.Throws<InvalidOperationException>(() => t.ResultType(IcebergType.String));
+            Assert.Throws<InvalidOperationException>(() => t.Apply(IcebergType.String, LiteralValue.Of("abc")));
+        }
+    }
+
     [Fact]
     public void AValueOfAnotherTypeIsRefused() =>
         Assert.Throws<ArgumentException>(() => Transform.Bucket(16).Apply(IcebergType.Int, LiteralValue.Of("34")));

@@ -23,9 +23,10 @@ internal static class TransformFunctions
         // Geo and variant values have no equality a partition could use; only void takes them.
         IdentityTransform => source is PrimitiveType and not (VariantType or GeometryType or GeographyType),
         VoidTransform => true,
-        BucketTransform => source is IntegerType or LongType or DecimalType or DateType or TimeType
+        // The records' constructors (and `with`) skip the factories' checks, so a width of 0 can reach here.
+        BucketTransform { NumBuckets: > 0 } => source is IntegerType or LongType or DecimalType or DateType or TimeType
             or StringType or UuidType or FixedType or BinaryType || IsTimestamp(source),
-        TruncateTransform => source is IntegerType or LongType or DecimalType or StringType or BinaryType,
+        TruncateTransform { Width: > 0 } => source is IntegerType or LongType or DecimalType or StringType or BinaryType,
         YearTransform or MonthTransform or DayTransform => source is DateType || IsTimestamp(source),
         HourTransform => IsTimestamp(source),
         _ => false,
@@ -163,6 +164,9 @@ internal static class TransformFunctions
     {
         if (transform is UnknownTransform unknown)
             throw new NotSupportedException($"Transform '{unknown.Name}' is not one this library can evaluate.");
+        if (transform is BucketTransform { NumBuckets: <= 0 } or TruncateTransform { Width: <= 0 })
+            throw new InvalidOperationException(
+                $"Transform {TransformConverter.Format(transform)} is invalid: its width must be positive.");
         if (!CanTransform(transform, source))
             throw new ArgumentException(
                 $"Transform {TransformConverter.Format(transform)} does not apply to a {IcebergLiterals.TypeName(source)} source.", nameof(source));
