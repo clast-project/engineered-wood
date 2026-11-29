@@ -9,12 +9,13 @@ on:
     - cron: '30 6 * * *'
   workflow_dispatch:
   # Validated on any PR that changes this job or its driver, so the first proof an edit works is not
-  # a failing nightly.
+  # a failing nightly. That includes the shared runner, which owns the probe and the serve protocol.
   pull_request:
     paths:
       - '.github/workflows/iceberg-interop-nightly.yml'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/iceberg_spark_driver.py'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/IcebergSpark*.cs'
+      - 'test/Shared/InteropDriver.cs'
 
 jobs:
   # The Iceberg suite's Spark tier (#953 item 6): Spark 4.1 + iceberg-spark-runtime 1.12.0, the

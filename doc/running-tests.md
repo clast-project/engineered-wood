@@ -369,7 +369,7 @@ reads files outside its own project at run time (for example, `EngineeredWood.Pa
 | `ci.yml` / `vortex-interop` | ubuntu-latest | Vortex against upstream (Rust 1.96.0). |
 | `ci.yml` / `parquet-alp-interop` | ubuntu-latest | ALP against arrow-rs (Rust 1.96.0). |
 | `interop-nightly.yml` / `interop (spark-4.x)` | ubuntu-latest, JDK 17, Python 3.13 | All Delta interop tiers, net10.0, once per Spark lane. Also runs on PRs that change the workflow or `Interop/`. |
-| `iceberg-interop-nightly.yml` / `iceberg-spark` | ubuntu-latest, JDK 17, Python 3.13 | The Iceberg suite's Spark tier, net10.0. Also runs on PRs that change the workflow or its driver. |
+| `iceberg-interop-nightly.yml` / `iceberg-spark` | ubuntu-latest, JDK 17, Python 3.13 | The Iceberg suite's Spark tier, net10.0. Also runs on PRs that change the workflow, its driver or `test/Shared/InteropDriver.cs`. |
 
 ## Reading test output
 
