@@ -1,0 +1,796 @@
+{
+ "all_delete_files": [],
+ "files": [
+  {
+   "column_sizes": {
+    "1": 54,
+    "10": 54,
+    "12": 53,
+    "13": 54,
+    "5": 47,
+    "6": 51,
+    "8": 57,
+    "9": 54
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+   "file_size_in_bytes": 2620,
+   "lower_bounds": {
+    "1": "AQAAAAAAAAA=",
+    "5": "AQAAAA==",
+    "6": "eA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "5": 0,
+    "6": 1
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 54,
+     "lower_bound": 1,
+     "null_value_count": 0,
+     "upper_bound": 3,
+     "value_count": 3
+    },
+    "ls.element.x": {
+     "column_size": 57
+    },
+    "ls.element.z": {},
+    "mp.key": {
+     "column_size": 54
+    },
+    "mp.value.u": {},
+    "mp.value.v": {
+     "column_size": 53
+    },
+    "mp.value.w2": {
+     "column_size": 54
+    },
+    "st.a": {
+     "column_size": 47,
+     "lower_bound": 1,
+     "null_value_count": 0,
+     "upper_bound": 3,
+     "value_count": 3
+    },
+    "st.b2": {
+     "column_size": 51,
+     "lower_bound": "x",
+     "null_value_count": 1,
+     "upper_bound": "z",
+     "value_count": 3
+    },
+    "st.c": {}
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "AwAAAAAAAAA=",
+    "5": "AwAAAA==",
+    "6": "eg=="
+   },
+   "value_counts": {
+    "1": 3,
+    "5": 3,
+    "6": 3
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 55,
+    "10": 60,
+    "12": 56,
+    "13": 53,
+    "14": 50,
+    "15": 54,
+    "16": 49,
+    "5": 58,
+    "6": 47,
+    "8": 52
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+   "file_size_in_bytes": 3182,
+   "lower_bounds": {
+    "1": "BAAAAAAAAAA=",
+    "14": "AAAAAAAA+D8=",
+    "5": "AwAAAAAAAAA=",
+    "6": "cQ=="
+   },
+   "nan_value_counts": {
+    "14": 0
+   },
+   "null_value_counts": {
+    "1": 0,
+    "14": 2,
+    "5": 1,
+    "6": 2
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 55,
+     "lower_bound": 4,
+     "null_value_count": 0,
+     "upper_bound": 6,
+     "value_count": 3
+    },
+    "ls.element.x": {
+     "column_size": 52
+    },
+    "ls.element.z": {
+     "column_size": 54
+    },
+    "mp.key": {
+     "column_size": 60
+    },
+    "mp.value.u": {
+     "column_size": 49
+    },
+    "mp.value.v": {
+     "column_size": 56
+    },
+    "mp.value.w2": {
+     "column_size": 53
+    },
+    "st.a": {
+     "column_size": 58,
+     "lower_bound": 3,
+     "null_value_count": 1,
+     "upper_bound": 3000000000,
+     "value_count": 3
+    },
+    "st.b2": {
+     "column_size": 47,
+     "lower_bound": "q",
+     "null_value_count": 2,
+     "upper_bound": "q",
+     "value_count": 3
+    },
+    "st.c": {
+     "column_size": 50,
+     "lower_bound": "1.5",
+     "nan_value_count": 0,
+     "null_value_count": 2,
+     "upper_bound": "1.5",
+     "value_count": 3
+    }
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "BgAAAAAAAAA=",
+    "14": "AAAAAAAA+D8=",
+    "5": "AF7QsgAAAAA=",
+    "6": "cQ=="
+   },
+   "value_counts": {
+    "1": 3,
+    "14": 3,
+    "5": 3,
+    "6": 3
+   }
+  }
+ ],
+ "format_version": 2,
+ "manifests": [
+  {
+   "added_data_files_count": 1,
+   "added_delete_files_count": 0,
+   "added_snapshot_id": 9206392276004082862,
+   "content": 0,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7828,
+   "partition_spec_id": 0,
+   "partition_summaries": [],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/metadata/36b05e55-b83e-4a8a-8085-fdae3bd52692-m0.avro"
+  },
+  {
+   "added_data_files_count": 1,
+   "added_delete_files_count": 0,
+   "added_snapshot_id": 972026630228046330,
+   "content": 0,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7696,
+   "partition_spec_id": 0,
+   "partition_summaries": [],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/metadata/eb12e1e5-ebb7-42b2-9f34-01be9c7d231d-m0.avro"
+  }
+ ],
+ "metadata_columns": [
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+   "_pos": 0,
+   "_spec_id": 0,
+   "id": 1
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+   "_pos": 1,
+   "_spec_id": 0,
+   "id": 2
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+   "_pos": 2,
+   "_spec_id": 0,
+   "id": 3
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+   "_pos": 0,
+   "_spec_id": 0,
+   "id": 4
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+   "_pos": 1,
+   "_spec_id": 0,
+   "id": 5
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+   "_pos": 2,
+   "_spec_id": 0,
+   "id": 6
+  }
+ ],
+ "metadata_location": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/metadata/v10.metadata.json",
+ "plan": {
+  "9206392276004082862": {
+   "st.a = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 5802
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "ref(name=\"st.a\") == 3",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "ref(name=\"st.a\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "st.b2 IS NULL": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 5802
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "is_null(ref(name=\"st.b2\"))",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "is_null(ref(name=\"st.b2\"))",
+      "spec_id": 0
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 5802
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-102-5052ee80-a4d7-4735-89a2-6459ed5e9107-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  },
+  "972026630228046330": {
+   "st.a = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 2620
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "ref(name=\"st.a\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "st.b2 IS NULL": {
+    "error": "org.apache.iceberg.exceptions.ValidationException: Cannot find field 'st.b2' in struct: struct<1: id: optional long, 2: st: optional struct<5: a: optional int, 6: b: optional string>, 3: ls: optional list<struct<8: x: optional int, 9: y: optional string>>, 4: mp: optional map<string, struct<12: v: optional int, 13: w: optional string>>>",
+    "what": "plan@972026630228046330"
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 2620
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  }
+ },
+ "plan_filters": [
+  "true",
+  "st.a = 3",
+  "st.b2 IS NULL"
+ ],
+ "refs": [
+  {
+   "name": "main",
+   "snapshot_id": 9206392276004082862,
+   "type": "BRANCH"
+  }
+ ],
+ "rows": [
+  {
+   "id": 1,
+   "ls": [
+    {
+     "x": 1
+    },
+    {
+     "x": 2
+    }
+   ],
+   "mp": {
+    "k1": {
+     "v": 10,
+     "w2": "m"
+    }
+   },
+   "st": {
+    "a": 1,
+    "b2": "x"
+   }
+  },
+  {
+   "id": 2,
+   "ls": [],
+   "mp": {},
+   "st": {
+    "a": 2
+   }
+  },
+  {
+   "id": 3,
+   "st": {
+    "a": 3,
+    "b2": "z"
+   }
+  },
+  {
+   "id": 4,
+   "ls": [
+    {
+     "x": 4,
+     "z": "zz"
+    }
+   ],
+   "mp": {
+    "k4": {
+     "u": true,
+     "v": 40,
+     "w2": "n"
+    }
+   },
+   "st": {
+    "a": 3000000000,
+    "b2": "q",
+    "c": "1.5"
+   }
+  },
+  {
+   "id": 5,
+   "mp": {
+    "k5": {
+     "v": 50
+    }
+   },
+   "st": {
+    "a": 3
+   }
+  },
+  {
+   "id": 6
+  }
+ ],
+ "rows_by_snapshot": {
+  "9206392276004082862": [
+   {
+    "id": 1,
+    "ls": [
+     {
+      "x": 1
+     },
+     {
+      "x": 2
+     }
+    ],
+    "mp": {
+     "k1": {
+      "v": 10,
+      "w2": "m"
+     }
+    },
+    "st": {
+     "a": 1,
+     "b2": "x"
+    }
+   },
+   {
+    "id": 2,
+    "ls": [],
+    "mp": {},
+    "st": {
+     "a": 2
+    }
+   },
+   {
+    "id": 3,
+    "st": {
+     "a": 3,
+     "b2": "z"
+    }
+   },
+   {
+    "id": 4,
+    "ls": [
+     {
+      "x": 4,
+      "z": "zz"
+     }
+    ],
+    "mp": {
+     "k4": {
+      "u": true,
+      "v": 40,
+      "w2": "n"
+     }
+    },
+    "st": {
+     "a": 3000000000,
+     "b2": "q",
+     "c": "1.5"
+    }
+   },
+   {
+    "id": 5,
+    "mp": {
+     "k5": {
+      "v": 50
+     }
+    },
+    "st": {
+     "a": 3
+    }
+   },
+   {
+    "id": 6
+   }
+  ],
+  "972026630228046330": [
+   {
+    "id": 1,
+    "ls": [
+     {
+      "x": 1,
+      "y": "p"
+     },
+     {
+      "x": 2
+     }
+    ],
+    "mp": {
+     "k1": {
+      "v": 10,
+      "w": "m"
+     }
+    },
+    "st": {
+     "a": 1,
+     "b": "x"
+    }
+   },
+   {
+    "id": 2,
+    "ls": [],
+    "mp": {},
+    "st": {
+     "a": 2
+    }
+   },
+   {
+    "id": 3,
+    "st": {
+     "a": 3,
+     "b": "z"
+    }
+   }
+  ]
+ },
+ "schema": {
+  "fields": [
+   {
+    "id": 1,
+    "name": "id",
+    "required": false,
+    "type": "long"
+   },
+   {
+    "id": 2,
+    "name": "st",
+    "required": false,
+    "type": {
+     "fields": [
+      {
+       "id": 5,
+       "name": "a",
+       "required": false,
+       "type": "long"
+      },
+      {
+       "id": 6,
+       "name": "b2",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "id": 14,
+       "name": "c",
+       "required": false,
+       "type": "double"
+      }
+     ],
+     "type": "struct"
+    }
+   },
+   {
+    "id": 3,
+    "name": "ls",
+    "required": false,
+    "type": {
+     "element": {
+      "fields": [
+       {
+        "id": 8,
+        "name": "x",
+        "required": false,
+        "type": "int"
+       },
+       {
+        "id": 15,
+        "name": "z",
+        "required": false,
+        "type": "string"
+       }
+      ],
+      "type": "struct"
+     },
+     "element-id": 7,
+     "element-required": false,
+     "type": "list"
+    }
+   },
+   {
+    "id": 4,
+    "name": "mp",
+    "required": false,
+    "type": {
+     "key": "string",
+     "key-id": 10,
+     "type": "map",
+     "value": {
+      "fields": [
+       {
+        "id": 12,
+        "name": "v",
+        "required": false,
+        "type": "int"
+       },
+       {
+        "id": 13,
+        "name": "w2",
+        "required": false,
+        "type": "string"
+       },
+       {
+        "id": 16,
+        "name": "u",
+        "required": false,
+        "type": "boolean"
+       }
+      ],
+      "type": "struct"
+     },
+     "value-id": 11,
+     "value-required": false
+    }
+   }
+  ],
+  "schema-id": 7,
+  "type": "struct"
+ },
+ "snapshots": [
+  {
+   "committed_at": "2026-11-29T18:50:45.350000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/metadata/snap-972026630228046330-1-eb12e1e5-ebb7-42b2-9f34-01be9c7d231d.avro",
+   "operation": "append",
+   "snapshot_id": 972026630228046330,
+   "summary": {
+    "added-data-files": "1",
+    "added-files-size": "2620",
+    "added-records": "3",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "1",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "0",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "1",
+    "total-delete-files": "0",
+    "total-equality-deletes": "0",
+    "total-files-size": "2620",
+    "total-position-deletes": "0",
+    "total-records": "3"
+   }
+  },
+  {
+   "committed_at": "2026-11-29T18:50:45.667000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/metadata/snap-9206392276004082862-1-36b05e55-b83e-4a8a-8085-fdae3bd52692.avro",
+   "operation": "append",
+   "parent_id": 972026630228046330,
+   "snapshot_id": 9206392276004082862,
+   "summary": {
+    "added-data-files": "1",
+    "added-files-size": "3182",
+    "added-records": "3",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "1",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "1",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "2",
+    "total-delete-files": "0",
+    "total-equality-deletes": "0",
+    "total-files-size": "5802",
+    "total-position-deletes": "0",
+    "total-records": "6"
+   }
+  }
+ ],
+ "table": "nested"
+}
