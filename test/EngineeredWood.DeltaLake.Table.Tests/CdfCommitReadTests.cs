@@ -165,7 +165,8 @@ public class CdfCommitReadTests : IDisposable
     /// The feed reads at most the handle's snapshot version, as every other read on the handle does. A commit
     /// another writer made after it is not read: its schema (here a column a schema-merging append added) is not
     /// the one the feed reconciles to, which is the snapshot's. <see cref="DeltaTable.RefreshAsync"/> moves the
-    /// handle, and the feed with it.
+    /// handle, and the feed with it. Not read at all, not even for its configuration when the commit times are
+    /// worked out (#1044 review): until the refresh, a read of it fails.
     /// </summary>
     [Fact]
     public async Task ACommitAfterTheHandlesSnapshot_IsNotRead_UntilTheHandleRefreshes()
@@ -177,7 +178,8 @@ public class CdfCommitReadTests : IDisposable
             await created.WriteAsync([new RecordBatch(created.ArrowSchema, [new Int64Array.Builder().Append(1).Build()], 1)]);
         }
 
-        await using var stale = await DeltaTable.OpenAsync(fs);
+        var guarded = new CommitReadFileSystem(fs);
+        await using var stale = await DeltaTable.OpenAsync(guarded);
         Assert.Equal(1, stale.CurrentSnapshot.Version);
 
         await using (var other = await DeltaTable.OpenAsync(new LocalTableFileSystem(_tempDir)))
@@ -190,6 +192,7 @@ public class CdfCommitReadTests : IDisposable
                 [new RecordBatch(wider, [new Int64Array.Builder().Append(2).Build(), new StringArray.Builder().Append("x").Build()], 1)],
                 mergeSchema: true);
         }
+        guarded.FailVersion = 2;
 
         var seen = new List<(long Version, bool HasExtra)>();
         await foreach (var batch in stale.ReadChangesAsync(new DeltaChangeReadOptions { StartVersion = 0, EndVersion = long.MaxValue }))
@@ -200,6 +203,7 @@ public class CdfCommitReadTests : IDisposable
         }
         Assert.Equal([(1L, false)], seen);
 
+        guarded.FailVersion = null;
         await stale.RefreshAsync();
         var after = new List<(long Version, bool HasExtra)>();
         await foreach (var batch in stale.ReadChangesAsync(new DeltaChangeReadOptions { StartVersion = 0, EndVersion = long.MaxValue }))
@@ -296,7 +300,7 @@ public class CdfCommitReadTests : IDisposable
         private int _inFlight, _maxInFlight;
 
         public int DelayMs { get; init; }
-        public long? FailVersion { get; init; }
+        public long? FailVersion { get; set; }
         public int MaxInFlight => Volatile.Read(ref _maxInFlight);
 
         public void Reset() => Interlocked.Exchange(ref _maxInFlight, 0);

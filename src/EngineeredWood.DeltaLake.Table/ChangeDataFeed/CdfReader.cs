@@ -69,10 +69,25 @@ internal static class CdfReader
     /// that fails fails the feed. An end past <paramref name="latestVersion"/> is read as that version: commits made
     /// after the handle's snapshot are not read until the handle is refreshed.
     /// The listed commits are read up to <paramref name="maxConcurrentReads"/> ahead, in order (#724).</para>
+    /// <para><c>_commit_timestamp</c> is each commit's time as <see cref="DeltaTable.GetHistoryAsync"/> reports it
+    /// (<see cref="CommitTimestampWalk"/>), so it is never null (#1032). Like Spark's feed
+    /// (<c>CDCReader.getNonICTTimestampsByVersion</c>), the walk starts at most
+    /// <see cref="PotentiallyUnmonotonizedTimestamps"/> versions before <paramref name="startVersion"/>, not at the
+    /// first commit; those commits are read for their times only. The feed's times therefore equal history's unless
+    /// a run of raised times reaches further back than that. A feed that starts inside the in-commit-timestamp
+    /// range (<paramref name="inCommitTimestampRangeStart"/>) needs no earlier commit and reads none, so there a
+    /// commit without an <c>inCommitTimestamp</c> (a range the configuration misdescribes) is not raised past the
+    /// commit before the feed.</para>
     /// </summary>
+    /// <param name="commits">The log's commit files, ascending, with each file's modification time, from one
+    /// listing.</param>
+    /// <param name="inCommitTimestampRangeStart">The index in <paramref name="commits"/> where the
+    /// in-commit-timestamp range begins, as history decides it; null when there is none.</param>
     public static async IAsyncEnumerable<RecordBatch> ReadChangesAsync(
         ITableFileSystem fs,
         TransactionLog log,
+        IReadOnlyList<(long Version, long Modified)> commits,
+        int? inCommitTimestampRangeStart,
         long startVersion,
         long endVersion,
         ParquetReadOptions? readOptions,
@@ -89,8 +104,7 @@ internal static class CdfReader
         StorageResolver? resolver = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var versions = await CommitsInRangeAsync(log, startVersion, endVersion, latestVersion, cancellationToken)
-            .ConfigureAwait(false);
+        var toRead = CommitsToRead(commits, inCommitTimestampRangeStart, startVersion, endVersion, latestVersion);
 
         var mappingMode = ColumnMapping.GetMode(schemaSnapshot.Metadata.Configuration);
         var ctx = new CdfSchemaContext(
@@ -111,7 +125,9 @@ internal static class CdfReader
         // The units come from ONE enumeration, in order. It reads the commits ahead of itself, and under
         // OrderedScan those reads overlap the files already dispatched. Every other request is made by a file's
         // read.
-        var units = UnitsAsync(log, versions, Math.Max(1, maxConcurrentReads), dvReader, cancellationToken);
+        var units = UnitsAsync(
+            log, toRead, new CommitTimestampWalk(inCommitTimestampRangeStart), Math.Max(1, maxConcurrentReads),
+            dvReader, cancellationToken);
 
         IAsyncEnumerable<RecordBatch> batches = maxConcurrentReads <= 1
             ? SeriallyAsync(files, units, readOptions, ctx, dvReader, cancellationToken)
@@ -144,58 +160,80 @@ internal static class CdfReader
         RowFilter Filter,
         string ChangeType,
         long Version,
-        long? CommitTimestamp,
+        long CommitTimestamp,
         long? BaseRowId,
         long? DefaultRowCommitVersion);
 
     /// <summary>
-    /// The versions of [<paramref name="startVersion"/>, <paramref name="endVersion"/>] that have a commit file,
-    /// ascending, from one listing of the log. The end is clamped to <paramref name="latestVersion"/> (the
-    /// handle's snapshot; the newest commit file when it is negative); a start past it gives no versions.
-    /// Refused, as delta-spark refuses them: a start before the earliest commit file (the commits it needs were
-    /// removed by log cleanup), and a clamped end with no commit file of its own. A version missing in
-    /// between is left out, which is delta-spark's behaviour too.
+    /// How many versions before the feed's first one the timestamp walk starts, as in Spark
+    /// (<c>DeltaHistoryManager.POTENTIALLY_UNMONOTONIZED_TIMESTAMPS</c>, measured in delta-spark 4.4.1).
     /// </summary>
-    private static async ValueTask<List<long>> CommitsInRangeAsync(
-        TransactionLog log, long startVersion, long endVersion, long latestVersion,
-        CancellationToken cancellationToken)
-    {
-        var listed = new List<long>();
-        await foreach (long version in log.ListVersionsAsync(0, cancellationToken).ConfigureAwait(false))
-            listed.Add(version);
+    internal const int PotentiallyUnmonotonizedTimestamps = 100;
 
+    /// <summary>A listed commit the feed reads: at <see cref="Index"/> in the listing, and in the feed's range when
+    /// <see cref="InFeed"/>, else read only for its time.</summary>
+    private readonly record struct FeedCommit(int Index, long Version, long Modified, bool InFeed);
+
+    /// <summary>
+    /// The commits of [<paramref name="startVersion"/>, <paramref name="endVersion"/>] that have a commit file,
+    /// ascending, from <paramref name="commits"/> (one listing of the log), preceded by the ones the timestamp walk
+    /// needs before them. The end is clamped to <paramref name="latestVersion"/> (the handle's snapshot; the newest
+    /// commit file when it is negative); a start past it gives no versions. Refused, as delta-spark refuses them: a
+    /// start before the earliest commit file (the commits it needs were removed by log cleanup), and a clamped end
+    /// with no commit file of its own. A version missing in between is left out, which is delta-spark's behaviour
+    /// too.
+    /// </summary>
+    /// <remarks>The walk starts at the first commit at or after <paramref name="startVersion"/> minus
+    /// <see cref="PotentiallyUnmonotonizedTimestamps"/>, unless the feed starts inside the in-commit-timestamp
+    /// range, where a commit's time does not depend on the ones before it.</remarks>
+    private static List<FeedCommit> CommitsToRead(
+        IReadOnlyList<(long Version, long Modified)> commits, int? inCommitTimestampRangeStart,
+        long startVersion, long endVersion, long latestVersion)
+    {
         // The handle's snapshot bounds the feed, as it bounds every read on the handle: a commit made after it may
         // carry a schema or protocol the feed's schema snapshot does not know. Only with no bound given does the
         // newest commit file stand in for it.
-        long latest = latestVersion >= 0 ? latestVersion : (listed.Count > 0 ? listed[listed.Count - 1] : -1);
+        long latest = latestVersion >= 0 ? latestVersion : (commits.Count > 0 ? commits[commits.Count - 1].Version : -1);
         long end = Math.Min(endVersion, latest);
-        var inRange = new List<long>();
+        var toRead = new List<FeedCommit>();
         if (startVersion > end)
-            return inRange;
+            return toRead;
 
-        if (listed.Count == 0 || listed[0] > startVersion)
+        if (commits.Count == 0 || commits[0].Version > startVersion)
         {
             throw new DeltaFormatException(
                 DeltaErrorCodes.TruncatedTransactionLog,
-                listed.Count == 0
+                commits.Count == 0
                     ? $"Cannot read changes from version {startVersion}: the log holds no commit files."
                     : $"Cannot read changes from version {startVersion}: the earliest commit left in the log is "
-                      + $"version {listed[0]}; the ones before it were removed (log cleanup, under "
+                      + $"version {commits[0].Version}; the ones before it were removed (log cleanup, under "
                       + "delta.logRetentionDuration).");
         }
-        if (listed.BinarySearch(end) < 0)
+
+        int first = 0;
+        while (first < commits.Count && commits[first].Version < startVersion)
+            first++;
+        int last = first - 1;
+        while (last + 1 < commits.Count && commits[last + 1].Version <= end)
+            last++;
+        if (last < 0 || commits[last].Version != end)
         {
             throw new DeltaFormatException(
                 DeltaErrorCodes.TruncatedTransactionLog,
                 $"Cannot read changes up to version {end}: the log has no commit file for it.");
         }
 
-        foreach (long version in listed)
+        int walkStart = first;
+        if (!(first >= inCommitTimestampRangeStart))
         {
-            if (version >= startVersion && version <= end)
-                inRange.Add(version);
+            long from = startVersion - PotentiallyUnmonotonizedTimestamps;
+            while (walkStart > 0 && commits[walkStart - 1].Version >= from)
+                walkStart--;
         }
-        return inRange;
+
+        for (int i = walkStart; i <= last; i++)
+            toRead.Add(new FeedCommit(i, commits[i].Version, commits[i].Modified, InFeed: i >= first));
+        return toRead;
     }
 
     /// <summary>
@@ -206,31 +244,36 @@ internal static class CdfReader
     /// </summary>
     private static async IAsyncEnumerable<CdfUnit> UnitsAsync(
         TransactionLog log,
-        IReadOnlyList<long> versions,
+        IReadOnlyList<FeedCommit> commits,
+        CommitTimestampWalk walk,
         int readAhead,
         DeletionVectorReader dvReader,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var pending = new Queue<(long Version, Task<IReadOnlyList<DeltaAction>> Read)>();
+        var pending = new Queue<(FeedCommit Commit, Task<IReadOnlyList<DeltaAction>> Read)>();
         int next = 0;
         try
         {
             while (true)
             {
-                while (pending.Count < readAhead && next < versions.Count)
+                while (pending.Count < readAhead && next < commits.Count)
                 {
-                    long v = versions[next++];
-                    pending.Enqueue((v, log.ReadCommitAsync(v, stop.Token).AsTask()));
+                    var c = commits[next++];
+                    pending.Enqueue((c, log.ReadCommitAsync(c.Version, stop.Token).AsTask()));
                 }
                 if (pending.Count == 0)
                     yield break;
 
-                var (version, read) = pending.Dequeue();
+                var (commit, read) = pending.Dequeue();
                 var actions = await read.ConfigureAwait(false);
+                long version = commit.Version;
 
-                // Get commit timestamp
-                long? commitTimestamp = InCommitTimestamp.GetTimestampFromActions(actions);
+                // Every commit read goes through the walk, the ones before the feed included: each time depends
+                // on the ones before it.
+                long commitTimestamp = walk.Next(commit.Index, actions, commit.Modified);
+                if (!commit.InFeed)
+                    continue;
 
                 // Check if this version has CDC files
                 var cdcFiles = actions.OfType<CdcFile>().ToList();
