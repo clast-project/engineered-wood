@@ -167,7 +167,8 @@ internal sealed class IcebergStatisticsAccessor : IStatisticsAccessor<DataFile>,
             ? n : null;
 
     /// <summary>
-    /// The column's value count, nulls and NaNs included. Without one, the record count: every bindable column
+    /// The column's value count, which Iceberg defines as every value, null and NaN ones included (spec field 109,
+    /// <c>value_counts</c>), as the shared evaluator wants it. Without one, the record count: every bindable column
     /// is reached through structs only, so it has exactly one value, possibly null, per row.
     /// </summary>
     public long? GetValueCount(DataFile stats, IReadOnlyList<string> column)

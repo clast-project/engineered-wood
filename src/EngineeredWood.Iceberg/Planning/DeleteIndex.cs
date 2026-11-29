@@ -171,8 +171,10 @@ internal sealed class DeleteIndex
 
     /// <summary>
     /// The file's spec and its partition tuple in that spec's field order, named by the spec, with the types left
-    /// out. Two manifests of one spec need not lay the tuple out alike: one with a transform this library cannot
-    /// type is decoded in its writer's field order, under the writer's names.
+    /// out and an int widened to a long. Two manifests of one spec need not lay the tuple out alike: one with a
+    /// transform this library cannot type is decoded in its writer's field order, under the writer's names, and
+    /// with the writer's Avro type, so one writer's int can be another's long. Within one spec field the two can
+    /// only be the same partition.
     /// </summary>
     private (int SpecId, PartitionData Partition) Key(TrackedFile file)
     {
@@ -192,7 +194,7 @@ internal sealed class DeleteIndex
                 throw new InvalidDataException(
                     $"File '{file.File.FilePath}' has partition {tuple}, which lacks spec {file.SpecId}'s field " +
                     $"'{field.Name}' ({field.FieldId}).");
-            values[i] = new PartitionValue(field.FieldId, field.Name, IcebergType.Unknown, value);
+            values[i] = new PartitionValue(field.FieldId, field.Name, IcebergType.Unknown, value is int n ? (long)n : value);
         }
         return (file.SpecId, new PartitionData(values));
     }

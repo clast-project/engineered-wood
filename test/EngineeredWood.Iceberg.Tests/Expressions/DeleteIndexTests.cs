@@ -131,15 +131,16 @@ public class DeleteIndexTests
         Assert.Equal(1, index.EqualityDeleteFiles);
     }
 
-    // A manifest whose spec has a transform this library cannot type is decoded in its writer's field order and
-    // names. Two manifests of one spec that lay the tuple out differently still hold the same partition.
+    // A manifest whose spec has a transform this library cannot type is decoded in its writer's field order, names
+    // and Avro types. Two manifests of one spec that lay the tuple out differently, with an int in one and a long
+    // in the other, still hold the same partition.
     [Fact]
     public void PartitionTuples_MatchByFieldId_NotByLayout()
     {
         var specOrder = new PartitionData([
             new PartitionValue(1002, "a", IcebergType.Int, 1), new PartitionValue(1003, "b", IcebergType.String, "x")]);
         var writerOrder = new PartitionData([
-            new PartitionValue(1003, "b_renamed", IcebergType.String, "x"), new PartitionValue(1002, "a", IcebergType.Long, 1)]);
+            new PartitionValue(1003, "b_renamed", IcebergType.String, "x"), new PartitionValue(1002, "a", IcebergType.Long, 1L)]);
 
         var index = NewIndex();
         index.Add(Delete(FileContent.EqualityDeletes, "eq.parquet", seq: 5, specId: 3, partition: writerOrder));
