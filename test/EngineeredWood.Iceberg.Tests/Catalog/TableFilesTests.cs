@@ -80,7 +80,7 @@ public class TableFilesTests : IDisposable
         var resolver = TestResolvers.For(_fs);
         var ops = new TableOperations(resolver);
         var md = TableMetadata.Create(_schema, location: Path.Combine(_dir, "dv"), formatVersion: 3);
-        md = await ops.AppendFilesAsync(md, [Data("a"), Data("b")]);
+        md = await ops.AppendToV3Async(md, [Data("a"), Data("b")]);
         DataFile Dv(string target, long offset) => new()
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,

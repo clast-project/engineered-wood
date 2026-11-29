@@ -73,6 +73,7 @@ public sealed class TableOperations
             ThrowIfSpecNotWritable(current);
         ThrowIfEncryptedFiles(filesToAdd);
         ThrowIfNotAbsolute(filesToAdd);
+        var firstRowId = FirstRowIdOfRowlessCommit(current, addsRows: filesToAdd.Count > 0);
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshotId = GenerateSnapshotId();
@@ -187,7 +188,7 @@ public sealed class TableOperations
 
         // Write manifest list
         var manifestListPath = $"{metadataDir}/snap-{snapshotId}.avro";
-        await WriteManifestListAsync(current, manifestListPath, manifestListEntries, snapshotId, sequenceNumber, ct)
+        await WriteManifestListAsync(current, manifestListPath, manifestListEntries, snapshotId, sequenceNumber, firstRowId, ct)
             .ConfigureAwait(false);
 
         // The summary counts what the table's manifests held for the removed files, data files and delete
@@ -217,7 +218,10 @@ public sealed class TableOperations
             TimestampMs: now,
             ManifestList: manifestListPath,
             Summary: summary,
-            SchemaId: current.CurrentSchemaId);
+            SchemaId: current.CurrentSchemaId,
+            // The commit adds no rows (others are refused above), so it consumes no row ids: next-row-id stays.
+            FirstRowId: firstRowId,
+            AddedRows: firstRowId is null ? null : 0);
 
         var snapshots = current.Snapshots.ToList();
         snapshots.Add(snapshot);
@@ -285,6 +289,7 @@ public sealed class TableOperations
         ThrowIfSpecNotWritable(current);
         ThrowIfEncryptedFiles(files);
         ThrowIfNotAbsolute(files);
+        var firstRowId = FirstRowIdOfRowlessCommit(current, addsRows: manifestContent == ManifestContent.Data);
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshotId = GenerateSnapshotId();
@@ -308,7 +313,7 @@ public sealed class TableOperations
 
         // Write manifest list
         var manifestListPath = $"{metadataDir}/snap-{snapshotId}.avro";
-        await WriteManifestListAsync(current, manifestListPath, manifestListEntries, snapshotId, sequenceNumber, ct)
+        await WriteManifestListAsync(current, manifestListPath, manifestListEntries, snapshotId, sequenceNumber, firstRowId, ct)
             .ConfigureAwait(false);
 
         // Build summary
@@ -345,7 +350,10 @@ public sealed class TableOperations
             TimestampMs: now,
             ManifestList: manifestListPath,
             Summary: summary,
-            SchemaId: current.CurrentSchemaId);
+            SchemaId: current.CurrentSchemaId,
+            // The commit adds no rows (others are refused above), so it consumes no row ids: next-row-id stays.
+            FirstRowId: firstRowId,
+            AddedRows: firstRowId is null ? null : 0);
 
         var snapshots = current.Snapshots.ToList();
         snapshots.Add(snapshot);
@@ -445,7 +453,7 @@ public sealed class TableOperations
 
     private async ValueTask WriteManifestListAsync(
         TableMetadata current, string path, IReadOnlyList<ManifestListEntry> entries,
-        long snapshotId, long sequenceNumber, CancellationToken ct)
+        long snapshotId, long sequenceNumber, long? firstRowId, CancellationToken ct)
     {
         var options = new ManifestListWriteOptions
         {
@@ -453,6 +461,7 @@ public sealed class TableOperations
             SnapshotId = snapshotId,
             ParentSnapshotId = current.CurrentSnapshotId,
             SequenceNumber = sequenceNumber,
+            FirstRowId = firstRowId,
         };
         await ManifestIO.WriteManifestListAsync(_fs, path, entries, options, ct).ConfigureAwait(false);
     }
@@ -477,6 +486,28 @@ public sealed class TableOperations
     }
 
     private static long GenerateSnapshotId() => SnapshotIdFactory.Generate();
+
+    /// <summary>
+    /// <para>The snapshot <c>first-row-id</c> of a commit to <paramref name="table"/>, which must add no rows:
+    /// <see langword="null"/> before v3, and the table's <c>next-row-id</c> in v3, where every snapshot carries
+    /// <c>first-row-id</c> and <c>added-rows</c>.</para>
+    ///
+    /// <para>Adding data files to a v3 table is refused (#1034). Row lineage is mandatory there, and this
+    /// library does not yet assign row ids to new rows or advance <c>next-row-id</c> (#955). Committing them
+    /// anyway would leave rows with a null <c>_row_id</c>, and the next engine to commit would hand out ids
+    /// those rows should have had.</para>
+    /// </summary>
+    private static long? FirstRowIdOfRowlessCommit(TableMetadata table, bool addsRows)
+    {
+        if (table.FormatVersion < 3)
+            return null;
+        if (addsRows)
+            throw new UnsupportedTableFeatureException(
+                $"Cannot add data files to table {table.TableUuid}: it is a format-version 3 table, whose new rows " +
+                "must be assigned row ids, and this library does not assign row lineage yet (#955).");
+        return table.NextRowId ?? throw new InvalidDataException(
+            $"Table {table.TableUuid} is a format-version 3 table without a next-row-id, which v3 requires.");
+    }
 
     /// <summary>
     /// The spec's optional summary metrics for removed delete files, written only when non-zero, as Java

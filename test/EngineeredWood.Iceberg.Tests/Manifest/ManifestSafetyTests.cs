@@ -113,7 +113,7 @@ public class ManifestSafetyTests : IDisposable
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]),
             location: Path.Combine(_dir, "dv"), formatVersion: 3);
-        md = await _ops.AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);
+        md = await _ops.AppendToV3Async(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);
         DataFile Dv(string target, long offset) => new()
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,
@@ -137,7 +137,7 @@ public class ManifestSafetyTests : IDisposable
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]),
             location: Path.Combine(_dir, "sum"), formatVersion: 3);
-        md = await _ops.AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);   // 20 rows
+        md = await _ops.AppendToV3Async(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);   // 20 rows
         var dv = new DataFile
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,
@@ -331,7 +331,7 @@ public class ManifestSafetyTests : IDisposable
         var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "g_void", Transform.Void)]);
         var md = TableMetadata.Create(schema, spec, location: Path.Combine(_dir, "geo"), formatVersion: 3);
         var tuple = new PartitionData([new PartitionValue(1000, "g_void", IcebergType.Int, null)]);
-        md = await _ops.AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet", tuple)]);
+        md = await _ops.AppendToV3Async(md, [File("s3://bucket/t/data/a.parquet", tuple)]);
         Assert.Equal(tuple, Assert.Single(await _ops.ListDataFilesAsync(md)).Partition);
     }
 

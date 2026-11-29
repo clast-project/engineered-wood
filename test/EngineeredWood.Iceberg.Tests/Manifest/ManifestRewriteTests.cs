@@ -113,7 +113,7 @@ public class ManifestRewriteTests : IDisposable
     [Fact]
     public async Task Rewrite_KeepsTheManifestsFirstRowId()
     {
-        var md = await _ops.AppendFilesAsync(NewTable(formatVersion: 3), [File("a"), File("b")]);
+        var md = await _ops.AppendToV3Async(NewTable(formatVersion: 3), [File("a"), File("b")]);
         var snapshot = md.Snapshots.Single();
         var mle = Assert.Single(await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), snapshot.ManifestList));
         // As a v3 writer assigns it: this manifest's files take row ids from 100.
