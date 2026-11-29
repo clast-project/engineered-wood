@@ -131,7 +131,7 @@ public class FileSystemCatalogTests : IDisposable
     }
 
     [Fact]
-    public async Task DropTable_Purge_DeletesDirectory()
+    public async Task DropTable_Purge_LeavesNoFileUnderTheTable()
     {
         await _catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
@@ -139,7 +139,9 @@ public class FileSystemCatalogTests : IDisposable
 
         await _catalog.DropTableAsync(id, purge: true);
 
-        Assert.False(Directory.Exists(table.Location));
+        Assert.False(await _catalog.TableExistsAsync(id));
+        var dir = TestResolvers.LocalPath(table.Location);
+        Assert.True(!Directory.Exists(dir) || !Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any());
     }
 
     [Fact]

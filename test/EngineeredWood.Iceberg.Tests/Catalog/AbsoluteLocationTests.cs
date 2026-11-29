@@ -98,8 +98,8 @@ public class AbsoluteLocationTests : IDisposable
     /// <summary>
     /// A file-system catalog keeps each table at its path under the warehouse, as Iceberg Java's HadoopCatalog does
     /// (READ FROM 1.12.0's bytecode: <c>HadoopCatalogTableBuilder.withLocation</c> checks that the location is the
-    /// default one): the catalog finds, and a purge deletes, a table by that path, so data anywhere else would
-    /// outlive a purge. Another spelling of the default location is the same location.
+    /// default one): the catalog finds a table by that path, and a purge deletes only the files it references under
+    /// it (#983), so data anywhere else would outlive a purge. Another spelling of the default location is the same location.
     /// </summary>
     /// <summary>#984: a file's location with a trailing <c>/</c> names a prefix, and would resolve to the object
     /// without it, so it is neither committed nor read.</summary>
@@ -212,7 +212,7 @@ public class AbsoluteLocationTests : IDisposable
     }
 
     /// <summary>A load holds a table to what create and commit do: its location is its path under the warehouse
-    /// (which is what a purge deletes), and the files it names are absolute. A version that breaks either, from an
+    /// (under which a purge deletes what it references), and the files it names are absolute. A version that breaks either, from an
     /// older EngineeredWood or an edit by hand, is refused on load, and so cannot be renamed.</summary>
     [Fact]
     public async Task ATableThatLivesElsewhereOrNamesARelativeFileIsRefusedOnLoad()

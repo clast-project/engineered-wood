@@ -46,7 +46,7 @@ public sealed class ExpireSnapshots
     /// <summary>
     /// <para>Applies the expiration policy, returning updated metadata and the files no longer referenced.</para>
     /// <para>When a resolver is provided, those files are deleted from storage, but only those under the table's own
-    /// location: a manifest the metadata names elsewhere (another table's, after a migration or a shallow copy)
+    /// location, or a location <see cref="FileSystemCatalog"/> renamed it from: a manifest the metadata names elsewhere (another table's, after a migration or a shallow copy)
     /// may still be another table's, so it is left in place and reported in
     /// <see cref="ExpireResult.FilesOutsideTable"/>, as Delta's VACUUM touches only files under its table.</para>
     /// </summary>
@@ -154,10 +154,12 @@ public sealed class ExpireSnapshots
         var outsideSet = new HashSet<string>(StringComparer.Ordinal);
         if (fs is not null)
         {
-            var tableLocation = StorageLocation.Parse(metadata.Location);
+            // The table's own locations include those it was renamed from, where the files it wrote before the
+            // rename still are (#983).
+            var tableLocations = TableFiles.OwnedLocations(metadata);
             foreach (var file in deletedFiles)
             {
-                if (!StorageLocation.Parse(file).IsUnder(tableLocation))
+                if (!TableFiles.IsUnder(tableLocations, file))
                 {
                     outside.Add(file);
                     outsideSet.Add(file);

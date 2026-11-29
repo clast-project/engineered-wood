@@ -795,15 +795,28 @@ unreadable. Gaps:
 - Only uncompressed `v<N>.metadata.json` is recognised, not
   `v<N>.gz.metadata.json`, and not the `<NNNNN>-<uuid>.metadata.json` names
   of catalogs that don't use the Hadoop layout.
-- `DropTableAsync` without `purge` deletes the table's metadata directory and
-  keeps its data files.
+- `DropTableAsync` and `PurgeTableAsync` delete what the table's metadata
+  references, not what a listing of its directory finds (#983). A drop
+  deletes the version files, the hint, and the manifest lists, manifests and
+  statistics files, and keeps data and delete files. A purge deletes those
+  too, as Iceberg Java's `CatalogUtil.dropTableData` does. Both delete only
+  files under the table's own locations: its location and any it was renamed
+  from. A purge reports any other referenced file in
+  `PurgeResult.FilesOutsideTable` and leaves it in place. Neither deletes a
+  file under the table's directory that no metadata references, such as one
+  a failed commit left behind, and neither removes empty directories. If a
+  manifest list or manifest is missing or unreadable, a purge refuses before
+  deleting anything; a drop without `purge` skips it. A purge that races a
+  commit leaves the files that commit added.
 - `RenameTableAsync` moves no files. It writes the destination's `v1` and
   removes the source's version files and hint. The renamed table's manifests
-  and data stay under the old path and are still referenced from there. A
-  table later created under the old name and dropped with `purge` deletes
-  them, and dropping the renamed table with `purge` leaves them behind:
-  `purge` deletes the table's directory rather than the files its metadata
-  references, as Iceberg Java's purge does (#983).
+  and data stay under the old path and are still referenced from there. The
+  rename records the old location in the table property
+  `engineered-wood.previous-locations`, which a commit cannot change, so a
+  drop, a purge and snapshot expiry treat the files there as the table's
+  own. A table later created under the old name shares that directory; since
+  drops no longer delete by listing, dropping or purging it leaves the
+  renamed table's files alone.
 
 ### Correctness / interop issues
 

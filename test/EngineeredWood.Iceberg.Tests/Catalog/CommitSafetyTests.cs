@@ -329,8 +329,11 @@ public class CommitSafetyTests : IDisposable
         Assert.EndsWith("/v1.metadata.json", recreated.MetadataLocation);
         Assert.False((await catalog.LoadTableAsync(id)).Metadata.Properties.ContainsKey("old"));
 
+        // The metadata references it nowhere, and a purge deletes what the metadata references, not what is under
+        // the table's directory (#983).
         await catalog.DropTableAsync(id, purge: true);
-        Assert.False(System.IO.File.Exists(TestResolvers.LocalPath(dataFile)));
+        Assert.False(await catalog.TableExistsAsync(id));
+        Assert.True(System.IO.File.Exists(TestResolvers.LocalPath(dataFile)));
     }
 
     [Fact]
