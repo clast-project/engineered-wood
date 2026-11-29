@@ -123,7 +123,9 @@ internal sealed class IcebergCorpus
                 var dataFile = (StructArray)batch.Column("data_file");
                 var type = (Apache.Arrow.Types.StructType)dataFile.Data.DataType;
                 var path = (StringArray)dataFile.Fields[type.GetFieldIndex("file_path")];
-                var content = (Int32Array)dataFile.Fields[type.GetFieldIndex("content")];
+                // A v1 manifest has no content field: it holds data files only.
+                int contentIndex = type.GetFieldIndex("content");
+                var content = contentIndex < 0 ? null : (Int32Array)dataFile.Fields[contentIndex];
                 var lower = dataFile.Fields[type.GetFieldIndex("lower_bounds")];
                 var upper = dataFile.Fields[type.GetFieldIndex("upper_bounds")];
                 for (int i = 0; i < batch.Length; i++)
@@ -131,7 +133,7 @@ internal sealed class IcebergCorpus
                     if (status.GetValue(i) == 2) // DELETED
                         continue;
                     files.Add(new ManifestFileBounds(
-                        path.GetString(i), content.GetValue(i) ?? 0, BoundMap(lower, i), BoundMap(upper, i)));
+                        path.GetString(i), content?.GetValue(i) ?? 0, BoundMap(lower, i), BoundMap(upper, i)));
                 }
             }
         }

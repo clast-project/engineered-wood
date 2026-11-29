@@ -1,0 +1,3033 @@
+{
+ "all_delete_files": [
+  {
+   "column_sizes": {
+    "2147483545": 51,
+    "2147483546": 177
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+   "file_size_in_bytes": 1574,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvMDAwMDAtMTU5LTNiZmM1MjQ4LTcwOGItNDYwNC1iYmIwLTk2N2YzNDg3MjdhOC0wLTAwMDAxLnBhcnF1ZXQ="
+   },
+   "partition": {},
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 2,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "BQAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvMDAwMDAtMTU5LTNiZmM1MjQ4LTcwOGItNDYwNC1iYmIwLTk2N2YzNDg3MjdhOC0wLTAwMDAxLnBhcnF1ZXQ="
+   }
+  },
+  {
+   "column_sizes": {
+    "2": 61
+   },
+   "content": 2,
+   "equality_ids": [
+    2
+   ],
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+   "file_size_in_bytes": 467,
+   "lower_bounds": {
+    "2": "cm93MTM="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "2": 0
+   },
+   "partition": {},
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {
+     "column_size": 61,
+     "lower_bound": "row13",
+     "null_value_count": 0,
+     "upper_bound": "row3",
+     "value_count": 3
+    }
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2": "cm93Mw=="
+   },
+   "value_counts": {
+    "2": 3
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 150
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+   "file_size_in_bytes": 1557,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMS5wYXJxdWV0"
+   },
+   "partition": {
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMS5wYXJxdWV0"
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 154
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+   "file_size_in_bytes": 1593,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDEucGFycXVldA=="
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDEucGFycXVldA=="
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 149
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00003-deletes.parquet",
+   "file_size_in_bytes": 1556,
+   "lower_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMi5wYXJxdWV0"
+   },
+   "partition": {
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMi5wYXJxdWV0"
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 155
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00004-deletes.parquet",
+   "file_size_in_bytes": 1594,
+   "lower_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDIucGFycXVldA=="
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDIucGFycXVldA=="
+   }
+  }
+ ],
+ "files": [
+  {
+   "column_sizes": {
+    "1": 75,
+    "2": 69,
+    "3": 84
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "file_size_in_bytes": 959,
+   "lower_bounds": {
+    "1": "AAAAAA==",
+    "2": "cm93MA==",
+    "3": "AAAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {},
+   "readable_metrics": {
+    "id": {
+     "column_size": 75,
+     "lower_bound": 0,
+     "null_value_count": 0,
+     "upper_bound": 9,
+     "value_count": 10
+    },
+    "part": {
+     "column_size": 84,
+     "lower_bound": 0,
+     "null_value_count": 0,
+     "upper_bound": 1,
+     "value_count": 10
+    },
+    "s": {
+     "column_size": 69,
+     "lower_bound": "row0",
+     "null_value_count": 0,
+     "upper_bound": "row9",
+     "value_count": 10
+    }
+   },
+   "record_count": 10,
+   "sort_order_id": 0,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "CQAAAA==",
+    "2": "cm93OQ==",
+    "3": "AQAAAA=="
+   },
+   "value_counts": {
+    "1": 10,
+    "2": 10,
+    "3": 10
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 55,
+    "2": 57,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+   "file_size_in_bytes": 919,
+   "lower_bounds": {
+    "1": "CgAAAA==",
+    "2": "cm93MTA=",
+    "3": "AAAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 55,
+     "lower_bound": 10,
+     "null_value_count": 0,
+     "upper_bound": 18,
+     "value_count": 5
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 0,
+     "null_value_count": 0,
+     "upper_bound": 0,
+     "value_count": 5
+    },
+    "s": {
+     "column_size": 57,
+     "lower_bound": "row10",
+     "null_value_count": 0,
+     "upper_bound": "row18",
+     "value_count": 5
+    }
+   },
+   "record_count": 5,
+   "sort_order_id": 0,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "EgAAAA==",
+    "2": "cm93MTg=",
+    "3": "AAAAAA=="
+   },
+   "value_counts": {
+    "1": 5,
+    "2": 5,
+    "3": 5
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 43,
+    "2": 53,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+   "file_size_in_bytes": 902,
+   "lower_bounds": {
+    "1": "GAAAAA==",
+    "2": "cm93MjQ=",
+    "3": "AAAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "id_b": 0,
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 43,
+     "lower_bound": 24,
+     "null_value_count": 0,
+     "upper_bound": 26,
+     "value_count": 2
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 0,
+     "null_value_count": 0,
+     "upper_bound": 0,
+     "value_count": 2
+    },
+    "s": {
+     "column_size": 53,
+     "lower_bound": "row24",
+     "null_value_count": 0,
+     "upper_bound": "row26",
+     "value_count": 2
+    }
+   },
+   "record_count": 2,
+   "sort_order_id": 0,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "GgAAAA==",
+    "2": "cm93MjY=",
+    "3": "AAAAAA=="
+   },
+   "value_counts": {
+    "1": 2,
+    "2": 2,
+    "3": 2
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 47,
+    "2": 54,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+   "file_size_in_bytes": 907,
+   "lower_bounds": {
+    "1": "FAAAAA==",
+    "2": "cm93MjA=",
+    "3": "AAAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 47,
+     "lower_bound": 20,
+     "null_value_count": 0,
+     "upper_bound": 28,
+     "value_count": 3
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 0,
+     "null_value_count": 0,
+     "upper_bound": 0,
+     "value_count": 3
+    },
+    "s": {
+     "column_size": 54,
+     "lower_bound": "row20",
+     "null_value_count": 0,
+     "upper_bound": "row28",
+     "value_count": 3
+    }
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "HAAAAA==",
+    "2": "cm93Mjg=",
+    "3": "AAAAAA=="
+   },
+   "value_counts": {
+    "1": 3,
+    "2": 3,
+    "3": 3
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 55,
+    "2": 58,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+   "file_size_in_bytes": 920,
+   "lower_bounds": {
+    "1": "CwAAAA==",
+    "2": "cm93MTE=",
+    "3": "AQAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 55,
+     "lower_bound": 11,
+     "null_value_count": 0,
+     "upper_bound": 19,
+     "value_count": 5
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 1,
+     "null_value_count": 0,
+     "upper_bound": 1,
+     "value_count": 5
+    },
+    "s": {
+     "column_size": 58,
+     "lower_bound": "row11",
+     "null_value_count": 0,
+     "upper_bound": "row19",
+     "value_count": 5
+    }
+   },
+   "record_count": 5,
+   "sort_order_id": 0,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "EwAAAA==",
+    "2": "cm93MTk=",
+    "3": "AQAAAA=="
+   },
+   "value_counts": {
+    "1": 5,
+    "2": 5,
+    "3": 5
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 43,
+    "2": 53,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+   "file_size_in_bytes": 902,
+   "lower_bounds": {
+    "1": "GwAAAA==",
+    "2": "cm93Mjc=",
+    "3": "AQAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "id_b": 0,
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 43,
+     "lower_bound": 27,
+     "null_value_count": 0,
+     "upper_bound": 29,
+     "value_count": 2
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 1,
+     "null_value_count": 0,
+     "upper_bound": 1,
+     "value_count": 2
+    },
+    "s": {
+     "column_size": 53,
+     "lower_bound": "row27",
+     "null_value_count": 0,
+     "upper_bound": "row29",
+     "value_count": 2
+    }
+   },
+   "record_count": 2,
+   "sort_order_id": 0,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "HQAAAA==",
+    "2": "cm93Mjk=",
+    "3": "AQAAAA=="
+   },
+   "value_counts": {
+    "1": 2,
+    "2": 2,
+    "3": 2
+   }
+  },
+  {
+   "column_sizes": {
+    "1": 47,
+    "2": 54,
+    "3": 78
+   },
+   "content": 0,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00002.parquet",
+   "file_size_in_bytes": 907,
+   "lower_bounds": {
+    "1": "FQAAAA==",
+    "2": "cm93MjE=",
+    "3": "AQAAAA=="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "1": 0,
+    "2": 0,
+    "3": 0
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {
+     "column_size": 47,
+     "lower_bound": 21,
+     "null_value_count": 0,
+     "upper_bound": 25,
+     "value_count": 3
+    },
+    "part": {
+     "column_size": 78,
+     "lower_bound": 1,
+     "null_value_count": 0,
+     "upper_bound": 1,
+     "value_count": 3
+    },
+    "s": {
+     "column_size": 54,
+     "lower_bound": "row21",
+     "null_value_count": 0,
+     "upper_bound": "row25",
+     "value_count": 3
+    }
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "1": "GQAAAA==",
+    "2": "cm93MjU=",
+    "3": "AQAAAA=="
+   },
+   "value_counts": {
+    "1": 3,
+    "2": 3,
+    "3": 3
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 51,
+    "2147483546": 177
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+   "file_size_in_bytes": 1574,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvMDAwMDAtMTU5LTNiZmM1MjQ4LTcwOGItNDYwNC1iYmIwLTk2N2YzNDg3MjdhOC0wLTAwMDAxLnBhcnF1ZXQ="
+   },
+   "partition": {},
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 2,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "BQAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvMDAwMDAtMTU5LTNiZmM1MjQ4LTcwOGItNDYwNC1iYmIwLTk2N2YzNDg3MjdhOC0wLTAwMDAxLnBhcnF1ZXQ="
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 150
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+   "file_size_in_bytes": 1557,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMS5wYXJxdWV0"
+   },
+   "partition": {
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMS5wYXJxdWV0"
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 154
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+   "file_size_in_bytes": 1593,
+   "lower_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDEucGFycXVldA=="
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 0
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AAAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0wL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDEucGFycXVldA=="
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 149
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00003-deletes.parquet",
+   "file_size_in_bytes": 1556,
+   "lower_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMi5wYXJxdWV0"
+   },
+   "partition": {
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 1,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xLzAwMDAwLTE2MS02YjljMjI2NC00NjQxLTRjYjctYjQxMy0zMzBmOTg4NzZmZjctMC0wMDAwMi5wYXJxdWV0"
+   }
+  },
+  {
+   "column_sizes": {
+    "2147483545": 43,
+    "2147483546": 155
+   },
+   "content": 1,
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00004-deletes.parquet",
+   "file_size_in_bytes": 1594,
+   "lower_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDIucGFycXVldA=="
+   },
+   "partition": {
+    "id_b": 1,
+    "part": 1
+   },
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {}
+   },
+   "record_count": 1,
+   "spec_id": 2,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2147483545": "AgAAAAAAAAA=",
+    "2147483546": "ZmlsZTovdG1wL2V3LWljZWJlcmctY29ycHVzL3NwYXJrL3doL2RiL3NwZWNfZXZvL2RhdGEvcGFydD0xL2lkX2I9MS8wMDAwMC0xNjMtZDY1N2RmNDEtMGVjYi00YmE0LTgxNjktMzUwYTAyZGNlZGZjLTAtMDAwMDIucGFycXVldA=="
+   }
+  },
+  {
+   "column_sizes": {
+    "2": 61
+   },
+   "content": 2,
+   "equality_ids": [
+    2
+   ],
+   "file_format": "PARQUET",
+   "file_path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+   "file_size_in_bytes": 467,
+   "lower_bounds": {
+    "2": "cm93MTM="
+   },
+   "nan_value_counts": {},
+   "null_value_counts": {
+    "2": 0
+   },
+   "partition": {},
+   "readable_metrics": {
+    "id": {},
+    "part": {},
+    "s": {
+     "column_size": 61,
+     "lower_bound": "row13",
+     "null_value_count": 0,
+     "upper_bound": "row3",
+     "value_count": 3
+    }
+   },
+   "record_count": 3,
+   "sort_order_id": 0,
+   "spec_id": 0,
+   "split_offsets": [
+    4
+   ],
+   "upper_bounds": {
+    "2": "cm93Mw=="
+   },
+   "value_counts": {
+    "2": 3
+   }
+  }
+ ],
+ "format_version": 2,
+ "manifests": [
+  {
+   "added_data_files_count": 0,
+   "added_delete_files_count": 1,
+   "added_snapshot_id": 6284695944747392916,
+   "content": 1,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7088,
+   "partition_spec_id": 0,
+   "partition_summaries": [],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/2a415bcd-7c3c-40a9-a545-2cb257a24879-m0.avro"
+  },
+  {
+   "added_data_files_count": 4,
+   "added_delete_files_count": 0,
+   "added_snapshot_id": 8492178940843997200,
+   "content": 0,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7598,
+   "partition_spec_id": 2,
+   "partition_summaries": [
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "0",
+     "upper_bound": "1"
+    },
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "0",
+     "upper_bound": "1"
+    }
+   ],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/3269f69d-25a6-415b-b012-d684158b8cc1-m0.avro"
+  },
+  {
+   "added_data_files_count": 2,
+   "added_delete_files_count": 0,
+   "added_snapshot_id": 3277051899112890328,
+   "content": 0,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7344,
+   "partition_spec_id": 1,
+   "partition_summaries": [
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "0",
+     "upper_bound": "1"
+    }
+   ],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/afdcb708-e913-4ab1-b51c-68777616f93f-m0.avro"
+  },
+  {
+   "added_data_files_count": 0,
+   "added_delete_files_count": 1,
+   "added_snapshot_id": 2843533283318306742,
+   "content": 1,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7140,
+   "partition_spec_id": 0,
+   "partition_summaries": [],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/bddc7f56-19cb-40e6-8ca4-c82ea13453cd-m0.avro"
+  },
+  {
+   "added_data_files_count": 0,
+   "added_delete_files_count": 2,
+   "added_snapshot_id": 2843533283318306742,
+   "content": 1,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7371,
+   "partition_spec_id": 1,
+   "partition_summaries": [
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "0",
+     "upper_bound": "1"
+    }
+   ],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/bddc7f56-19cb-40e6-8ca4-c82ea13453cd-m1.avro"
+  },
+  {
+   "added_data_files_count": 0,
+   "added_delete_files_count": 2,
+   "added_snapshot_id": 2843533283318306742,
+   "content": 1,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7573,
+   "partition_spec_id": 2,
+   "partition_summaries": [
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "0",
+     "upper_bound": "1"
+    },
+    {
+     "contains_nan": false,
+     "contains_null": false,
+     "lower_bound": "1",
+     "upper_bound": "1"
+    }
+   ],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/bddc7f56-19cb-40e6-8ca4-c82ea13453cd-m2.avro"
+  },
+  {
+   "added_data_files_count": 1,
+   "added_delete_files_count": 0,
+   "added_snapshot_id": 4394031616128559677,
+   "content": 0,
+   "deleted_data_files_count": 0,
+   "deleted_delete_files_count": 0,
+   "existing_data_files_count": 0,
+   "existing_delete_files_count": 0,
+   "length": 7106,
+   "partition_spec_id": 0,
+   "partition_summaries": [],
+   "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/e6065d21-ff45-4d52-98d9-7b2675c59e82-m0.avro"
+  }
+ ],
+ "metadata_columns": [
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 1,
+   "_spec_id": 0,
+   "id": 1
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 2,
+   "_spec_id": 0,
+   "id": 2
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 4,
+   "_spec_id": 0,
+   "id": 4
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 6,
+   "_spec_id": 0,
+   "id": 6
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 7,
+   "_spec_id": 0,
+   "id": 7
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 8,
+   "_spec_id": 0,
+   "id": 8
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+   "_partition": {},
+   "_pos": 9,
+   "_spec_id": 0,
+   "id": 9
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+   "_partition": {
+    "part": 1
+   },
+   "_pos": 0,
+   "_spec_id": 1,
+   "id": 11
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+   "_partition": {
+    "part": 0
+   },
+   "_pos": 1,
+   "_spec_id": 1,
+   "id": 12
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+   "_partition": {
+    "part": 0
+   },
+   "_pos": 2,
+   "_spec_id": 1,
+   "id": 14
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+   "_partition": {
+    "part": 0
+   },
+   "_pos": 3,
+   "_spec_id": 1,
+   "id": 16
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+   "_partition": {
+    "part": 1
+   },
+   "_pos": 3,
+   "_spec_id": 1,
+   "id": 17
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+   "_partition": {
+    "part": 0
+   },
+   "_pos": 4,
+   "_spec_id": 1,
+   "id": 18
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+   "_partition": {
+    "part": 1
+   },
+   "_pos": 4,
+   "_spec_id": 1,
+   "id": 19
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00002.parquet",
+   "_partition": {
+    "id_b": 1,
+    "part": 1
+   },
+   "_pos": 0,
+   "_spec_id": 2,
+   "id": 21
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+   "_partition": {
+    "id_b": 1,
+    "part": 0
+   },
+   "_pos": 1,
+   "_spec_id": 2,
+   "id": 22
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+   "_partition": {
+    "id_b": 0,
+    "part": 0
+   },
+   "_pos": 0,
+   "_spec_id": 2,
+   "id": 24
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+   "_partition": {
+    "id_b": 0,
+    "part": 0
+   },
+   "_pos": 1,
+   "_spec_id": 2,
+   "id": 26
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+   "_partition": {
+    "id_b": 0,
+    "part": 1
+   },
+   "_pos": 0,
+   "_spec_id": 2,
+   "id": 27
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+   "_partition": {
+    "id_b": 1,
+    "part": 0
+   },
+   "_pos": 2,
+   "_spec_id": 2,
+   "id": 28
+  },
+  {
+   "_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+   "_partition": {
+    "id_b": 0,
+    "part": 1
+   },
+   "_pos": 1,
+   "_spec_id": 2,
+   "id": 29
+  }
+ ],
+ "metadata_location": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/v8.metadata.json",
+ "plan": {
+  "2843533283318306742": {
+   "id = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 5,
+     "positional-delete-files": 5,
+     "result-data-files": 1,
+     "result-delete-files": 1,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 3,
+     "skipped-data-files": 6,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 1574,
+     "total-delete-manifests": 3,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "ref(name=\"id\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "part = 0": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 3,
+     "positional-delete-files": 3,
+     "result-data-files": 4,
+     "result-delete-files": 3,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 3,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 2,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 4724,
+     "total-delete-manifests": 3,
+     "total-file-size-in-bytes": 3687
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "ref(name=\"part\") == 0",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 5,
+     "positional-delete-files": 5,
+     "result-data-files": 7,
+     "result-delete-files": 5,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 3,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 7874,
+     "total-delete-manifests": 3,
+     "total-file-size-in-bytes": 6416
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00003-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00002.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00004-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   }
+  },
+  "3277051899112890328": {
+   "id = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 2,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"id\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "part = 0": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 2,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 1,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 1878
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"part\") == 0",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 3,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 2798
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     }
+    ]
+   }
+  },
+  "4394031616128559677": {
+   "id = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"id\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "part = 0": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"part\") == 0",
+      "spec_id": 0
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "true",
+      "spec_id": 0
+     }
+    ]
+   }
+  },
+  "6284695944747392916": {
+   "id = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 1,
+     "indexed-delete-files": 6,
+     "positional-delete-files": 5,
+     "result-data-files": 1,
+     "result-delete-files": 2,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 4,
+     "skipped-data-files": 6,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 2041,
+     "total-delete-manifests": 4,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "ref(name=\"id\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "part = 0": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 1,
+     "indexed-delete-files": 4,
+     "positional-delete-files": 3,
+     "result-data-files": 4,
+     "result-delete-files": 7,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 4,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 2,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 6592,
+     "total-delete-manifests": 4,
+     "total-file-size-in-bytes": 3687
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "ref(name=\"part\") == 0",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 1,
+     "indexed-delete-files": 6,
+     "positional-delete-files": 5,
+     "result-data-files": 7,
+     "result-delete-files": 12,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 4,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 11143,
+     "total-delete-manifests": 4,
+     "total-file-size-in-bytes": 6416
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00001-deletes.parquet",
+        "record_count": 2,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 10,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00002-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00005-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00003-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 1
+       }
+      ],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00002.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/eq-delete-s-0-4691b1f6-e5e3-4d05-88ba-8f856024389f.parquet",
+        "record_count": 3,
+        "referenced_data_file": null,
+        "spec_id": 0
+       },
+       {
+        "content": "POSITION_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": null,
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-165-70a10c24-f618-4ac4-8982-77b226d32885-00004-deletes.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 2
+       }
+      ],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   }
+  },
+  "8492178940843997200": {
+   "id = 3": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 6,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 959
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"id\") == 3",
+      "spec_id": 0
+     }
+    ]
+   },
+   "part = 0": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 4,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 3687
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "ref(name=\"part\") == 0",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   },
+   "true": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 7,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 0,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 6416
+    },
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/00000-159-3bfc5248-708b-4604-bbb0-967f348727a8-0-00001.parquet",
+      "deletes": [],
+      "record_count": 10,
+      "residual": "true",
+      "spec_id": 0
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00003.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=0/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00001.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/00000-161-6b9c2264-4641-4cb7-b413-330f98876ff7-0-00002.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "true",
+      "spec_id": 1
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=0/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00004.parquet",
+      "deletes": [],
+      "record_count": 2,
+      "residual": "true",
+      "spec_id": 2
+     },
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/data/part=1/id_b=1/00000-163-d657df41-0ecb-4ba4-8169-350a02dcedfc-0-00002.parquet",
+      "deletes": [],
+      "record_count": 3,
+      "residual": "true",
+      "spec_id": 2
+     }
+    ]
+   }
+  }
+ },
+ "plan_filters": [
+  "true",
+  "part = 0",
+  "id = 3"
+ ],
+ "refs": [
+  {
+   "name": "main",
+   "snapshot_id": 6284695944747392916,
+   "type": "BRANCH"
+  }
+ ],
+ "rows": [
+  {
+   "id": 1,
+   "part": 1,
+   "s": "row1"
+  },
+  {
+   "id": 2,
+   "part": 0,
+   "s": "row2"
+  },
+  {
+   "id": 4,
+   "part": 0,
+   "s": "row4"
+  },
+  {
+   "id": 6,
+   "part": 0,
+   "s": "row6"
+  },
+  {
+   "id": 7,
+   "part": 1,
+   "s": "row7"
+  },
+  {
+   "id": 8,
+   "part": 0,
+   "s": "row8"
+  },
+  {
+   "id": 9,
+   "part": 1,
+   "s": "row9"
+  },
+  {
+   "id": 11,
+   "part": 1,
+   "s": "row11"
+  },
+  {
+   "id": 12,
+   "part": 0,
+   "s": "row12"
+  },
+  {
+   "id": 14,
+   "part": 0,
+   "s": "row14"
+  },
+  {
+   "id": 16,
+   "part": 0,
+   "s": "row16"
+  },
+  {
+   "id": 17,
+   "part": 1,
+   "s": "row17"
+  },
+  {
+   "id": 18,
+   "part": 0,
+   "s": "row18"
+  },
+  {
+   "id": 19,
+   "part": 1,
+   "s": "row19"
+  },
+  {
+   "id": 21,
+   "part": 1,
+   "s": "row21"
+  },
+  {
+   "id": 22,
+   "part": 0,
+   "s": "row22"
+  },
+  {
+   "id": 24,
+   "part": 0,
+   "s": "row24"
+  },
+  {
+   "id": 26,
+   "part": 0,
+   "s": "row26"
+  },
+  {
+   "id": 27,
+   "part": 1,
+   "s": "row27"
+  },
+  {
+   "id": 28,
+   "part": 0,
+   "s": "row28"
+  },
+  {
+   "id": 29,
+   "part": 1,
+   "s": "row29"
+  }
+ ],
+ "rows_by_snapshot": {
+  "2843533283318306742": [
+   {
+    "id": 1,
+    "part": 1,
+    "s": "row1"
+   },
+   {
+    "id": 2,
+    "part": 0,
+    "s": "row2"
+   },
+   {
+    "id": 3,
+    "part": 1,
+    "s": "row3"
+   },
+   {
+    "id": 4,
+    "part": 0,
+    "s": "row4"
+   },
+   {
+    "id": 6,
+    "part": 0,
+    "s": "row6"
+   },
+   {
+    "id": 7,
+    "part": 1,
+    "s": "row7"
+   },
+   {
+    "id": 8,
+    "part": 0,
+    "s": "row8"
+   },
+   {
+    "id": 9,
+    "part": 1,
+    "s": "row9"
+   },
+   {
+    "id": 11,
+    "part": 1,
+    "s": "row11"
+   },
+   {
+    "id": 12,
+    "part": 0,
+    "s": "row12"
+   },
+   {
+    "id": 13,
+    "part": 1,
+    "s": "row13"
+   },
+   {
+    "id": 14,
+    "part": 0,
+    "s": "row14"
+   },
+   {
+    "id": 16,
+    "part": 0,
+    "s": "row16"
+   },
+   {
+    "id": 17,
+    "part": 1,
+    "s": "row17"
+   },
+   {
+    "id": 18,
+    "part": 0,
+    "s": "row18"
+   },
+   {
+    "id": 19,
+    "part": 1,
+    "s": "row19"
+   },
+   {
+    "id": 21,
+    "part": 1,
+    "s": "row21"
+   },
+   {
+    "id": 22,
+    "part": 0,
+    "s": "row22"
+   },
+   {
+    "id": 23,
+    "part": 1,
+    "s": "row23"
+   },
+   {
+    "id": 24,
+    "part": 0,
+    "s": "row24"
+   },
+   {
+    "id": 26,
+    "part": 0,
+    "s": "row26"
+   },
+   {
+    "id": 27,
+    "part": 1,
+    "s": "row27"
+   },
+   {
+    "id": 28,
+    "part": 0,
+    "s": "row28"
+   },
+   {
+    "id": 29,
+    "part": 1,
+    "s": "row29"
+   }
+  ],
+  "3277051899112890328": [
+   {
+    "id": 0,
+    "part": 0,
+    "s": "row0"
+   },
+   {
+    "id": 1,
+    "part": 1,
+    "s": "row1"
+   },
+   {
+    "id": 2,
+    "part": 0,
+    "s": "row2"
+   },
+   {
+    "id": 3,
+    "part": 1,
+    "s": "row3"
+   },
+   {
+    "id": 4,
+    "part": 0,
+    "s": "row4"
+   },
+   {
+    "id": 5,
+    "part": 1,
+    "s": "row5"
+   },
+   {
+    "id": 6,
+    "part": 0,
+    "s": "row6"
+   },
+   {
+    "id": 7,
+    "part": 1,
+    "s": "row7"
+   },
+   {
+    "id": 8,
+    "part": 0,
+    "s": "row8"
+   },
+   {
+    "id": 9,
+    "part": 1,
+    "s": "row9"
+   },
+   {
+    "id": 10,
+    "part": 0,
+    "s": "row10"
+   },
+   {
+    "id": 11,
+    "part": 1,
+    "s": "row11"
+   },
+   {
+    "id": 12,
+    "part": 0,
+    "s": "row12"
+   },
+   {
+    "id": 13,
+    "part": 1,
+    "s": "row13"
+   },
+   {
+    "id": 14,
+    "part": 0,
+    "s": "row14"
+   },
+   {
+    "id": 15,
+    "part": 1,
+    "s": "row15"
+   },
+   {
+    "id": 16,
+    "part": 0,
+    "s": "row16"
+   },
+   {
+    "id": 17,
+    "part": 1,
+    "s": "row17"
+   },
+   {
+    "id": 18,
+    "part": 0,
+    "s": "row18"
+   },
+   {
+    "id": 19,
+    "part": 1,
+    "s": "row19"
+   }
+  ],
+  "4394031616128559677": [
+   {
+    "id": 0,
+    "part": 0,
+    "s": "row0"
+   },
+   {
+    "id": 1,
+    "part": 1,
+    "s": "row1"
+   },
+   {
+    "id": 2,
+    "part": 0,
+    "s": "row2"
+   },
+   {
+    "id": 3,
+    "part": 1,
+    "s": "row3"
+   },
+   {
+    "id": 4,
+    "part": 0,
+    "s": "row4"
+   },
+   {
+    "id": 5,
+    "part": 1,
+    "s": "row5"
+   },
+   {
+    "id": 6,
+    "part": 0,
+    "s": "row6"
+   },
+   {
+    "id": 7,
+    "part": 1,
+    "s": "row7"
+   },
+   {
+    "id": 8,
+    "part": 0,
+    "s": "row8"
+   },
+   {
+    "id": 9,
+    "part": 1,
+    "s": "row9"
+   }
+  ],
+  "6284695944747392916": [
+   {
+    "id": 1,
+    "part": 1,
+    "s": "row1"
+   },
+   {
+    "id": 2,
+    "part": 0,
+    "s": "row2"
+   },
+   {
+    "id": 4,
+    "part": 0,
+    "s": "row4"
+   },
+   {
+    "id": 6,
+    "part": 0,
+    "s": "row6"
+   },
+   {
+    "id": 7,
+    "part": 1,
+    "s": "row7"
+   },
+   {
+    "id": 8,
+    "part": 0,
+    "s": "row8"
+   },
+   {
+    "id": 9,
+    "part": 1,
+    "s": "row9"
+   },
+   {
+    "id": 11,
+    "part": 1,
+    "s": "row11"
+   },
+   {
+    "id": 12,
+    "part": 0,
+    "s": "row12"
+   },
+   {
+    "id": 14,
+    "part": 0,
+    "s": "row14"
+   },
+   {
+    "id": 16,
+    "part": 0,
+    "s": "row16"
+   },
+   {
+    "id": 17,
+    "part": 1,
+    "s": "row17"
+   },
+   {
+    "id": 18,
+    "part": 0,
+    "s": "row18"
+   },
+   {
+    "id": 19,
+    "part": 1,
+    "s": "row19"
+   },
+   {
+    "id": 21,
+    "part": 1,
+    "s": "row21"
+   },
+   {
+    "id": 22,
+    "part": 0,
+    "s": "row22"
+   },
+   {
+    "id": 24,
+    "part": 0,
+    "s": "row24"
+   },
+   {
+    "id": 26,
+    "part": 0,
+    "s": "row26"
+   },
+   {
+    "id": 27,
+    "part": 1,
+    "s": "row27"
+   },
+   {
+    "id": 28,
+    "part": 0,
+    "s": "row28"
+   },
+   {
+    "id": 29,
+    "part": 1,
+    "s": "row29"
+   }
+  ],
+  "8492178940843997200": [
+   {
+    "id": 0,
+    "part": 0,
+    "s": "row0"
+   },
+   {
+    "id": 1,
+    "part": 1,
+    "s": "row1"
+   },
+   {
+    "id": 2,
+    "part": 0,
+    "s": "row2"
+   },
+   {
+    "id": 3,
+    "part": 1,
+    "s": "row3"
+   },
+   {
+    "id": 4,
+    "part": 0,
+    "s": "row4"
+   },
+   {
+    "id": 5,
+    "part": 1,
+    "s": "row5"
+   },
+   {
+    "id": 6,
+    "part": 0,
+    "s": "row6"
+   },
+   {
+    "id": 7,
+    "part": 1,
+    "s": "row7"
+   },
+   {
+    "id": 8,
+    "part": 0,
+    "s": "row8"
+   },
+   {
+    "id": 9,
+    "part": 1,
+    "s": "row9"
+   },
+   {
+    "id": 10,
+    "part": 0,
+    "s": "row10"
+   },
+   {
+    "id": 11,
+    "part": 1,
+    "s": "row11"
+   },
+   {
+    "id": 12,
+    "part": 0,
+    "s": "row12"
+   },
+   {
+    "id": 13,
+    "part": 1,
+    "s": "row13"
+   },
+   {
+    "id": 14,
+    "part": 0,
+    "s": "row14"
+   },
+   {
+    "id": 15,
+    "part": 1,
+    "s": "row15"
+   },
+   {
+    "id": 16,
+    "part": 0,
+    "s": "row16"
+   },
+   {
+    "id": 17,
+    "part": 1,
+    "s": "row17"
+   },
+   {
+    "id": 18,
+    "part": 0,
+    "s": "row18"
+   },
+   {
+    "id": 19,
+    "part": 1,
+    "s": "row19"
+   },
+   {
+    "id": 20,
+    "part": 0,
+    "s": "row20"
+   },
+   {
+    "id": 21,
+    "part": 1,
+    "s": "row21"
+   },
+   {
+    "id": 22,
+    "part": 0,
+    "s": "row22"
+   },
+   {
+    "id": 23,
+    "part": 1,
+    "s": "row23"
+   },
+   {
+    "id": 24,
+    "part": 0,
+    "s": "row24"
+   },
+   {
+    "id": 25,
+    "part": 1,
+    "s": "row25"
+   },
+   {
+    "id": 26,
+    "part": 0,
+    "s": "row26"
+   },
+   {
+    "id": 27,
+    "part": 1,
+    "s": "row27"
+   },
+   {
+    "id": 28,
+    "part": 0,
+    "s": "row28"
+   },
+   {
+    "id": 29,
+    "part": 1,
+    "s": "row29"
+   }
+  ]
+ },
+ "schema": {
+  "fields": [
+   {
+    "id": 1,
+    "name": "id",
+    "required": false,
+    "type": "int"
+   },
+   {
+    "id": 2,
+    "name": "s",
+    "required": false,
+    "type": "string"
+   },
+   {
+    "id": 3,
+    "name": "part",
+    "required": false,
+    "type": "int"
+   }
+  ],
+  "schema-id": 0,
+  "type": "struct"
+ },
+ "snapshots": [
+  {
+   "committed_at": "2026-11-29T18:50:49.980000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/snap-4394031616128559677-1-e6065d21-ff45-4d52-98d9-7b2675c59e82.avro",
+   "operation": "append",
+   "snapshot_id": 4394031616128559677,
+   "summary": {
+    "added-data-files": "1",
+    "added-files-size": "959",
+    "added-records": "10",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "1",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "0",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "1",
+    "total-delete-files": "0",
+    "total-equality-deletes": "0",
+    "total-files-size": "959",
+    "total-position-deletes": "0",
+    "total-records": "10"
+   }
+  },
+  {
+   "committed_at": "2026-11-29T18:50:50.172000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/snap-3277051899112890328-1-afdcb708-e913-4ab1-b51c-68777616f93f.avro",
+   "operation": "append",
+   "parent_id": 4394031616128559677,
+   "snapshot_id": 3277051899112890328,
+   "summary": {
+    "added-data-files": "2",
+    "added-files-size": "1839",
+    "added-records": "10",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "2",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "1",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "3",
+    "total-delete-files": "0",
+    "total-equality-deletes": "0",
+    "total-files-size": "2798",
+    "total-position-deletes": "0",
+    "total-records": "20"
+   }
+  },
+  {
+   "committed_at": "2026-11-29T18:50:50.346000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/snap-8492178940843997200-1-3269f69d-25a6-415b-b012-d684158b8cc1.avro",
+   "operation": "append",
+   "parent_id": 3277051899112890328,
+   "snapshot_id": 8492178940843997200,
+   "summary": {
+    "added-data-files": "4",
+    "added-files-size": "3618",
+    "added-records": "10",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "4",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "2",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "7",
+    "total-delete-files": "0",
+    "total-equality-deletes": "0",
+    "total-files-size": "6416",
+    "total-position-deletes": "0",
+    "total-records": "30"
+   }
+  },
+  {
+   "committed_at": "2026-11-29T18:50:50.689000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/snap-2843533283318306742-1-bddc7f56-19cb-40e6-8ca4-c82ea13453cd.avro",
+   "operation": "delete",
+   "parent_id": 8492178940843997200,
+   "snapshot_id": 2843533283318306742,
+   "summary": {
+    "added-delete-files": "5",
+    "added-files-size": "7874",
+    "added-position-delete-files": "5",
+    "added-position-deletes": "6",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "5",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "3",
+    "manifests-kept": "3",
+    "manifests-replaced": "0",
+    "spark.app.id": "local-1795978228769",
+    "total-data-files": "7",
+    "total-delete-files": "5",
+    "total-equality-deletes": "0",
+    "total-files-size": "14290",
+    "total-position-deletes": "6",
+    "total-records": "30"
+   }
+  },
+  {
+   "committed_at": "2026-11-29T18:50:50.902000Z",
+   "manifest_list": "file:/tmp/ew-iceberg-corpus/spark/wh/db/spec_evo/metadata/snap-6284695944747392916-1-2a415bcd-7c3c-40a9-a545-2cb257a24879.avro",
+   "operation": "delete",
+   "parent_id": 2843533283318306742,
+   "snapshot_id": 6284695944747392916,
+   "summary": {
+    "added-delete-files": "1",
+    "added-equality-delete-files": "1",
+    "added-equality-deletes": "3",
+    "added-files-size": "467",
+    "app-id": "local-1795978228769",
+    "app-name": "ew-iceberg-corpus",
+    "changed-partition-count": "1",
+    "engine-name": "spark",
+    "engine-version": "4.1.2",
+    "iceberg-version": "Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)",
+    "manifests-created": "1",
+    "manifests-kept": "6",
+    "manifests-replaced": "0",
+    "total-data-files": "7",
+    "total-delete-files": "6",
+    "total-equality-deletes": "3",
+    "total-files-size": "14757",
+    "total-position-deletes": "6",
+    "total-records": "30"
+   }
+  }
+ ],
+ "table": "spec_evo"
+}

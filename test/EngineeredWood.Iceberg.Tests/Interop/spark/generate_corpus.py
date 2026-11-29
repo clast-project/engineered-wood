@@ -385,10 +385,148 @@ def compacted():
     sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range(30, 33)")
 
 
+def v1():
+    """Format v1: identity and bucket partitions, then a DELETE, which v1 can only do as a copy-on-write
+    rewrite."""
+    t = fq("v1")
+    sql(f"CREATE TABLE {t} (id BIGINT, s STRING, p INT) USING iceberg PARTITIONED BY (p, bucket(4, id)) "
+        f"TBLPROPERTIES ({tblprops(1)})")
+    short_partition_names("v1")
+    sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(0, 10)")
+    sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(10, 20)")
+    sql(f"DELETE FROM {t} WHERE id % 3 = 0")
+
+
+def v1_v2():
+    """A v1 table whose partition field is dropped (v1 keeps it as a void field), then upgraded to v2 and
+    given position deletes over files written under both v1 specs."""
+    t = fq("v1_v2")
+    sql(f"CREATE TABLE {t} (id BIGINT, s STRING, p INT) USING iceberg PARTITIONED BY (p) "
+        f"TBLPROPERTIES ({tblprops(1)})")
+    sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(0, 10)")
+    sql(f"ALTER TABLE {t} DROP PARTITION FIELD p")
+    sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(10, 20)")
+    sql(f"ALTER TABLE {t} SET TBLPROPERTIES ({tblprops(2, MOR)})")
+    sql(f"DELETE FROM {t} WHERE id % 4 = 0")
+    sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(20, 30)")
+
+
+def promote():
+    """int -> long, float -> double and decimal(9, 2) -> decimal(18, 2), with files written before and
+    after. i is also a bucket source: int and long hash alike, so old and new files share buckets."""
+    t = fq("promote")
+    sql(f"CREATE TABLE {t} (id BIGINT, i INT, f FLOAT, d DECIMAL(9, 2)) USING iceberg "
+        f"PARTITIONED BY (bucket(4, i)) TBLPROPERTIES ({tblprops(2)})")
+    short_partition_names("promote")
+    sql(f"INSERT INTO {t} SELECT id, CAST(id AS INT), CAST(id * 0.5 AS FLOAT), "
+        f"CAST(id + 10.34 AS DECIMAL(9, 2)) FROM range(0, 10)")
+    sql(f"ALTER TABLE {t} ALTER COLUMN i TYPE BIGINT")
+    sql(f"ALTER TABLE {t} ALTER COLUMN f TYPE DOUBLE")
+    sql(f"ALTER TABLE {t} ALTER COLUMN d TYPE DECIMAL(18, 2)")
+    sql(f"INSERT INTO {t} SELECT id, IF(id = 15, 5, id * 1000000000), id * 0.5 + 0.1, "
+        f"CAST(id * 1000000000 + 0.34 AS DECIMAL(18, 2)) FROM range(10, 20)")
+
+
+def evolve():
+    """Rename, drop, re-add under the same name (a new field id and type) and reorder, a row written
+    between each step. The old c held a 7; the re-added c must not see it."""
+    t = fq("evolve")
+    sql(f"CREATE TABLE {t} (id BIGINT, a STRING, b INT, c INT) USING iceberg TBLPROPERTIES ({tblprops(2)})")
+    sql(f"INSERT INTO {t} VALUES (1, 'x', 10, 7), (2, 'y', 20, 200)")
+    sql(f"ALTER TABLE {t} RENAME COLUMN a TO a2")
+    sql(f"INSERT INTO {t} (id, a2, b, c) VALUES (3, 'x', 30, 300)")
+    sql(f"ALTER TABLE {t} DROP COLUMN c")
+    sql(f"INSERT INTO {t} (id, a2, b) VALUES (4, 'z', 40)")
+    sql(f"ALTER TABLE {t} ADD COLUMN c BIGINT")
+    sql(f"INSERT INTO {t} (id, a2, b, c) VALUES (5, 'x', 50, 7)")
+    sql(f"ALTER TABLE {t} ALTER COLUMN c FIRST")
+    sql(f"ALTER TABLE {t} ALTER COLUMN b AFTER c")
+    sql(f"INSERT INTO {t} (c, b, id, a2) VALUES (8, 60, 6, 'w')")
+
+
+def nested():
+    """struct, list<struct> and map<string, struct>, evolved inside: add, rename, drop and int -> long."""
+    t = fq("nested")
+    sql(f"""CREATE TABLE {t} (id BIGINT, st STRUCT<a: INT, b: STRING>,
+            ls ARRAY<STRUCT<x: INT, y: STRING>>, mp MAP<STRING, STRUCT<v: INT, w: STRING>>)
+            USING iceberg TBLPROPERTIES ({tblprops(2)})""")
+    sql(f"""INSERT INTO {t} VALUES
+            (1, named_struct('a', 1, 'b', 'x'), array(named_struct('x', 1, 'y', 'p'), named_struct('x', 2, 'y', CAST(NULL AS STRING))),
+                map('k1', named_struct('v', 10, 'w', 'm'))),
+            (2, named_struct('a', 2, 'b', CAST(NULL AS STRING)), CAST(array() AS ARRAY<STRUCT<x: INT, y: STRING>>),
+                CAST(map() AS MAP<STRING, STRUCT<v: INT, w: STRING>>)),
+            (3, named_struct('a', 3, 'b', 'z'), NULL, NULL)""")
+    sql(f"ALTER TABLE {t} ADD COLUMN st.c DOUBLE")
+    sql(f"ALTER TABLE {t} RENAME COLUMN st.b TO b2")
+    sql(f"ALTER TABLE {t} ALTER COLUMN st.a TYPE BIGINT")
+    sql(f"ALTER TABLE {t} ADD COLUMN ls.element.z STRING")
+    sql(f"ALTER TABLE {t} DROP COLUMN ls.element.y")
+    sql(f"ALTER TABLE {t} ADD COLUMN mp.value.u BOOLEAN")
+    sql(f"ALTER TABLE {t} RENAME COLUMN mp.value.w TO w2")
+    sql(f"""INSERT INTO {t} VALUES
+            (4, named_struct('a', 3000000000, 'b2', 'q', 'c', 1.5), array(named_struct('x', 4, 'z', 'zz')),
+                map('k4', named_struct('v', 40, 'w2', 'n', 'u', true))),
+            (5, named_struct('a', 3, 'b2', CAST(NULL AS STRING), 'c', CAST(NULL AS DOUBLE)), NULL,
+                map('k5', named_struct('v', 50, 'w2', CAST(NULL AS STRING), 'u', CAST(NULL AS BOOLEAN)))),
+            (6, NULL, NULL, NULL)""")
+
+
+def source_dir(table):
+    """Where a table's add_files source lands: inside the table's own directory, so it is committed
+    with it and its paths stay under the neutral warehouse."""
+    return f"{WAREHOUSE_URI}/{NS}/{table}/src"
+
+
+def namemap():
+    """Plain Parquet (Spark writes no field ids for a plain DataFrame) added with add_files, which reads
+    it through schema.name-mapping.default. A rename afterwards must keep the old name mapped."""
+    t = fq("namemap")
+    src = source_dir("namemap")
+    for start in (0, 5):
+        (sql(f"SELECT id, IF(id % 2 = 1, 'x', 'y') AS s, CAST(id * 10 AS INT) AS n FROM range({start}, {start + 5})")
+         .coalesce(1).write.mode("append").parquet(src))
+    sql(f"CREATE TABLE {t} (id BIGINT, s STRING, n INT) USING iceberg TBLPROPERTIES ({tblprops(2)})")
+    sql(f"CALL c.system.add_files(table => '{NS}.namemap', source_table => '`parquet`.`{src}`')")
+    # add_files sets the mapping itself, in a property-only commit before its append.
+    if java_table("namemap").properties().get("schema.name-mapping.default") is None:
+        raise RuntimeError("add_files did not set schema.name-mapping.default")
+    sql(f"ALTER TABLE {t} RENAME COLUMN s TO s2")
+    sql(f"INSERT INTO {t} VALUES (10, 'x', 100)")
+
+
+def hivepart():
+    """A hive-layout directory (p=0/, p=1/, ...) added with add_files: the identity-partition column p is
+    in the paths, not in the files, so a reader must fill it from the partition tuple."""
+    t = fq("hivepart")
+    src = source_dir("hivepart")
+    (sql("SELECT id, concat('row', id) AS s, CAST(id % 3 AS INT) AS p FROM range(0, 10)")
+     .coalesce(1).write.partitionBy("p").parquet(src))
+    sql(f"CREATE TABLE {t} (id BIGINT, s STRING, p INT) USING iceberg PARTITIONED BY (p) "
+        f"TBLPROPERTIES ({tblprops(2)})")
+    sql(f"CALL c.system.add_files(table => '{NS}.hivepart', source_table => '`parquet`.`{src}`')")
+
+
+def spec_evo():
+    """Unpartitioned -> identity(part) -> + bucket(2, id), a batch under each spec. A DELETE then writes
+    position deletes under each file's own spec, and an equality delete is written under spec 0: being
+    unpartitioned, it applies to every older data file, whatever its spec."""
+    t = fq("spec_evo")
+    sql(f"CREATE TABLE {t} (id INT, s STRING, part INT) USING iceberg TBLPROPERTIES ({tblprops(2, MOR)})")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), CAST(id % 2 AS INT) FROM range(0, 10)")
+    sql(f"ALTER TABLE {t} ADD PARTITION FIELD part")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), CAST(id % 2 AS INT) FROM range(10, 20)")
+    sql(f"ALTER TABLE {t} ADD PARTITION FIELD bucket(2, id) AS id_b")  # Spark's own name is id_bucket_2
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), CAST(id % 2 AS INT) FROM range(20, 30)")
+    sql(f"DELETE FROM {t} WHERE id % 5 = 0")
+    table = java_table("spec_evo")
+    write_equality_deletes(table, "s", {0: ["row3", "row13", "row23"]}, spec=table.specs().get(0))
+
+
 TABLES = [
     t_bucket, t_truncate, t_temporal, t_javatypes,
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
+    v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo,
 ]
 
 
@@ -448,6 +586,22 @@ FILTERS = {
     "variant_shred": [("gt", "id", 10)],
     "branches": [("ge", "id", 100)],
     "compacted": [("lt", "id", 10)],
+    # Filters naming a column a snapshot's schema lacks are refused by Java at that snapshot; the refusal
+    # is recorded like any other answer.
+    "v1": [("eq", "p", 1), ("lt", "id", 5)],
+    # p is void in the second v1 spec, so those files cannot be pruned by it.
+    "v1_v2": [("eq", "p", 1), ("ge", "id", 20)],
+    # bucket over int and long files; float bounds read as double; decimal bounds across precisions.
+    "promote": [("eq", "i", 5), ("gt", "f", 1.0), ("eq", "d", ("dec", "12.34"))],
+    # a renamed column; a re-added one whose old namesake (another field id) held the same value.
+    "evolve": [("eq", "a2", "x"), ("is_null", "c"), ("eq", "c", 7)],
+    "nested": [("eq", "st.a", 3), ("is_null", "st.b2")],
+    # metrics of name-mapped files; a column renamed after add_files.
+    "namemap": [("lt", "id", 3), ("eq", "s2", "x")],
+    # an identity partition the files do not carry.
+    "hivepart": [("eq", "p", 1), ("gt", "id", 3)],
+    # files under three specs; an equality delete under spec 0 attached across them.
+    "spec_evo": [("eq", "part", 0), ("eq", "id", 3)],
 }
 
 

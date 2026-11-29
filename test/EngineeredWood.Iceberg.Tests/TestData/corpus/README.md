@@ -15,8 +15,21 @@ tables themselves (`SparkCorpusCaptureTests`):
 
 | Corpus | Writer | Tables |
 |---|---|---|
-| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 13: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage |
+| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 21: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the eight below |
 | `iceberg-go/` | iceberg-go v0.8.0-rc0 | 5: the driver's scenarios (`v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow`, `v3_eqdel`), with timestamptz_ns columns |
+
+The Spark tables added for Phase 1 (#954):
+
+| Table | What it holds |
+|---|---|
+| `v1` | format v1, identity + bucket partitions, and a DELETE (v1 has no delete files, so it is a copy-on-write rewrite) |
+| `v1_v2` | v1 with its partition field dropped (v1 keeps it as a `void` field), upgraded to v2, then position deletes over files of both specs |
+| `promote` | int → long, float → double, decimal(9, 2) → decimal(18, 2), with files before and after; the int is also a bucket source |
+| `evolve` | rename, drop, re-add under the same name (new id and type: the old `c` held the 7 the new one is filtered on), reorder |
+| `nested` | struct, list\<struct\> and map\<string, struct\>, with add, rename, drop and int → long inside them |
+| `namemap` | Parquet without field ids under `namemap/src`, added with `add_files`, read through `schema.name-mapping.default`; a column renamed afterwards |
+| `hivepart` | a hive-layout directory (`hivepart/src/p=N/`) added with `add_files`: the identity-partition column `p` is in the paths, not the files |
+| `spec_evo` | unpartitioned → identity(part) → + bucket(2, id); position deletes under each file's own spec, and an equality delete under spec 0 that applies to files of all three |
 
 ## Layout
 
@@ -78,5 +91,9 @@ Spark's own gaps are recorded in `expected/` as they are; the corpus does not wo
 - **Shredded-variant lineage:** Spark 4.1 + Iceberg 1.12 cannot project a shredded-variant table's lineage
   columns without the variant column (`Unsupported variant: shredded typed_value primitive`). The lineage
   is captured with the variant column included.
+- **Name mapping:** `add_files` sets `schema.name-mapping.default` itself, in a property-only commit
+  before its append, and later renames add the new name next to the old one. Jackson pretty-prints the
+  mapping with the platform's line separator, so `namemap`'s mapping JSON holds `\r\n`: it was generated
+  on Windows.
 - **Lineage bounds in go:** iceberg-go's copy-on-write rewrite writes bounds for the reserved lineage
   columns (`_row_id`, `_last_updated_sequence_number`).
