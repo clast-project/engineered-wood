@@ -3,6 +3,7 @@
 
 using Apache.Arrow;
 using Apache.Arrow.Types;
+using System.Text.Json.Nodes;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -49,6 +50,100 @@ public class HistoryTests : IDisposable
         return list;
     }
 
+    private string[] CommitFiles() =>
+        Directory.GetFiles(Path.Combine(_tempDir, "_delta_log"), "*.json").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+
+    private static JsonObject ReadCommitInfo(string file) =>
+        File.ReadAllLines(file)
+            .Select(line => JsonNode.Parse(line)!.AsObject())
+            .Single(action => action.ContainsKey("commitInfo"))["commitInfo"]!.AsObject();
+
+    // Rewrites the commitInfo of one commit file in place; null removes its timestamp.
+    private static void SetCommitTimestamp(string file, long? timestampMs)
+    {
+        var lines = File.ReadAllLines(file).Select(line =>
+        {
+            var action = JsonNode.Parse(line)!.AsObject();
+            if (action["commitInfo"] is JsonObject commitInfo)
+            {
+                commitInfo.Remove("timestamp");
+                if (timestampMs is { } ts)
+                    commitInfo["timestamp"] = ts;
+            }
+            return action.ToJsonString();
+        });
+        File.WriteAllLines(file, lines.ToArray());
+    }
+
+    private async Task<string[]> ThreeCommitTableAsync()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var options = new DeltaTableOptions { CheckpointInterval = 0 };
+        await using (var table = await DeltaTable.CreateAsync(fs, Schema(), options))
+        {
+            await table.WriteAsync([Rows(table.ArrowSchema, 1)]);
+            await table.WriteAsync([Rows(table.ArrowSchema, 2)]);
+        }
+        var files = CommitFiles();
+        Assert.Equal(3, files.Length);
+        return files;
+    }
+
+    private async Task AssertHistoryResolvesAsync(long[] expectedTimestamps)
+    {
+        await using var table = await DeltaTable.OpenAsync(new LocalTableFileSystem(_tempDir));
+        var history = await HistoryAsync(table);
+        Assert.Equal(expectedTimestamps, history.Select(h => h.TimestampMs));
+        foreach (var entry in history)
+        {
+            var snapshot = await table.GetSnapshotAtTimestampAsync(
+                DateTimeOffset.FromUnixTimeMilliseconds(entry.TimestampMs));
+            Assert.Equal(entry.Version, snapshot.Version);
+        }
+    }
+
+    // #1024: commits stamped in the same millisecond. History reported the stored time for each, while time
+    // travel raised each tie to one past the commit before it, so the time history showed for v1 resolved to v0.
+    // History now reports the times time travel uses, as Spark's DESCRIBE HISTORY does.
+    [Fact]
+    public async Task History_TiedTimestamps_AreRaisedAndResolveBackToTheirVersion()
+    {
+        var files = await ThreeCommitTableAsync();
+        const long t = 1_700_000_000_000;
+        foreach (var file in files)
+            SetCommitTimestamp(file, t);
+
+        await AssertHistoryResolvesAsync([t, t + 1, t + 2]);
+    }
+
+    // A clock that stepped back: the later commit is reported after the earlier one, not before it.
+    [Fact]
+    public async Task History_BackwardsTimestamp_IsRaisedPastThePreviousCommit()
+    {
+        var files = await ThreeCommitTableAsync();
+        const long t = 1_700_000_000_000;
+        SetCommitTimestamp(files[0], t);
+        SetCommitTimestamp(files[1], t + 1_000);
+        SetCommitTimestamp(files[2], t + 500);
+
+        await AssertHistoryResolvesAsync([t, t + 1_000, t + 1_001]);
+    }
+
+    // A commit with no timestamp (another writer, or one predating always-on commitInfo) is dated by its file's
+    // modification time, as time travel dates it, rather than reported without one.
+    [Fact]
+    public async Task History_MissingTimestamp_FallsBackToTheFileModificationTime()
+    {
+        var files = await ThreeCommitTableAsync();
+        const long t = 1_700_000_000_000;
+        SetCommitTimestamp(files[0], t);
+        SetCommitTimestamp(files[1], null);
+        SetCommitTimestamp(files[2], t + 20_000);
+        File.SetLastWriteTimeUtc(files[1], DateTimeOffset.FromUnixTimeMilliseconds(t + 10_000).UtcDateTime);
+
+        await AssertHistoryResolvesAsync([t, t + 10_000, t + 20_000]);
+    }
+
     [Fact]
     public async Task History_IsOldestFirst_AndRecordsOperations()
     {
@@ -81,8 +176,10 @@ public class HistoryTests : IDisposable
         // A plain table: no inCommitTimestamps feature declared.
         Assert.Null(table.CurrentSnapshot.Protocol.WriterFeatures);
 
+        // The commitInfo itself carries it: history would otherwise fall back to the file's modification time.
+        Assert.All(CommitFiles(), file => Assert.NotNull(ReadCommitInfo(file)["timestamp"]));
+
         var history = await HistoryAsync(table);
-        Assert.All(history, h => Assert.NotNull(h.TimestampMs));
         // operationParameters is present (at least as an empty object) for history tooling.
         Assert.All(history, h => Assert.NotNull(h.OperationParameters));
     }
@@ -108,7 +205,6 @@ public class HistoryTests : IDisposable
         var history = await HistoryAsync(table);
         var optimize = history.Single(h => h.Version == compacted!.Value);
         Assert.Equal("OPTIMIZE", optimize.Operation);
-        Assert.NotNull(optimize.TimestampMs);
     }
 
     // VACUUM writes a Spark-parity START/END commitInfo-only pair around the physical deletes, so other
@@ -163,7 +259,7 @@ public class HistoryTests : IDisposable
         await table.WriteAsync([Rows(table.ArrowSchema, 1)]);
 
         var history = await HistoryAsync(table);
-        long firstWriteTs = history.Single(h => h.Version == 1).TimestampMs!.Value;
+        long firstWriteTs = history.Single(h => h.Version == 1).TimestampMs;
 
         await table.WriteAsync([Rows(table.ArrowSchema, 2)]);
 

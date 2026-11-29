@@ -3015,9 +3015,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// One row of the table's commit history. <see cref="TimestampMs"/> is the commit's inCommitTimestamp
-    /// (or, without that feature, the commitInfo <c>timestamp</c> field) in epoch milliseconds — null only
-    /// for a commit written before commitInfo became unconditional, or by a writer that omits it.
+    /// One row of the table's commit history. <see cref="TimestampMs"/> is the commit's time in epoch milliseconds,
+    /// exactly as time travel resolves it (<see cref="GetSnapshotAtTimestampAsync"/>), so resolving it gives this
+    /// version back: the inCommitTimestamp, else the commitInfo <c>timestamp</c> field, else the commit file's
+    /// modification time, raised where needed to one past the previous commit's so that times strictly increase.
+    /// The raise is Spark's too (<c>DESCRIBE HISTORY</c> monotonizes the same way); it differs from the stored value
+    /// only where two commits tie or a clock stepped back.
     /// <see cref="OperationParameters"/> is the raw JSON of <c>commitInfo.operationParameters</c>.
     /// <see cref="UserMetadata"/> is <c>commitInfo.userMetadata</c>, the column of that name in Spark's
     /// <c>DESCRIBE HISTORY</c>: what the writer set through <see cref="CommitProperties.UserMetadata"/>.
@@ -3025,7 +3028,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// non-string value comes back as its raw JSON), or null when the commit recorded none.
     /// </summary>
     public readonly record struct DeltaHistoryEntry(
-        long Version, long? TimestampMs, string? Operation, string? OperationParameters,
+        long Version, long TimestampMs, string? Operation, string? OperationParameters,
         string? UserMetadata = null, IReadOnlyDictionary<string, string>? OperationMetrics = null);
 
     /// <summary>
@@ -3036,16 +3039,23 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        // One listing, which also gives each commit file's modification time for the timestamp fallback.
+        var commits = await ListCommitsAsync(cancellationToken).ConfigureAwait(false);
+
         // Each commit is one small read, and against an object store one round trip; reading them one after
         // another made a 100-commit history cost 100 round trips. The reads now run EffectiveConcurrentRequests
-        // ahead of the consumer, and the entries still come out in version order.
-        await foreach (var (version, actions) in BoundedParallel.SelectInOrderAsync(
-                           _log.ListVersionsAsync(0, cancellationToken),
+        // ahead of the consumer, and the entries still come out in version order, which the timestamp adjustment
+        // needs: each commit's time depends on the one before it.
+        long? previous = null;
+        await foreach (var (version, modified, actions) in BoundedParallel.SelectInOrderAsync(
+                           ListedCommitsAsync(commits),
                            EffectiveConcurrentRequests,
-                           async (v, ct) => (v, await _log.ReadCommitAsync(v, ct).ConfigureAwait(false)),
+                           async (c, ct) => (c.Version, c.Modified,
+                               await _log.ReadCommitAsync(c.Version, ct).ConfigureAwait(false)),
                            cancellationToken).ConfigureAwait(false))
         {
-            long? ts = null;
+            long ts = CommitTimestamp(actions, modified, previous);
+            previous = ts;
             string? op = null;
             string? opParams = null;
             string? userMetadata = null;
@@ -3054,8 +3064,6 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             {
                 if (action is CommitInfo ci)
                 {
-                    // GetTimestamp prefers inCommitTimestamp and falls back to the standard `timestamp`.
-                    ts = Log.InCommitTimestamp.GetTimestamp(ci);
                     if (ci.GetValue("operation") is { ValueKind: System.Text.Json.JsonValueKind.String } o)
                         op = o.GetString();
                     var p = ci.GetValue("operationParameters");
@@ -3076,6 +3084,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 }
             }
             yield return new DeltaHistoryEntry(version, ts, op, opParams, userMetadata, metrics);
+        }
+
+        static async IAsyncEnumerable<(long Version, long Modified)> ListedCommitsAsync(
+            List<(long Version, long Modified)> listed)
+        {
+            foreach (var commit in listed)
+                yield return commit;
+            await Task.CompletedTask.ConfigureAwait(false);
         }
     }
 
