@@ -3,7 +3,10 @@
 
 using Apache.Arrow;
 using Apache.Arrow.Types;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using EngineeredWood.DeltaLake.Actions;
+using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -142,6 +145,89 @@ public class HistoryTests : IDisposable
         File.SetLastWriteTimeUtc(files[1], DateTimeOffset.FromUnixTimeMilliseconds(t + 10_000).UtcDateTime);
 
         await AssertHistoryResolvesAsync([t, t + 10_000, t + 20_000]);
+    }
+
+    // Writes commits at the given stored timestamps, with in-commit timestamps turned on mid-life at `ictFrom`
+    // (its enablement point recorded), so the history before and inside the in-commit-timestamp range can be set.
+    private async Task WriteMidLifeIctTableAsync(long[] timestamps, int ictFrom)
+    {
+        const string schema =
+            """{"type":"struct","fields":[{"name":"id","type":"long","nullable":true,"metadata":{}}]}""";
+        var log = new TransactionLog(new LocalTableFileSystem(_tempDir));
+        for (int v = 0; v < timestamps.Length; v++)
+        {
+            var actions = new List<DeltaAction>
+            {
+                InCommitTimestamp.CreateCommitInfo(
+                    timestamps[v], v == 0 ? "CREATE TABLE" : "WRITE", includeInCommitTimestamp: v >= ictFrom),
+            };
+            if (v == 0)
+            {
+                actions.Add(new ProtocolAction
+                {
+                    MinReaderVersion = 1,
+                    MinWriterVersion = 7,
+                    WriterFeatures = ["inCommitTimestamp"],
+                });
+            }
+            if (v == 0 || v == ictFrom)
+            {
+                var configuration = new Dictionary<string, string>();
+                if (v == ictFrom)
+                {
+                    configuration[InCommitTimestamp.EnableKey] = "true";
+                    configuration[InCommitTimestamp.EnablementVersionKey] = v.ToString(CultureInfo.InvariantCulture);
+                    configuration[InCommitTimestamp.EnablementTimestampKey] =
+                        timestamps[v].ToString(CultureInfo.InvariantCulture);
+                }
+                actions.Add(new MetadataAction
+                {
+                    Id = "history-ict",
+                    Format = Format.Parquet,
+                    SchemaString = schema,
+                    PartitionColumns = [],
+                    Configuration = configuration,
+                });
+            }
+            await log.WriteCommitAsync(v, actions);
+        }
+    }
+
+    // Below the enablement point the tied plain commits are raised; from it on, the in-commit timestamps are
+    // reported as stored, and every time resolves back to its version.
+    [Fact]
+    public async Task History_InCommitTimestampRange_IsReportedAsStored_AfterTiedPlainCommits()
+    {
+        const long t = 1_700_000_000_000;
+        await WriteMidLifeIctTableAsync([t, t, t + 5, t + 6], ictFrom: 2);
+
+        await AssertHistoryResolvesAsync([t, t + 1, t + 5, t + 6]);
+    }
+
+    // #1031 review: the enabling commit's inCommitTimestamp (T + 1) is at or before v1's raised time (T + 1). Time
+    // travel takes it as stored (its binary search), so history must too: raising it to T + 2, as history first
+    // did, gave a time that time travel resolves to v3. Spark's DESCRIBE HISTORY splits at the enablement version
+    // the same way.
+    //
+    // v1 itself does not resolve back: its raised time reaches the enablement timestamp, and time travel at or
+    // after that answers from the in-commit-timestamp range. Spark behaves the same way; pinned so a change to it
+    // is deliberate.
+    [Fact]
+    public async Task History_RaisedTimeReachingTheEnablementTimestamp_ResolvesToTheEnablingCommit()
+    {
+        const long t = 1_700_000_000_000;
+        await WriteMidLifeIctTableAsync([t, t, t + 1, t + 2], ictFrom: 2);
+
+        await using var table = await DeltaTable.OpenAsync(new LocalTableFileSystem(_tempDir));
+        var history = await HistoryAsync(table);
+        Assert.Equal([t, t + 1, t + 1, t + 2], history.Select(h => h.TimestampMs));
+
+        foreach (var (version, expected) in new[] { (0L, 0L), (1L, 2L), (2L, 2L), (3L, 3L) })
+        {
+            var snapshot = await table.GetSnapshotAtTimestampAsync(
+                DateTimeOffset.FromUnixTimeMilliseconds(history[(int)version].TimestampMs));
+            Assert.Equal(expected, snapshot.Version);
+        }
     }
 
     [Fact]
