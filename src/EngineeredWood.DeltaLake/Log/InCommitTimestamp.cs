@@ -272,8 +272,8 @@ public static class InCommitTimestamp
     /// commit will carry a timestamp, so no other commit pays for it. Null when it cannot be read; the timestamp is
     /// then the clock's alone.</para>
     ///
-    /// <para><b>A commit that turns them on mid-life is floored at the previous commit's RAISED time</b> (#1033), the
-    /// time time travel and history give it (<see cref="ReadRaisedTimestampAsync"/>), not its stored one. Below the
+    /// <para><b>A commit that turns them on mid-life is floored at the previous commit's RAISED time</b> (#1033): what
+    /// time travel and history report for it (<see cref="ReadRaisedTimestampAsync"/>), not its stored one. Below the
     /// enablement point those raise a tie or a backwards step to one past the commit before, so the raised time can
     /// be later than the stored one. Floored at the stored time, the enablement timestamp could reach the raised
     /// time, and time travel to that time answers from the in-commit-timestamp range: the earlier commit could not be
@@ -334,12 +334,12 @@ public static class InCommitTimestamp
 
     /// <summary>
     /// The time of the commit at <paramref name="version"/> as the walk gives it (<see cref="WalkedTimestamp"/>),
-    /// from the first listed commit: the time time travel and history report for a commit below the
+    /// from the first listed commit: what time travel and history report for a commit below the
     /// in-commit-timestamp range. Null when <paramref name="version"/>'s commit file is not listed.
     /// </summary>
     /// <remarks>
     /// The walk starts at the first commit still listed, as time travel's does, so on a log that cleanup has
-    /// shortened it gives the time time travel will see. Each commit's time depends on every one before it, so every
+    /// shortened it matches what time travel will see. Each commit's time depends on every one before it, so every
     /// commit up to <paramref name="version"/> is read: a few at a time, applied in order.
     /// </remarks>
     internal static async ValueTask<long?> ReadRaisedTimestampAsync(
@@ -448,7 +448,7 @@ public static class InCommitTimestamp
     /// writes it. A commitInfo the actions already carry keeps its own if it has one.</param>
     /// <param name="previousCommitTimestamp">The timestamp of the commit at <paramref name="version"/> - 1, when
     /// known: its in-commit timestamp, or its <c>commitInfo.timestamp</c> if it has none; for a commit that turns
-    /// in-commit timestamps on mid-life, the time time travel gives it (<see cref="ResolvePreviousTimestampAsync"/>).
+    /// in-commit timestamps on mid-life, what time travel reports for it (<see cref="ResolvePreviousTimestampAsync"/>).
     /// The in-commit timestamp written here is kept strictly after it.</param>
     /// <param name="txnId">The transaction's <see cref="TxnIdKey"/>, the same on every attempt of it; null mints one.
     /// A commitInfo the actions already carry keeps its own if it has one.</param>
