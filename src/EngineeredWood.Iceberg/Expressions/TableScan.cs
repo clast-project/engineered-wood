@@ -202,10 +202,11 @@ public sealed class TableScan
     }
 
     /// <summary>
-    /// The metrics a delete file is pruned by. A position delete's are its own: the deleted rows' values, if
-    /// it stores them, belong to the rows at its positions. An equality delete's are its key columns' only.
-    /// It may store other columns of the deleted rows, but it deletes every row with one of its keys, and Java
-    /// prunes by those other columns too (unsoundly), which this does not.
+    /// The metrics a delete file is pruned by. A position delete is pruned by all of its own metrics: any
+    /// deleted-row values it stores belong to the rows at its positions. An equality delete is pruned by the
+    /// metrics of its key columns only. It may also store other columns of the deleted rows, but it deletes
+    /// every row that has one of its keys, whatever those columns hold. Java prunes by the other columns too,
+    /// which is unsound; this does not.
     /// </summary>
     internal static DataFile DeleteMetrics(DataFile delete)
     {

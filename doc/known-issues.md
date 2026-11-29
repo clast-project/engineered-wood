@@ -770,8 +770,8 @@ range (bounds leave NaN out); and a required key inside an optional struct
 is treated as nullable (a null parent makes the key null; Java reads the
 field's own flag only). EW prunes no data file by `STARTS WITH`
 over column metrics, which Java does: the shared evaluator needs exact
-string bounds and Iceberg's are never exact (partition pruning does handle
-it). `AsOfTime` picks the latest snapshot of any branch at or before the
+string bounds, and Iceberg's string bounds are never exact (#1048;
+partition pruning does handle it). `AsOfTime` picks the latest snapshot of any branch at or before the
 time (`TimeTravel.AsOfTimestamp`), where Java follows the main branch's
 snapshot log. No incremental scans or split planning.
 
