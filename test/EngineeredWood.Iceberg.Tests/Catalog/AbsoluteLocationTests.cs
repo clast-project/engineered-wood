@@ -241,6 +241,38 @@ public class AbsoluteLocationTests : IDisposable
         await Assert.ThrowsAsync<FormatException>(async () => await catalog.LoadTableAsync(table.Identifier));
     }
 
+    /// <summary>#985: a load holds the metadata log to what a commit does, each entry one file in the table's
+    /// metadata directory. Otherwise the table loads, and every commit from it carries the entry forward and is
+    /// refused for it. Such a table can still be dropped.</summary>
+    [Fact]
+    public async Task AMetadataLogEntryACommitWouldRefuseIsRefusedOnLoad()
+    {
+        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        table = await catalog.CommitTableAsync(table, table.Metadata);
+        string logged = table.Metadata.MetadataLog.Single().MetadataFile;
+        string current = StorageLocation.Parse(table.MetadataLocation!).LocalPath!;
+        string original = System.IO.File.ReadAllText(current);
+        Assert.Equal(logged, (await catalog.LoadTableAsync(table.Identifier)).Metadata.MetadataLog.Single().MetadataFile);
+
+        foreach (string bad in new[]
+                 {
+                     "db/t/metadata/v1.metadata.json",
+                     StorageLocation.Parse(_root).Combine("other/metadata/v1.metadata.json").ToString(),
+                     table.Location + "/metadata/sub/v1.metadata.json",
+                     logged + "/", // #984: a prefix, not the file
+                 })
+        {
+            string edited = original.Replace($"\"{logged}\"", $"\"{bad}\"");
+            Assert.NotEqual(original, edited);
+            System.IO.File.WriteAllText(current, edited);
+            var ex = await Assert.ThrowsAsync<FormatException>(async () => await catalog.LoadTableAsync(table.Identifier));
+            Assert.Contains(bad, ex.Message, StringComparison.Ordinal);
+        }
+
+        await catalog.DropTableAsync(table.Identifier);
+        Assert.False(await catalog.TableExistsAsync(table.Identifier));
+    }
+
     [Fact]
     public async Task ARelativeTableLocationIsRefused()
     {

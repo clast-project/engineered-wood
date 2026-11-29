@@ -70,6 +70,25 @@ public sealed class FileSystemCatalog : ICatalog
             .Concat((metadata.PartitionStatistics ?? []).Select(s => s.StatisticsPath))
             .FirstOrDefault(l => !LocationFileSystem.IsFileLocation(l));
 
+    /// <summary>
+    /// The first <c>metadata-log</c> entry that is not one file in the table's metadata directory, or null. The
+    /// catalog writes the log itself, of its own version files, so each entry must be one: an entry that is
+    /// relative, names another directory, or ends with a separator (it would name the directory
+    /// <c>vN.metadata.json/</c>, not the file: #984) can only come from an edit by hand.
+    /// </summary>
+    private static string? FirstUnloggableEntry(TableMetadata metadata, StorageLocation tableLocation)
+    {
+        var metadataDir = tableLocation.Combine("metadata");
+        foreach (var entry in metadata.MetadataLog)
+        {
+            if (!StorageLocation.TryParse(entry.MetadataFile, out var logged) || logged!.EndsWithSeparator ||
+                !logged.IsUnder(metadataDir) ||
+                logged.RelativeTo(metadataDir) is not { Length: > 0 } name || name.IndexOf('/') >= 0)
+                return entry.MetadataFile;
+        }
+        return null;
+    }
+
     /// <summary>The location a table lives at: its path under the warehouse.</summary>
     private StorageLocation DefaultLocation(TableIdentifier identifier) => _warehouse.Combine(TablePath(identifier));
 
@@ -367,6 +386,12 @@ public sealed class FileSystemCatalog : ICatalog
                 $"{identifier}'s metadata names the file '{unreadable}', which is not an absolute location of a file: " +
                 "either it is relative (tables written by EngineeredWood before it wrote absolute locations, #963, " +
                 "cannot be loaded) or it ends with a separator and names a prefix (#984).");
+        // Checked here as well as at commit (#985): otherwise the table loads, and every commit made from it carries
+        // the entry forward and is refused, as if the caller's metadata were at fault.
+        if (FirstUnloggableEntry(metadata, location!) is { } unlogged)
+            throw new FormatException(
+                $"{identifier}'s metadata log names '{unlogged}', which is not a file in its metadata directory, " +
+                $"'{location!.Combine("metadata")}'.");
         return new Table(identifier, metadata, Absolute(path));
     }
 
@@ -573,19 +598,10 @@ public sealed class FileSystemCatalog : ICatalog
                 nameof(newMetadata));
         ThrowIfLocationsNotAbsolute(newMetadata);
 
-        // The catalog writes the log itself, of its own version files: each entry is one file in the table's
-        // metadata directory.
-        var metadataDir = tableLocation.Combine("metadata");
-        foreach (var entry in newMetadata.MetadataLog)
-        {
-            // A trailing separator would name the directory 'vN.metadata.json/', not the file (#984).
-            if (!StorageLocation.TryParse(entry.MetadataFile, out var logged) || logged!.EndsWithSeparator ||
-                !logged.IsUnder(metadataDir) ||
-                logged.RelativeTo(metadataDir) is not { Length: > 0 } name || name.IndexOf('/') >= 0)
-                throw new ArgumentException(
-                    $"The new metadata's log names '{entry.MetadataFile}', which is not a file in {identifier}'s " +
-                    $"metadata directory, '{metadataDir}'.", nameof(newMetadata));
-        }
+        if (FirstUnloggableEntry(newMetadata, tableLocation) is { } unlogged)
+            throw new ArgumentException(
+                $"The new metadata's log names '{unlogged}', which is not a file in {identifier}'s metadata " +
+                $"directory, '{tableLocation.Combine("metadata")}'.", nameof(newMetadata));
 
         // Written as a URI even when given as a bare path, as CreateTableAsync writes it.
         var committed = WithPreviousMetadataLogged(newMetadata with { Location = newLocation!.ToString() }, baseTable);
