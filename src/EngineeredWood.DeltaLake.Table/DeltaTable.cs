@@ -3056,8 +3056,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // another made a 100-commit history cost 100 round trips. The reads now run EffectiveConcurrentRequests
         // ahead of the consumer, and the entries still come out in version order, which the timestamp adjustment
         // needs: each commit's time depends on the one before it.
-        long? previous = null;
-        bool rangeBroken = false;
+        var walk = new CommitTimestampWalk(rangeStart);
         await foreach (var (index, version, modified, actions) in BoundedParallel.SelectInOrderAsync(
                            ListedCommitsAsync(commits),
                            EffectiveConcurrentRequests,
@@ -3070,13 +3069,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             // from that commit on history reports the walk's times (#1031 review). A search that misses the gap can
             // still answer from the stored timestamps; no single set of times matches every probe path on such a
             // log, and this one matches the walk the search falls back to.
-            long? stamped = index >= rangeStart && !rangeBroken
-                ? Log.InCommitTimestamp.GetStrictTimestamp(actions)
-                : null;
-            if (index >= rangeStart && stamped is null)
-                rangeBroken = true;
-            long ts = stamped ?? CommitTimestamp(actions, modified, previous);
-            previous = ts;
+            long ts = walk.Next(index, actions, modified);
             string? op = null;
             string? opParams = null;
             string? userMetadata = null;
@@ -6535,6 +6528,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <c>_commit_version</c> and <c>_commit_timestamp</c>. For versions with CDC files those are used
     /// directly; for versions without, changes are inferred from add/remove actions.
     ///
+    /// <para><c>_commit_timestamp</c> is the commit's time in epoch milliseconds as <see cref="GetHistoryAsync"/>
+    /// reports it, so it is never null: ties and backwards steps are raised past the previous commit, a commit
+    /// without a timestamp takes its file's modification time, and in-commit timestamps are taken as stored from the
+    /// commit that turned them on. As in Spark, the raising starts at most 100 versions before
+    /// <see cref="DeltaChangeReadOptions.StartVersion"/>, so on a log whose run of raised times reaches further back
+    /// the feed's times can be earlier than history's.</para>
+    ///
     /// <para>Every batch of one feed has the same schema, as Spark's does: the table's LATEST schema, or, on
     /// a column-mapping table, its schema at <see cref="DeltaChangeReadOptions.EndVersion"/>. A column the
     /// changed file predates reads as NULL, as it does in a scan.</para>
@@ -6591,8 +6591,16 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var schemaSnapshot = await GetChangeFeedSchemaSnapshotAsync(snapshot, options.EndVersion, cancellationToken)
             .ConfigureAwait(false);
 
+        // One listing serves both the range and the commit times, which are history's (#1032): the same listing,
+        // and the same in-commit-timestamp range start, that GetHistoryAsync uses.
+        var commits = await ListCommitsAsync(cancellationToken).ConfigureAwait(false);
+        int? ictRangeStart = await InCommitTimestampRangeStartAsync(
+                commits, await LatestConfigurationAsync(commits, cancellationToken).ConfigureAwait(false),
+                cancellationToken)
+            .ConfigureAwait(false);
+
         var emitted = ChangeDataFeed.CdfReader.ReadChangesAsync(
-            _fs, _log, options.StartVersion, options.EndVersion, _dataFileReadOptions,
+            _fs, _log, commits, ictRangeStart, options.StartVersion, options.EndVersion, _dataFileReadOptions,
             schemaSnapshot,
             matRowIdName, matRowVerName, emitRowTracking,
             options.MetadataPrefix + DeltaMetadataColumns.RowIdSuffix,

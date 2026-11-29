@@ -464,23 +464,10 @@ public sealed partial class DeltaTable
         {
             var (v, modified) = commits[i];
             var actions = await _log.ReadCommitAsync(v, cancellationToken).ConfigureAwait(false);
-            long timestamp = CommitTimestamp(actions, modified, previous);
+            long timestamp = CommitTimestampWalk.Walked(actions, modified, previous);
             previous = timestamp;
             yield return (v, timestamp);
         }
-    }
-
-    /// <summary>
-    /// One commit's time in the walk, as time travel resolves it below the in-commit-timestamp range and as
-    /// <see cref="GetHistoryAsync"/> reports it there: the in-commit timestamp, else <c>commitInfo.timestamp</c>, else
-    /// <paramref name="modified"/> (the commit file's modification time); raised to one past
-    /// <paramref name="previous"/>, the previous commit's result, where it is not already later. Shared so that the
-    /// time history shows for a version resolves back to that version (#1024).
-    /// </summary>
-    private static long CommitTimestamp(IReadOnlyList<DeltaAction> actions, long modified, long? previous)
-    {
-        long timestamp = InCommitTimestamp.GetTimestampFromActions(actions) ?? modified;
-        return previous is { } p && timestamp <= p ? p + 1 : timestamp;
     }
 
     /// <summary>
