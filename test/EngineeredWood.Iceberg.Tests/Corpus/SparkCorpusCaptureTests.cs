@@ -59,6 +59,11 @@ public class SparkCorpusCaptureTests
         var columns = expected.GetProperty("metadata_columns");
         Assert.Equal(JsonValueKind.Array, columns.ValueKind);
         Assert.Equal(expected.GetProperty("rows").GetArrayLength(), columns.GetArrayLength());
+        // The same rows, not only as many: a capture pointing at a deleted row's position would hold that row's
+        // id in the file and pass the position check below.
+        Assert.Equal(
+            expected.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("id").GetInt64()).OrderBy(i => i),
+            columns.EnumerateArray().Select(r => r.GetProperty("id").GetInt64()).OrderBy(i => i));
 
         var live = await LiveFilesAsync(md, md.CurrentSnapshotId!.Value);
         // Spark's files table, whose partition tuples ManifestsMatchSpark holds to the manifests.
@@ -170,6 +175,10 @@ public class SparkCorpusCaptureTests
                         var ids = delete.GetProperty("equality_ids");
                         Assert.Equal(ids.ValueKind == JsonValueKind.Null ? [] : ids.EnumerateArray().Select(i => i.GetInt32()).ToList(),
                             d.EqualityIds ?? []);
+                        Assert.True(delete.GetProperty("format").GetString() == d.FileFormat.ToString().ToUpperInvariant(), $"{where} {deletePath} format");
+                        var contentSize = delete.GetProperty("content_size_in_bytes");
+                        Assert.True((contentSize.ValueKind == JsonValueKind.Null ? null : contentSize.GetInt64()) == d.ContentSizeInBytes,
+                            $"{where} {deletePath} content_size_in_bytes");
                         var referenced = delete.GetProperty("referenced_data_file");
                         if (referenced.ValueKind != JsonValueKind.Null)
                             Assert.Equal(path, referenced.GetString()); // a file-scoped delete attaches only to its file
