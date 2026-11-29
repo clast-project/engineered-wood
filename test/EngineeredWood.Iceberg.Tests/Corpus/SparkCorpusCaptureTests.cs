@@ -61,17 +61,56 @@ public class SparkCorpusCaptureTests
         Assert.Equal(expected.GetProperty("rows").GetArrayLength(), columns.GetArrayLength());
 
         var live = await LiveFilesAsync(md, md.CurrentSnapshotId!.Value);
+        // Spark's files table, whose partition tuples ManifestsMatchSpark holds to the manifests.
+        var filesPartition = expected.GetProperty("files").EnumerateArray()
+            .Where(f => f.GetProperty("content").GetInt32() == 0)
+            .ToDictionary(f => f.GetProperty("file_path").GetString()!,
+                f => f.TryGetProperty("partition", out var p) ? JsonSerializer.Serialize(p) : null);
+        var ids = new Dictionary<string, List<long?>>(StringComparer.Ordinal);
         var positions = new HashSet<(string, long)>();
         foreach (var row in columns.EnumerateArray())
         {
             string file = row.GetProperty("_file").GetString()!;
             long pos = row.GetProperty("_pos").GetInt64();
+            string where = $"{table}: ({file}, {pos})";
             Assert.True(live.TryGetValue(Key(file, null), out var f) && f.Entry.DataFile.Content == FileContent.Data,
                 $"{table}: _file {file} is not a live data file");
-            Assert.True(pos >= 0 && pos < f.Entry.DataFile.RecordCount, $"{table}: _pos {pos} outside {file}");
+            Assert.True(pos >= 0 && pos < f.Entry.DataFile.RecordCount, where + " _pos outside the file");
             Assert.Equal(f.SpecId, row.GetProperty("_spec_id").GetInt32());
-            Assert.True(positions.Add((file, pos)), $"{table}: ({file}, {pos}) twice");
+            Assert.True(positions.Add((file, pos)), where + " twice");
+            Assert.Equal(filesPartition[file], row.TryGetProperty("_partition", out var part) ? JsonSerializer.Serialize(part) : null);
+
+            // The row at (_file, _pos) is this row: its id, read from the data file itself.
+            if (!ids.TryGetValue(file, out var fileIds))
+                ids[file] = fileIds = await ReadIdsAsync(file);
+            Assert.True(fileIds[(int)pos] == row.GetProperty("id").GetInt64(), where + $" holds id {fileIds[(int)pos]}");
         }
+    }
+
+    /// <summary>A data file's <c>id</c> column, in file order. Every corpus table keeps that column's name.</summary>
+    private static async Task<List<long?>> ReadIdsAsync(string location)
+    {
+        var ids = new List<long?>();
+        using var reader = new EngineeredWood.Parquet.ParquetFileReader(
+            new EngineeredWood.IO.Local.LocalRandomAccessFile(Corpus.LocalPath(location)), ownsFile: true);
+        await foreach (var batch in reader.ReadAllAsync(["id"]))
+        {
+            switch (batch.Column(0))
+            {
+                case Apache.Arrow.Int64Array longs:
+                    for (int i = 0; i < longs.Length; i++)
+                        ids.Add(longs.GetValue(i));
+                    break;
+                case Apache.Arrow.Int32Array ints:
+                    for (int i = 0; i < ints.Length; i++)
+                        ids.Add(ints.GetValue(i));
+                    break;
+                case var other:
+                    throw new InvalidDataException($"{location}: id is {other.Data.DataType}");
+            }
+        }
+
+        return ids;
     }
 
     [Theory]
@@ -84,7 +123,9 @@ public class SparkCorpusCaptureTests
 
         foreach (var bySnapshot in expected.GetProperty("plan").EnumerateObject())
         {
-            var live = await LiveFilesAsync(md, long.Parse(bySnapshot.Name, System.Globalization.CultureInfo.InvariantCulture));
+            long snapshotId = long.Parse(bySnapshot.Name, System.Globalization.CultureInfo.InvariantCulture);
+            var live = await LiveFilesAsync(md, snapshotId);
+            var manifests = await ManifestListAsync(md, snapshotId);
             var liveData = live.Values.Where(f => f.Entry.DataFile.Content == FileContent.Data).ToList();
 
             foreach (var byFilter in bySnapshot.Value.EnumerateObject())
@@ -135,17 +176,19 @@ public class SparkCorpusCaptureTests
                     }
                 }
 
-                // The counters agree with the tasks, and the unfiltered plan is every live data file.
-                var metrics = plan.GetProperty("metrics");
-                Assert.True(metrics.GetProperty("result-data-files").GetInt32() == tasks.Count, where + " result-data-files");
-                Assert.True(metrics.GetProperty("result-data-files").GetInt32() + metrics.GetProperty("skipped-data-files").GetInt32() <= liveData.Count,
-                    where + " result + skipped exceeds the live data files");
+                AssertCounters(plan.GetProperty("metrics"), tasks, live, manifests, where);
+
+                // The unfiltered plan is every live data file.
                 if (byFilter.Name == "true")
                 {
                     Assert.Equal(liveData.Select(f => f.Entry.DataFile.FilePath).OrderBy(p => p, StringComparer.Ordinal),
                         planned.OrderBy(p => p, StringComparer.Ordinal));
                     Assert.All(tasks, t => Assert.Equal("true", t.GetProperty("residual").GetString()));
-                    Assert.Equal(0, metrics.GetProperty("skipped-data-files").GetInt32());
+                    Assert.True(Counter(plan.GetProperty("metrics"), "skipped-data-files") == 0, where + " skipped-data-files");
+                    // With no filter, Java skips only the data manifests that hold no live file (all DELETED entries).
+                    Assert.True(Counter(plan.GetProperty("metrics"), "skipped-data-manifests") == manifests.Count(m =>
+                        m.Content == ManifestContent.Data && m.AddedDataFilesCount == 0 && m.ExistingDataFilesCount == 0),
+                        where + " skipped-data-manifests");
                 }
 
                 var missed = plan.GetProperty("missed_files");
@@ -179,6 +222,57 @@ public class SparkCorpusCaptureTests
         Assert.Empty(plan.GetProperty("tasks").EnumerateArray());
         Assert.Equal([holder], plan.GetProperty("missed_files").EnumerateArray().Select(m => m.GetString()!));
     }
+
+    /// <summary>
+    /// The scan report's counters against the tasks and the snapshot's manifests. What Java counts was measured
+    /// on this corpus. A delete attached to several tasks counts once per task (spec_evo's spec-0 equality delete).
+    /// A DV's size is its blob's. <c>dvs</c>, <c>positional-delete-files</c> and <c>equality-delete-files</c>
+    /// count the delete index, not the attached deletes: dv_multi's <c>id &lt; 50</c> indexes three DVs and
+    /// attaches one.
+    /// </summary>
+    private static void AssertCounters(
+        JsonElement metrics, List<JsonElement> tasks, Dictionary<string, (ManifestEntry Entry, int SpecId)> live,
+        List<ManifestListEntry> manifests, string where)
+    {
+        void Check(string counter, long expected) =>
+            Assert.True(Counter(metrics, counter) == expected, $"{where} {counter}: {Counter(metrics, counter)}, expected {expected}");
+
+        var dataFiles = tasks.Select(t => live[Key(t.GetProperty("data_file").GetString()!, null)].Entry.DataFile).ToList();
+        var attached = tasks.SelectMany(t => t.GetProperty("deletes").EnumerateArray())
+            .Select(d => live[Key(d.GetProperty("path").GetString()!, d.GetProperty("content_offset").ValueKind == JsonValueKind.Null
+                ? null : d.GetProperty("content_offset").GetInt64())].Entry.DataFile)
+            .ToList();
+        static bool IsDv(DataFile d) => d.FileFormat == FileFormat.Puffin;
+
+        Check("result-data-files", tasks.Count);
+        Check("total-file-size-in-bytes", dataFiles.Sum(d => d.FileSizeInBytes));
+        Check("result-delete-files", attached.Count);
+        Check("total-delete-file-size-in-bytes", attached.Sum(d => IsDv(d) ? d.ContentSizeInBytes!.Value : d.FileSizeInBytes));
+
+        int dataManifests = manifests.Count(m => m.Content == ManifestContent.Data);
+        Check("total-data-manifests", dataManifests);
+        Check("total-delete-manifests", manifests.Count - dataManifests);
+        Check("scanned-data-manifests", dataManifests - Counter(metrics, "skipped-data-manifests"));
+        Check("scanned-delete-manifests", manifests.Count - dataManifests - Counter(metrics, "skipped-delete-manifests"));
+
+        // The delete index: what the deletes it holds add up to, and that it holds every attached delete.
+        long indexed = Counter(metrics, "indexed-delete-files");
+        Check("indexed-delete-files", Counter(metrics, "dvs") + Counter(metrics, "positional-delete-files") + Counter(metrics, "equality-delete-files"));
+        var distinct = attached.Distinct().ToList();
+        Assert.True(Counter(metrics, "dvs") >= distinct.Count(IsDv), where + " dvs below the attached DVs");
+        Assert.True(Counter(metrics, "positional-delete-files") >= distinct.Count(d => d.Content == FileContent.PositionDeletes && !IsDv(d)),
+            where + " positional-delete-files below the attached ones");
+        Assert.True(Counter(metrics, "equality-delete-files") >= distinct.Count(d => d.Content == FileContent.EqualityDeletes),
+            where + " equality-delete-files below the attached ones");
+        int liveDeletes = live.Values.Count(f => f.Entry.DataFile.Content != FileContent.Data);
+        Assert.True(indexed + Counter(metrics, "skipped-delete-files") <= liveDeletes, where + " indexed + skipped exceeds the live deletes");
+        Assert.True(tasks.Count + Counter(metrics, "skipped-data-files") <= live.Count - liveDeletes, where + " result + skipped exceeds the live data files");
+    }
+
+    private static long Counter(JsonElement metrics, string name) => metrics.GetProperty(name).GetInt64();
+
+    private static async Task<List<ManifestListEntry>> ManifestListAsync(TableMetadata md, long snapshotId) =>
+        await ManifestIO.ReadSnapshotManifestListAsync(Corpus.FileSystem, md, md.Snapshots.Single(s => s.SnapshotId == snapshotId), default);
 
     private static string Key(string path, long? offset) => offset is { } o ? $"{path}@{o}" : path;
 

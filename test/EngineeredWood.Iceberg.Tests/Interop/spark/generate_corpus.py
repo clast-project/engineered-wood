@@ -766,7 +766,9 @@ def main():
         }
     elif args.mode == "add":
         # The recorded writer stays; only the table list grows.
-        info = dict(recorded, tables=tables, failed=sorted(set(recorded.get("failed", [])) | set(failures)))
+        # A table that failed before and was built now is no longer a failure.
+        failed = (set(recorded.get("failed", [])) - set(results)) | set(failures)
+        info = dict(recorded, tables=tables, failed=sorted(failed))
     else:
         info = None  # capture: corpus.json is left as it is
     if info is not None:

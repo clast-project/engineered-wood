@@ -4,9 +4,13 @@ Tables written by other engines, committed with what each engine reads back from
 are checked against these files (`Corpus/*Tests.cs`). The Spark captures are also checked against the committed
 tables themselves (`SparkCorpusCaptureTests`):
 - the time-travel and plan captures cover every snapshot;
+- each metadata-column row is the row at its `(_file, _pos)`: the test reads the data file's `id` column,
+  and checks `_spec_id` and `_partition` against the file's entry;
 - every planned file and attached delete is a live file of that snapshot;
 - the unfiltered plan is every live data file;
-- the counters match the tasks;
+- the scan report's counters match the tasks and the manifest list. A delete attached to several tasks counts
+  once per task. `dvs`, `positional-delete-files` and `equality-delete-files` count the delete index, so they
+  are only bounded below by the attached deletes;
 - the only non-empty `missed_files` is the one listed in `KnownUnsoundPlans`.
 
 | Corpus | Writer | Tables |
