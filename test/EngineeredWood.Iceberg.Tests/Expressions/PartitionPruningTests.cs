@@ -1,0 +1,216 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using EngineeredWood.Expressions;
+using EngineeredWood.Expressions.Sql;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Values;
+using EngineeredWood.IO.Local;
+
+namespace EngineeredWood.Iceberg.Tests.Expressions;
+
+/// <summary>
+/// Partition pruning and residuals (#954 item 8, PR 2): manifests pruned by their partition summaries, data files
+/// by their partition tuples, and each task's residual simplified by its partition. The corpus checks the same
+/// against Iceberg Java (<c>SparkPlannerCorpusTests</c>); these pin each rule on its own.
+/// </summary>
+public class PartitionPruningTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly LocalTableFileSystem _fs;
+    private readonly TableOperations _ops;
+
+    private static readonly Schema TableSchema = new(0, [
+        new NestedField(1, "id", IcebergType.Long, true),
+        new NestedField(2, "p", IcebergType.Int, false),
+        new NestedField(3, "f", IcebergType.Double, false),
+        new NestedField(4, "dt", IcebergType.Date, false),
+    ]);
+
+    private static readonly PartitionSpec ByP = new(0, [new PartitionField(2, 1000, "p", new IdentityTransform())]);
+
+    public PartitionPruningTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"iceberg-partition-pruning-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        _fs = new LocalTableFileSystem(_tempDir);
+        _ops = new TableOperations(TestResolvers.For(_fs));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempDir))
+            Directory.Delete(_tempDir, recursive: true);
+    }
+
+    private static DataFile File(string name, int? p) => new()
+    {
+        FilePath = ScanTestTables.DataDirectory + name,
+        RecordCount = 10,
+        FileSizeInBytes = 100,
+        Partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Int, p)]),
+    };
+
+    /// <summary>A table partitioned by <c>p</c>, one commit (so one manifest) per group of files.</summary>
+    private async Task<TableMetadata> TableAsync(params DataFile[][] commits)
+    {
+        var md = TableMetadata.Create(TableSchema, ByP, location: Path.Combine(_tempDir, "t"));
+        foreach (var files in commits)
+            md = await _ops.AppendFilesAsync(md, files);
+        return md;
+    }
+
+    private Task<ScanPlan> PlanAsync(TableMetadata md, string filter) =>
+        new TableScan(md, TestResolvers.For(_fs)).Filter(SparkSqlParser.ParsePredicate(filter)).PlanFilesAsync().AsTask();
+
+    private static LiteralValue Date(int year, int month, int day) =>
+        IcebergLiterals.DateLiteral((new DateTime(year, month, day) - new DateTime(1970, 1, 1)).Days);
+
+    private static IEnumerable<string> Names(ScanPlan plan) =>
+        plan.Tasks.Select(t => t.File.FilePath.Substring(ScanTestTables.DataDirectory.Length));
+
+    [Fact]
+    public async Task ManifestsArePrunedByTheirPartitionSummaries()
+    {
+        var md = await TableAsync([File("a", 1)], [File("b", 5), File("c", 9)], [File("n", null)]);
+
+        var plan = await PlanAsync(md, "p = 1");
+
+        Assert.Equal(["a"], Names(plan));
+        Assert.Equal(3, plan.Metrics.TotalDataManifests);
+        Assert.Equal(1, plan.Metrics.ScannedDataManifests);
+        Assert.Equal(2, plan.Metrics.SkippedDataManifests);
+        Assert.Equal(0, plan.Metrics.SkippedDataFiles);
+    }
+
+    [Fact]
+    public async Task AManifestOfNullsIsKeptOnlyForIsNull()
+    {
+        var md = await TableAsync([File("a", 1)], [File("n", null)]);
+
+        var isNull = await PlanAsync(md, "p IS NULL");
+        Assert.Equal(["n"], Names(isNull));
+        Assert.Equal(1, isNull.Metrics.SkippedDataManifests);
+
+        var notNull = await PlanAsync(md, "p IS NOT NULL");
+        Assert.Equal(["a"], Names(notNull));
+        Assert.Equal(1, notNull.Metrics.SkippedDataManifests);
+
+        // Inside the bounds, so the summary cannot prune; the files' tuples do.
+        Assert.Equal(["a"], Names(await PlanAsync(md, "p > 0")));
+    }
+
+    [Fact]
+    public async Task FilesArePrunedByTheirPartitionTuples()
+    {
+        var md = await TableAsync([File("a", 1), File("b", 2), File("n", null)]);
+
+        var plan = await PlanAsync(md, "p >= 2");
+
+        Assert.Equal(["b"], Names(plan));
+        Assert.Equal(1, plan.Metrics.ScannedDataManifests);
+        Assert.Equal(2, plan.Metrics.SkippedDataFiles);
+    }
+
+    [Fact]
+    public async Task ALeafThePartitionProvesBecomesTrue()
+    {
+        var md = await TableAsync([File("a", 1), File("b", 2)]);
+
+        var plan = await PlanAsync(md, "p = 1 AND id > 5");
+
+        var task = Assert.Single(plan.Tasks);
+        // The residual is the caller's unbound leaf, by column path.
+        var residual = Assert.IsType<ComparisonPredicate>(task.Residual);
+        Assert.Equal("id", Assert.IsType<UnboundReference>(residual.Left).Name);
+    }
+
+    [Fact]
+    public async Task ALeafNoRowOfThePartitionMatchesBecomesFalse()
+    {
+        var md = await TableAsync([File("a", 1), File("b", 7)]);
+
+        var plan = await PlanAsync(md, "p > 5 OR id > 5");
+
+        var byName = plan.Tasks.ToDictionary(t => t.File.FilePath.Substring(ScanTestTables.DataDirectory.Length));
+        Assert.Equal(["a", "b"], byName.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        Assert.IsType<TruePredicate>(byName["b"].Residual);
+        var a = Assert.IsType<ComparisonPredicate>(byName["a"].Residual);
+        Assert.Equal("id", Assert.IsType<UnboundReference>(a.Left).Name);
+    }
+
+    [Fact]
+    public async Task AFilterThePartitionProvesNothingAboutIsTheCallersFilter()
+    {
+        var md = await TableAsync([File("a", 1)]);
+        var filter = SparkSqlParser.ParsePredicate("id > 5");
+
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).Filter(filter).PlanFilesAsync();
+
+        Assert.Same(filter, Assert.Single(plan.Tasks).Residual);
+    }
+
+    /// <summary>
+    /// NOTs are pushed to the leaves before a residual is simplified. <c>p = 1</c> is null for a null
+    /// partition, so simplifying the leaf to false and then negating it would select the partition's rows.
+    /// </summary>
+    [Fact]
+    public async Task ANegatedLeafIsSimplifiedAfterTheNotIsPushedDown()
+    {
+        var md = await TableAsync([File("a", 1), File("b", 2), File("n", null)]);
+
+        var plan = await PlanAsync(md, "NOT (p = 1) OR id > 5");
+
+        var byName = plan.Tasks.ToDictionary(t => t.File.FilePath.Substring(ScanTestTables.DataDirectory.Length));
+        Assert.Equal(["a", "b", "n"], byName.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        Assert.IsType<TruePredicate>(byName["b"].Residual);
+        foreach (var name in new[] { "a", "n" })
+        {
+            var residual = Assert.IsType<ComparisonPredicate>(byName[name].Residual);
+            Assert.Equal("id", Assert.IsType<UnboundReference>(residual.Left).Name);
+        }
+
+        Assert.Equal(["b"], Names(await PlanAsync(md, "NOT (p = 1)")));
+    }
+
+    [Fact]
+    public async Task AStringComparedWithADateIsReadAsADate()
+    {
+        var md = TableMetadata.Create(TableSchema, location: Path.Combine(_tempDir, "dates"));
+        var file = new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + "2000s", RecordCount = 10, FileSizeInBytes = 100,
+            ColumnLowerBounds = new Dictionary<int, LiteralValue> { [4] = Date(2000, 1, 1) },
+            ColumnUpperBounds = new Dictionary<int, LiteralValue> { [4] = Date(2009, 12, 31) },
+            NullValueCounts = new Dictionary<int, long> { [4] = 0 },
+        };
+        md = await _ops.AppendFilesAsync(md, [ScanTestTables.WithRawBounds(file, TableSchema)]);
+
+        Assert.Empty((await PlanAsync(md, "dt < '1990-01-01'")).Tasks);
+        Assert.Single((await PlanAsync(md, "dt > '1990-01-01'")).Tasks);
+        // Spark reads these as dates and Java refuses them, so they are not converted, and prune nothing.
+        Assert.Single((await PlanAsync(md, "dt < '1990-1-1'")).Tasks);
+        Assert.Single((await PlanAsync(md, "dt < '1990'")).Tasks);
+    }
+
+    [Fact]
+    public async Task ADecimalComparedWithADoubleIsReadAsADoubleOnlyWhenExact()
+    {
+        var md = TableMetadata.Create(TableSchema, location: Path.Combine(_tempDir, "doubles"));
+        var file = new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + "small", RecordCount = 10, FileSizeInBytes = 100,
+            ColumnLowerBounds = new Dictionary<int, LiteralValue> { [3] = LiteralValue.Of(0.0) },
+            ColumnUpperBounds = new Dictionary<int, LiteralValue> { [3] = LiteralValue.Of(0.1) },
+            NullValueCounts = new Dictionary<int, long> { [3] = 0 },
+            NanValueCounts = new Dictionary<int, long> { [3] = 0 },
+        };
+        md = await _ops.AppendFilesAsync(md, [ScanTestTables.WithRawBounds(file, TableSchema)]);
+
+        // Spark parses 1.0 as a decimal, and compares it with a double as a double.
+        Assert.Empty((await PlanAsync(md, "f > 1.0")).Tasks);
+        // 0.1 has no exact double, so the comparison is left to the row evaluator.
+        Assert.Single((await PlanAsync(md, "f > 0.1")).Tasks);
+    }
+}

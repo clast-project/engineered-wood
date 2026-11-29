@@ -19,9 +19,11 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 /// <list type="bullet">
 /// <item>A filter Java refuses (a column the snapshot's schema does not have) is refused.</item>
 /// <item>The scan's schema is the snapshot's.</item>
-/// <item>Soundness: every data file Java plans, and every file <c>missed_files</c> says Java wrongly left out, is
-/// planned. Partition pruning is not done yet (#954 item 8, PR 2), so EW may plan more; with no filter it plans
-/// exactly Java's files and counts exactly Java's manifests.</item>
+/// <item>The data files planned are Java's, plus every file <c>missed_files</c> says Java wrongly left out, and
+/// the data-side counters are Java's. Where Java's plan is unsound (the UUID plan of <c>t_javatypes</c>; see
+/// the corpus README), EW only has to plan a superset.</item>
+/// <item>Each task's residual keeps the filter leaves Java's keeps. Java's residual is compared by the columns
+/// it names, not parsed: no corpus filter names a column twice.</item>
 /// <item>The deletes attached to each of Java's tasks include Java's. The only ones EW may add are equality
 /// deletes: Java also skips an equality delete whose key ranges cannot overlap the data file's
 /// (<c>canContainEqDeletesForFile</c>), which EW does not do yet.</item>
@@ -34,10 +36,16 @@ public class SparkPlannerCorpusTests
 
     [Theory]
     [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
-    public async Task PlansContainJavasPlans(string table)
+    public async Task PlansMatchJavasPlans(string table)
     {
         var md = Corpus.Metadata(table);
         var expected = Corpus.Expected(table);
+        var failures = new List<string>();
+        void Expect(bool condition, string message)
+        {
+            if (!condition)
+                failures.Add(message);
+        }
 
         foreach (var bySnapshot in expected.GetProperty("plan").EnumerateObject())
         {
@@ -58,44 +66,69 @@ public class SparkPlannerCorpusTests
                 }
 
                 var plan = await scan.PlanFilesAsync();
-                Assert.True(snapshot.SchemaId is null || plan.Schema.SchemaId == snapshot.SchemaId, $"{where} schema {plan.Schema.SchemaId}");
+                Expect(snapshot.SchemaId is null || plan.Schema.SchemaId == snapshot.SchemaId, $"{where} schema {plan.Schema.SchemaId}");
+
+                // Where Java's plan is unsound, EW must plan a superset of Java's files; everywhere else, exactly Java's.
+                var missedFiles = java.GetProperty("missed_files").EnumerateArray().Select(m => m.GetString()!).ToList();
+                bool exact = missedFiles.Count == 0;
 
                 var ew = plan.Tasks.ToDictionary(t => t.File.FilePath, StringComparer.Ordinal);
                 foreach (var task in java.GetProperty("tasks").EnumerateArray())
                 {
                     string path = task.GetProperty("data_file").GetString()!;
-                    Assert.True(ew.TryGetValue(path, out var mine), $"{where} does not plan {path}, which Java plans");
-                    Assert.True(task.GetProperty("spec_id").GetInt32() == mine.SpecId, $"{where} {path} spec id");
+                    if (!ew.TryGetValue(path, out var mine))
+                    {
+                        failures.Add($"{where} does not plan {path}, which Java plans");
+                        continue;
+                    }
+                    Expect(task.GetProperty("spec_id").GetInt32() == mine.SpecId, $"{where} {path} spec id");
+
+                    var javaKept = Leaves(ParseFilter(byFilter.Name))
+                        .Where(c => task.GetProperty("residual").GetString()!.Contains($"ref(name=\"{c}\")", StringComparison.Ordinal))
+                        .ToHashSet(StringComparer.Ordinal);
+                    var ewKept = Leaves(mine.Residual).ToHashSet(StringComparer.Ordinal);
+                    Expect(exact ? javaKept.SetEquals(ewKept) : ewKept.IsSupersetOf(javaKept),
+                        $"{where} {path} residual keeps [{string.Join(", ", ewKept)}], Java's [{string.Join(", ", javaKept)}]");
 
                     var javaDeletes = task.GetProperty("deletes").EnumerateArray()
                         .Select(d => Key(d.GetProperty("path").GetString()!, Offset(d))).ToHashSet(StringComparer.Ordinal);
                     var ewDeletes = mine.Deletes.ToDictionary(d => Key(d.File.FilePath, d.File.ContentOffset), StringComparer.Ordinal);
                     foreach (var d in javaDeletes)
-                        Assert.True(ewDeletes.ContainsKey(d), $"{where} {path} lacks delete {d}, which Java attaches");
+                        Expect(ewDeletes.ContainsKey(d), $"{where} {path} lacks delete {d}, which Java attaches");
                     foreach (var (key, d) in ewDeletes)
-                        Assert.True(javaDeletes.Contains(key) || d.File.Content == FileContent.EqualityDeletes,
+                        Expect(javaDeletes.Contains(key) || d.File.Content == FileContent.EqualityDeletes,
                             $"{where} {path} attaches {key}, which Java does not");
                 }
 
-                foreach (var missed in java.GetProperty("missed_files").EnumerateArray())
-                    Assert.True(ew.ContainsKey(missed.GetString()!), $"{where} does not plan {missed.GetString()}, which holds a matching row");
+                foreach (var missed in missedFiles)
+                    Expect(ew.ContainsKey(missed), $"{where} does not plan {missed}, which holds a matching row");
+                if (exact)
+                {
+                    var javaFiles = java.GetProperty("tasks").EnumerateArray().Select(t => t.GetProperty("data_file").GetString()!);
+                    foreach (var path in ew.Keys.Except(javaFiles, StringComparer.Ordinal))
+                        failures.Add($"{where} plans {path}, which Java prunes");
+                }
 
                 var metrics = java.GetProperty("metrics");
                 void Check(string counter, long actual) =>
-                    Assert.True(Counter(metrics, counter) == actual, $"{where} {counter}: {actual}, Java {Counter(metrics, counter)}");
+                    Expect(Counter(metrics, counter) == actual, $"{where} {counter}: {actual}, Java {Counter(metrics, counter)}");
 
                 Check("total-data-manifests", plan.Metrics.TotalDataManifests);
                 Check("total-delete-manifests", plan.Metrics.TotalDeleteManifests);
-                if (byFilter.Name == "true")
+                if (exact)
                 {
-                    Assert.Equal(java.GetProperty("tasks").GetArrayLength(), plan.Tasks.Count);
                     Check("scanned-data-manifests", plan.Metrics.ScannedDataManifests);
                     Check("skipped-data-manifests", plan.Metrics.SkippedDataManifests);
-                    Check("scanned-delete-manifests", plan.Metrics.ScannedDeleteManifests);
-                    Check("skipped-delete-manifests", plan.Metrics.SkippedDeleteManifests);
                     Check("result-data-files", plan.Metrics.ResultDataFiles);
                     Check("skipped-data-files", plan.Metrics.SkippedDataFiles);
                     Check("total-file-size-in-bytes", plan.Metrics.TotalFileSizeInBytes);
+                }
+
+                // Delete manifests and files are not pruned by the filter yet (#954 item 8, PR 3).
+                if (byFilter.Name == "true")
+                {
+                    Check("scanned-delete-manifests", plan.Metrics.ScannedDeleteManifests);
+                    Check("skipped-delete-manifests", plan.Metrics.SkippedDeleteManifests);
                     Check("indexed-delete-files", plan.Metrics.IndexedDeleteFiles);
                     Check("skipped-delete-files", plan.Metrics.SkippedDeleteFiles);
                     Check("dvs", plan.Metrics.DeletionVectors);
@@ -105,6 +138,8 @@ public class SparkPlannerCorpusTests
                 }
             }
         }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
     /// <summary>
@@ -129,11 +164,27 @@ public class SparkPlannerCorpusTests
     /// </summary>
     private static Predicate ParseFilter(string filter)
     {
-        var startsWith = System.Text.RegularExpressions.Regex.Match(filter, @"^(\w+) STARTS WITH (.+)$");
-        return SparkSqlParser.ParsePredicate(startsWith.Success
-            ? $"startswith({startsWith.Groups[1].Value}, {startsWith.Groups[2].Value})"
-            : filter);
+        var startsWith = System.Text.RegularExpressions.Regex.Match(filter, @"^(\w+) STARTS WITH '(.*)'$");
+        return startsWith.Success
+            ? new ComparisonPredicate(
+                new UnboundReference(startsWith.Groups[1].Value), ComparisonOperator.StartsWith,
+                new LiteralExpression(LiteralValue.Of(startsWith.Groups[2].Value)))
+            : SparkSqlParser.ParsePredicate(filter);
     }
+
+    /// <summary>The columns the leaves of <paramref name="filter"/> name, as dotted paths.</summary>
+    private static IEnumerable<string> Leaves(Predicate filter) => filter switch
+    {
+        TruePredicate or FalsePredicate => [],
+        AndPredicate a => a.Children.SelectMany(Leaves),
+        OrPredicate o => o.Children.SelectMany(Leaves),
+        NotPredicate n => Leaves(n.Child),
+        ComparisonPredicate { Left: UnboundReference r } => [r.Name],
+        ComparisonPredicate { Right: UnboundReference r } => [r.Name],
+        UnaryPredicate { Operand: UnboundReference r } => [r.Name],
+        SetPredicate { Operand: UnboundReference r } => [r.Name],
+        _ => throw new InvalidOperationException($"Unexpected residual leaf {filter}."),
+    };
 
     private static long? Offset(JsonElement delete) =>
         delete.GetProperty("content_offset").ValueKind == JsonValueKind.Null ? null : delete.GetProperty("content_offset").GetInt64();

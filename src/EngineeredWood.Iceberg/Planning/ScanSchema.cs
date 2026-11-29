@@ -1,8 +1,10 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Numerics;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Values;
 
 namespace EngineeredWood.Iceberg.Planning;
 
@@ -87,8 +89,113 @@ internal sealed class ScanSchema
     /// <paramref name="filter"/> with every column reference bound to its field. Throws
     /// <see cref="UnboundReferenceException"/> for a path the schema does not have.
     /// </summary>
+    /// <remarks>
+    /// The bound filter is for pruning, so a literal compared with a column of another type is converted to the
+    /// column's type where Iceberg Java's binding and Spark's cast read it alike (see <see cref="ConvertLiteral"/>),
+    /// and is left as it is otherwise, which prunes nothing.
+    /// </remarks>
     public Predicate Bind(Predicate filter) =>
-        filter is TruePredicate ? filter : new ExpressionBinder(Resolve).Bind(filter);
+        filter is TruePredicate ? filter : ConvertLiterals(new ExpressionBinder(Resolve).Bind(filter));
+
+    private Predicate ConvertLiterals(Predicate p) => p switch
+    {
+        AndPredicate a => new AndPredicate(a.Children.Select(ConvertLiterals).ToList()),
+        OrPredicate o => new OrPredicate(o.Children.Select(ConvertLiterals).ToList()),
+        NotPredicate n => new NotPredicate(ConvertLiterals(n.Child)),
+        ComparisonPredicate { Left: BoundReference r, Right: LiteralExpression l } c
+            when c.Op is not (ComparisonOperator.StartsWith or ComparisonOperator.NotStartsWith)
+            && ConvertLiteral(r, l.Value) is { } v => c with { Right = new LiteralExpression(v) },
+        ComparisonPredicate { Left: LiteralExpression l, Right: BoundReference r } c
+            when c.Op is not (ComparisonOperator.StartsWith or ComparisonOperator.NotStartsWith)
+            && ConvertLiteral(r, l.Value) is { } v => c with { Left = new LiteralExpression(v) },
+        _ => p,
+    };
+
+    /// <summary>
+    /// <paramref name="literal"/> as a value of <paramref name="column"/>'s type, where the conversion is exact
+    /// and Iceberg Java's binding and Spark's comparison read it alike; null otherwise, and for a literal that is
+    /// already of a kind the column's values compare with.
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>A string against a date: <c>yyyy-MM-dd</c> only. Spark's cast also reads a bare year, a one-digit
+    /// month and surrounding blanks, which Java's ISO parser refuses.</item>
+    /// <item>A string against a <c>timestamp</c>: an ISO local date-time with no offset; against a
+    /// <c>timestamptz</c>, one whose offset is zero. Spark reads a missing offset in the session's zone.</item>
+    /// <item>A decimal against a float or double: Spark compares the two as doubles, so a decimal a double holds
+    /// exactly becomes that double.</item>
+    /// </list>
+    /// Comparisons only: an <c>IN</c> list is coerced to a common type by other rules.
+    /// </remarks>
+    private LiteralValue? ConvertLiteral(BoundReference column, LiteralValue literal)
+    {
+        if (literal.IsNull || !_byId.TryGetValue(column.FieldId, out var field) || field.Type is not { } type)
+            return null;
+        switch (type)
+        {
+            case DateType when literal.Type == LiteralValue.Kind.String:
+            {
+                string text = literal.AsString;
+                return text.Length == 10 && text[4] == '-' && text[7] == '-'
+                    && IsoTemporalText.TryParseDate(text, out long days)
+                    && IcebergLiterals.TryDateLiteral(days, out var date)
+                        ? date
+                        : (LiteralValue?)null;
+            }
+            case TimestampType or TimestamptzType when literal.Type == LiteralValue.Kind.String:
+            {
+                string text = literal.AsString;
+                var wanted = type is TimestampType ? IsoTemporalText.Offset.None : IsoTemporalText.Offset.Zero;
+                if (text.Length < 10 || text[4] != '-' || text[7] != '-'
+                    || !IsoTemporalText.TryParseTimestamp(text, out long days, out long nanos, out var offset)
+                    || offset != wanted || nanos % 1000 != 0)
+                    return null;
+                return IcebergLiterals.TryMicrosLiteral(days * 86_400_000_000L + nanos / 1000, out var ts) ? ts : (LiteralValue?)null;
+            }
+            case FloatType or DoubleType when literal.Type is LiteralValue.Kind.Decimal or LiteralValue.Kind.HighPrecisionDecimal:
+            {
+                var (unscaled, scale) = literal.Type == LiteralValue.Kind.Decimal
+                    ? Unscaled(literal.AsDecimal)
+                    : literal.AsHighPrecisionDecimal;
+                return ExactDouble(unscaled, scale) is { } d ? LiteralValue.Of(d) : (LiteralValue?)null;
+            }
+        }
+        return null;
+    }
+
+    private static (BigInteger Unscaled, int Scale) Unscaled(decimal value)
+    {
+        int[] bits = decimal.GetBits(value);
+        var magnitude = new BigInteger((uint)bits[0]) | (new BigInteger((uint)bits[1]) << 32) | (new BigInteger((uint)bits[2]) << 64);
+        return (bits[3] < 0 ? -magnitude : magnitude, (bits[3] >> 16) & 0xFF);
+    }
+
+    /// <summary>The double equal to <c>unscaled / 10^scale</c>, or null when no double is.</summary>
+    private static double? ExactDouble(BigInteger unscaled, int scale)
+    {
+        if (scale < 0 || scale > 400)
+            return null;
+        // Round to a double, then check the rounding was exact in integer arithmetic: d = m * 2^e.
+        double d = (double)unscaled / Math.Pow(10, scale);
+        if (double.IsNaN(d) || double.IsInfinity(d))
+            return null;
+        if (d == 0)
+            return unscaled.IsZero ? 0.0 : null;
+        long bits = BitConverter.DoubleToInt64Bits(d);
+        int exponent = (int)((bits >> 52) & 0x7FF);
+        long mantissa = bits & 0xF_FFFF_FFFF_FFFFL;
+        if (exponent == 0)
+            exponent++;
+        else
+            mantissa |= 1L << 52;
+        exponent -= 1075;
+        var m = new BigInteger(bits < 0 ? -mantissa : mantissa);
+        var pow10 = BigInteger.Pow(10, scale);
+        bool equal = exponent >= 0
+            ? m * BigInteger.Pow(2, exponent) * pow10 == unscaled
+            : m * pow10 == unscaled * BigInteger.Pow(2, -exponent);
+        return equal ? d : null;
+    }
 
     /// <summary>
     /// The primitive field an accessor is handed for <paramref name="column"/>, the bound name. False for a

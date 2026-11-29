@@ -700,7 +700,8 @@ manifest EW rewrote. Remaining gaps:
   disagree on UUID order. Summaries are then left out for the whole
   manifest (`partitions = null`, which readers treat as unknown), never
   written with a bound missing. Foreign summaries are carried through
-  unchanged. Planning doesn't use summaries yet (Phase 1).
+  unchanged. Scan planning prunes data manifests by them; a UUID summary
+  written by another implementation bounds nothing.
 - **Rewrites refuse what they can't keep.** A commit rewrites a manifest
   only if every field it holds is modelled. A manifest with a populated
   field this library doesn't know throws `NotSupportedException` instead
@@ -746,12 +747,20 @@ partition and referenced data file, with a deletion vector replacing the
 file's position deletes), but nothing reads them yet: there is no data read
 path (#954 items 9 and 10).
 
-**Scan planning (#954 item 8).** `TableScan` prunes data files by column
-metrics only: not yet by manifest partition summaries or partition tuples,
-so a partition filter plans more files than Iceberg Java does (never
-fewer). Each task's residual is the whole filter. It also attaches an
-equality delete whose key ranges cannot overlap the data file's, which Java
-skips. `AsOfTime` picks the latest snapshot of any branch at or before the
+**Scan planning (#954 item 8).** `TableScan` prunes data manifests by their
+partition summaries and data files by their partition tuples and column
+metrics, and simplifies each task's residual by its partition, as Iceberg
+Java does; on the Spark corpus it plans exactly Java's data files. Where the
+two order values differently it keeps more: a partition or manifest that
+may hold NaN is kept for `x > 5`, since NaN sorts above every number in the
+row evaluator's order. A literal compared with a column of another type is
+converted only where Java's binding and Spark's cast agree: `yyyy-MM-dd`
+for a date, an ISO date-time without an offset for a `timestamp` and with a
+zero offset for a `timestamptz`, and a decimal a double holds exactly for a
+float or double. Any other literal of another type prunes nothing, and IN
+lists aren't converted. Delete manifests and files aren't pruned by the
+filter yet, and an equality delete whose key ranges cannot overlap the data
+file's is still attached, which Java skips (PR 3). `AsOfTime` picks the latest snapshot of any branch at or before the
 time (`TimeTravel.AsOfTimestamp`), where Java follows the main branch's
 snapshot log. No incremental scans or split planning.
 
