@@ -112,6 +112,8 @@ public interface ICatalog
     /// <param name="ct">Cancellation token.</param>
     /// <exception cref="NoSuchTableException">The source table does not exist.</exception>
     /// <exception cref="TableAlreadyExistsException">A table with the target identifier already exists.</exception>
+    /// <exception cref="NotSupportedException">The catalog cannot rename tables, as <see cref="FileSystemCatalog"/>
+    /// cannot.</exception>
     Task RenameTableAsync(
         TableIdentifier from, TableIdentifier to, CancellationToken ct = default);
 

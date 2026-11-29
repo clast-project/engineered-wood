@@ -35,7 +35,6 @@ namespace EngineeredWood.Iceberg.Serialization;
 [JsonSerializable(typeof(ManifestEntry))]
 [JsonSerializable(typeof(ManifestListEntry))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
-[JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(IReadOnlyDictionary<string, string>))]
 [JsonSerializable(typeof(IReadOnlyList<Schema>))]
 [JsonSerializable(typeof(IReadOnlyList<PartitionSpec>))]

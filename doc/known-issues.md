@@ -777,21 +777,14 @@ unreadable. Gaps:
 - A commit is checked against the base's metadata version and table UUID.
   A drop and re-create that lands between that check and the
   create-if-absent is not detected.
-- Drop and rename can't be made conditional on concurrent commits in the
-  Hadoop layout; only a tombstone version, which other Hadoop-catalog
-  readers would see as a broken table, could do that. So `FileSystemCatalog`
-  narrows the window:
-  - A drop deletes versions until a listing finds none, and gives up with
-    `CommitFailedException` after 5 rounds.
-  - A rename re-checks the source's version before and after removing it.
-    If a commit landed, the rename undoes its copy and fails, and the source
-    keeps its name.
-
-  A commit that publishes after the last check still re-creates a dropped
-  table at its version, or leaves a renamed table under both names. Iceberg
-  Java's Hadoop catalog doesn't guard drop either and has no rename. Use a
-  catalog with server-side commits (REST, planned in #955) when drops or
-  renames race with writers.
+- A drop can't be made conditional on concurrent commits in the Hadoop
+  layout; only a tombstone version, which other Hadoop-catalog readers would
+  see as a broken table, could do that. So `FileSystemCatalog` narrows the
+  window: a drop deletes versions until a listing finds none, and gives up
+  with `CommitFailedException` after 5 rounds. A commit that publishes after
+  the last check still re-creates the dropped table at its version. Iceberg
+  Java's Hadoop catalog doesn't guard drop either. Use a catalog with
+  server-side commits (REST, planned in #955) when drops race with writers.
 - Only uncompressed `v<N>.metadata.json` is recognised, not
   `v<N>.gz.metadata.json`, and not the `<NNNNN>-<uuid>.metadata.json` names
   of catalogs that don't use the Hadoop layout.
@@ -800,23 +793,22 @@ unreadable. Gaps:
   deletes the version files, the hint, and the manifest lists, manifests and
   statistics files, and keeps data and delete files. A purge deletes those
   too, as Iceberg Java's `CatalogUtil.dropTableData` does. Both delete only
-  files under the table's own locations: its location and any it was renamed
-  from. A purge reports any other referenced file in
+  files under the table's location. A purge reports any other referenced file in
   `PurgeResult.FilesOutsideTable` and leaves it in place. Neither deletes a
   file under the table's directory that no metadata references, such as one
   a failed commit left behind, and neither removes empty directories. If a
   manifest list or manifest is missing or unreadable, a purge refuses before
   deleting anything; a drop without `purge` skips it. A purge that races a
   commit leaves the files that commit added.
-- `RenameTableAsync` moves no files. It writes the destination's `v1` and
-  removes the source's version files and hint. The renamed table's manifests
-  and data stay under the old path and are still referenced from there. The
-  rename records the old location in the table property
-  `engineered-wood.previous-locations`, which a commit cannot change, so a
-  drop, a purge and snapshot expiry treat the files there as the table's
-  own. A table later created under the old name shares that directory; since
-  drops no longer delete by listing, dropping or purging it leaves the
-  renamed table's files alone.
+- `RenameTableAsync` throws `NotSupportedException`, as Iceberg Java's
+  `HadoopCatalog` does (#983). In the Hadoop layout a table is its directory.
+  A rename that moved no files would leave the table's manifests and data in
+  the old directory, which a later table of that name also uses; that
+  table's drop would delete them (Java's Hadoop catalog deletes the whole
+  directory, even without `purge`). Moving them means rewriting every
+  manifest list and manifest. Catalogs that keep the table pointer
+  elsewhere (JDBC, Hive, REST) rename by moving the pointer and keep the
+  table's location; see #1026 for where `FileSystemCatalog` goes from here.
 
 ### Correctness / interop issues
 

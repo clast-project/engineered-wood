@@ -2,79 +2,15 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using EngineeredWood.Iceberg.Manifest;
-using EngineeredWood.Iceberg.Serialization;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg;
 
-/// <summary>
-/// Which files belong to a table, and every file its metadata reaches. A table's own files are those under its
-/// location or under a location it was renamed from (<see cref="PreviousLocationsProperty"/>): a rename in a
-/// file-system catalog moves no files, so the files written before it stay where they were.
-/// </summary>
+/// <summary>Every file a table's metadata reaches, for a drop or purge to delete (#983).</summary>
 internal static class TableFiles
 {
-    /// <summary>
-    /// The table property listing, as a JSON array, the locations a table was renamed from. Written and kept by
-    /// <see cref="FileSystemCatalog"/>.
-    /// </summary>
-    public const string PreviousLocationsProperty = "engineered-wood.previous-locations";
-
     /// <summary>How many files are read or deleted at once.</summary>
     private const int Concurrency = 16;
-
-    /// <summary>The locations a table was renamed from, skipping any entry that is not a location.</summary>
-    public static List<StorageLocation> PreviousLocations(TableMetadata metadata)
-    {
-        var result = new List<StorageLocation>();
-        if (!metadata.Properties.TryGetValue(PreviousLocationsProperty, out var json))
-            return result;
-        List<string>? values;
-        try
-        {
-            values = IcebergJsonSerializer.Deserialize<List<string>>(json);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return result;
-        }
-        foreach (var value in values ?? [])
-        {
-            if (StorageLocation.TryParse(value, out var location) && !location!.EndsWithSeparator)
-                result.Add(location);
-        }
-        return result;
-    }
-
-    /// <summary>The table's location followed by the locations it was renamed from.</summary>
-    public static List<StorageLocation> OwnedLocations(TableMetadata metadata)
-    {
-        var result = new List<StorageLocation> { StorageLocation.Parse(metadata.Location) };
-        result.AddRange(PreviousLocations(metadata));
-        return result;
-    }
-
-    /// <summary>
-    /// The properties of a table moving from <paramref name="from"/> to <paramref name="to"/>: the previous
-    /// locations gain <paramref name="from"/> and lose <paramref name="to"/> (a table renamed back).
-    /// </summary>
-    public static Dictionary<string, string> PropertiesAfterRename(
-        TableMetadata metadata, StorageLocation from, StorageLocation to)
-    {
-        var previous = PreviousLocations(metadata);
-        previous.Add(from);
-        var kept = previous.Where(l => l != to).Distinct().Select(l => l.ToString()).ToList();
-        var properties = metadata.Properties.ToDictionary(kv => kv.Key, kv => kv.Value);
-        if (kept.Count == 0)
-            properties.Remove(PreviousLocationsProperty);
-        else
-            properties[PreviousLocationsProperty] = IcebergJsonSerializer.Serialize(kept);
-        return properties;
-    }
-
-    /// <summary>Whether <paramref name="file"/> lies under one of <paramref name="owned"/>.</summary>
-    public static bool IsUnder(IReadOnlyList<StorageLocation> owned, string file) =>
-        StorageLocation.TryParse(file, out var location) && owned.Any(o => location!.IsUnder(o));
 
     /// <summary>
     /// Every file the metadata reaches, each once however many snapshots name it: manifest lists, manifests and
