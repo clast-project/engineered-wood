@@ -98,7 +98,10 @@ internal static class TransformFunctions
                 return LiteralValue.Of(unchecked(l - (((l % width) + width) % width)));
             case DecimalType:
                 // The unscaled value, floored to a multiple of the width, at the same scale. The result can need
-                // one more digit than the precision (-9.99 by 10 at scale 2 is -10.00), as in Java.
+                // one more digit than the precision (-9.99 by 10 at scale 2 is -10.00), as in Java. Java then
+                // refuses to write a manifest holding it ("Cannot write value as decimal(9,2), too large"), so no
+                // table holds such a partition value, and EW's manifest encoders refuse it the same way. The
+                // value stays usable in memory: a projected filter bound compares with it.
                 var (unscaled, scale) = value.AsHighPrecisionDecimal;
                 var remainder = ((unscaled % width) + width) % width;
                 return LiteralValue.HighPrecisionDecimalOf(unscaled - remainder, scale);
