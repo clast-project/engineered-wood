@@ -131,7 +131,7 @@ public class FileSystemCatalogTests : IDisposable
     }
 
     [Fact]
-    public async Task DropTable_Purge_DeletesDirectory()
+    public async Task DropTable_Purge_LeavesNoFileUnderTheTable()
     {
         await _catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
@@ -139,21 +139,25 @@ public class FileSystemCatalogTests : IDisposable
 
         await _catalog.DropTableAsync(id, purge: true);
 
-        Assert.False(Directory.Exists(table.Location));
+        Assert.False(await _catalog.TableExistsAsync(id));
+        var dir = TestResolvers.LocalPath(table.Location);
+        Assert.True(!Directory.Exists(dir) || !Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any());
     }
 
     [Fact]
-    public async Task RenameTable_Succeeds()
+    public async Task RenameTable_IsRefused_AndLeavesTheTable()
     {
+        // As Iceberg Java's HadoopCatalog refuses: the table's files would stay in a directory a later table of
+        // the old name also uses (#983).
         await _catalog.CreateNamespaceAsync(_ns);
         var from = new TableIdentifier(_ns, "old");
         var to = new TableIdentifier(_ns, "new_name");
         await _catalog.CreateTableAsync(from, _schema);
 
-        await _catalog.RenameTableAsync(from, to);
+        await Assert.ThrowsAsync<NotSupportedException>(() => _catalog.RenameTableAsync(from, to));
 
-        Assert.False(await _catalog.TableExistsAsync(from));
-        Assert.True(await _catalog.TableExistsAsync(to));
+        Assert.True(await _catalog.TableExistsAsync(from));
+        Assert.False(await _catalog.TableExistsAsync(to));
     }
 
     [Fact]

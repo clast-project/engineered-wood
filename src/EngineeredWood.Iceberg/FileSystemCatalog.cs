@@ -74,7 +74,7 @@ public sealed class FileSystemCatalog : ICatalog
     private StorageLocation DefaultLocation(TableIdentifier identifier) => _warehouse.Combine(TablePath(identifier));
 
     /// <summary>
-    /// <see cref="DefaultLocation"/>, for a table about to be created or renamed there. The location is written into
+    /// <see cref="DefaultLocation"/>, for a table about to be created there. The location is written into
     /// the metadata as text and parsed by every later read, so it must read back as itself: under a <c>file:</c>
     /// warehouse a <c>#</c> or <c>?</c> in a name would start a fragment or query.
     /// </summary>
@@ -356,8 +356,8 @@ public sealed class FileSystemCatalog : ICatalog
                 "one, which no engine can resolve; they cannot be loaded.");
 
         // What create and commit hold this catalog's tables to, a load holds them to as well, so nothing loaded here
-        // can be renamed or purged into a state a commit would refuse: the table lives at its path under the
-        // warehouse (a purge deletes that path), and the files it names are absolute.
+        // can be purged into a state a commit would refuse: the table lives at its path under the
+        // warehouse (a purge deletes what it references there), and the files it names are absolute.
         if (location != DefaultLocation(identifier))
             throw new FormatException(
                 $"{identifier}'s metadata gives its location as '{metadata.Location}', but this catalog keeps it at " +
@@ -371,83 +371,137 @@ public sealed class FileSystemCatalog : ICatalog
     }
 
     /// <summary>
-    /// Drops a table by deleting its metadata directory. With <paramref name="purge"/>, every file under the
-    /// table's directory goes, data included; without it, data files are left in place. A renamed table's
-    /// manifests and data stay under the directory it was created in (see <see cref="RenameTableAsync"/>), so a
-    /// purge does not reach them (#983).
+    /// <para>Drops a table. Its version files and version hint are deleted, and so are the manifest lists, manifests
+    /// and statistics files its metadata references; data and delete files are left in place. With
+    /// <paramref name="purge"/>, this is <see cref="PurgeTableAsync"/>, which deletes those as well.</para>
+    /// <para>Files are deleted by what the metadata references, not by listing the table's directory, as Iceberg
+    /// Java's purge does (#983). A file the drop cannot read the references of (a missing or unreadable manifest
+    /// list) is skipped, so a broken table can still be dropped. Files the metadata references outside the table's
+    /// location are never deleted (see <see cref="PurgeTableAsync"/>).</para>
     /// </summary>
     public async Task DropTableAsync(
         TableIdentifier identifier, bool purge = false, CancellationToken ct = default)
     {
+        if (purge)
+        {
+            await PurgeTableAsync(identifier, ct).ConfigureAwait(false);
+            return;
+        }
+
         if (!await TableExistsAsync(identifier, ct).ConfigureAwait(false))
             throw new NoSuchTableException(identifier);
 
-        // A commit can publish a new version while the old ones are being deleted, so delete until a listing
-        // finds none. That narrows the race but cannot close it: the Hadoop layout has no way to make the
-        // delete conditional, so a commit that publishes after the last listing re-creates the table at its
-        // version (see doc/known-issues.md, "Commits").
+        // A table this catalog cannot load (one written with a relative location, say) can still be dropped; only
+        // its version files then go.
+        List<string> owned = [];
+        try
+        {
+            var table = await LoadTableAsync(identifier, ct).ConfigureAwait(false);
+            var reachable = await TableFiles.ReachableAsync(
+                new LocationFileSystem(Resolver), table.Metadata, includeContent: false, strict: false, ct)
+                .ConfigureAwait(false);
+            // A reference that names no file is skipped: a drop does what it can.
+            (owned, _, _) = Partition(table.Metadata, reachable);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or FileNotFoundException
+            or UnsupportedTableFeatureException)
+        {
+        }
+
+        await RemoveAllVersionsAsync(identifier, ct).ConfigureAwait(false);
+        await TableFiles.DeleteAsync(new LocationFileSystem(Resolver), owned, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <para>Drops a table and deletes every file its metadata references, as Iceberg Java's
+    /// <c>CatalogUtil.dropTableData</c> does: each snapshot's manifest list, the manifests it lists and the data and
+    /// delete files they list, and statistics and partition-statistics files; then its version files and hint.</para>
+    /// <para>Only files under the table's location are deleted. A file the metadata references anywhere else (after
+    /// a copy or a migration it may be another table's) is left in place and reported in
+    /// <see cref="PurgeResult.FilesOutsideTable"/>. Files under the table's directory that no metadata references (a
+    /// failed commit's, say) are not deleted.</para>
+    /// <para>Every manifest list and manifest is read before anything is deleted. If one is missing or cannot be
+    /// read, or the metadata references a file by something that is not a file's location, the purge throws and
+    /// the table is left as it was: those files cannot be found or deleted, and would be left behind.
+    /// <see cref="DropTableAsync"/> without purge still drops such a table.</para>
+    /// <para>Every referenced path is held in memory at once, so a table with tens of millions of files needs
+    /// gigabytes (#1027).</para>
+    /// </summary>
+    public async Task<PurgeResult> PurgeTableAsync(TableIdentifier identifier, CancellationToken ct = default)
+    {
+        var table = await LoadTableAsync(identifier, ct).ConfigureAwait(false);
+        var fs = new LocationFileSystem(Resolver);
+        var reachable = await TableFiles.ReachableAsync(fs, table.Metadata, includeContent: true, strict: true, ct)
+            .ConfigureAwait(false);
+        var (owned, outside, invalid) = Partition(table.Metadata, reachable);
+        // Refused before anything is deleted, as an unreadable manifest is: deleting the rest would end the table
+        // while leaving this file, whatever it is, in place.
+        if (invalid.Count > 0)
+            throw new FormatException(
+                $"{identifier}'s metadata references '{invalid[0]}', which is not the location of a file, so it cannot " +
+                "be deleted; the table was not purged. DropTableAsync without purge drops it, leaving its data files.");
+
+        // Versions committed while the files were being read are deleted too, but the files they added are not
+        // known here and are left behind.
+        await RemoveAllVersionsAsync(identifier, ct).ConfigureAwait(false);
+        await TableFiles.DeleteAsync(fs, owned, ct).ConfigureAwait(false);
+        return new PurgeResult(owned, outside);
+    }
+
+    /// <summary>
+    /// Splits referenced files into those under the table's location, those elsewhere, and references that are
+    /// not the location of a file (relative, or ending with a separator, which names a prefix: #984), which no
+    /// file system can delete.
+    /// </summary>
+    private static (List<string> Owned, List<string> Outside, List<string> Invalid) Partition(
+        TableMetadata metadata, List<string> files)
+    {
+        var location = StorageLocation.Parse(metadata.Location);
+        var owned = new List<string>();
+        var outside = new List<string>();
+        var invalid = new List<string>();
+        foreach (var file in files)
+        {
+            if (!LocationFileSystem.IsFileLocation(file))
+                invalid.Add(file);
+            else
+                (StorageLocation.Parse(file).IsUnder(location) ? owned : outside).Add(file);
+        }
+        return (owned, outside, invalid);
+    }
+
+    /// <summary>
+    /// Deletes the table's versions until a listing finds none. A commit can publish a new version while the old
+    /// ones are being deleted; this narrows the race but cannot close it: the Hadoop layout has no way to make the
+    /// delete conditional, so a commit that publishes after the last listing re-creates the table at its version
+    /// (see doc/known-issues.md, "Commits").
+    /// </summary>
+    private async ValueTask RemoveAllVersionsAsync(TableIdentifier identifier, CancellationToken ct)
+    {
         for (var round = 1; ; round++)
         {
             await RemoveVersionsAsync(identifier, ct).ConfigureAwait(false);
             if ((await ListVersionsAsync(identifier, ct).ConfigureAwait(false)).Count == 0)
-                break;
+                return;
             if (round == MaxRemovalRounds)
                 throw new CommitFailedException(identifier,
                     $"new versions kept being committed while the table was dropped ({round} rounds); it was not dropped.");
         }
-
-        var prefix = (purge ? TablePath(identifier) : MetadataDir(identifier)) + "/";
-        var remaining = new List<string>();
-        await foreach (var file in _fs.ListAsync(prefix, ct).ConfigureAwait(false))
-            remaining.Add(file.Path);
-        foreach (var path in remaining)
-            await _fs.DeleteAsync(path, ct).ConfigureAwait(false);
     }
 
-    public async Task RenameTableAsync(
-        TableIdentifier from, TableIdentifier to, CancellationToken ct = default)
-    {
-        var current = await LoadTableAsync(from, ct).ConfigureAwait(false);
-
-        if (!await _fs.ExistsAsync(NamespacePropertiesPath(to.Namespace), ct).ConfigureAwait(false))
-            throw new NoSuchNamespaceException(to.Namespace);
-
-        // The destination is created like a new table, so a concurrent create or rename of `to` loses
-        // cleanly. Then only the source's version files and hint go: the renamed table's snapshots still
-        // name the manifest lists and manifests under the source's metadata directory, and its data files
-        // stay where they are. Nothing is moved.
-        var baseVersion = ParseBaseVersion(current);
-        var renamed = current.Metadata with
-        {
-            Location = ReadableLocation(to).ToString(),
-            MetadataLog = [],
-        };
-        await CreateAsync(to, renamed, ct).ConfigureAwait(false);
-
-        try
-        {
-            // A commit to the source after it was loaded would be lost by copying the loaded version, so
-            // undo the destination and fail instead. Checked before the source is touched...
-            // The version number alone is not enough: a drop and re-create of the source starts again at v1,
-            // and removing that would delete an unrelated table.
-            if (await FindCurrentVersionAsync(from, ct).ConfigureAwait(false) != baseVersion ||
-                await ReadTableUuidAsync(from, baseVersion, ct).ConfigureAwait(false) != current.Metadata.TableUuid)
-                throw new CommitFailedException(from, "the table changed while it was being renamed; it was not renamed.");
-
-            // ...and again after its versions up to the loaded one are gone: one published in between
-            // survives (it holds the complete metadata), so the source keeps its name at that version.
-            await RemoveVersionsAsync(from, ct, upTo: baseVersion).ConfigureAwait(false);
-            if ((await ListVersionsAsync(from, ct).ConfigureAwait(false)).Count > 0)
-                throw new CommitFailedException(from,
-                    "a commit landed while the table was being renamed; it keeps its old name at that commit.");
-        }
-        catch (CommitFailedException)
-        {
-            // Only the v1 this rename wrote: a version someone already committed on top of it is theirs.
-            await RemoveVersionsAsync(to, CancellationToken.None, upTo: 1).ConfigureAwait(false);
-            throw;
-        }
-    }
+    /// <summary>
+    /// Not supported, as in Iceberg Java's <c>HadoopCatalog</c> ("Cannot rename Hadoop tables"). In this layout a
+    /// table is its directory under the warehouse, and its manifests and data are under that directory. A rename
+    /// that moved no files would leave them in a directory that a later table of the old name also uses, where
+    /// that table's drop deletes them (Iceberg Java's Hadoop catalog deletes the whole directory, even without
+    /// purge); moving them would mean rewriting every manifest list and manifest (#983).
+    /// </summary>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public Task RenameTableAsync(
+        TableIdentifier from, TableIdentifier to, CancellationToken ct = default) =>
+        throw new NotSupportedException(
+            "A file-system catalog cannot rename tables: a table is its directory under the warehouse, and its " +
+            "files would stay in the old one. Iceberg Java's HadoopCatalog refuses renames for the same reason.");
 
     public async Task<bool> TableExistsAsync(
         TableIdentifier identifier, CancellationToken ct = default)
@@ -522,15 +576,11 @@ public sealed class FileSystemCatalog : ICatalog
     /// versions oldest first, so a removal that fails part way leaves the newest versions (which a reader
     /// would find) rather than resurrecting an older one.
     /// </summary>
-    private async ValueTask RemoveVersionsAsync(TableIdentifier identifier, CancellationToken ct, int? upTo = null)
+    private async ValueTask RemoveVersionsAsync(TableIdentifier identifier, CancellationToken ct)
     {
         await _fs.DeleteAsync(VersionHintPath(identifier), ct).ConfigureAwait(false);
-        foreach (var (version, path) in await ListVersionsAsync(identifier, ct).ConfigureAwait(false))
-        {
-            if (upTo is { } last && version > last)
-                break;
+        foreach (var (_, path) in await ListVersionsAsync(identifier, ct).ConfigureAwait(false))
             await _fs.DeleteAsync(path, ct).ConfigureAwait(false);
-        }
     }
 
     /// <summary>

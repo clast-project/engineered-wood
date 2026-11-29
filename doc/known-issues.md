@@ -777,33 +777,43 @@ unreadable. Gaps:
 - A commit is checked against the base's metadata version and table UUID.
   A drop and re-create that lands between that check and the
   create-if-absent is not detected.
-- Drop and rename can't be made conditional on concurrent commits in the
-  Hadoop layout; only a tombstone version, which other Hadoop-catalog
-  readers would see as a broken table, could do that. So `FileSystemCatalog`
-  narrows the window:
-  - A drop deletes versions until a listing finds none, and gives up with
-    `CommitFailedException` after 5 rounds.
-  - A rename re-checks the source's version before and after removing it.
-    If a commit landed, the rename undoes its copy and fails, and the source
-    keeps its name.
-
-  A commit that publishes after the last check still re-creates a dropped
-  table at its version, or leaves a renamed table under both names. Iceberg
-  Java's Hadoop catalog doesn't guard drop either and has no rename. Use a
-  catalog with server-side commits (REST, planned in #955) when drops or
-  renames race with writers.
+- A drop can't be made conditional on concurrent commits in the Hadoop
+  layout; only a tombstone version, which other Hadoop-catalog readers would
+  see as a broken table, could do that. So `FileSystemCatalog` narrows the
+  window: a drop deletes versions until a listing finds none, and gives up
+  with `CommitFailedException` after 5 rounds. A commit that publishes after
+  the last check still re-creates the dropped table at its version. Iceberg
+  Java's Hadoop catalog doesn't guard drop either. Use a catalog with
+  server-side commits (REST, planned in #955) when drops race with writers.
 - Only uncompressed `v<N>.metadata.json` is recognised, not
   `v<N>.gz.metadata.json`, and not the `<NNNNN>-<uuid>.metadata.json` names
   of catalogs that don't use the Hadoop layout.
-- `DropTableAsync` without `purge` deletes the table's metadata directory and
-  keeps its data files.
-- `RenameTableAsync` moves no files. It writes the destination's `v1` and
-  removes the source's version files and hint. The renamed table's manifests
-  and data stay under the old path and are still referenced from there. A
-  table later created under the old name and dropped with `purge` deletes
-  them, and dropping the renamed table with `purge` leaves them behind:
-  `purge` deletes the table's directory rather than the files its metadata
-  references, as Iceberg Java's purge does (#983).
+- `DropTableAsync` and `PurgeTableAsync` delete what the table's metadata
+  references, not what a listing of its directory finds (#983). A drop
+  deletes the version files, the hint, and the manifest lists, manifests and
+  statistics files, and keeps data and delete files. A purge deletes those
+  too, as Iceberg Java's `CatalogUtil.dropTableData` does. Both delete only
+  files under the table's location. A purge reports any other referenced file in
+  `PurgeResult.FilesOutsideTable` and leaves it in place. Neither deletes a
+  file under the table's directory that no metadata references, such as one
+  a failed commit left behind, and neither removes empty directories. If a
+  manifest list or manifest is missing or unreadable, a purge refuses before
+  deleting anything; a drop without `purge` skips it. A purge that races a
+  commit leaves the files that commit added.
+- A purge holds every path the table's metadata references in memory at
+  once: it reads every manifest before deleting anything, and
+  `PurgeResult.DeletedFiles` lists them all. At around 100-character paths
+  that is roughly 2-3 GB for 10 million files. A two-pass purge that bounds
+  this is #1027.
+- `RenameTableAsync` throws `NotSupportedException`, as Iceberg Java's
+  `HadoopCatalog` does (#983). In the Hadoop layout a table is its directory.
+  A rename that moved no files would leave the table's manifests and data in
+  the old directory, which a later table of that name also uses; that
+  table's drop would delete them (Java's Hadoop catalog deletes the whole
+  directory, even without `purge`). Moving them means rewriting every
+  manifest list and manifest. Catalogs that keep the table pointer
+  elsewhere (JDBC, Hive, REST) rename by moving the pointer and keep the
+  table's location; see #1026 for where `FileSystemCatalog` goes from here.
 
 ### Correctness / interop issues
 

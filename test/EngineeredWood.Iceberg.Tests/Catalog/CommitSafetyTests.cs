@@ -329,8 +329,11 @@ public class CommitSafetyTests : IDisposable
         Assert.EndsWith("/v1.metadata.json", recreated.MetadataLocation);
         Assert.False((await catalog.LoadTableAsync(id)).Metadata.Properties.ContainsKey("old"));
 
+        // The metadata references it nowhere, and a purge deletes what the metadata references, not what is under
+        // the table's directory (#983).
         await catalog.DropTableAsync(id, purge: true);
-        Assert.False(System.IO.File.Exists(TestResolvers.LocalPath(dataFile)));
+        Assert.False(await catalog.TableExistsAsync(id));
+        Assert.True(System.IO.File.Exists(TestResolvers.LocalPath(dataFile)));
     }
 
     [Fact]
@@ -349,23 +352,6 @@ public class CommitSafetyTests : IDisposable
         Assert.Equal([id], await catalog.ListTablesAsync(_ns));
         Assert.False(await catalog.TableExistsAsync(new TableIdentifier(_ns, "ghost")));
         await Assert.ThrowsAsync<NamespaceNotEmptyException>(() => catalog.DropNamespaceAsync(child));
-    }
-
-    [Fact]
-    public async Task Rename_MovesTheMetadataAndFreesTheOldName()
-    {
-        var (catalog, id, table) = await CreateTableAsync();
-        await catalog.CommitTableAsync(table, WithProperty(table.Metadata, "k", "v"));
-        var to = new TableIdentifier(_ns, "renamed");
-
-        await catalog.RenameTableAsync(id, to);
-
-        Assert.False(await catalog.TableExistsAsync(id));
-        var moved = await catalog.LoadTableAsync(to);
-        Assert.Equal("v", moved.Metadata.Properties["k"]);
-        Assert.Equal(catalog.Warehouse.Combine("db/renamed").ToString(), moved.Location);
-        Assert.Empty(moved.Metadata.MetadataLog);
-        Assert.EndsWith("/v1.metadata.json", moved.MetadataLocation);
     }
 
     // --- InMemoryCatalog ---
@@ -476,25 +462,6 @@ public class CommitSafetyTests : IDisposable
     // --- Review fixes ---
 
     [Fact]
-    public async Task Rename_KeepsTheManifestsTheRenamedTableStillReads()
-    {
-        var (catalog, id, table) = await CreateTableAsync();
-        var ops = new TableOperations(TestResolvers.For(_fs));
-        await catalog.CommitTableAsync(table, await ops.AppendFilesAsync(table.Metadata, [File("a")]));
-        var to = new TableIdentifier(_ns, "renamed");
-
-        await catalog.RenameTableAsync(id, to);
-
-        Assert.False(await catalog.TableExistsAsync(id));
-        var moved = await catalog.LoadTableAsync(to);
-        Assert.Equal(["s3://bucket/db/t/data/a.parquet"], (await ops.ListDataFilesAsync(moved.Metadata)).Select(f => f.FilePath));
-        Assert.Single((await new TableScan(moved.Metadata, TestResolvers.For(_fs)).PlanFilesAsync()).DataFiles);
-
-        var appended = await catalog.CommitTableAsync(moved, await ops.AppendFilesAsync(moved.Metadata, [File("b")]));
-        Assert.Equal(2, (await ops.ListDataFilesAsync(appended.Metadata)).Count);
-    }
-
-    [Fact]
     public async Task CancellationAfterPublication_StillReportsTheCommit()
     {
         var fs = new HintWriteCancelledFileSystem(_fs);
@@ -567,33 +534,6 @@ public class CommitSafetyTests : IDisposable
     }
 
     [Fact]
-    public async Task Rename_DoesNotDeleteASourceThatWasRecreated()
-    {
-        var (_, id, original) = await CreateTableAsync();
-        var to = new TableIdentifier(_ns, "renamed");
-        var other = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
-        var hooked = new HookedFileSystem(_fs)
-        {
-            // Just before the destination's v1 is written, the source is dropped and re-created: a different
-            // table, at the same v1.
-            BeforeTryWrite = async path =>
-            {
-                if (path != "db/renamed/metadata/v1.metadata.json")
-                    return;
-                await other.DropTableAsync(id);
-                await other.CreateTableAsync(id, _schema);
-            },
-        };
-        var catalog = TestResolvers.Catalog(hooked, _warehouse);
-
-        await Assert.ThrowsAsync<CommitFailedException>(() => catalog.RenameTableAsync(id, to));
-
-        Assert.False(await catalog.TableExistsAsync(to));
-        var source = await catalog.LoadTableAsync(id);
-        Assert.NotEqual(original.Metadata.TableUuid, source.Metadata.TableUuid);
-    }
-
-    [Fact]
     public async Task CommitWithRetry_StartsNoAttemptAfterTheTimeout()
     {
         var (catalog, id, _) = await CreateTableAsync();
@@ -631,48 +571,6 @@ public class CommitSafetyTests : IDisposable
         var other = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
         var current = await other.LoadTableAsync(id);
         await other.CommitTableAsync(current, WithProperty(current.Metadata, key, value));
-    }
-
-    [Fact]
-    public async Task Rename_FailsAndUndoesTheCopy_WhenTheSourceChangedAfterItWasLoaded()
-    {
-        var (_, id, _) = await CreateTableAsync();
-        var to = new TableIdentifier(_ns, "renamed");
-        var hooked = new HookedFileSystem(_fs)
-        {
-            // Just before the destination's v1 is written, another writer commits v2 to the source.
-            BeforeTryWrite = path => path == "db/renamed/metadata/v1.metadata.json"
-                ? CommitElsewhereAsync(id, "late", "commit")
-                : Task.CompletedTask,
-        };
-        var catalog = TestResolvers.Catalog(hooked, _warehouse);
-
-        await Assert.ThrowsAsync<CommitFailedException>(() => catalog.RenameTableAsync(id, to));
-
-        Assert.False(await catalog.TableExistsAsync(to));
-        var source = await catalog.LoadTableAsync(id);
-        Assert.Equal("commit", source.Metadata.Properties["late"]);
-        Assert.EndsWith("/v2.metadata.json", source.MetadataLocation);
-    }
-
-    [Fact]
-    public async Task Rename_KeepsACommitThatLandsWhileTheSourceIsRemoved()
-    {
-        var (_, id, _) = await CreateTableAsync();
-        var to = new TableIdentifier(_ns, "renamed");
-        var hooked = new HookedFileSystem(_fs)
-        {
-            // After the version check, as the source's v1 is deleted, another writer commits v2.
-            BeforeDelete = path => path == "db/t/metadata/v1.metadata.json"
-                ? CommitElsewhereAsync(id, "late", "commit")
-                : Task.CompletedTask,
-        };
-        var catalog = TestResolvers.Catalog(hooked, _warehouse);
-
-        await Assert.ThrowsAsync<CommitFailedException>(() => catalog.RenameTableAsync(id, to));
-
-        Assert.False(await catalog.TableExistsAsync(to));
-        Assert.Equal("commit", (await catalog.LoadTableAsync(id)).Metadata.Properties["late"]);
     }
 
     [Fact]
