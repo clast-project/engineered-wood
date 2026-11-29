@@ -800,6 +800,11 @@ unreadable. Gaps:
   manifest list or manifest is missing or unreadable, a purge refuses before
   deleting anything; a drop without `purge` skips it. A purge that races a
   commit leaves the files that commit added.
+- A purge holds every path the table's metadata references in memory at
+  once: it reads every manifest before deleting anything, and
+  `PurgeResult.DeletedFiles` lists them all. At around 100-character paths
+  that is roughly 2-3 GB for 10 million files. A two-pass purge that bounds
+  this is #1027.
 - `RenameTableAsync` throws `NotSupportedException`, as Iceberg Java's
   `HadoopCatalog` does (#983). In the Hadoop layout a table is its directory.
   A rename that moved no files would leave the table's manifests and data in

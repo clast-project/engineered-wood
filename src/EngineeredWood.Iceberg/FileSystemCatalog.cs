@@ -424,6 +424,8 @@ public sealed class FileSystemCatalog : ICatalog
     /// read, or the metadata references a file by something that is not a file's location, the purge throws and
     /// the table is left as it was: those files cannot be found or deleted, and would be left behind.
     /// <see cref="DropTableAsync"/> without purge still drops such a table.</para>
+    /// <para>Every referenced path is held in memory at once, so a table with tens of millions of files needs
+    /// gigabytes (#1027).</para>
     /// </summary>
     public async Task<PurgeResult> PurgeTableAsync(TableIdentifier identifier, CancellationToken ct = default)
     {
