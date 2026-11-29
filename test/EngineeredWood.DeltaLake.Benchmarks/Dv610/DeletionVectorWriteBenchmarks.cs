@@ -5,6 +5,7 @@ using Apache.Arrow;
 using BenchmarkDotNet.Attributes;
 using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Table;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Benchmarks.Dv610;
 
@@ -73,7 +74,7 @@ public class DeletionVectorWriteBenchmarks
     {
         var newlyDeleted = new List<long>();
         return RoaringBitmapReader.Deserialize(_existing)
-            .Union(DeletionVectorBuilder.SortedDistinct(_added), newlyDeleted)
+            .Union(RoaringPositionBitmapBuilder.SortedDistinct(_added), newlyDeleted)
             .SerializedBytes();
     }
 

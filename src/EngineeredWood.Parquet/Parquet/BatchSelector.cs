@@ -4,6 +4,7 @@
 using System.Buffers;
 using Apache.Arrow;
 using EngineeredWood.Arrow;
+using EngineeredWood.Scans;
 
 namespace EngineeredWood.Parquet;
 

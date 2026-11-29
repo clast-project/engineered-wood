@@ -10,6 +10,7 @@ using EngineeredWood.DeltaLake.ChangeDataFeed;
 using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.Schema;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 using EngineeredWood.Parquet;
 using EngineeredWood.Scans;
@@ -595,27 +596,27 @@ internal static class CdfReader
     private sealed class VectorEdit(RemoveFile remove, AddFile add, DeletionVectorReader dvReader)
     {
         private readonly object _gate = new();
-        private Task<(DeletionVectorBitmap NewlyDeleted, DeletionVectorBitmap Reinserted)>? _diff;
+        private Task<(RoaringPositionBitmap NewlyDeleted, RoaringPositionBitmap Reinserted)>? _diff;
 
         public AddFile Add => add;
 
         /// <summary>The rows the new vector hides that the old one did not, and the rows the old one hid that
         /// the new one no longer does. Reads both vectors, so it fails when VACUUM has removed them.</summary>
-        public Task<(DeletionVectorBitmap NewlyDeleted, DeletionVectorBitmap Reinserted)> DiffAsync(
+        public Task<(RoaringPositionBitmap NewlyDeleted, RoaringPositionBitmap Reinserted)> DiffAsync(
             CancellationToken cancellationToken)
         {
             lock (_gate)
                 return _diff ??= ComputeAsync(cancellationToken);
         }
 
-        private async Task<(DeletionVectorBitmap NewlyDeleted, DeletionVectorBitmap Reinserted)> ComputeAsync(
+        private async Task<(RoaringPositionBitmap NewlyDeleted, RoaringPositionBitmap Reinserted)> ComputeAsync(
             CancellationToken cancellationToken)
         {
             var oldRows = remove.DeletionVector is null
-                ? DeletionVectorBitmap.Empty
+                ? RoaringPositionBitmap.Empty
                 : await dvReader.ReadAsync(remove.DeletionVector, cancellationToken).ConfigureAwait(false);
             var newRows = add.DeletionVector is null
-                ? DeletionVectorBitmap.Empty
+                ? RoaringPositionBitmap.Empty
                 : await dvReader.ReadAsync(add.DeletionVector, cancellationToken).ConfigureAwait(false);
             return (newRows.Except(oldRows), oldRows.Except(newRows));
         }
@@ -665,11 +666,11 @@ internal static class CdfReader
     /// <see cref="ResolveEditAsync"/> before the file is opened, so that a side with nothing to report opens
     /// nothing.</summary>
     private readonly record struct RowFilter(
-        DeletionVectorBitmap? Positions, bool KeepOnlyPositions,
+        RoaringPositionBitmap? Positions, bool KeepOnlyPositions,
         EngineeredWood.DeltaLake.Actions.DeletionVector? Unread = null,
         VectorEdit? Edit = null, bool ReinsertedSide = false)
     {
-        public static RowFilter KeepOnly(DeletionVectorBitmap positions) => new(positions, true);
+        public static RowFilter KeepOnly(RoaringPositionBitmap positions) => new(positions, true);
 
         public static RowFilter Exclude(EngineeredWood.DeltaLake.Actions.DeletionVector? deletionVector) =>
             new(null, false, deletionVector);

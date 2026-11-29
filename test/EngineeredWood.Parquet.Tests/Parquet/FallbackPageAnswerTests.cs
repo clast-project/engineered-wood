@@ -7,6 +7,7 @@ using Apache.Arrow;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
+using EngineeredWood.Scans;
 
 namespace EngineeredWood.Tests.Parquet;
 

@@ -4,11 +4,12 @@
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Tests;
 
 /// <summary>
-/// <see cref="DeletionVectorBitmap"/> against a plain set of positions, over every container kind (array,
+/// <see cref="RoaringPositionBitmap"/> against a plain set of positions, over every container kind (array,
 /// bitmap, run), several sub-bitmaps, and query windows that start and end anywhere: mid-word, mid-container,
 /// across container and sub-bitmap boundaries.
 /// </summary>
@@ -95,7 +96,7 @@ public class DeletionVectorBitmapTests
     public void Empty()
     {
         var bitmap = RoaringBitmapReader.Deserialize(TestRoaringWriter.Serialize([], RunMode.Never));
-        Assert.Same(DeletionVectorBitmap.Empty, bitmap);
+        Assert.Same(RoaringPositionBitmap.Empty, bitmap);
         Assert.Equal(0, bitmap.Count);
         Assert.True(bitmap.IsEmpty);
         Assert.Empty(bitmap);
@@ -248,7 +249,7 @@ public class DeletionVectorBitmapTests
                     bad[at] = (byte)rng.Next(256);
                 }
 
-                DeletionVectorBitmap bitmap;
+                RoaringPositionBitmap bitmap;
                 try
                 {
                     bitmap = RoaringBitmapReader.Deserialize(bad);
@@ -380,7 +381,7 @@ public class DeletionVectorBitmapTests
         Assert.True(bitmap.ContainsRange(5, -3));
         Assert.False(bitmap.ContainsRange(-1, 2));
         Assert.False(bitmap.ContainsRange(10, long.MaxValue));
-        Assert.False(DeletionVectorBitmap.Empty.ContainsRange(0, 1));
+        Assert.False(RoaringPositionBitmap.Empty.ContainsRange(0, 1));
     }
 
     [Theory]
@@ -420,7 +421,7 @@ public class DeletionVectorBitmapTests
     // ---- helpers -----------------------------------------------------------------------------------------
 
     // `sorted` is the truth: the deleted positions in ascending order.
-    private static void CheckWindow(DeletionVectorBitmap bitmap, long[] sorted, long start, int length, Random rng)
+    private static void CheckWindow(RoaringPositionBitmap bitmap, long[] sorted, long start, int length, Random rng)
     {
         int first = LowerBound(sorted, start), end = LowerBound(sorted, start + length);
         Assert.Equal(end > first, bitmap.Intersects(start, length));

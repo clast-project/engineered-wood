@@ -5,6 +5,7 @@ using Apache.Arrow;
 using BenchmarkDotNet.Attributes;
 using EngineeredWood.Arrow;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Benchmarks.Dv610;
 
@@ -77,7 +78,7 @@ internal static class DvFixtures
 
 /// <summary>
 /// #610: applying a deletion vector to every batch of one 1M-row file, before (the DV expanded into a
-/// <see cref="HashSet{T}"/>, probed per row) and after (<see cref="DeletionVectorBitmap"/> read in place,
+/// <see cref="HashSet{T}"/>, probed per row) and after (<see cref="RoaringPositionBitmap"/> read in place,
 /// clearing a selection mask). Each Scan includes loading the DV from its serialized bytes, as a scan does once
 /// per file. Run with <c>--filter *DeletionVectorBenchmarks*</c>.
 /// </summary>

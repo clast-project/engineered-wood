@@ -8,6 +8,7 @@ using Apache.Arrow.Types;
 using BenchmarkDotNet.Attributes;
 using EngineeredWood.Arrow;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
@@ -64,7 +65,7 @@ public class PageSkipBenchmarks
     public PageStore Store { get; set; }
 
     private string _path = null!;
-    private DeletionVectorBitmap _deleted = null!;
+    private RoaringPositionBitmap _deleted = null!;
 
     private static readonly Apache.Arrow.Schema Schema = new Apache.Arrow.Schema.Builder()
         .Field(f => f.Name("id").DataType(Int64Type.Default).Nullable(false))
@@ -84,7 +85,7 @@ public class PageSkipBenchmarks
             WriteAsync(_path).GetAwaiter().GetResult();
         }
 
-        _deleted = DeletionVectorBitmap.FromPositions(Deleted(Dv));
+        _deleted = RoaringPositionBitmap.FromPositions(Deleted(Dv));
 
         var (baseRows, baseSum, baseRequests, baseBytes) = Measure(Baseline);
         var (skipRows, skipSum, skipRequests, skipBytes) = Measure(PageSkip);
@@ -360,10 +361,10 @@ public class PageSkipBenchmarks
     /// <summary>
     /// The rows of a row group outside every deleted run of at least <paramref name="minRun"/> rows, group-relative
     /// and ascending. A run that long wholly holds an aligned block of half its length, so asking
-    /// <see cref="DeletionVectorBitmap.ContainsRange"/> of each such block finds every one (100 asks per 1M rows at
+    /// <see cref="RoaringPositionBitmap.ContainsRange"/> of each such block finds every one (100 asks per 1M rows at
     /// 20,000), and a binary search on either side finds its ends. A vector of short runs costs only the asks.
     /// </summary>
-    internal static List<RowRange> LiveRanges(DeletionVectorBitmap deleted, long groupStart, long groupRows, int minRun)
+    internal static List<RowRange> LiveRanges(RoaringPositionBitmap deleted, long groupStart, long groupRows, int minRun)
     {
         var ranges = new List<RowRange>();
         long half = Math.Max(1, minRun / 2);

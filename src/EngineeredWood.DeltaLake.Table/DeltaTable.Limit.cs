@@ -6,6 +6,7 @@ using Apache.Arrow;
 using EngineeredWood.Arrow;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 using EngineeredWood.Parquet;
 
 namespace EngineeredWood.DeltaLake.Table;
@@ -302,7 +303,7 @@ public sealed partial class DeltaTable
     }
 
     /// <summary>How many of the rows [<paramref name="start"/>, start + <paramref name="length"/>) are deleted.</summary>
-    private static long Deleted(DeletionVectorBitmap? deleted, long start, long length)
+    private static long Deleted(RoaringPositionBitmap? deleted, long start, long length)
     {
         if (deleted is null || deleted.IsEmpty || length <= 0 || !deleted.Intersects(start, length))
             return 0;

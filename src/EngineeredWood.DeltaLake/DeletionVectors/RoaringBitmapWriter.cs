@@ -1,6 +1,9 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Buffers.Binary;
+using EngineeredWood.Encodings;
+
 namespace EngineeredWood.DeltaLake.DeletionVectors;
 
 /// <summary>
@@ -14,6 +17,18 @@ internal static class RoaringBitmapWriter
     /// bitmap. Containers take their smallest form (array, bitmap, or runs when <paramref name="allowRuns"/>).
     /// </summary>
     public static byte[] Serialize(IEnumerable<long> rowIndices, bool allowRuns = true) =>
-        DeletionVectorBuilder.Build(null, DeletionVectorBuilder.SortedDistinct(rowIndices), null, allowRuns)
+        RoaringPositionBitmapBuilder.Build(null, RoaringPositionBitmapBuilder.SortedDistinct(rowIndices), null, allowRuns)
             .SerializedBytes();
+
+    /// <summary>
+    /// The RoaringBitmapArray (magic, sub-bitmap count, sub-bitmaps) holding <paramref name="bitmap"/>, as a
+    /// deletion vector's storage holds it.
+    /// </summary>
+    internal static byte[] SerializedBytes(this RoaringPositionBitmap bitmap)
+    {
+        var blob = new byte[RoaringBitmapReader.MagicLength + bitmap.SerializedLength];
+        BinaryPrimitives.WriteUInt32LittleEndian(blob, RoaringBitmapReader.RoaringBitmapArrayMagic);
+        bitmap.WriteTo(blob.AsSpan(RoaringBitmapReader.MagicLength));
+        return blob;
+    }
 }

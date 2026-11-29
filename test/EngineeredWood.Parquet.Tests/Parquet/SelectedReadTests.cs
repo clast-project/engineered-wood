@@ -9,6 +9,7 @@ using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
+using EngineeredWood.Scans;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.Tests.Parquet;
