@@ -19,7 +19,9 @@ namespace EngineeredWood.Iceberg.Expressions;
 /// timestamp or a tag; the table's current schema for the current snapshot or a branch. Binding is by path and
 /// case-sensitive, and a column the schema does not have is refused with
 /// <see cref="UnboundReferenceException"/>, as Java refuses it, rather than ignored.</para>
-/// <para>Data files are pruned by their column metrics. Delete files are matched to data files by sequence
+/// <para>Data manifests are pruned by their partition summaries, and data files by their partition tuples
+/// and column metrics, the filter projected onto each partition spec as Java projects it. Each task's
+/// residual is the filter with what its partition proves taken out. Delete files are matched to data files by sequence
 /// number, partition and referenced data file, with a deletion vector replacing a file's position deletes.</para>
 /// </remarks>
 public sealed class TableScan
@@ -119,8 +121,11 @@ public sealed class TableScan
 
         // Data files are pruned as each manifest is read, so only the survivors are held until the delete index
         // is complete; deletes are attached after that.
-        var walk = new Walk(
-            filter, scanSchema.Accessor, new DeleteIndex(id => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id)));
+        PartitionSpec? Spec(int id) => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id);
+        var partitions = filter is TruePredicate
+            ? null
+            : new PartitionFilter(schema, _filter, filter, scanSchema.Bind, Spec);
+        var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec));
         await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
         var deletes = walk.Deletes;
 
@@ -133,7 +138,7 @@ public sealed class TableScan
             tasks.Add(new FileScanTask(
                 data.File, data.SpecId, data.DataSequenceNumber, data.File.FirstRowId,
                 attached.Select(d => new ScanDeleteFile(d.File, d.SpecId, d.DataSequenceNumber)).ToList(),
-                _filter));
+                partitions?.Residual(data) ?? _filter));
             totalFileSize += data.File.FileSizeInBytes;
             resultDeleteFiles += attached.Count;
             foreach (var d in attached)
@@ -183,6 +188,9 @@ public sealed class TableScan
                 walk.TotalDelete++;
             if (!child.MayHaveLiveFiles)
                 continue;
+            // Delete manifests are not pruned by the filter yet: every live delete file is indexed.
+            if (isData && child is ManifestNode manifest && walk.Partitions?.MayMatch(manifest.Entry) == false)
+                continue;
             if (isData)
                 walk.ScannedData++;
             else
@@ -222,7 +230,8 @@ public sealed class TableScan
     }
 
     /// <summary>What a walk of the metadata tree collects, and its counts.</summary>
-    private sealed class Walk(Predicate filter, IcebergStatisticsAccessor accessor, DeleteIndex deletes)
+    private sealed class Walk(
+        Predicate filter, IcebergStatisticsAccessor accessor, PartitionFilter? partitions, DeleteIndex deletes)
     {
         public int TotalData, ScannedData, TotalDelete, ScannedDelete, SkippedDataFiles;
 
@@ -230,12 +239,15 @@ public sealed class TableScan
 
         public DeleteIndex Deletes => deletes;
 
+        public PartitionFilter? Partitions => partitions;
+
         public void Add(TrackedFile file)
         {
             if (file.File.Content != FileContent.Data)
                 deletes.Add(file);
-            else if (filter is not TruePredicate
-                && StatisticsEvaluator.Evaluate(filter, file.File, accessor) == FilterResult.AlwaysFalse)
+            else if (partitions?.MayMatch(file) == false
+                || (filter is not TruePredicate
+                    && StatisticsEvaluator.Evaluate(filter, file.File, accessor) == FilterResult.AlwaysFalse))
                 SkippedDataFiles++;
             else
                 DataFiles.Add(file);
