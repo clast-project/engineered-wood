@@ -167,7 +167,10 @@ internal static class TransformFunctions
     {
         if (transform is UnknownTransform unknown)
             throw new NotSupportedException($"Transform '{unknown.Name}' is not one this library can evaluate.");
-        if (transform is BucketTransform { NumBuckets: <= 0 } or TruncateTransform { Width: <= 0 })
+        if (transform is BucketTransform { NumBuckets: <= 0 })
+            throw new InvalidOperationException(
+                $"Transform {TransformConverter.Format(transform)} is invalid: its number of buckets must be positive.");
+        if (transform is TruncateTransform { Width: <= 0 })
             throw new InvalidOperationException(
                 $"Transform {TransformConverter.Format(transform)} is invalid: its width must be positive.");
         if (!CanTransform(transform, source))
