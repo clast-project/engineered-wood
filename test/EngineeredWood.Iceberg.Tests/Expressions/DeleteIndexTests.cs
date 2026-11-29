@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Planning;
 
@@ -20,8 +21,21 @@ public class DeleteIndexTests
         new PartitionField(2, 1003, "b", Transform.Identity),
     ]);
 
+    // The key columns of the equality-delete range tests.
+    private const int IdKey = 1, DoubleKey = 2, StringKey = 3, RequiredKey = 4, StructKey = 5;
+
+    private static readonly NestedField[] Fields =
+    [
+        new(IdKey, "id", IcebergType.Int, false),
+        new(DoubleKey, "f", IcebergType.Double, false),
+        new(StringKey, "s", IcebergType.String, false),
+        new(RequiredKey, "r", IcebergType.Int, true),
+        new(StructKey, "st", new StructType([new NestedField(6, "a", IcebergType.Int, false)]), false),
+    ];
+
     private static DeleteIndex NewIndex() =>
-        new(id => new[] { Unpartitioned, ByPart, VoidOnly, TwoFields }.FirstOrDefault(s => s.SpecId == id));
+        new(id => new[] { Unpartitioned, ByPart, VoidOnly, TwoFields }.FirstOrDefault(s => s.SpecId == id),
+            id => Fields.FirstOrDefault(f => f.Id == id));
 
     private static PartitionData Part(int value) =>
         new([new PartitionValue(1000, "p", IcebergType.Int, value)]);
@@ -180,5 +194,133 @@ public class DeleteIndexTests
         var index = NewIndex();
         index.Add(Delete(FileContent.PositionDeletes, "ref.parquet", seq: 5, partition: Part(1), referenced: "a.parquet"));
         Assert.Throws<InvalidDataException>(() => index.For(Data("a.parquet", seq: 1)));
+    }
+    // ── Equality-delete key ranges (Java's canContainEqDeletesForFile) ──
+
+    /// <summary>
+    /// A file whose only metrics are column <paramref name="key"/>'s: its bounds (as planning decodes them), and its
+    /// null, value and NaN counts, each left out when null.
+    /// </summary>
+    private static DataFile Metrics(
+        FileContent content, int key, object? lower, object? upper, long? nulls, long? values, long? nans) => new()
+    {
+        Content = content, FilePath = content == FileContent.Data ? "data.parquet" : "eq.parquet",
+        RecordCount = 10, FileSizeInBytes = 100,
+        EqualityIds = content == FileContent.EqualityDeletes ? [key] : null,
+        ColumnLowerBounds = lower is null ? null : new Dictionary<int, LiteralValue> { [key] = Literal(lower) },
+        ColumnUpperBounds = upper is null ? null : new Dictionary<int, LiteralValue> { [key] = Literal(upper) },
+        NullValueCounts = nulls is { } n ? new Dictionary<int, long> { [key] = n } : null,
+        ValueCounts = values is { } v ? new Dictionary<int, long> { [key] = v } : null,
+        NanValueCounts = nans is { } nn ? new Dictionary<int, long> { [key] = nn } : null,
+    };
+
+    private static LiteralValue Literal(object value) => value switch
+    {
+        int i => LiteralValue.Of(i),
+        double d => LiteralValue.Of(d),
+        string s => LiteralValue.Of(s),
+        _ => throw new ArgumentException(value.GetType().Name),
+    };
+
+    private static DataFile Data(int key, object? lower, object? upper, long? nulls = 0, long? values = 10, long? nans = 0) =>
+        Metrics(FileContent.Data, key, lower, upper, nulls, values, nans);
+
+    private static DataFile EqDelete(int key, object? lower, object? upper, long? nulls = 0, long? values = 10, long? nans = 0) =>
+        Metrics(FileContent.EqualityDeletes, key, lower, upper, nulls, values, nans);
+
+    [Theory]
+    [InlineData(0, 9, 100, 105, false)]   // the deleted keys lie above the data
+    [InlineData(100, 109, 0, 9, false)]   // and below it
+    [InlineData(0, 100, 100, 105, true)]  // ranges that touch overlap
+    [InlineData(0, 200, 100, 105, true)]
+    public void AnEqualityDelete_AppliesOnlyWhereTheKeyRangesOverlap(int dataLow, int dataHigh, int delLow, int delHigh, bool applies) =>
+        Assert.Equal(applies, NewIndex().CanContainEqualityDeletes(Data(IdKey, dataLow, dataHigh), EqDelete(IdKey, delLow, delHigh)));
+
+    [Fact]
+    public void TheIndex_LeavesOffAnEqualityDeleteWhoseKeysCannotOverlap()
+    {
+        var index = NewIndex();
+        index.Add(new TrackedFile(EqDelete(IdKey, 100, 105), 0, 5));
+
+        Assert.Empty(index.For(new TrackedFile(Data(IdKey, 0, 9), 0, 1)));
+        Assert.Equal(["eq.parquet"], Paths(index.For(new TrackedFile(Data(IdKey, 0, 200), 0, 1))));
+    }
+
+    [Fact]
+    public void AMissingBound_ProvesNothing()
+    {
+        var index = NewIndex();
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, null, null), EqDelete(IdKey, 100, 105)));
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, 0, 9), EqDelete(IdKey, 100, null)));
+    }
+
+    [Fact]
+    public void Nulls_DecideWhereTheBoundsCannot()
+    {
+        var index = NewIndex();
+        // All-null data, deletes with no null: nothing to delete. With a null among the deletes, a null deletes a null.
+        Assert.False(index.CanContainEqualityDeletes(Data(IdKey, null, null, nulls: 10), EqDelete(IdKey, 100, 105)));
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, null, null, nulls: 10), EqDelete(IdKey, 100, 105, nulls: 1)));
+        // Only null keys deleted, no null in the data.
+        Assert.False(index.CanContainEqualityDeletes(Data(IdKey, 0, 9), EqDelete(IdKey, null, null, nulls: 10)));
+        // Both hold nulls: the ranges are not consulted.
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, 0, 9, nulls: 1), EqDelete(IdKey, 100, 105, nulls: 1)));
+        // A missing null count may hide a null on both sides.
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, 0, 9, nulls: null), EqDelete(IdKey, 100, 105, nulls: null)));
+    }
+
+    [Fact]
+    public void ARequiredKey_HoldsNoNull_WhateverTheCountsSay()
+    {
+        var index = NewIndex();
+        Assert.False(index.CanContainEqualityDeletes(
+            Data(RequiredKey, 0, 9, nulls: null), EqDelete(RequiredKey, 100, 105, nulls: null)));
+    }
+
+    [Fact]
+    public void ADoubleKey_ThatMayBeNaNOnBothSides_IsNotRuledOutByItsRange()
+    {
+        // Bounds leave NaN out, and a NaN key deletes a NaN row. Java rules this pair out; that is unsound.
+        var index = NewIndex();
+        Assert.True(index.CanContainEqualityDeletes(Data(DoubleKey, 0.0, 9.0, nans: 1), EqDelete(DoubleKey, 100.0, 105.0, nans: 1)));
+        Assert.True(index.CanContainEqualityDeletes(Data(DoubleKey, 0.0, 9.0, nans: null), EqDelete(DoubleKey, 100.0, 105.0, nans: null)));
+        // NaN on one side only cannot meet a NaN on the other.
+        Assert.False(index.CanContainEqualityDeletes(Data(DoubleKey, 0.0, 9.0, nans: 1), EqDelete(DoubleKey, 100.0, 105.0, nans: 0)));
+        Assert.False(index.CanContainEqualityDeletes(Data(DoubleKey, 0.0, 9.0, nans: 0), EqDelete(DoubleKey, 100.0, 105.0, nans: null)));
+    }
+
+    [Fact]
+    public void TruncatedStringBounds_StillBoundTheirValues()
+    {
+        // truncate(16): "prefix-long-string-3" has lower bound "prefix-long-stri" and upper bound "prefix-long-strj".
+        var index = NewIndex();
+        var data = Data(StringKey, "prefix-long-stri", "prefix-long-strj");
+        Assert.True(index.CanContainEqualityDeletes(data, EqDelete(StringKey, "prefix-long-stri", "prefix-long-strj")));
+        Assert.False(index.CanContainEqualityDeletes(data, EqDelete(StringKey, "row100", "row109")));
+        Assert.False(index.CanContainEqualityDeletes(data, EqDelete(StringKey, "prefix-long-strk", "prefix-long-strz")));
+    }
+
+    [Fact]
+    public void AStringKey_ComparesByCodePoint()
+    {
+        // U+FF5E sorts below U+1F600 by code point (and UTF-8 byte), above it by UTF-16 code unit.
+        var index = NewIndex();
+        Assert.False(index.CanContainEqualityDeletes(Data(StringKey, "\uFF5E", "\uFF5E"), EqDelete(StringKey, "\U0001F600", "\U0001F600")));
+        Assert.True(index.CanContainEqualityDeletes(Data(StringKey, "\uFF5E", "\U0001F600"), EqDelete(StringKey, "\U0001F600", "\U0001F600")));
+    }
+
+    [Fact]
+    public void ANestedOrUnknownKey_ProvesNothing()
+    {
+        var index = NewIndex();
+        Assert.True(index.CanContainEqualityDeletes(Data(StructKey, 0, 9), EqDelete(StructKey, 100, 105)));
+        Assert.True(index.CanContainEqualityDeletes(Data(99, 0, 9), EqDelete(99, 100, 105)));
+    }
+
+    [Fact]
+    public void BoundsThatCannotBeComparedExactly_ProveNothing()
+    {
+        var index = NewIndex();
+        Assert.True(index.CanContainEqualityDeletes(Data(IdKey, "a", "b"), EqDelete(IdKey, 100, 105)));
     }
 }

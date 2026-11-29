@@ -253,7 +253,8 @@ def v2_eqdel():
 
 def write_equality_deletes(table, column, by_partition, spec=None):
     """Commits one equality-delete file per partition. `spec` defaults to the table's current spec; an
-    older one writes the deletes under it."""
+    older one writes the deletes under it. The partition None is an unpartitioned spec's; a value None
+    deletes the null key."""
     spec = spec or table.spec()
     schema = table.schema()
     names = jvm.java.util.ArrayList()
@@ -267,10 +268,12 @@ def write_equality_deletes(table, column, by_partition, spec=None):
     factory = builder.equalityDeleteRowSchema(delete_schema).equalityFieldIds(ids).build()
     delta = table.newRowDelta()
     for part, values in by_partition.items():
-        key = jvm.org.apache.iceberg.PartitionKey(spec, schema)
-        row = jvm.org.apache.iceberg.data.GenericRecord.create(schema)
-        row.setField("part", jvm.java.lang.Integer.valueOf(part))
-        key.partition(jvm.org.apache.iceberg.data.InternalRecordWrapper(schema.asStruct()).wrap(row))
+        key = None
+        if part is not None:
+            key = jvm.org.apache.iceberg.PartitionKey(spec, schema)
+            row = jvm.org.apache.iceberg.data.GenericRecord.create(schema)
+            row.setField("part", jvm.java.lang.Integer.valueOf(part))
+            key.partition(jvm.org.apache.iceberg.data.InternalRecordWrapper(schema.asStruct()).wrap(row))
         location = table.locationProvider().newDataLocation(
             spec, key, f"eq-delete-{column}-{part}-{jvm.java.util.UUID.randomUUID().toString()}.parquet")
         out = jvm.org.apache.iceberg.encryption.EncryptedFiles.plainAsEncryptedOutput(table.io().newOutputFile(location))
@@ -282,6 +285,26 @@ def write_equality_deletes(table, column, by_partition, spec=None):
         writer.close()
         delta.addDeletes(writer.toDeleteFile())
     delta.commit()
+
+
+def eqdel_ranges():
+    """Equality deletes left off the data files whose key ranges they cannot overlap (Java's
+    canContainEqDeletesForFile), and pruned by a filter through their own metrics. Unpartitioned, so every
+    equality delete is global. The data: ids 0-9, ids 100-109, null ids, and ids 200-204 with strings longer
+    than the 16 characters metrics keep (truncated bounds). The deletes: ids 100 and 105, the null id, and
+    one long string. k is 1 in every row: a filter on it prunes nothing, and no delete file has metrics for it."""
+    t = fq("eqdel_ranges")
+    sql(f"CREATE TABLE {t} (id INT, s STRING, k INT) USING iceberg TBLPROPERTIES ({tblprops(2)})")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), 1 FROM range(0, 10)")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), 1 FROM range(100, 110)")
+    sql(f"INSERT INTO {t} SELECT CAST(NULL AS INT), concat('nullrow', id), 1 FROM range(0, 5)")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('prefix-long-string-', id), 1 FROM range(200, 205)")
+    table = java_table("eqdel_ranges")
+    write_equality_deletes(table, "id", {None: [100, 105]})
+    table.refresh()
+    write_equality_deletes(table, "id", {None: [None]})
+    table.refresh()
+    write_equality_deletes(table, "s", {None: ["prefix-long-string-203"]})
 
 
 def v2_to_v3():
@@ -526,7 +549,7 @@ TABLES = [
     t_bucket, t_truncate, t_temporal, t_javatypes,
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
-    v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo,
+    v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges,
 ]
 
 
@@ -602,6 +625,10 @@ FILTERS = {
     "hivepart": [("eq", "p", 1), ("gt", "id", 3)],
     # files under three specs; an equality delete under spec 0 attached across them.
     "spec_evo": [("eq", "part", 0), ("eq", "id", 3)],
+    # equality deletes by key range; delete files pruned by their own metrics (the null-id delete cannot
+    # match id >= 50, the 100/105 delete cannot match id < 50, the long-string delete cannot match
+    # s = 'row5'), or kept for want of any (no delete has k's, the id deletes have no s).
+    "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5")],
 }
 
 
@@ -659,10 +686,16 @@ def java_filter(f):
 
 
 def plan_files(table, snapshot_id, f):
-    """table.newScan().useSnapshot(s).filter(e).planFiles(): one entry per task, and the scan report's
-    counters (manifests and files scanned and skipped). Timers are dropped; they are not reproducible."""
+    """table.newScan().useSnapshot(s).filter(e).includeColumnStats().planFiles(): one entry per task, and the
+    scan report's counters (manifests and files scanned and skipped). Timers are dropped; they are not
+    reproducible.
+
+    includeColumnStats: without it, and without a filter, Java reads no data-file metrics, so its delete
+    index cannot rule out an equality delete by its key ranges (canContainEqDeletesForFile), which it does on
+    every filtered plan. With it, every plan uses the metrics the table has, as EW's planner does."""
     reporter = jvm.org.apache.iceberg.metrics.InMemoryMetricsReporter()
-    scan = table.newScan().useSnapshot(snapshot_id).filter(java_filter(f)).metricsReporter(reporter)
+    scan = (table.newScan().useSnapshot(snapshot_id).filter(java_filter(f)).includeColumnStats()
+            .metricsReporter(reporter))
     tasks = []
     iterable = scan.planFiles()
     try:

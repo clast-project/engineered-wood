@@ -298,4 +298,46 @@ public class PlannerTests : IDisposable
         Assert.Empty(plan.Tasks);
         Assert.Equal(0, plan.Schema.SchemaId);
     }
+
+    /// <summary>
+    /// Delete files are pruned by the filter through their own metrics: a position delete by the deleted rows'
+    /// values it stores, an equality delete by its key columns only. An equality delete that also stores another
+    /// column of the deleted rows still deletes every row with its key, whatever that column holds, so a filter
+    /// on the other column cannot rule it out (Iceberg Java's InclusiveMetricsEvaluator does, unsoundly).
+    /// </summary>
+    [Fact]
+    public async Task DeleteFiles_PruneByTheirOwnMetrics_AnEqualityDeleteByItsKeysOnly()
+    {
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false), new NestedField(2, "s", IcebergType.String, false)]);
+        DataFile Metrics(string name, FileContent content, long idLow, long idHigh, string sLow, string sHigh, int[]? keys = null) =>
+            ScanTestTables.WithRawBounds(new DataFile
+            {
+                Content = content, FilePath = "s3://bucket/t/data/" + name, RecordCount = 10, FileSizeInBytes = 100,
+                EqualityIds = keys,
+                ValueCounts = new Dictionary<int, long> { [1] = 10, [2] = 10 },
+                NullValueCounts = new Dictionary<int, long> { [1] = 0, [2] = 0 },
+                ColumnLowerBounds = new Dictionary<int, LiteralValue> { [1] = LiteralValue.Of(idLow), [2] = LiteralValue.Of(sLow) },
+                ColumnUpperBounds = new Dictionary<int, LiteralValue> { [1] = LiteralValue.Of(idHigh), [2] = LiteralValue.Of(sHigh) },
+            }, schema);
+
+        var md = TableMetadata.Create(schema, location: Path.Combine(_tempDir, "t"));
+        md = await _ops.AppendFilesAsync(md, [Metrics("a.parquet", FileContent.Data, 0, 9, "a", "c")]);
+        md = await _ops.AppendDeleteFilesAsync(md, [
+            // Keyed on id, which overlaps the data; s ("x" to "z") is a stored column of the deleted rows.
+            Metrics("eq-id.parquet", FileContent.EqualityDeletes, 0, 9, "x", "z", keys: [1]),
+            // Keyed on s, whose deleted values cannot be "b".
+            Metrics("eq-s.parquet", FileContent.EqualityDeletes, 0, 9, "x", "z", keys: [2]),
+            // The deleted rows' values, none of which is "b".
+            Metrics("pos.parquet", FileContent.PositionDeletes, 0, 9, "x", "z"),
+        ]);
+
+        var plan = await new TableScan(md, TestResolvers.For(_fs)).Filter(SparkSqlParser.ParsePredicate("s = 'b'")).PlanFilesAsync();
+
+        var task = Assert.Single(plan.Tasks);
+        Assert.Equal(["s3://bucket/t/data/eq-id.parquet"], task.Deletes.Select(d => d.File.FilePath));
+        Assert.Equal(2, plan.Metrics.SkippedDeleteFiles);
+        Assert.Equal(1, plan.Metrics.IndexedDeleteFiles);
+        Assert.Equal(1, plan.Metrics.EqualityDeleteFiles);
+        Assert.Equal(0, plan.Metrics.PositionalDeleteFiles);
+    }
 }
