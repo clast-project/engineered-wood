@@ -160,9 +160,9 @@ internal static class RoaringBitmap
         }
         else
         {
-            // Legacy serial cookie: cookie itself is the u32 container count.
-            containerCount = cookie;
-            hasOffsetHeader = false;
+            // The portable format has only these two cookies (RoaringFormatSpec); Java and CRoaring both refuse
+            // any other. Reading an unknown one as a count would accept garbage and write it back as a valid bitmap.
+            throw Malformed($"unknown cookie 0x{cookie:X8}");
         }
 
         // A bitmap of 32-bit values has at most 65,536 containers.

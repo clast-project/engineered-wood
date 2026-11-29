@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.IO.Hashing;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.DeletionVectors;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 
@@ -96,7 +97,7 @@ public class DeletionVectorReaderTests : IDisposable
         for (int i = 0; i < descriptors.Length; i++)
         {
             fs.Ranges.Clear();
-            DeletionVectorBitmap bitmap = await reader.ReadAsync(descriptors[i]);
+            RoaringPositionBitmap bitmap = await reader.ReadAsync(descriptors[i]);
 
             Assert.Equal(Vectors[i], bitmap.ToArray());
             var expected = new FileRange(descriptors[i].Offset!.Value, 4 + descriptors[i].SizeInBytes + 4);
@@ -117,7 +118,7 @@ public class DeletionVectorReaderTests : IDisposable
         DeletionVector dv = await new DeletionVectorWriter(fs).CreateAsync(positions);
         Assert.Equal("u", dv.StorageType);
 
-        DeletionVectorBitmap bitmap = await Reader(fs).ReadAsync(dv);
+        RoaringPositionBitmap bitmap = await Reader(fs).ReadAsync(dv);
 
         Assert.Equal(positions, bitmap.ToArray());
         Assert.Single(fs.Ranges);

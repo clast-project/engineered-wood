@@ -4,6 +4,7 @@
 using System.Buffers;
 using Apache.Arrow;
 using EngineeredWood.Arrow;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.DeletionVectors;
 
@@ -17,7 +18,7 @@ public static class DeletionVectorFilter
     /// <paramref name="batch"/> itself when it holds none of them. Positions in the deletion vector are absolute
     /// in the data file; <paramref name="batchStartRow"/> is the absolute position of the batch's first row.
     /// </summary>
-    public static RecordBatch Filter(RecordBatch batch, DeletionVectorBitmap deletedRows, long batchStartRow)
+    public static RecordBatch Filter(RecordBatch batch, RoaringPositionBitmap deletedRows, long batchStartRow)
     {
         if (batch is null)
             throw new ArgumentNullException(nameof(batch));
@@ -97,7 +98,7 @@ internal readonly struct KeptRows : IDisposable
     /// <summary>The batch-relative index of the <paramref name="n"/>th kept row.</summary>
     public int this[int n] => _indices is null ? n : _indices[n];
 
-    public static KeptRows For(DeletionVectorBitmap deletedRows, long batchStartRow, int batchLength)
+    public static KeptRows For(RoaringPositionBitmap deletedRows, long batchStartRow, int batchLength)
     {
         if (!deletedRows.Intersects(batchStartRow, batchLength))
             return new KeptRows(null, batchLength);

@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Hashing;
 using EngineeredWood.DeltaLake.Actions;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.DeltaLake.DeletionVectors;
@@ -33,7 +34,7 @@ public sealed class DeletionVectorReader
     /// <summary>
     /// Reads a deletion vector and returns the rows it deletes.
     /// </summary>
-    public async ValueTask<DeletionVectorBitmap> ReadAsync(
+    public async ValueTask<RoaringPositionBitmap> ReadAsync(
         DeletionVector dv,
         CancellationToken cancellationToken = default)
     {
@@ -71,7 +72,7 @@ public sealed class DeletionVectorReader
     /// <see cref="DeletionVectorPath"/> because VACUUM must resolve it identically — a divergence
     /// there means vacuum deletes a live DV and its masked rows silently reappear.
     /// </summary>
-    private async ValueTask<DeletionVectorBitmap> ReadUuidFileAsync(
+    private async ValueTask<RoaringPositionBitmap> ReadUuidFileAsync(
         DeletionVector dv, CancellationToken cancellationToken)
     {
         string filePath = DeletionVectorPath.GetRelativePath(dv)
@@ -86,7 +87,7 @@ public sealed class DeletionVectorReader
     /// <summary>
     /// Reads a file-based DV with an absolute path, through the resolver: it may lie outside the table's root.
     /// </summary>
-    private async ValueTask<DeletionVectorBitmap> ReadAbsoluteFileAsync(
+    private async ValueTask<RoaringPositionBitmap> ReadAbsoluteFileAsync(
         DeletionVector dv, CancellationToken cancellationToken)
     {
         var resolved = _locator.Resolve(DeletionVectorPath.AbsoluteLocation(dv));
@@ -111,7 +112,7 @@ public sealed class DeletionVectorReader
     /// descriptor and a checksum that disagrees with the bitmap are both refused. There is no fallback to a bare
     /// bitmap at the offset: no writer produces one, and accepting one would need a second read.</para>
     /// </summary>
-    private static async ValueTask<DeletionVectorBitmap> ReadDvFileAsync(
+    private static async ValueTask<RoaringPositionBitmap> ReadDvFileAsync(
         ITableFileSystem fs, string path, int offset, int size,
         CancellationToken cancellationToken)
     {
@@ -168,7 +169,7 @@ public sealed class DeletionVectorReader
         }
     }
 
-    private static DeletionVectorBitmap Decode(ReadOnlySpan<byte> stored, string path, int offset, int size)
+    private static RoaringPositionBitmap Decode(ReadOnlySpan<byte> stored, string path, int offset, int size)
     {
         int dataSize = BinaryPrimitives.ReadInt32BigEndian(stored);
         if (dataSize != size)

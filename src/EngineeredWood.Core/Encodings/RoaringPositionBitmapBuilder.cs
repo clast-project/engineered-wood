@@ -2,13 +2,12 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Buffers.Binary;
-using EngineeredWood.Encodings;
 
-namespace EngineeredWood.DeltaLake.DeletionVectors;
+namespace EngineeredWood.Encodings;
 
 /// <summary>
-/// Writes deletion vectors: the union of an existing <see cref="DeletionVectorBitmap"/> (or none) and a run of
-/// ascending positions, serialized as Delta's RoaringBitmapArray in the portable CRoaring format.
+/// Writes position bitmaps: the union of an existing <see cref="RoaringPositionBitmap"/> (or none) and a run of
+/// ascending positions, serialized as a portable 64-bit Roaring bitmap (CRoaring's 32-bit form within).
 ///
 /// <para>It works one 65,536-row container at a time, on a 64K-bit scratch bitmap: the existing container is
 /// ORed in from whatever form it is stored in, the new positions are set (noting which were not already
@@ -16,34 +15,22 @@ namespace EngineeredWood.DeltaLake.DeletionVectors;
 /// sorted array (up to 4,096 values), a 1,024-word bitmap, or (when smaller than both) runs. No position is
 /// ever held in a per-row set.</para>
 /// </summary>
-internal static class DeletionVectorBuilder
+internal static class RoaringPositionBitmapBuilder
 {
-    private const uint Magic = 1681511377; // "MT1d", RoaringBitmapArray
     private const uint NoRunCookie = 12346;
     private const uint RunCookie = 12347;
     private const int NoOffsetThreshold = 4; // a run-cookie bitmap carries offsets only from 4 containers
     private const int ArrayMaxCardinality = 4096;
     private const int BitmapBytes = 8192;
 
-    /// <summary>
-    /// The largest position a Delta deletion vector holds: Delta's <c>RoaringBitmapArray</c> uses high keys up
-    /// to <c>int.MaxValue - 1</c>, and <see cref="DeletionVectorBitmap"/> refuses any beyond.
-    /// </summary>
-    internal const long MaxPosition = ((long)(int.MaxValue - 1) << 32) | 0xFFFFFFFFL;
+    private const long MaxPosition = RoaringPositionBitmap.MaxPosition;
 
-    internal const int EmptyBlobLength = 12;
-
-    /// <summary>Magic and a sub-bitmap count of zero: the vector deleting nothing.</summary>
-    internal static byte[] EmptyBlob()
-    {
-        var blob = new byte[EmptyBlobLength];
-        BinaryPrimitives.WriteUInt32LittleEndian(blob, Magic);
-        return blob; // the int64 count after it is zero
-    }
+    /// <summary>The empty bitmap's length: an int64 bitmap count of zero.</summary>
+    internal const int EmptyLength = 8;
 
     /// <summary>
     /// <paramref name="positions"/> sorted ascending with duplicates removed, refusing (under
-    /// <paramref name="paramName"/>, the caller's own argument) any a Delta deletion vector cannot hold.
+    /// <paramref name="paramName"/>, the caller's own argument) any past <see cref="RoaringPositionBitmap.MaxPosition"/>.
     /// </summary>
     internal static long[] SortedDistinct(IEnumerable<long> positions, string paramName)
     {
@@ -78,8 +65,8 @@ internal static class DeletionVectorBuilder
     /// <exception cref="ArgumentException">The positions are not strictly ascending.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A position is negative or past
     /// <see cref="MaxPosition"/>.</exception>
-    internal static DeletionVectorBitmap Build(
-        DeletionVectorBitmap? existing, ReadOnlySpan<long> ascendingDistinct, List<long>? newlyDeleted,
+    internal static RoaringPositionBitmap Build(
+        RoaringPositionBitmap? existing, ReadOnlySpan<long> ascendingDistinct, List<long>? newlyDeleted,
         bool allowRuns = true)
     {
         if (ascendingDistinct.Length > 0)
@@ -130,13 +117,12 @@ internal static class DeletionVectorBuilder
                 containers.Add(container);
         }
 
-        byte[] blob = Serialize(containers);
-        return RoaringBitmapReader.Deserialize(blob);
+        return FromContainers(containers);
     }
 
     /// <summary>The rows <paramref name="minuend"/> deletes and <paramref name="subtrahend"/> does not.</summary>
-    internal static DeletionVectorBitmap Difference(
-        DeletionVectorBitmap minuend, DeletionVectorBitmap subtrahend, bool allowRuns = true)
+    internal static RoaringPositionBitmap Difference(
+        RoaringPositionBitmap minuend, RoaringPositionBitmap subtrahend, bool allowRuns = true)
     {
         if (minuend.IsEmpty || subtrahend.IsEmpty)
             return minuend;
@@ -162,7 +148,7 @@ internal static class DeletionVectorBuilder
             if (container.Cardinality > 0)
                 containers.Add(container);
         }
-        return RoaringBitmapReader.Deserialize(Serialize(containers));
+        return FromContainers(containers);
     }
 
     private readonly struct Container(long @base, RoaringContainerKind kind, int cardinality, byte[] payload)
@@ -262,7 +248,10 @@ internal static class DeletionVectorBuilder
         }
     }
 
-    // Magic, int64 sub-bitmap count, then per sub-bitmap: uint32 high key and a portable 32-bit bitmap.
+    private static RoaringPositionBitmap FromContainers(List<Container> containers) =>
+        RoaringPositionBitmap.Parse(Serialize(containers), 0, out _);
+
+    // int64 sub-bitmap count, then per sub-bitmap: uint32 high key and a portable 32-bit bitmap.
     private static byte[] Serialize(List<Container> containers)
     {
         // Sub-bitmaps: runs of containers sharing their high 32 bits.
@@ -276,14 +265,13 @@ internal static class DeletionVectorBuilder
             groups[groups.Count - 1] = (g.High, g.Start, g.Count + 1);
         }
 
-        int total = 12;
+        int total = EmptyLength;
         foreach (var g in groups)
             total += 4 + PortableSize(containers, g.Start, g.Count);
 
         var blob = new byte[total];
-        BinaryPrimitives.WriteUInt32LittleEndian(blob, Magic);
-        BinaryPrimitives.WriteInt64LittleEndian(blob.AsSpan(4), groups.Count);
-        int at = 12;
+        BinaryPrimitives.WriteInt64LittleEndian(blob, groups.Count);
+        int at = EmptyLength;
         foreach (var g in groups)
         {
             BinaryPrimitives.WriteUInt32LittleEndian(blob.AsSpan(at), g.High);

@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using EngineeredWood.DeltaLake.Actions;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.DeltaLake.DeletionVectors;
@@ -31,7 +32,7 @@ public sealed class DeletionVectorWriter
     /// <see cref="AddFile"/>. The descriptor's cardinality is the vector's own count.
     /// </summary>
     public async ValueTask<DeletionVector> CreateAsync(
-        DeletionVectorBitmap deletedRows,
+        RoaringPositionBitmap deletedRows,
         CancellationToken cancellationToken = default)
     {
         if (deletedRows is null)
@@ -46,7 +47,7 @@ public sealed class DeletionVectorWriter
     }
 
     /// <summary>
-    /// As <see cref="CreateAsync(DeletionVectorBitmap, CancellationToken)"/> for the vector deleting
+    /// As <see cref="CreateAsync(RoaringPositionBitmap, CancellationToken)"/> for the vector deleting
     /// <paramref name="deletedRowIndices"/> (any order; duplicates count once).
     /// </summary>
     public ValueTask<DeletionVector> CreateAsync(
@@ -55,8 +56,8 @@ public sealed class DeletionVectorWriter
     {
         if (deletedRowIndices is null)
             throw new ArgumentNullException(nameof(deletedRowIndices));
-        var bitmap = DeletionVectorBuilder.Build(
-            null, DeletionVectorBuilder.SortedDistinct(deletedRowIndices, nameof(deletedRowIndices)), null);
+        var bitmap = RoaringPositionBitmapBuilder.Build(
+            null, RoaringPositionBitmapBuilder.SortedDistinct(deletedRowIndices, nameof(deletedRowIndices)), null);
         return CreateAsync(bitmap, cancellationToken);
     }
 

@@ -182,7 +182,7 @@ internal static class CompactionExecutor
 
     /// <summary>One raw batch of a source file, with what the rewrite needs to know about that file.</summary>
     private readonly record struct SourceBatch(
-        AddFile File, DeletionVectors.DeletionVectorBitmap? DeletedRows, RecordBatch Batch, long FirstRow);
+        AddFile File, EngineeredWood.Encodings.RoaringPositionBitmap? DeletedRows, RecordBatch Batch, long FirstRow);
 
     /// <summary>
     /// The raw batches of every file of <paramref name="group"/>, in group order then file order. With

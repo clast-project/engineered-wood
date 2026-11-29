@@ -11,6 +11,7 @@ using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.DeltaLake.Snapshot;
+using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 using EngineeredWood.Parquet;
 using EngineeredWood.Scans;
@@ -4418,11 +4419,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
             var concurrentDeleted = latestAdd.DeletionVector is not null
                 ? await _dvReader.ReadAsync(latestAdd.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
+                : RoaringPositionBitmap.Empty;
 
             // If any row this delete removed is already deleted in the file's current DV, the same row was
             // deleted concurrently — a real row-level conflict.
-            long[] ours = DeletionVectors.DeletionVectorBuilder.SortedDistinct(edit.NewlyDeletedRows);
+            long[] ours = RoaringPositionBitmapBuilder.SortedDistinct(edit.NewlyDeletedRows);
             var added = new List<long>(ours.Length);
             var union = concurrentDeleted.Union(ours, added);
             if (added.Count != ours.Length)
@@ -4611,7 +4612,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
             var deleted = cand.DeletionVector is not null
                 ? await _dvReader.ReadAsync(cand.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
+                : RoaringPositionBitmap.Empty;
             // Before the vector is written: a failed or cancelled read of the row count must leave no
             // vector behind.
             var union = deleted.Union(positions);
@@ -5301,7 +5302,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
             var rawDeletedRows = addFile.DeletionVector is not null
                 ? await _dvReader.ReadAsync(addFile.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
+                : RoaringPositionBitmap.Empty;
 
             var newDeletedIndices = new List<long>(); // ascending: batches come in file order
             var deletedRowBatches = new List<RecordBatch>(); // For CDC
@@ -6238,9 +6239,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
                     var existing = addFile.DeletionVector is not null
                         ? await _dvReader.ReadAsync(addFile.DeletionVector, cancellationToken).ConfigureAwait(false)
-                        : DeletionVectors.DeletionVectorBitmap.Empty;
+                        : RoaringPositionBitmap.Empty;
                     var newDv = await dvWriter!.CreateAsync(
-                        existing.Union(DeletionVectors.DeletionVectorBuilder.SortedDistinct(changedPositions!), null),
+                        existing.Union(RoaringPositionBitmapBuilder.SortedDistinct(changedPositions!), null),
                         cancellationToken).ConfigureAwait(false);
                     // The vector is ours; the file it masks is not: the re-add names live table data.
                     written?.RecordDeletionVector(newDv);
@@ -9884,7 +9885,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// cannot cover more), and a file it does not rule out is counted from its footer before it goes.</para>
     /// </remarks>
     internal async ValueTask<(bool HidesEveryRow, string? Stats)> VectorReAddAsync(
-        AddFile file, DeletionVectorBitmap deleted, CancellationToken cancellationToken)
+        AddFile file, RoaringPositionBitmap deleted, CancellationToken cancellationToken)
     {
         // A count either copy of the statistics carries is passed on, so the JSON committed gets it even when only
         // the checkpoint's typed copy had it (another writer's stats_parsed with a count, its stats string without).
@@ -10818,13 +10819,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
             var existing = addFile.DeletionVector is not null
                 ? await _dvReader.ReadAsync(addFile.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
+                : RoaringPositionBitmap.Empty;
 
             // Only the rows NEWLY hidden are this delete's intent — a position the file's existing vector already
             // covered was deleted by an earlier commit, and replaying it as ours would make a concurrent writer's
             // overlapping delete look like a row-level conflict.
             var newRows = new List<long>();
-            var allDeleted = existing.Union(DeletionVectors.DeletionVectorBuilder.SortedDistinct(kvp.Value), newRows);
+            var allDeleted = existing.Union(RoaringPositionBitmapBuilder.SortedDistinct(kvp.Value), newRows);
             long newlyDeleted = newRows.Count;
             if (newlyDeleted == 0)
                 continue;
@@ -10978,10 +10979,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
             var existing = addFile.DeletionVector is not null
                 ? await _dvReader.ReadAsync(addFile.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
+                : RoaringPositionBitmap.Empty;
             var newPositions = new List<long>();
             var allDeleted = existing.Union(
-                DeletionVectors.DeletionVectorBuilder.SortedDistinct(kvp.Value), newPositions);
+                RoaringPositionBitmapBuilder.SortedDistinct(kvp.Value), newPositions);
             if (newPositions.Count == 0)
                 continue;
             totalDeleted += newPositions.Count;
@@ -11060,7 +11061,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         bool rowTracking = DeltaLake.RowTracking.RowTrackingConfig.IsEnabled(snapshot.Metadata.Configuration);
         // Positions come back in ascending file order, so a cursor over the sorted targets finds them all in one
         // pass, and the read stops once the last one is found.
-        long[] targets = DeletionVectors.DeletionVectorBuilder.SortedDistinct(newPositions);
+        long[] targets = RoaringPositionBitmapBuilder.SortedDistinct(newPositions);
         int next = 0, found = 0;
         var absOut = new List<Int64Array?>();
         // The deleted rows' stable identity, for the change file. ReadFileAsync resolves it (materialized
@@ -12685,8 +12686,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             var currentDeleted = current.DeletionVector is not null
                 ? await _dvReader.ReadAsync(current.DeletionVector, cancellationToken).ConfigureAwait(false)
-                : DeletionVectorBitmap.Empty;
-            long[] oursSorted = DeletionVectors.DeletionVectorBuilder.SortedDistinct(ours);
+                : RoaringPositionBitmap.Empty;
+            long[] oursSorted = RoaringPositionBitmapBuilder.SortedDistinct(ours);
             var added = new List<long>(oursSorted.Length);
             var union = currentDeleted.Union(oursSorted, added);
             int overlap = oursSorted.Length - added.Count;
@@ -13494,7 +13495,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         internal required ColumnMappingMode MappingMode { get; init; }
         internal required Dictionary<string, string> PhysicalToLogical { get; init; }
         internal required Dictionary<string, string> LogicalToPhysical { get; init; }
-        internal required DeletionVectorBitmap? DeletedRows { get; init; }
+        internal required RoaringPositionBitmap? DeletedRows { get; init; }
         internal required IReadOnlyList<string> PartitionColumns { get; init; }
         internal required bool HasPartitions { get; init; }
 
@@ -13734,7 +13735,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var physicalToLogical = ColumnMapping.BuildPhysicalToLogicalMap(
             snapshot.Schema, mappingMode);
         // Load the deletion vector first — it is independent of the byte source.
-        DeletionVectorBitmap? deletedRows = null;
+        RoaringPositionBitmap? deletedRows = null;
         if (addFile.DeletionVector is not null)
         {
             deletedRows = await _dvReader.ReadAsync(
@@ -14801,7 +14802,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         ColumnMappingMode mappingMode,
         Dictionary<string, string> physicalToLogical,
         Dictionary<string, string> logicalToPhysical,
-        DeletionVectorBitmap? deletedRows,
+        RoaringPositionBitmap? deletedRows,
         IReadOnlyList<string> partitionColumns,
         bool hasPartitions,
         bool wantPositions,
@@ -15079,7 +15080,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// measured size once a batch is decoded.
     /// </summary>
     internal static ValueTask<long> LargestFirstBatchBytesAsync(
-        ParquetFileReader reader, IReadOnlyList<string>? fileColumns, DeletionVectorBitmap? deletedRows,
+        ParquetFileReader reader, IReadOnlyList<string>? fileColumns, RoaringPositionBitmap? deletedRows,
         CancellationToken cancellationToken, long addedBytesPerRow = 0, long addedBytesPerDecodedRow = 0)
     {
         // A group the deletion vector deletes in full is skipped unread (ReadPositionedAsync), so it is never
@@ -15109,7 +15110,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <paramref name="deleted"/> does not already delete.
     /// </summary>
     internal static List<int> MatchingLiveRows(
-        DeletionVectorBitmap deleted, long firstRow, int rows, BooleanArray mask)
+        RoaringPositionBitmap deleted, long firstRow, int rows, BooleanArray mask)
     {
         int words = SelectionMask.WordCount(rows);
         var rented = System.Buffers.ArrayPool<ulong>.Shared.Rent(Math.Max(words, 1));
@@ -15142,7 +15143,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         ParquetFileReader reader,
         Expressions.Predicate? filter,
         IReadOnlyList<string>? columns,
-        DeletionVectorBitmap? deletedRows,
+        RoaringPositionBitmap? deletedRows,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         RowSkipPredicate? skip = deletedRows is { IsEmpty: false } ? deletedRows.ContainsRange : null;

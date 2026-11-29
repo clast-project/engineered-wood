@@ -6,6 +6,7 @@ using EngineeredWood.Arrow;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Schema;
+using EngineeredWood.Encodings;
 
 namespace EngineeredWood.DeltaLake.Table;
 
@@ -595,9 +596,9 @@ public sealed partial class DeltaTable
 
                         var existing = addFile.DeletionVector is not null
                             ? await _dvReader.ReadAsync(addFile.DeletionVector, cancellationToken).ConfigureAwait(false)
-                            : DeletionVectorBitmap.Empty;
+                            : RoaringPositionBitmap.Empty;
                         var newDv = await dvWriter!.CreateAsync(
-                            existing.Union(DeletionVectors.DeletionVectorBuilder.SortedDistinct(changedPositions!), null),
+                            existing.Union(RoaringPositionBitmapBuilder.SortedDistinct(changedPositions!), null),
                             cancellationToken).ConfigureAwait(false);
                         // The vector is ours; the file it masks is not: the re-add names live table data.
                         written?.RecordDeletionVector(newDv);
