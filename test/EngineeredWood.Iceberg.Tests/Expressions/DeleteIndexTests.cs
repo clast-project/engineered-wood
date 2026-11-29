@@ -323,4 +323,25 @@ public class DeleteIndexTests
         var index = NewIndex();
         Assert.True(index.CanContainEqualityDeletes(Data(IdKey, "a", "b"), EqDelete(IdKey, 100, 105)));
     }
+
+    [Fact]
+    public void ARequiredKeyInsideAnOptionalStruct_MayBeNull()
+    {
+        // st is optional and st.a required: a row whose st is null has a null key. Data keys [null, 1] and delete
+        // keys [null, 100] have disjoint non-null bounds, but the null deletes the null.
+        var schema = new Schema(0, [
+            new NestedField(1, "st", new StructType([new NestedField(2, "a", IcebergType.Int, true)]), false),
+            new NestedField(3, "rs", new StructType([new NestedField(4, "b", IcebergType.Int, true)]), true),
+        ]);
+        var fields = EngineeredWood.Iceberg.Expressions.TableScan.FieldLookup([schema]);
+        Assert.False(fields(2)!.IsRequired);
+        Assert.True(fields(4)!.IsRequired);
+
+        var index = new DeleteIndex(_ => Unpartitioned, fields);
+        Assert.True(index.CanContainEqualityDeletes(
+            Data(2, 1, 1, nulls: 1, values: 2), EqDelete(2, 100, 100, nulls: 1, values: 2)));
+        // Under required parents a required key holds no null, so the ranges decide.
+        Assert.False(index.CanContainEqualityDeletes(
+            Data(4, 1, 1, nulls: null), EqDelete(4, 100, 100, nulls: null)));
+    }
 }

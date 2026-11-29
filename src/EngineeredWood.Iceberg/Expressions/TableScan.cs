@@ -128,7 +128,7 @@ public sealed class TableScan
         var partitions = filter is TruePredicate
             ? null
             : new PartitionFilter(schema, _filter, filter, scanSchema.Bind, Spec);
-        var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec, FieldLookup()));
+        var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec, FieldLookup(_metadata.Schemas)));
         await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
         var deletes = walk.Deletes;
 
@@ -226,21 +226,35 @@ public sealed class TableScan
         metrics?.Where(kv => keys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
 
     /// <summary>
-    /// The table's fields by id, each from the newest schema that has it (see <see cref="DeleteIndex"/>).
+    /// The table's fields by id, each from the newest schema that has it (see <see cref="DeleteIndex"/>), reached
+    /// through structs only. A field is required only if every struct enclosing it is too: a null parent makes a
+    /// required child null, so its key is null for that row (Java looks at the field's own flag only).
     /// </summary>
-    private Func<int, NestedField?> FieldLookup()
+    internal static Func<int, NestedField?> FieldLookup(IEnumerable<Schema> schemas)
     {
-        var schemas = _metadata.Schemas.OrderByDescending(s => s.SchemaId).ToList();
+        var ordered = schemas.OrderByDescending(s => s.SchemaId).ToList();
         var cache = new Dictionary<int, NestedField?>();
         return id =>
         {
             if (!cache.TryGetValue(id, out var field))
             {
-                field = schemas.Select(s => PartitionTypes.FindField(s.Fields, id)).FirstOrDefault(f => f is not null);
+                field = ordered.Select(s => Find(s.Fields, id, parentsRequired: true)).FirstOrDefault(f => f is not null);
                 cache[id] = field;
             }
             return field;
         };
+
+        static NestedField? Find(IReadOnlyList<NestedField> fields, int id, bool parentsRequired)
+        {
+            foreach (var f in fields)
+            {
+                if (f.Id == id)
+                    return parentsRequired || !f.IsRequired ? f : f with { IsRequired = false };
+                if (f.Type is StructType s && Find(s.Fields, id, parentsRequired && f.IsRequired) is { } nested)
+                    return nested;
+            }
+            return null;
+        }
     }
 
     private TableScan Choose(Snapshot? snapshot, Schema schema)
