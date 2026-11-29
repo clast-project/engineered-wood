@@ -266,10 +266,11 @@ internal static class PartitionProjection
                     : FixStrictTime(OrderedStrict(target, transform, source, leaf)),
             };
         }
-        catch (Exception e) when (e is NotSupportedException or ArgumentException)
+        catch (Exception e) when (e is NotSupportedException or ArgumentException or OverflowException)
         {
-            // v ± 1 is no value of the source type (a decimal one step past its precision), or v ± 1 or its
-            // transform is outside what .NET's date types hold. Projecting nothing is always sound.
+            // v ± 1 is no value of the source type (a decimal one step past its precision, a nanosecond timestamp
+            // past a long's range), or v ± 1 or its transform is outside what .NET's date types hold. Projecting
+            // nothing is always sound.
             return null;
         }
     }
@@ -509,7 +510,9 @@ internal static class PartitionProjection
             value.AsHighPrecisionDecimal.UnscaledValue + delta, value.AsHighPrecisionDecimal.Scale),
         DateType => IcebergLiterals.DateLiteral(IcebergLiterals.ToEpochDays(source, value) + delta),
         TimestampType or TimestamptzType => IcebergLiterals.MicrosLiteral(IcebergLiterals.ToEpochMicros(source, value) + delta),
-        TimestampNsType or TimestamptzNsType => LiteralValue.TimestampNanosOf(IcebergLiterals.ToEpochNanos(source, value) + delta),
+        // Checked: v + 1 past long.MaxValue (or v - 1 past MinValue) would wrap to the other end. Those bounds are
+        // trivial (x <= MaxValue holds for every non-null row), so an overflow projects to nothing.
+        TimestampNsType or TimestamptzNsType => LiteralValue.TimestampNanosOf(checked(IcebergLiterals.ToEpochNanos(source, value) + delta)),
         _ => throw new NotSupportedException($"A {IcebergLiterals.TypeName(source)} value has no successor."),
     };
 

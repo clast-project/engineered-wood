@@ -191,6 +191,38 @@ public class JavaProjectionVectorTests
     }
 
     /// <summary>
+    /// A nanosecond bound at a long's end: v + 1 past long.MaxValue (or v - 1 past MinValue) would wrap to the
+    /// other end. Such a bound is trivial, so it projects to nothing rather than to a wrapped temporal bound.
+    /// </summary>
+    [Theory]
+    [InlineData("timestamp_ns", "year", long.MaxValue, "lt_eq", "strict")]
+    [InlineData("timestamp_ns", "day", long.MaxValue, "gt", "inclusive")]
+    [InlineData("timestamp_ns", "hour", long.MinValue, "lt", "inclusive")]
+    [InlineData("timestamp_ns", "month", long.MinValue, "gt_eq", "strict")]
+    [InlineData("timestamptz_ns", "year", long.MaxValue, "lt_eq", "strict")]
+    [InlineData("timestamptz_ns", "day", long.MaxValue, "gt", "inclusive")]
+    [InlineData("timestamptz_ns", "hour", long.MinValue, "lt", "inclusive")]
+    [InlineData("timestamptz_ns", "month", long.MinValue, "gt_eq", "strict")]
+    public void ANanosecondStepPastALongProjectsToNothing(string typeName, string transform, long nanos, string op, string mode)
+    {
+        var type = ParseType(typeName);
+        var schema = new Schema(0, [new NestedField(SourceId, "x", type, IsRequired: false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(SourceId, 1000, "x_t", TransformConverter.Parse(transform))]);
+        var filter = new ComparisonPredicate(new BoundReference(SourceId, "x"), op switch
+        {
+            "lt" => ComparisonOperator.LessThan,
+            "lt_eq" => ComparisonOperator.LessThanOrEqual,
+            "gt" => ComparisonOperator.GreaterThan,
+            _ => ComparisonOperator.GreaterThanOrEqual,
+        }, new LiteralExpression(LiteralValue.TimestampNanosOf(nanos)));
+
+        var projected = mode == "inclusive"
+            ? PartitionProjection.Inclusive(filter, spec, schema)
+            : PartitionProjection.Strict(filter, spec, schema);
+        Assert.Equal(mode == "inclusive" ? Shared.True : Shared.False, projected);
+    }
+
+    /// <summary>
     /// A bound at the edge of a decimal's precision: stepping it by one unit leaves the type, which projects to
     /// nothing rather than throwing.
     /// </summary>
