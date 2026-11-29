@@ -1,7 +1,13 @@
 # Iceberg corpora
 
 Tables written by other engines, committed with what each engine reads back from them. The Iceberg tests
-are checked against these files (`Corpus/*Tests.cs`).
+are checked against these files (`Corpus/*Tests.cs`). The Spark captures are also checked against the committed
+tables themselves (`SparkCorpusCaptureTests`):
+- the time-travel and plan captures cover every snapshot;
+- every planned file and attached delete is a live file of that snapshot;
+- the unfiltered plan is every live data file;
+- the counters match the tasks;
+- the only non-empty `missed_files` is the one listed in `KnownUnsoundPlans`.
 
 | Corpus | Writer | Tables |
 |---|---|---|
