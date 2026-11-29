@@ -167,6 +167,7 @@ missing tool a failure that names the missing prerequisite:
 | `EW_REQUIRE_ICEBERG_GO_INTEROP` | iceberg-go | `test` |
 | `EW_REQUIRE_ICEBERG_DUCKDB_INTEROP` | DuckDB `iceberg_scan` | `test` |
 | `EW_REQUIRE_ICEBERG_PYICEBERG_INTEROP` | pyiceberg | `test` |
+| `EW_REQUIRE_ICEBERG_SPARK_INTEROP` | Spark 4.1 + Iceberg 1.12 | nightly only (`test` has no JDK) |
 | `EW_REQUIRE_LANCE_PYLANCE_INTEROP` | pylance | `test` |
 | `EW_REQUIRE_PARQUET_ALP_ORACLE` | ALP vs. arrow-rs | `parquet-alp-interop` |
 | `EW_REQUIRE_CLOUD_EMULATORS` | Azurite, MinIO, storage-testbench | `cloud-io` |
@@ -248,6 +249,20 @@ py -3.13 -m venv iceberg-py
 iceberg-py\Scripts\pip install duckdb==2.0.0 pyarrow==24.0.0 "pyiceberg[sql-sqlite,pyarrow]==0.12.0"
 $env:EW_ICEBERG_PYTHON = "…\iceberg-py\Scripts\python.exe"
 ```
+
+The Spark tier (`Interop/IcebergSparkInteropTests.cs`) has Spark 4.1 and `iceberg-spark-runtime-4.1_2.13:1.12.0`
+build tables in a Hadoop catalog. EW then commits to them, and Spark reads EW's commits and commits on top. It
+needs what the Delta suite's Spark tier needs (a JDK 17+, and on Windows `HADOOP_HOME` with `winutils.exe`) plus
+pyspark **4.1.x**, since the runtime jar is built for one Spark minor. The jar comes from Maven through Ivy (network
+access the first time) unless `EW_ICEBERG_SPARK_JAR` names a local copy. The tests use the `python` on PATH unless
+`EW_ICEBERG_SPARK_PYTHON` names another interpreter:
+
+```
+$env:EW_ICEBERG_SPARK_PYTHON = "…\spark41-py\Scripts\python.exe"   # pyspark==4.1.2
+$env:EW_ICEBERG_SPARK_JAR = "$HOME\.ivy2.5.2\jars\org.apache.iceberg_iceberg-spark-runtime-4.1_2.13-1.12.0.jar"
+```
+
+One SparkSession serves the whole run. The six cases take about three minutes.
 
 ### Lance interop
 
@@ -354,6 +369,7 @@ reads files outside its own project at run time (for example, `EngineeredWood.Pa
 | `ci.yml` / `vortex-interop` | ubuntu-latest | Vortex against upstream (Rust 1.96.0). |
 | `ci.yml` / `parquet-alp-interop` | ubuntu-latest | ALP against arrow-rs (Rust 1.96.0). |
 | `interop-nightly.yml` / `interop (spark-4.x)` | ubuntu-latest, JDK 17, Python 3.13 | All Delta interop tiers, net10.0, once per Spark lane. Also runs on PRs that change the workflow or `Interop/`. |
+| `iceberg-interop-nightly.yml` / `iceberg-spark` | ubuntu-latest, JDK 17, Python 3.13 | The Iceberg suite's Spark tier, net10.0. Also runs on PRs that change the workflow or its driver. |
 
 ## Reading test output
 

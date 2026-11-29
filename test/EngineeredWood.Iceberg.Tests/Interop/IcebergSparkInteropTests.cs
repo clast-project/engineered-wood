@@ -1,0 +1,262 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO.Local;
+
+namespace EngineeredWood.Iceberg.Tests.Interop;
+
+/// <summary>
+/// <para>The Spark tier (#953 item 6) and phase 0's exit criterion: "an EW append to a Spark-written table leaves
+/// Spark reading identical rows and identical other metadata".</para>
+///
+/// <para>Each scenario has Spark build a target table and a stage table from the same DDL. EW, through its own
+/// <see cref="FileSystemCatalog"/>, appends the stage's data files to the target. Spark must then read:</para>
+/// <list type="bullet">
+/// <item>the target's rows plus the stage's;</item>
+/// <item>every file it listed before, and every stage file, field by field;</item>
+/// <item>its own snapshots and every other ref unchanged;</item>
+/// <item>the same rows under its own pruning as without any.</item>
+/// </list>
+/// <para>The metadata JSON outside what a commit changes must be byte-for-byte Spark's. Spark then commits on top of
+/// EW's commit and rewrites every manifest, and EW reads the result as Spark lists it.</para>
+///
+/// <para>EW adds rows to v2 tables only: it refuses v3 until it assigns row lineage (#1034, #955). The v3 scenario
+/// checks that refusal and an EW removal instead, which assigns no row ids, with Spark's <c>_row_id</c> as the
+/// oracle.</para>
+/// </summary>
+public sealed class IcebergSparkInteropTests : IDisposable
+{
+    // Short: the warehouse is under %TEMP%, and Spark's partition directories add to every path (MAX_PATH).
+    private readonly string _warehouse = Path.Combine(Path.GetTempPath(), "ewisp_" + Guid.NewGuid().ToString("N").Substring(0, 8));
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_warehouse, recursive: true); } catch { }
+    }
+
+    public static TheoryData<string> V2Scenarios => ["v2_typed", "v2_part", "v2_evolved", "v2_posdel", "v2_branches"];
+
+    private static readonly TableIdentifier Target = new(Namespace.Of("db"), "target");
+
+    private static readonly TableIdentifier Stage = new(Namespace.Of("db"), "stage");
+
+    [SkippableTheory]
+    [MemberData(nameof(V2Scenarios))]
+    public async Task Spark_ReadsEwsAppendToItsTable(string scenario)
+    {
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+        var staged = created.GetProperty("stage");
+        var beforeJson = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!;
+
+        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var ops = new TableOperations(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        var (stageFiles, stageDeletes) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
+        Assert.Empty(stageDeletes);
+        var committed = await catalog.CommitTableAsync(target, await ops.AppendFilesAsync(target.Metadata, stageFiles));
+        long ewSnapshot = committed.Metadata.CurrentSnapshotId!.Value;
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+
+        AssertSameRows(Concat(before, staged, "rows"), Items(after, "rows"));
+        AssertPrunesAsItScans(after);
+
+        // Every file Spark listed, and every stage file, as Spark reports them: partition tuple, metrics, bounds,
+        // spec and sort order. A field EW dropped or changed in its manifest shows up here.
+        Assert.Equal(
+            Canonical(Concat(before, staged, "files")),
+            Canonical(Items(after, "files")));
+
+        // Spark's own snapshots are untouched, and EW's follows the last of them.
+        var beforeSnapshots = Items(before, "snapshots");
+        var afterSnapshots = Items(after, "snapshots");
+        Assert.Equal(beforeSnapshots.Count + 1, afterSnapshots.Count);
+        Assert.Equal(Canonical(beforeSnapshots), Canonical(afterSnapshots.Take(beforeSnapshots.Count)));
+        var mine = afterSnapshots[^1];
+        Assert.Equal(ewSnapshot, mine.GetProperty("snapshot_id").GetInt64());
+        Assert.Equal(beforeSnapshots[^1].GetProperty("snapshot_id").GetInt64(), mine.GetProperty("parent_id").GetInt64());
+        Assert.Equal("append", mine.GetProperty("operation").GetString());
+        var summary = mine.GetProperty("summary");
+        Assert.Equal(stageFiles.Count.ToString(), summary.GetProperty("added-data-files").GetString());
+        long stageRows = stageFiles.Sum(f => f.RecordCount);
+        Assert.Equal(stageRows.ToString(), summary.GetProperty("added-records").GetString());
+        long priorTotal = long.Parse(beforeSnapshots[^1].GetProperty("summary").GetProperty("total-records").GetString()!);
+        Assert.Equal((priorTotal + stageRows).ToString(), summary.GetProperty("total-records").GetString());
+
+        // Every other ref, and what it reads, is where Spark left it.
+        AssertOtherRefsUnchanged(before, after, ewSnapshot);
+
+        AssertOnlyCommitFieldsChanged(beforeJson, JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!);
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, ewSnapshot, lineage: false);
+    }
+
+    /// <summary>
+    /// <para>EW refuses to add rows to Spark's v3 table (#1034). It removes one data file, with the deletion vector
+    /// that names it, from a table whose three DVs share a Puffin file. Spark then reads every other row with the
+    /// <c>_row_id</c> and <c>_last_updated_sequence_number</c> it read before, and EW's snapshot records the
+    /// <c>first-row-id</c> and <c>added-rows</c> every v3 snapshot carries, without consuming row ids.</para>
+    ///
+    /// <para>Then Spark commits on top (new rows and a DELETE) and rewrites every manifest. Row ids stay unique, the
+    /// new rows' start at the <c>next-row-id</c> EW left, and the rewrite moves none of them.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsEwsRemovalFromItsV3Table_WithRowLineage()
+    {
+        const string scenario = "v3_dv";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+        var beforeJson = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!;
+        long nextRowId = beforeJson["next-row-id"]!.GetValue<long>();
+
+        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var ops = new TableOperations(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
+        var refused = await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
+            async () => await ops.AppendFilesAsync(target.Metadata, stageFiles));
+        Assert.Contains("#955", refused.Message);
+
+        var (data, deletes) = await ops.ScanFilesAsync(target.Metadata);
+        var victim = data.Where(f => deletes.Any(d => d.ReferencedDataFile == f.FilePath))
+            .OrderBy(f => f.FilePath, StringComparer.Ordinal).Last();
+        var victimDvs = deletes.Where(d => d.ReferencedDataFile == victim.FilePath).ToList();
+        Assert.Single(victimDvs);
+        var committed = await catalog.CommitTableAsync(
+            target, await ops.OverwriteFilesAsync(target.Metadata, [victim, .. victimDvs], []));
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        static bool Survives(JsonElement row, string path) => row.GetProperty("_file").GetString() != path;
+        var survivors = Items(before, "lineage").Where(r => Survives(r, victim.FilePath)).ToList();
+        Assert.True(survivors.Count < Items(before, "lineage").Count);
+        AssertSameRows(survivors, Items(after, "lineage"));
+        AssertPrunesAsItScans(after);
+
+        var afterJson = JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!;
+        Assert.Equal(nextRowId, afterJson["next-row-id"]!.GetValue<long>());
+        var snapshot = afterJson["snapshots"]!.AsArray().Single(s => s!["snapshot-id"]!.GetValue<long>() == committed.Metadata.CurrentSnapshotId);
+        Assert.Equal(nextRowId, snapshot!["first-row-id"]!.GetValue<long>());
+        Assert.Equal(0, snapshot["added-rows"]!.GetValue<long>());
+        AssertOtherRefsUnchanged(before, after, committed.Metadata.CurrentSnapshotId!.Value);
+
+        var top = await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, lineage: true);
+        var rowIds = Items(top, "lineage").Select(r => r.GetProperty("_row_id").GetInt64()).ToList();
+        Assert.Equal(rowIds.Count, rowIds.Distinct().Count());
+        var newRows = Items(top, "lineage").Where(r => r.GetProperty("id").GetInt64() >= 300).ToList();
+        Assert.NotEmpty(newRows);
+        Assert.All(newRows, r => Assert.True(r.GetProperty("_row_id").GetInt64() >= nextRowId));
+    }
+
+    /// <summary>
+    /// Spark commits the scenario's next change on top of EW's commit, then rewrites every manifest, which reads
+    /// each entry EW wrote. Its rows and pruning hold through the rewrite, and EW reads the files Spark lists.
+    /// Returns what Spark reads after the rewrite.
+    /// </summary>
+    private async Task<JsonElement> AssertSparkCommitsOnTopAsync(
+        string scenario, FileSystemCatalog catalog, TableOperations ops, long ewSnapshot, bool lineage)
+    {
+        var top = IcebergSpark.CommitOnTop(_warehouse, scenario);
+        var afterCommit = top.GetProperty("after_commit");
+        var afterRewrite = top.GetProperty("after_rewrite");
+        // to_json leaves a null field out: the first snapshot has no parent_id at all.
+        Assert.Contains(Items(afterCommit, "snapshots"),
+            s => s.TryGetProperty("parent_id", out var parent) && parent.GetInt64() == ewSnapshot);
+        AssertSameRows(Items(afterCommit, "rows"), Items(afterRewrite, "rows"));
+        if (lineage)
+            AssertSameRows(Items(afterCommit, "lineage"), Items(afterRewrite, "lineage"));
+        AssertPrunesAsItScans(afterCommit);
+        AssertPrunesAsItScans(afterRewrite);
+
+        var reloaded = await catalog.LoadTableAsync(Target);
+        var (data, deletes) = await ops.ScanFilesAsync(reloaded.Metadata);
+        Assert.Equal(
+            Items(afterRewrite, "files")
+                .Select(f => (f.GetProperty("content").GetInt32(), f.GetProperty("file_path").GetString()!, f.GetProperty("record_count").GetInt64()))
+                .OrderBy(f => f),
+            data.Concat(deletes).Select(f => ((int)f.Content, f.FilePath, f.RecordCount)).OrderBy(f => f));
+        return afterRewrite;
+    }
+
+    // --- assertions ---
+
+    /// <summary>The same rows, as Spark's to_json writes them, in any order.</summary>
+    private static void AssertSameRows(IEnumerable<JsonElement> expected, IEnumerable<JsonElement> actual) =>
+        Assert.Equal(Canonical(expected), Canonical(actual));
+
+    /// <summary>Spark returns, for each predicate, the rows that match among all the table's rows: what it prunes by
+    /// EW's partition summaries, partition tuples and bounds holds no row it should have read.</summary>
+    private static void AssertPrunesAsItScans(JsonElement description)
+    {
+        foreach (var p in Items(description, "pruned"))
+            Assert.True(p.GetProperty("pruned").GetInt64() == p.GetProperty("unpruned").GetInt64(),
+                $"'{p.GetProperty("predicate").GetString()}': Spark read {p.GetProperty("pruned").GetInt64()} rows with pruning, " +
+                $"{p.GetProperty("unpruned").GetInt64()} without");
+    }
+
+    private static void AssertOtherRefsUnchanged(JsonElement before, JsonElement after, long ewSnapshot)
+    {
+        var refsBefore = Items(before, "refs").Where(r => r.GetProperty("name").GetString() != "main");
+        var refsAfter = Items(after, "refs").Where(r => r.GetProperty("name").GetString() != "main");
+        Assert.Equal(Canonical(refsBefore), Canonical(refsAfter));
+        Assert.Equal(ewSnapshot, Items(after, "refs").Single(r => r.GetProperty("name").GetString() == "main").GetProperty("snapshot_id").GetInt64());
+        foreach (var byRef in before.GetProperty("rows_by_ref").EnumerateObject())
+            AssertSameRows(byRef.Value.EnumerateArray(), after.GetProperty("rows_by_ref").GetProperty(byRef.Name).EnumerateArray());
+    }
+
+    /// <summary>
+    /// The metadata EW committed is Spark's except where a commit must change it: the new snapshot, its log
+    /// entries, main's ref, the sequence number and the update time. Everything else (schemas, specs, sort orders,
+    /// properties, statistics, the other refs, the existing snapshots) is the JSON Spark wrote.
+    /// </summary>
+    private static void AssertOnlyCommitFieldsChanged(JsonNode before, JsonNode after)
+    {
+        var b = before.AsObject().DeepClone().AsObject();
+        var a = after.AsObject().DeepClone().AsObject();
+        Assert.Equal(b["last-sequence-number"]!.GetValue<long>() + 1, a["last-sequence-number"]!.GetValue<long>());
+
+        foreach (string list in new[] { "snapshots", "snapshot-log", "metadata-log" })
+        {
+            var oldItems = b[list]?.AsArray() ?? [];
+            var newItems = a[list]!.AsArray();
+            Assert.Equal(oldItems.Count + 1, newItems.Count);
+            for (int i = 0; i < oldItems.Count; i++)
+                Assert.True(JsonNode.DeepEquals(oldItems[i], newItems[i]), $"{list}[{i}] changed: {oldItems[i]!.ToJsonString()} -> {newItems[i]!.ToJsonString()}");
+        }
+
+        b["refs"]!.AsObject().Remove("main");
+        a["refs"]!.AsObject().Remove("main");
+        foreach (string changed in new[] { "last-sequence-number", "last-updated-ms", "current-snapshot-id", "snapshots", "snapshot-log", "metadata-log" })
+        {
+            b.Remove(changed);
+            a.Remove(changed);
+        }
+
+        Assert.Equal(Sorted(b).ToJsonString(), Sorted(a).ToJsonString());
+    }
+
+    // --- helpers ---
+
+    private static List<JsonElement> Items(JsonElement e, string name) => [.. e.GetProperty(name).EnumerateArray()];
+
+    private static List<JsonElement> Concat(JsonElement a, JsonElement b, string name) => [.. Items(a, name), .. Items(b, name)];
+
+    /// <summary>Each item's JSON with its keys sorted, in ordinal order.</summary>
+    private static List<string> Canonical(IEnumerable<JsonElement> items) =>
+        [.. items.Select(i => Sorted(JsonNode.Parse(i.GetRawText())).ToJsonString()).OrderBy(s => s, StringComparer.Ordinal)];
+
+    private static JsonNode? Sorted(JsonNode? node) => node switch
+    {
+        JsonObject o => new JsonObject(o.OrderBy(p => p.Key, StringComparer.Ordinal)
+            .Select(p => new KeyValuePair<string, JsonNode?>(p.Key, Sorted(p.Value)))),
+        JsonArray arr => new JsonArray([.. arr.Select(Sorted)]),
+        null => null,
+        _ => node.DeepClone(),
+    };
+}

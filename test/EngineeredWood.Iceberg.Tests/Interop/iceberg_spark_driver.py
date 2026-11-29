@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+# Copyright (c) clast-project. All rights reserved.
+# Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+"""Spark 4.1 + Iceberg 1.12 interop driver for the EngineeredWood Iceberg suite (#953 item 6).
+
+Invoked as:  python iceberg_spark_driver.py <command> <json-args-file> [json-result-file]
+        or:  python iceberg_spark_driver.py serve
+
+The same contract as the Delta suite's spark_driver.py, whose header explains the result FILE (Spark's JVM writes
+to the inherited stdout on shutdown) and the serve protocol (one request per stdin line,
+`<command>\\t<args-file>\\t<result-file>`, then a `__EW_DONE__<name>` marker). The test suite runs it in serve mode:
+one SparkSession for the whole run, because a session costs 15-20 s to start and a command about a second.
+
+Tables live in Hadoop catalogs, one per warehouse directory the caller names, with Iceberg's table cache OFF: EW
+commits to the same tables between commands, through its own FileSystemCatalog (the same `vN.metadata.json` +
+`version-hint.text` layout), and Spark must see each of those commits.
+
+The Iceberg runtime comes from EW_ICEBERG_SPARK_JAR (a local iceberg-spark-runtime jar) when set, else from
+spark.jars.packages (Maven, cached by Ivy after the first run).
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import traceback
+
+_real_stdout = sys.stdout
+sys.stdout = sys.stderr
+
+ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0"
+NS = "db"
+TS_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXX"
+NTZ_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
+
+_SESSION = None
+_CATALOGS = {}
+
+
+def _spark():
+    global _SESSION
+    if _SESSION is not None:
+        return _SESSION
+
+    from pyspark.sql import SparkSession
+
+    builder = (
+        SparkSession.builder.appName("ew-iceberg-interop")
+        .master("local[1]")
+        .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.default.parallelism", "1")
+        .config("spark.ui.enabled", "false")
+    )
+    jar = os.environ.get("EW_ICEBERG_SPARK_JAR")
+    if jar:
+        builder = builder.config("spark.jars", jar)
+    else:
+        builder = builder.config("spark.jars.packages", ICEBERG_PACKAGE)
+    spark = builder.getOrCreate()
+    spark.sparkContext.setLogLevel("ERROR")
+    _SESSION = spark
+    return spark
+
+
+def _shutdown():
+    global _SESSION
+    if _SESSION is not None:
+        try:
+            _SESSION.stop()
+        except Exception:
+            pass
+        _SESSION = None
+
+
+def _catalog(warehouse):
+    """The name of a Hadoop catalog over `warehouse`, registered on first use (Spark instantiates a catalog lazily,
+    so one configured after the session started still works)."""
+    warehouse = os.path.abspath(warehouse)
+    name = _CATALOGS.get(warehouse)
+    if name is None:
+        name = "w" + hashlib.sha1(warehouse.encode("utf-8")).hexdigest()[:12]
+        spark = _spark()
+        prefix = f"spark.sql.catalog.{name}"
+        spark.conf.set(prefix, "org.apache.iceberg.spark.SparkCatalog")
+        spark.conf.set(f"{prefix}.type", "hadoop")
+        spark.conf.set(f"{prefix}.warehouse", "file:///" + warehouse.replace("\\", "/").lstrip("/"))
+        spark.conf.set(f"{prefix}.cache-enabled", "false")
+        spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {name}.{NS}")
+        _CATALOGS[warehouse] = name
+    return name
+
+
+def _sql(text):
+    return _spark().sql(text)
+
+
+# ── Scenarios ──
+#
+# Each scenario builds a TARGET table and a STAGE table from the same DDL, so the two share schema and spec ids. EW
+# appends the stage's data files to the target: the files are real files Spark wrote (EW's Iceberg library is
+# metadata-only), and the metadata around them is EW's. `predicates` are filters Spark evaluates with its own
+# pruning (partition summaries, partition values, column bounds) and again over the collected rows without any,
+# so a manifest EW summarized wrongly shows up as a row Spark skipped.
+
+TYPED_COLUMNS = (
+    "id BIGINT, i INT, d DECIMAL(10, 2), s STRING, bin BINARY, dt DATE, "
+    "ts TIMESTAMP_NTZ, tstz TIMESTAMP, f FLOAT, db DOUBLE, flag BOOLEAN"
+)
+
+MOR = {"write.delete.mode": "merge-on-read", "write.update.mode": "merge-on-read", "write.merge.mode": "merge-on-read"}
+
+
+def _typed_rows(start, count):
+    rows = []
+    for k in range(start, start + count):
+        year = 1969 + (k * 7) % 60
+        rows.append(
+            f"({k}, {(k * 37) % 200 - 100}, "
+            f"CAST({(k * 1234567) % 2000000 / 100 - 10000:.2f} AS DECIMAL(10, 2)), "
+            f"'{['alpha', 'beta', 'gamma', 'delta', 'caf' + chr(0xE9), 'zeta', ''][k % 7]}{k}', "
+            f"X'{(k * 2654435761) % (1 << 32):08x}', "
+            f"DATE '{year}-{1 + k % 12:02d}-{1 + k % 28:02d}', "
+            f"TIMESTAMP_NTZ '{year}-{1 + (k * 5) % 12:02d}-{1 + (k * 3) % 28:02d} {k % 24:02d}:{(k * 7) % 60:02d}:{(k * 11) % 60:02d}.{(k * 123457) % 1000000:06d}', "
+            f"TIMESTAMP '{year + 1}-{1 + (k * 7) % 12:02d}-{1 + (k * 5) % 28:02d} {(k * 5) % 24:02d}:{(k * 3) % 60:02d}:{k % 60:02d}.{(k * 654321) % 1000000:06d}+00:00', "
+            f"CAST({k * 1.5 - 20} AS FLOAT), {k * -2.25 + 0.125}, {'true' if k % 3 else 'false'})"
+        )
+    return ", ".join(rows)
+
+
+def _props(version, extra=None):
+    props = {"format-version": str(version)}
+    props.update(extra or {})
+    return ", ".join(f"'{k}' = '{v}'" for k, v in props.items())
+
+
+TYPED_PREDICATES = [
+    "id = 3", "id = 11", "id BETWEEN 9 AND 12", "id > 100",
+    "i < 0", "d > 0", "s LIKE 'gamma%'", "dt < DATE '1990-01-01'",
+    "ts >= TIMESTAMP_NTZ '2000-01-01 00:00:00'", "tstz < TIMESTAMP '1990-01-01 00:00:00+00:00'",
+    "flag", "f IS NULL",
+]
+
+
+class V2Typed:
+    """Unpartitioned, every common type, with the metadata Spark keeps beside the snapshots: a custom property, a
+    sort order, a tag, and a statistics file."""
+
+    name = "v2_typed"
+    predicates = TYPED_PREDICATES
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} ({TYPED_COLUMNS}) USING iceberg TBLPROPERTIES ({_props(2, {'ew.custom': 'kept'})})")
+        _sql(f"ALTER TABLE {t} WRITE ORDERED BY id")
+        if staged:
+            _sql(f"INSERT INTO {t} VALUES {_typed_rows(9, 6)}")
+            return
+        _sql(f"INSERT INTO {t} VALUES {_typed_rows(1, 4)}")
+        _sql(f"INSERT INTO {t} VALUES {_typed_rows(5, 4)}")
+        _sql(f"ALTER TABLE {t} CREATE TAG before_ew")
+        catalog, _, table = t.partition(".")
+        _sql(f"CALL {catalog}.system.compute_table_stats(table => '{table}')")
+
+    @staticmethod
+    def more(t):
+        _sql(f"INSERT INTO {t} VALUES {_typed_rows(20, 3)}")
+
+
+class V2Partitioned:
+    """Partitioned by bucket, truncate, day and identity, so EW's manifest carries partition tuples and summaries
+    for four transforms."""
+
+    name = "v2_part"
+    predicates = TYPED_PREDICATES + ["flag = false", "s >= 'zeta'", "tstz >= TIMESTAMP '2020-06-01 00:00:00+00:00'"]
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"""CREATE TABLE {t} ({TYPED_COLUMNS}) USING iceberg
+                 PARTITIONED BY (bucket(4, id), truncate(3, s), days(tstz), flag)
+                 TBLPROPERTIES ({_props(2)})""")
+        _sql(f"INSERT INTO {t} VALUES {_typed_rows(9, 6) if staged else _typed_rows(1, 8)}")
+
+    @staticmethod
+    def more(t):
+        _sql(f"INSERT INTO {t} VALUES {_typed_rows(20, 3)}")
+
+
+class V2Evolved:
+    """Schema and partition evolution before EW's append: a column added and one renamed, and the spec replaced, so
+    EW appends under spec 1 and schema 2 while older manifests stay under spec 0."""
+
+    name = "v2_evolved"
+    predicates = ["id = 3", "id >= 40", "part = 1", "name LIKE 'row1%'", "extra IS NULL", "extra > 5"]
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING, part INT) USING iceberg PARTITIONED BY (part) "
+             f"TBLPROPERTIES ({_props(2)})")
+        if not staged:
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT) FROM range(0, 20)")
+        _sql(f"ALTER TABLE {t} ADD COLUMN extra INT")
+        _sql(f"ALTER TABLE {t} RENAME COLUMN s TO name")
+        _sql(f"ALTER TABLE {t} REPLACE PARTITION FIELD part WITH bucket(2, id)")
+        start, end = (40, 50) if staged else (20, 30)
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT), CAST(id % 7 AS INT) "
+             f"FROM range({start}, {end})")
+
+    @staticmethod
+    def more(t):
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), 1, 9 FROM range(60, 63)")
+
+
+class V2PositionDeletes:
+    """Merge-on-read DELETE and UPDATE before EW's append: the position-delete files and their manifests must carry
+    forward and keep applying."""
+
+    name = "v2_posdel"
+    predicates = ["id = 5", "id = 9", "id >= 100", "part = 0", "s = 'updated'"]
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING, part INT) USING iceberg PARTITIONED BY (part) "
+             f"TBLPROPERTIES ({_props(2, MOR)})")
+        if staged:
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(100, 120)")
+            return
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(0, 40)")
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 2 AS INT) FROM range(40, 80)")
+        _sql(f"DELETE FROM {t} WHERE id % 5 = 0")
+        _sql(f"UPDATE {t} SET s = 'updated' WHERE id % 9 = 0")
+
+    @staticmethod
+    def more(t):
+        _sql(f"DELETE FROM {t} WHERE id % 10 = 1")
+
+
+class V2Branches:
+    """A branch and a tag beside main: EW's append moves main only, and both other refs keep reading what they
+    did."""
+
+    name = "v2_branches"
+    predicates = ["id = 1", "id >= 100", "s = 'main'"]
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING) USING iceberg TBLPROPERTIES ({_props(2)})")
+        if staged:
+            _sql(f"INSERT INTO {t} SELECT id, 'ew' FROM range(200, 205)")
+            return
+        _sql(f"INSERT INTO {t} SELECT id, 'main' FROM range(0, 5)")
+        _sql(f"ALTER TABLE {t} CREATE TAG t1")
+        _sql(f"ALTER TABLE {t} CREATE BRANCH b1")
+        _sql(f"INSERT INTO {t}.branch_b1 SELECT id, 'b1' FROM range(100, 103)")
+        _sql(f"INSERT INTO {t} SELECT id, 'main' FROM range(5, 8)")
+
+    @staticmethod
+    def more(t):
+        _sql(f"INSERT INTO {t} SELECT id, 'main' FROM range(8, 10)")
+        _sql(f"INSERT INTO {t}.branch_b1 SELECT id, 'b1' FROM range(103, 105)")
+
+
+class V3DeletionVectors:
+    """v3 with deletion vectors, three of them in one Puffin file. EW cannot add rows to a v3 table yet (#1034), so
+    the stage only proves that refusal; what EW commits here is a removal (one data file and its DV), which assigns
+    no row ids and must leave every other row's _row_id where it was."""
+
+    name = "v3_dv"
+    predicates = ["id = 3", "id >= 100", "s = 'updated'"]
+    lineage = True
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING) USING iceberg TBLPROPERTIES ({_props(3, MOR)})")
+        if staged:
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range(500, 510)")
+            return
+        for start in (0, 100, 200):
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range({start}, {start + 50})")
+        _sql(f"DELETE FROM {t} WHERE id % 7 = 0")
+        _sql(f"UPDATE {t} SET s = 'updated' WHERE id IN (1, 101, 201)")
+
+    @staticmethod
+    def more(t):
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range(300, 310)")
+        _sql(f"DELETE FROM {t} WHERE id = 2")
+
+
+SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors)}
+
+
+# ── What Spark reads ──
+
+
+def _rows(df):
+    from pyspark.sql import functions as F
+
+    options = {"timestampFormat": TS_FORMAT, "timestampNTZFormat": NTZ_FORMAT}
+    # Non-integral numbers stay the text Spark wrote, so a decimal keeps its scale and a double its digits.
+    return [json.loads(r.j, parse_float=str)
+            for r in df.select(F.to_json(F.struct("*"), options).alias("j")).collect()]
+
+
+def _table_rows(source, order):
+    return _rows(_spark().table(source).orderBy(*order))
+
+
+def _metadata_location(warehouse, table):
+    """The newest vN.metadata.json of a Hadoop-layout table, by N."""
+    directory = os.path.join(os.path.abspath(warehouse), NS, table, "metadata")
+    versions = [int(m.group(1)) for f in os.listdir(directory) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f))]
+    return os.path.join(directory, f"v{max(versions)}.metadata.json")
+
+
+def _pruned_counts(t, predicates):
+    """For each predicate: rows Spark returns with its own pruning, and rows that match among ALL rows of the
+    table, filtered after the scan with nothing pruned."""
+    spark = _spark()
+    full = spark.table(t)
+    spark.createDataFrame(full.collect(), full.schema).createOrReplaceTempView("ew_unpruned")
+    return [{"predicate": p,
+             "pruned": spark.sql(f"SELECT count(*) AS n FROM {t} WHERE {p}").collect()[0].n,
+             "unpruned": spark.sql(f"SELECT count(*) AS n FROM ew_unpruned WHERE {p}").collect()[0].n}
+            for p in predicates]
+
+
+def _describe(warehouse, table, scenario):
+    catalog = _catalog(warehouse)
+    t = f"{catalog}.{NS}.{table}"
+    out = {
+        "metadata_location": _metadata_location(warehouse, table),
+        "rows": _table_rows(t, ["id"]),
+        "snapshots": _table_rows(f"{t}.snapshots", ["committed_at", "snapshot_id"]),
+        "files": _rows(_spark().table(f"{t}.files").drop("readable_metrics").orderBy("content", "file_path")),
+        "manifests": _table_rows(f"{t}.manifests", ["path"]),
+        "refs": _table_rows(f"{t}.refs", ["name"]),
+        "pruned": _pruned_counts(t, scenario.predicates),
+    }
+    out["rows_by_ref"] = {
+        ref["name"]: _table_rows(f"{t}.{'branch' if ref['type'] == 'BRANCH' else 'tag'}_{ref['name']}", ["id"])
+        for ref in out["refs"] if ref["name"] != "main"
+    }
+    if getattr(scenario, "lineage", False):
+        out["lineage"] = _rows(_sql(
+            f"SELECT id, _row_id, _last_updated_sequence_number, _file FROM {t} ORDER BY id"))
+    return out
+
+
+# ── Commands ──
+
+
+def cmd_create(args):
+    """Builds a scenario's target and stage tables; returns what Spark reads of each."""
+    scenario = SCENARIOS[args["scenario"]]
+    catalog = _catalog(args["warehouse"])
+    for table, staged in (("target", False), ("stage", True)):
+        scenario.build(f"{catalog}.{NS}.{table}", staged)
+    return {
+        "spark_version": _spark().version,
+        "target": _describe(args["warehouse"], "target", scenario),
+        "stage": _describe(args["warehouse"], "stage", scenario),
+    }
+
+
+def cmd_describe(args):
+    scenario = SCENARIOS[args["scenario"]]
+    return _describe(args["warehouse"], args.get("table", "target"), scenario)
+
+
+def cmd_commit_on_top(args):
+    """Spark commits on top of the target as it now stands (EW's commit included), then rewrites every manifest,
+    which reads each entry EW wrote, and returns what it reads afterwards."""
+    scenario = SCENARIOS[args["scenario"]]
+    catalog = _catalog(args["warehouse"])
+    t = f"{catalog}.{NS}.target"
+    scenario.more(t)
+    before = _describe(args["warehouse"], "target", scenario)
+    _sql(f"CALL {catalog}.system.rewrite_manifests(table => '{NS}.target')")
+    return {"after_commit": before, "after_rewrite": _describe(args["warehouse"], "target", scenario)}
+
+
+COMMANDS = {
+    "create": cmd_create,
+    "describe": cmd_describe,
+    "commit_on_top": cmd_commit_on_top,
+}
+
+
+DONE_MARKER = "__EW_DONE__"
+
+
+def _json_safe(value):
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return "NaN" if value != value else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+def _emit(out_path, obj):
+    payload = json.dumps(_json_safe(obj), ensure_ascii=False, default=str, allow_nan=False)
+    if not out_path:
+        _real_stdout.write(payload)
+        return
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(payload)
+    os.replace(tmp, out_path)
+
+
+def _run(command, args_path):
+    try:
+        if command not in COMMANDS:
+            return {"ok": False, "error": f"unknown command; expected one of {sorted(COMMANDS)}"}
+        with open(args_path, "r", encoding="utf-8") as fh:
+            args = json.load(fh)
+        result = COMMANDS[command](args)
+        result.setdefault("ok", True)
+        return result
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:4000],
+                "traceback": traceback.format_exc()[-4000:]}
+
+
+def _serve():
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            if line == "shutdown":
+                break
+            parts = line.split("\t")
+            if len(parts) != 3:
+                _real_stdout.write(f"{DONE_MARKER}<malformed>\n")
+                _real_stdout.flush()
+                continue
+            command, args_path, result_path = parts
+            _emit(result_path, _run(command, args_path))
+            _real_stdout.write(f"{DONE_MARKER}{os.path.basename(result_path)}\n")
+            _real_stdout.flush()
+    finally:
+        _shutdown()
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "serve":
+        _serve()
+        return 0
+    out_path = sys.argv[3] if len(sys.argv) > 3 else None
+    args_path = sys.argv[2] if len(sys.argv) > 2 else None
+    try:
+        if len(sys.argv) < 2 or not args_path:
+            _emit(out_path, {"ok": False, "error": "usage: <command> <args-file> [result-file]"})
+            return 0
+        _emit(out_path, _run(sys.argv[1], args_path))
+        return 0
+    finally:
+        _shutdown()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,86 @@
+name: Iceberg interop (nightly)
+
+# The Iceberg suite's Spark tier, which the per-commit build cannot afford: a SparkSession takes
+# 15-35 s to start, and the first run also resolves the Iceberg runtime jar from Maven. Its own
+# workflow, so a change to its driver does not also run the Delta Spark lanes in interop-nightly.yml.
+on:
+  schedule:
+    # 06:30 UTC daily, beside the Delta nightly at 06:00. Nothing depends on the hour.
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+  # Validated on any PR that changes this job or its driver, so the first proof an edit works is not
+  # a failing nightly.
+  pull_request:
+    paths:
+      - '.github/workflows/iceberg-interop-nightly.yml'
+      - 'test/EngineeredWood.Iceberg.Tests/Interop/iceberg_spark_driver.py'
+      - 'test/EngineeredWood.Iceberg.Tests/Interop/IcebergSpark*.cs'
+
+jobs:
+  # The Iceberg suite's Spark tier (#953 item 6): Spark 4.1 + iceberg-spark-runtime 1.12.0, the
+  # reference implementation and the only engine that writes all of v3. EW commits to tables Spark
+  # built, Spark reads those commits and commits on top (Interop/IcebergSparkInteropTests.cs).
+  #
+  # One lane: the runtime jar is built for one Spark minor, and 4.1 is the newest it supports.
+  # Linux for the same reason as interop-nightly.yml (no winutils.exe). Only the Spark cases run here;
+  # the suite's other interop tiers run per commit in ci.yml.
+  iceberg-spark:
+    name: iceberg-spark
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      # Pinned: the oracle the assertions were established against (IcebergSpark.ValidatedAgainstVersion).
+      - name: Install Spark
+        run: python -m pip install --disable-pip-version-check pyspark==4.1.2
+
+      # Resolves the runtime jar into the Ivy cache before the tests, so a Maven failure reads as one here
+      # and the first test does not pay for the download inside its own timeout.
+      - name: Warm the Iceberg jar cache
+        run: |
+          python - <<'PY'
+          from pyspark.sql import SparkSession
+          (SparkSession.builder.master("local[1]").appName("warm")
+           .config("spark.jars.packages", "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0")
+           .getOrCreate().stop())
+          PY
+
+      - name: Build
+        run: dotnet build test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj -f net10.0 --configuration Release
+
+      # EW_REQUIRE_ICEBERG_SPARK_INTEROP: an unreachable Spark is a failure, not a green run of skips.
+      - name: Iceberg Spark tests
+        env:
+          EW_REQUIRE_ICEBERG_SPARK_INTEROP: '1'
+        run: |
+          dotnet test test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj \
+            -f net10.0 --no-build --configuration Release \
+            --filter "FullyQualifiedName~IcebergSparkInteropTests" \
+            --logger "trx;LogFileName=iceberg-spark-results.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iceberg-spark-results
+          path: '**/iceberg-spark-results.trx'
