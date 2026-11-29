@@ -143,11 +143,12 @@ public class JavaTransformVectorTests
     [InlineData(-3)]
     public void ANonPositiveWidthIsRefused(int width)
     {
-        foreach (Transform t in new Transform[] { new BucketTransform(width), Transform.Truncate(4) with { Width = width } })
+        foreach (var (t, setting) in new (Transform, string)[]
+                 { (new BucketTransform(width), "number of buckets"), (Transform.Truncate(4) with { Width = width }, "width") })
         {
             Assert.False(t.CanTransform(IcebergType.String));
-            Assert.Throws<InvalidOperationException>(() => t.ResultType(IcebergType.String));
-            Assert.Throws<InvalidOperationException>(() => t.Apply(IcebergType.String, LiteralValue.Of("abc")));
+            Assert.Contains(setting, Assert.Throws<InvalidOperationException>(() => t.ResultType(IcebergType.String)).Message);
+            Assert.Contains(setting, Assert.Throws<InvalidOperationException>(() => t.Apply(IcebergType.String, LiteralValue.Of("abc"))).Message);
         }
     }
 
