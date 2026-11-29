@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.Iceberg.Tests.Catalog;
@@ -80,7 +81,7 @@ public class DropAndPurgeTests : IDisposable
         Assert.False(Exists(manifestList));
         Assert.False(Exists(manifest));
         Assert.True(Exists(stray.FilePath));
-        Assert.Equal(3, result.DeletedFiles.Count);
+        Assert.Equal(3, result.DeletedFileCount);
         Assert.Empty(result.FilesOutsideTable);
     }
 
@@ -175,4 +176,73 @@ public class DropAndPurgeTests : IDisposable
         Assert.False(Exists(ManifestList(table)));
     }
 
+    [Fact]
+    public async Task Purge_DeletesTheFilesOfEveryManifest_AcrossSnapshots()
+    {
+        var (table, a) = await CreateWithDataAsync(_t);
+        var b = WriteDataFile(table.Location, "b");
+        var md = await _ops.OverwriteFilesAsync(table.Metadata, [a], [b]); // a is now also a DELETED entry
+        table = await _catalog.CommitTableAsync(table, md);
+        var c = WriteDataFile(table.Location, "c");
+        table = await _catalog.CommitTableAsync(table, await _ops.AppendFilesAsync(table.Metadata, [c]));
+        var fs = new LocationFileSystem(TestResolvers.For(_fs));
+        var manifests = new HashSet<string>();
+        foreach (var snapshot in table.Metadata.Snapshots)
+            foreach (var m in await ManifestIO.ReadManifestListAsync(fs, snapshot.ManifestList))
+                manifests.Add(m.ManifestPath);
+
+        var result = await _catalog.PurgeTableAsync(_t);
+
+        Assert.False(await _catalog.TableExistsAsync(_t));
+        Assert.All(new[] { a, b, c }, f => Assert.False(Exists(f.FilePath)));
+        Assert.All(manifests, m => Assert.False(Exists(m)));
+        Assert.All(table.Metadata.Snapshots, s => Assert.False(Exists(s.ManifestList)));
+        // Each data file at least once, plus every manifest list and manifest.
+        Assert.True(result.DeletedFileCount >= 3 + manifests.Count + table.Metadata.Snapshots.Count);
+    }
+
+    /// <summary>
+    /// A manifest deleted after the purge has checked it (by a concurrent snapshot expiry, say) is skipped when the
+    /// purge comes back to delete what it lists; the rest of the table is still deleted (#1027).
+    /// </summary>
+    [Fact]
+    public async Task Purge_SkipsAManifestThatDisappearsBetweenThePasses()
+    {
+        var (table, a) = await CreateWithDataAsync(_t);
+        var first = await ManifestAsync(table);
+        var b = WriteDataFile(table.Location, "b");
+        table = await _catalog.CommitTableAsync(table, await _ops.AppendFilesAsync(table.Metadata, [b]));
+        var catalog = TestResolvers.Catalog(new DeleteFirstOnVersionDelete(_fs, first), _warehouse);
+
+        await catalog.PurgeTableAsync(_t);
+
+        Assert.False(await _catalog.TableExistsAsync(_t));
+        Assert.False(Exists(first));
+        Assert.True(Exists(a.FilePath)); // listed only by the manifest that disappeared
+        Assert.False(Exists(b.FilePath));
+        Assert.False(Exists(table.Metadata.Snapshots.Last().ManifestList));
+    }
+
+    /// <summary>Deletes <c>victim</c> when the catalog first deletes a version file, which a purge does between its
+    /// two passes over the manifests.</summary>
+    private sealed class DeleteFirstOnVersionDelete(LocalTableFileSystem fs, string victim) : ITableFileSystem
+    {
+        private int _done;
+
+        public async ValueTask DeleteAsync(string path, CancellationToken cancellationToken = default)
+        {
+            if (path.EndsWith(".metadata.json", StringComparison.Ordinal) && Interlocked.Exchange(ref _done, 1) == 0)
+                File.Delete(TestResolvers.LocalPath(victim));
+            await fs.DeleteAsync(path, cancellationToken).ConfigureAwait(false);
+        }
+
+        public PathNameConstraints PathConstraints => fs.PathConstraints;
+        public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken cancellationToken = default) => fs.ListAsync(prefix, cancellationToken);
+        public ValueTask<IRandomAccessFile> OpenReadAsync(string path, CancellationToken cancellationToken = default) => fs.OpenReadAsync(path, cancellationToken);
+        public ValueTask<ISequentialFile> CreateAsync(string path, bool overwrite = false, CancellationToken cancellationToken = default) => fs.CreateAsync(path, overwrite, cancellationToken);
+        public ValueTask<bool> ExistsAsync(string path, CancellationToken cancellationToken = default) => fs.ExistsAsync(path, cancellationToken);
+        public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default) => fs.ReadAllBytesAsync(path, cancellationToken);
+        public ValueTask<bool> TryWriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) => fs.TryWriteAllBytesAsync(path, data, cancellationToken);
+        public ValueTask WriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) => fs.WriteAllBytesAsync(path, data, cancellationToken);
+    }
 }
