@@ -24,6 +24,11 @@ are checked against these files (`Corpus/*Tests.cs`).
       snapshot for each filter in `plan_filters` (`true` plus the table's entries in the generator's
       `FILTERS`). Each task records the data file, the delete files attached to it and the residual. `metrics`
       carries the scan report's counters, such as `skipped-data-files` and `skipped-data-manifests`.
+      `missed_files` checks Java's answer for soundness: it lists the data files that hold a live row
+      matching the filter but are missing from the plan. The matching is done by Spark, over the snapshot's
+      rows materialized with `localCheckpoint()` so the filter is not pushed back into the planner. A
+      correct planner misses none. **Where `missed_files` is non-empty, the plan is not an oracle** for
+      which files to keep, nor for its pruning counts. See "UUID pruning" below.
     - A capture Spark or Java cannot make is recorded as `{"error", "what"}`. For example, `defaults` planned
       at its first snapshot refuses `c_int`, which that snapshot's schema does not have.
   - For iceberg-go: its `scan` and `describe` output.
@@ -33,9 +38,13 @@ are checked against these files (`Corpus/*Tests.cs`).
 - **Spark:** `Interop/spark/generate_corpus.py` (see its docstring for the environment). It takes about 30 s.
   Spark's `owner` table property is pinned to `ew-corpus`, so no user name lands in the metadata.
   - `--mode capture` copies the committed `wh/` back to the neutral warehouse and rewrites only `expected/`.
-    Use it after changing what is captured. `git diff -- wh/` must stay empty.
+    Use it after changing what is captured. `git diff -- wh/` must stay empty, and `corpus.json` is left
+    as it is.
   - `--mode add` writes only the tables in the generator's `TABLES` that `wh/` lacks, and copies just those
-    in. Use it to add a table. The committed tables keep their files and snapshot ids.
+    in. Use it to add a table. The committed tables keep their files and snapshot ids, and `corpus.json`
+    keeps its recorded writer: only its table list grows.
+  - Both `capture` and `add` refuse to run under a Spark or Iceberg version other than the one
+    `corpus.json` records.
   - `--mode full` (the default) replaces the corpus, and every snapshot id, UUID and file name changes with
     it. Diff the `expected/` files before committing.
   - `--only <table> ...` narrows `capture` and `add`; `full` refuses it.
@@ -48,6 +57,11 @@ Spark's own gaps are recorded in `expected/` as they are; the corpus does not wo
 - **uuid bounds:** Iceberg 1.12's `files.readable_metrics` cannot render a uuid column (a
   `ClassCastException` in `MetricsUtil$ReadableColMetricsStruct`). For `t_javatypes` and
   `defaults`, `files` is captured without `readable_metrics`, and the error is kept as `files_error`.
+- **UUID pruning:** Iceberg Java's planner drops a matching row. `t_javatypes`' `u = 'f79c3e09-…'` plans
+  no task, yet file `…-00001` holds that UUID (row 1). The file's Parquet bounds are unsigned byte order
+  (`123e4567-…` to `f79c3e09-…`), and Java compares UUIDs as signed 64-bit halves, so `f79c…` sorts below
+  the lower bound (#978, apache/iceberg#14216). The capture keeps the wrong answer and flags it in
+  `missed_files`. It is the only plan in the corpus with a missed file.
 - **Fixed partition values:** Iceberg Java (1.8.0 through main) writes a plain `fixed[N]` in a manifest as
   length-prefixed `bytes` and reads it back the same way (apache/iceberg#17501), so `t_javatypes`' manifest,
   with its identity(fixed[4]) partition, does not match its own Avro schema. fastavro refuses it as well.

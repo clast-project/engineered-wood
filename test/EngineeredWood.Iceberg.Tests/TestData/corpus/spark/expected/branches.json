@@ -247,6 +247,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 697
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-186-e7d7e557-7d95-4670-a9d5-38b081224808-0-00001.parquet",
@@ -276,6 +277,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2216
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-186-e7d7e557-7d95-4670-a9d5-38b081224808-0-00001.parquet",
@@ -314,6 +316,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 697
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-186-e7d7e557-7d95-4670-a9d5-38b081224808-0-00001.parquet",
@@ -343,6 +346,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1411
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-185-d4888957-e072-46f5-8770-3ce1cb7d7b95-0-00001.parquet",
@@ -381,6 +385,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -402,6 +407,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 714
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-185-d4888957-e072-46f5-8770-3ce1cb7d7b95-0-00001.parquet",
@@ -433,6 +439,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -454,6 +461,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1425
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/branches/data/00000-185-d4888957-e072-46f5-8770-3ce1cb7d7b95-0-00001.parquet",

@@ -1056,6 +1056,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -1077,6 +1078,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1573
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-122-7bb9475c-a3d5-49a0-93d7-901ebec57cd6-0-00001.parquet",
@@ -1115,6 +1117,7 @@
      "total-delete-manifests": 2,
      "total-file-size-in-bytes": 795
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-126-75b340fd-d6a6-4351-a7e7-3c4d890bb841-0-00001.parquet",
@@ -1156,6 +1159,7 @@
      "total-delete-manifests": 2,
      "total-file-size-in-bytes": 2368
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-122-7bb9475c-a3d5-49a0-93d7-901ebec57cd6-0-00001.parquet",
@@ -1237,6 +1241,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -1258,6 +1263,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 782
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-122-7bb9475c-a3d5-49a0-93d7-901ebec57cd6-0-00001.parquet",
@@ -1289,6 +1295,7 @@
      "total-delete-manifests": 1,
      "total-file-size-in-bytes": 795
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-126-75b340fd-d6a6-4351-a7e7-3c4d890bb841-0-00001.parquet",
@@ -1318,6 +1325,7 @@
      "total-delete-manifests": 1,
      "total-file-size-in-bytes": 2368
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-122-7bb9475c-a3d5-49a0-93d7-901ebec57cd6-0-00001.parquet",
@@ -1387,6 +1395,7 @@
      "total-delete-manifests": 1,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -1408,6 +1417,7 @@
      "total-delete-manifests": 1,
      "total-file-size-in-bytes": 1573
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/v2_to_v3/data/00000-122-7bb9475c-a3d5-49a0-93d7-901ebec57cd6-0-00001.parquet",

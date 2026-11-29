@@ -2476,6 +2476,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 18031
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_truncate/data/i_t=-100/l_t=-4000000000/d_t=2000.00/s_t=bet/bin_t=njc%3D/00000-15-2e799464-d581-4653-b051-4efde15a9b5b-0-00001.parquet",
@@ -2540,6 +2541,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 21043
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_truncate/data/i_t=-100/l_t=-4000000000/d_t=2000.00/s_t=bet/bin_t=njc%3D/00000-15-2e799464-d581-4653-b051-4efde15a9b5b-0-00001.parquet",
@@ -2611,6 +2613,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 3012
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_truncate/data/i_t=-50/l_t=-3000000000/d_t=-6000.00/s_t=gam/bin_t=PG4%3D/00000-15-2e799464-d581-4653-b051-4efde15a9b5b-0-00002.parquet",
@@ -2640,6 +2643,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 6024
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_truncate/data/i_t=-50/l_t=-3000000000/d_t=-6000.00/s_t=gam/bin_t=PG4%3D/00000-15-2e799464-d581-4653-b051-4efde15a9b5b-0-00002.parquet",
@@ -2676,6 +2680,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 36101
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/t_truncate/data/i_t=-100/l_t=-4000000000/d_t=2000.00/s_t=bet/bin_t=njc%3D/00000-15-2e799464-d581-4653-b051-4efde15a9b5b-0-00001.parquet",

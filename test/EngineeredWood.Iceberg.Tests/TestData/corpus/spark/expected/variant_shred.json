@@ -329,6 +329,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2887
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",
@@ -358,6 +359,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2887
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant_shred/data/00000-171-98445273-bde7-4610-9333-76e9e251c4ac-0-00001.parquet",

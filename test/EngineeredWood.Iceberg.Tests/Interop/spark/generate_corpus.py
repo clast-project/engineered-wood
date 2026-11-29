@@ -546,6 +546,29 @@ def plan_files(table, snapshot_id, f):
     return {"tasks": tasks, "metrics": counters}
 
 
+def spark_filter(f):
+    """The filter as Spark SQL, for checking a plan against the rows themselves."""
+    op = f[0]
+    if op == "and":
+        return f"({spark_filter(f[1])}) AND ({spark_filter(f[2])})"
+    if op == "starts_with":
+        return f"startswith({f[1]}, {render_value(f[2])})"
+    return render_filter(f)
+
+
+def missed_files(live, plan, f):
+    """The soundness check on Java's answer: data files holding a live row that matches the filter, but
+    absent from the plan. A correct planner misses none. Java can (t_javatypes' uuid filter: it compares
+    UUIDs as signed halves, Parquet's bounds are unsigned bytes; #978), so a non-empty list marks a plan
+    that is not an oracle for which files to keep."""
+    if isinstance(live, dict):  # the snapshot could not be read
+        return live
+    planned = {task["data_file"] for task in plan["tasks"]}
+    matching = try_capture("missed_files", lambda: {
+        r[0] for r in live.where(spark_filter(f)).select("_file").distinct().collect()})
+    return matching if isinstance(matching, dict) else sorted(matching - planned)
+
+
 def snapshot_ids(table):
     snaps = sorted(table.snapshots(), key=lambda s: (s.sequenceNumber(), s.timestampMillis(), s.snapshotId()))
     return [s.snapshotId() for s in snaps]
@@ -628,9 +651,18 @@ def expected(name):
             out["metadata_columns"] = retry
     filters = [("true",)] + FILTERS.get(name, [])
     out["plan_filters"] = [render_filter(f) for f in filters]
-    out["plan"] = {
-        str(s): {render_filter(f): try_capture(f"plan@{s}", lambda s=s, f=f: plan_files(table, s, f)) for f in filters}
-        for s in snaps}
+    out["plan"] = {}
+    for s in snaps:
+        # Every live row of the snapshot with its file, materialized so that a filter applied to it is
+        # evaluated row by row in Spark and never pushed back into Iceberg's planner.
+        live = try_capture(f"live@{s}", lambda s=s: sql(f"SELECT *, _file FROM {t} VERSION AS OF {s}").localCheckpoint())
+        plans = {}
+        for f in filters:
+            plan = try_capture(f"plan@{s}", lambda s=s, f=f: plan_files(table, s, f))
+            if "error" not in plan:
+                plan["missed_files"] = missed_files(live, plan, f)
+            plans[render_filter(f)] = plan
+        out["plan"][str(s)] = plans
     # The schema as Java serializes it, defaults included: what initial-default / write-default hold.
     out["schema"] = json.loads(jvm.org.apache.iceberg.SchemaParser.toJson(table.schema()))
     return out
@@ -641,12 +673,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--jar", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--only", nargs="*")
+    parser.add_argument("--only", nargs="+")
     parser.add_argument("--mode", choices=("full", "capture", "add"), default="full")
     args = parser.parse_args()
 
     names = [build.__name__ for build in TABLES]
-    if args.only:
+    if args.only is not None:
         unknown = sorted(set(args.only) - set(names))
         if unknown:
             parser.error(f"unknown tables: {unknown}")
@@ -675,8 +707,22 @@ def main():
         # The committed tables, back under the neutral location their metadata names.
         shutil.copytree(os.path.join(out, "wh"), local_warehouse)
 
+    corpus_json = os.path.join(out, "corpus.json")
+    recorded = None
+    if args.mode != "full":
+        with open(corpus_json, encoding="utf-8") as fh:
+            recorded = json.load(fh)
+
     spark = session(args.jar)
     jvm = spark._jvm
+    if recorded is not None:
+        # corpus.json names one writer for every table and every answer in expected/. Capturing or adding
+        # under another Spark or Iceberg would put answers from that version under the recorded one.
+        running = {"spark_version": spark.version, "iceberg_version": jvm.org.apache.iceberg.IcebergBuild.version()}
+        mismatched = {k: (recorded.get(k), v) for k, v in running.items() if recorded.get(k) != v}
+        if mismatched:
+            spark.stop()
+            parser.error(f"--mode {args.mode} must run the corpus's recorded versions (recorded, running): {mismatched}")
     sql(f"CREATE NAMESPACE IF NOT EXISTS c.{NS}")
 
     builders = {build.__name__: build for build in TABLES}
@@ -707,8 +753,8 @@ def main():
         with open(os.path.join(out, "expected", f"{name}.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(data, fh, indent=1, ensure_ascii=False, sort_keys=True)
             fh.write("\n")
-    with open(os.path.join(out, "corpus.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({
+    if args.mode == "full":
+        info = {
             "generator": "test/EngineeredWood.Iceberg.Tests/Interop/spark/generate_corpus.py",
             "spark_version": spark.version,
             "iceberg_version": jvm.org.apache.iceberg.IcebergBuild.version(),
@@ -717,8 +763,16 @@ def main():
             "namespace": NS,
             "tables": tables,
             "failed": sorted(failures),
-        }, fh, indent=1)
-        fh.write("\n")
+        }
+    elif args.mode == "add":
+        # The recorded writer stays; only the table list grows.
+        info = dict(recorded, tables=tables, failed=sorted(set(recorded.get("failed", [])) | set(failures)))
+    else:
+        info = None  # capture: corpus.json is left as it is
+    if info is not None:
+        with open(corpus_json, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(info, fh, indent=1)
+            fh.write("\n")
     spark.stop()
     print(f"wrote {len(results)} tables to {out}; {len(failures)} failed: {sorted(failures)}")
     return 1 if failures else 0

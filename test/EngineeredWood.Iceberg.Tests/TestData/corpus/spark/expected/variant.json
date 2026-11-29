@@ -151,6 +151,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -172,6 +173,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1071
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/variant/data/00000-158-35eb7348-2065-48f0-b0d8-7a85aaa2133b-0-00001.parquet",
