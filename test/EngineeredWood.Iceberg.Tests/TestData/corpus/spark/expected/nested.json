@@ -274,6 +274,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 5802
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
@@ -310,6 +311,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 5802
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
@@ -346,6 +348,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 5802
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
@@ -384,6 +387,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2620
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",
@@ -417,6 +421,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2620
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/nested/data/00000-101-aed30c86-567c-4459-8230-f187004ecb48-0-00001.parquet",

@@ -477,6 +477,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 3209
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -520,6 +521,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 4055
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -570,6 +572,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2970
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -613,6 +616,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 5140
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -672,6 +676,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2124
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -708,6 +713,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1068
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -737,6 +743,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -758,6 +765,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2124
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -800,6 +808,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1068
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -829,6 +838,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 0
     },
+    "missed_files": [],
     "tasks": []
    },
    "true": {
@@ -850,6 +860,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 1068
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -881,6 +892,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2124
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -925,6 +937,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2970
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -970,6 +983,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 3209
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -1013,6 +1027,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 4055
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -1063,6 +1078,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 2970
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
@@ -1106,6 +1122,7 @@
      "total-delete-manifests": 0,
      "total-file-size-in-bytes": 4055
     },
+    "missed_files": [],
     "tasks": [
      {
       "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/evolve/data/00000-74-38a3d9ee-627a-440e-88ae-4c9b81211059-0-00001.parquet",
