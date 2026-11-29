@@ -400,7 +400,8 @@ public sealed class FileSystemCatalog : ICatalog
             var reachable = await TableFiles.ReachableAsync(
                 new LocationFileSystem(Resolver), table.Metadata, includeContent: false, strict: false, ct)
                 .ConfigureAwait(false);
-            (owned, _) = Partition(table.Metadata, reachable);
+            // A reference that names no file is skipped: a drop does what it can.
+            (owned, _, _) = Partition(table.Metadata, reachable);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or FileNotFoundException
             or UnsupportedTableFeatureException)
@@ -420,8 +421,9 @@ public sealed class FileSystemCatalog : ICatalog
     /// <see cref="PurgeResult.FilesOutsideTable"/>. Files under the table's directory that no metadata references (a
     /// failed commit's, say) are not deleted.</para>
     /// <para>Every manifest list and manifest is read before anything is deleted. If one is missing or cannot be
-    /// read, the purge throws and the table is left as it was: the files it lists cannot be found, and would be left
-    /// behind. <see cref="DropTableAsync"/> without purge still drops such a table.</para>
+    /// read, or the metadata references a file by something that is not a file's location, the purge throws and
+    /// the table is left as it was: those files cannot be found or deleted, and would be left behind.
+    /// <see cref="DropTableAsync"/> without purge still drops such a table.</para>
     /// </summary>
     public async Task<PurgeResult> PurgeTableAsync(TableIdentifier identifier, CancellationToken ct = default)
     {
@@ -429,7 +431,13 @@ public sealed class FileSystemCatalog : ICatalog
         var fs = new LocationFileSystem(Resolver);
         var reachable = await TableFiles.ReachableAsync(fs, table.Metadata, includeContent: true, strict: true, ct)
             .ConfigureAwait(false);
-        var (owned, outside) = Partition(table.Metadata, reachable);
+        var (owned, outside, invalid) = Partition(table.Metadata, reachable);
+        // Refused before anything is deleted, as an unreadable manifest is: deleting the rest would end the table
+        // while leaving this file, whatever it is, in place.
+        if (invalid.Count > 0)
+            throw new FormatException(
+                $"{identifier}'s metadata references '{invalid[0]}', which is not the location of a file, so it cannot " +
+                "be deleted; the table was not purged. DropTableAsync without purge drops it, leaving its data files.");
 
         // Versions committed while the files were being read are deleted too, but the files they added are not
         // known here and are left behind.
@@ -438,15 +446,26 @@ public sealed class FileSystemCatalog : ICatalog
         return new PurgeResult(owned, outside);
     }
 
-    /// <summary>Splits files into those under the table's location and the rest.</summary>
-    private static (List<string> Owned, List<string> Outside) Partition(TableMetadata metadata, List<string> files)
+    /// <summary>
+    /// Splits referenced files into those under the table's location, those elsewhere, and references that are
+    /// not the location of a file (relative, or ending with a separator, which names a prefix: #984), which no
+    /// file system can delete.
+    /// </summary>
+    private static (List<string> Owned, List<string> Outside, List<string> Invalid) Partition(
+        TableMetadata metadata, List<string> files)
     {
         var location = StorageLocation.Parse(metadata.Location);
         var owned = new List<string>();
         var outside = new List<string>();
+        var invalid = new List<string>();
         foreach (var file in files)
-            (StorageLocation.TryParse(file, out var l) && l!.IsUnder(location) ? owned : outside).Add(file);
-        return (owned, outside);
+        {
+            if (!LocationFileSystem.IsFileLocation(file))
+                invalid.Add(file);
+            else
+                (StorageLocation.Parse(file).IsUnder(location) ? owned : outside).Add(file);
+        }
+        return (owned, outside, invalid);
     }
 
     /// <summary>

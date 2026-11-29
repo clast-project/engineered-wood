@@ -84,65 +84,69 @@ internal static class TableFiles
     }
 
     /// <summary>Deletes <paramref name="files"/>, several at once.</summary>
-    public static async ValueTask DeleteAsync(ITableFileSystem fs, IReadOnlyList<string> files, CancellationToken ct) =>
-        await MapAsync(files, async (path, token) =>
-        {
-            await fs.DeleteAsync(path, token).ConfigureAwait(false);
-            return true;
-        }, ct).ConfigureAwait(false);
+    public static ValueTask DeleteAsync(ITableFileSystem fs, IReadOnlyList<string> files, CancellationToken ct) =>
+        ForEachAsync(files.Count, (i, token) => fs.DeleteAsync(files[i], token), ct);
 
-    /// <summary>
-    /// Runs <paramref name="body"/> over <paramref name="items"/>, at most <see cref="Concurrency"/> at once,
-    /// returning the results in order. After a failure no more are started, and the first failure is thrown.
-    /// Whatever ends the run (a failure or cancellation), every operation already started has finished before this
-    /// returns or throws, so none is still running against storage, or against the disposed gate, afterwards.
-    /// </summary>
+    /// <summary>Runs <paramref name="body"/> over <paramref name="items"/> as <see cref="ForEachAsync"/> does,
+    /// returning the results in order.</summary>
     private static async ValueTask<TResult[]> MapAsync<T, TResult>(
         IReadOnlyList<T> items, Func<T, CancellationToken, ValueTask<TResult>> body, CancellationToken ct)
     {
         var results = new TResult[items.Count];
-        using var gate = new SemaphoreSlim(Concurrency, Concurrency);
-        var tasks = new List<Task>(items.Count);
-        var failed = false;
-        System.Runtime.ExceptionServices.ExceptionDispatchInfo? cancelled = null;
+        await ForEachAsync(items.Count, async (i, token) =>
+            results[i] = await body(items[i], token).ConfigureAwait(false), ct).ConfigureAwait(false);
+        return results;
+    }
+
+    /// <summary>
+    /// <para>Runs <paramref name="body"/> for each index below <paramref name="count"/>, on at most
+    /// <see cref="Concurrency"/> workers that each take the next index when they finish one, so the cost is the
+    /// same for a million items as for a few.</para>
+    /// <para>After a failure or a cancellation no worker takes another index, and this returns only once every
+    /// operation already started has finished, so none is still running against storage afterwards. A failure of
+    /// an operation is thrown in preference to the cancellation.</para>
+    /// </summary>
+    private static async ValueTask ForEachAsync(
+        int count, Func<int, CancellationToken, ValueTask> body, CancellationToken ct)
+    {
+        var next = -1;
+        var failed = 0;
+        var workers = new Task[Math.Min(Concurrency, count)];
+        for (var w = 0; w < workers.Length; w++)
+            workers[w] = WorkerAsync();
+
         try
         {
-            for (var i = 0; i < items.Count; i++)
+            await Task.WhenAll(workers).ConfigureAwait(false);
+        }
+        catch
+        {
+            var failure = workers
+                .Where(t => t.IsFaulted)
+                .SelectMany(t => t.Exception!.InnerExceptions)
+                .FirstOrDefault(e => e is not OperationCanceledException);
+            if (failure is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            throw;
+        }
+
+        async Task WorkerAsync()
+        {
+            while (Volatile.Read(ref failed) == 0)
             {
-                await gate.WaitAsync(ct).ConfigureAwait(false);
-                // An operation can fail while this one waits for its slot.
-                if (Volatile.Read(ref failed))
+                ct.ThrowIfCancellationRequested();
+                var i = Interlocked.Increment(ref next);
+                if (i >= count)
+                    return;
+                try
                 {
-                    gate.Release();
-                    break;
+                    await body(i, ct).ConfigureAwait(false);
                 }
-                tasks.Add(RunAsync(i));
-            }
-        }
-        catch (OperationCanceledException ex)
-        {
-            cancelled = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
-        }
-
-        // A failure of an operation is the more useful exception, so it wins over the cancellation.
-        await Task.WhenAll(tasks).ConfigureAwait(false);
-        cancelled?.Throw();
-        return results;
-
-        async Task RunAsync(int index)
-        {
-            try
-            {
-                results[index] = await body(items[index], ct).ConfigureAwait(false);
-            }
-            catch
-            {
-                Volatile.Write(ref failed, true);
-                throw;
-            }
-            finally
-            {
-                gate.Release();
+                catch
+                {
+                    Volatile.Write(ref failed, 1);
+                    throw;
+                }
             }
         }
     }

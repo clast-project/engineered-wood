@@ -99,6 +99,51 @@ public class DropAndPurgeTests : IDisposable
         Assert.False(Exists(manifest));
     }
 
+    /// <summary>
+    /// Rewrites <paramref name="file"/>'s reference to <paramref name="location"/> in place, ending it with a
+    /// separator (the same length, so the Avro stays well-formed): it then names a prefix, not a file (#984).
+    /// </summary>
+    private static void EndWithSeparator(string file, string location)
+    {
+        var bytes = File.ReadAllBytes(TestResolvers.LocalPath(file));
+        var from = System.Text.Encoding.UTF8.GetBytes(location);
+        var at = -1;
+        for (var i = 0; i + from.Length <= bytes.Length && at < 0; i++)
+            if (bytes.AsSpan(i, from.Length).SequenceEqual(from))
+                at = i;
+        Assert.True(at >= 0, $"'{location}' is not in '{file}' as plain bytes.");
+        bytes[at + from.Length - 1] = (byte)'/';
+        File.WriteAllBytes(TestResolvers.LocalPath(file), bytes);
+    }
+
+    [Fact]
+    public async Task Purge_OfAReferenceThatNamesNoFile_ThrowsBeforeDeletingAnything()
+    {
+        var (table, data) = await CreateWithDataAsync(_t);
+        EndWithSeparator(await ManifestAsync(table), data.FilePath);
+
+        var ex = await Assert.ThrowsAsync<FormatException>(() => _catalog.PurgeTableAsync(_t));
+
+        Assert.Contains("not the location of a file", ex.Message);
+        Assert.True(await _catalog.TableExistsAsync(_t));
+        Assert.True(Exists(data.FilePath));
+        Assert.True(Exists(ManifestList(table)));
+    }
+
+    [Fact]
+    public async Task Drop_SkipsAReferenceThatNamesNoFile()
+    {
+        var (table, _) = await CreateWithDataAsync(_t);
+        var manifest = await ManifestAsync(table);
+        EndWithSeparator(ManifestList(table), manifest);
+
+        await _catalog.DropTableAsync(_t);
+
+        Assert.False(await _catalog.TableExistsAsync(_t));
+        Assert.False(Exists(ManifestList(table)));
+        Assert.True(Exists(manifest)); // named only by a reference that is not its location
+    }
+
     [Fact]
     public async Task Purge_LeavesAFileOutsideTheTable_AndReportsIt()
     {
