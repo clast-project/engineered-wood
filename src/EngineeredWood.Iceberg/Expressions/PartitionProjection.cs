@@ -1,0 +1,474 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Values;
+using Shared = EngineeredWood.Expressions.Expressions;
+
+namespace EngineeredWood.Iceberg.Expressions;
+
+/// <summary>
+/// Projects a row filter onto a partition spec, as Iceberg Java's <c>Projections</c> does (checked against
+/// <c>TestData/transforms/projection-vectors.json</c>, which Java generated).
+/// <list type="bullet">
+/// <item><b>Inclusive:</b> a predicate over the partition tuple that is true for every partition that may
+/// hold a matching row. A partition it rejects can be skipped.</item>
+/// <item><b>Strict:</b> a predicate over the partition tuple that is true only for partitions in which every
+/// row matches.</item>
+/// </list>
+/// </summary>
+/// <remarks>
+/// <para>The filter's column references must be bound (<see cref="BoundReference"/>, by field id) to the
+/// schema the spec's source ids name. The result references partition fields as
+/// <see cref="BoundReference"/>s of their partition field id and name. An unbound reference, an operand that
+/// is not a column, a literal that is not a value of the column's type, an <see cref="UnknownTransform"/>
+/// and a multi-argument field all project to nothing: <c>true</c> inclusively, <c>false</c> strictly.</para>
+/// <para>NOTs are pushed down to the leaves first. A leaf over a column with several partition fields
+/// projects to the AND of its fields' projections (inclusive) or their OR (strict).</para>
+/// <para>Temporal transforms widen a negative projected value by one, as Java does, so that tables written
+/// by Iceberg versions whose temporal transforms rounded pre-1970 values towards zero still prune
+/// correctly.</para>
+/// </remarks>
+internal static class PartitionProjection
+{
+    public static Predicate Inclusive(Predicate filter, PartitionSpec spec, Schema schema) =>
+        Project(RewriteNot(filter), spec, schema, inclusive: true);
+
+    public static Predicate Strict(Predicate filter, PartitionSpec spec, Schema schema) =>
+        Project(RewriteNot(filter), spec, schema, inclusive: false);
+
+    // ── NOT push-down ──
+
+    internal static Predicate RewriteNot(Predicate p) => p switch
+    {
+        AndPredicate a => Shared.And(a.Children.Select(RewriteNot).ToArray()),
+        OrPredicate o => Shared.Or(o.Children.Select(RewriteNot).ToArray()),
+        NotPredicate n => Negate(n.Child),
+        _ => p,
+    };
+
+    private static Predicate Negate(Predicate p) => p switch
+    {
+        TruePredicate => Shared.False,
+        FalsePredicate => Shared.True,
+        NotPredicate n => RewriteNot(n.Child),
+        AndPredicate a => Shared.Or(a.Children.Select(Negate).ToArray()),
+        OrPredicate o => Shared.And(o.Children.Select(Negate).ToArray()),
+        ComparisonPredicate c when Inverse(c.Op) is { } inverse => c with { Op = inverse },
+        UnaryPredicate u => u with
+        {
+            Op = u.Op switch
+            {
+                UnaryOperator.IsNull => UnaryOperator.IsNotNull,
+                UnaryOperator.IsNotNull => UnaryOperator.IsNull,
+                UnaryOperator.IsNaN => UnaryOperator.IsNotNaN,
+                _ => UnaryOperator.IsNaN,
+            },
+        },
+        SetPredicate s => s with { Op = s.Op == SetOperator.In ? SetOperator.NotIn : SetOperator.In },
+        _ => new NotPredicate(p), // NOT of what cannot be inverted (null-safe equality): projects to nothing
+    };
+
+    private static ComparisonOperator? Inverse(ComparisonOperator op) => op switch
+    {
+        ComparisonOperator.Equal => ComparisonOperator.NotEqual,
+        ComparisonOperator.NotEqual => ComparisonOperator.Equal,
+        ComparisonOperator.LessThan => ComparisonOperator.GreaterThanOrEqual,
+        ComparisonOperator.LessThanOrEqual => ComparisonOperator.GreaterThan,
+        ComparisonOperator.GreaterThan => ComparisonOperator.LessThanOrEqual,
+        ComparisonOperator.GreaterThanOrEqual => ComparisonOperator.LessThan,
+        ComparisonOperator.StartsWith => ComparisonOperator.NotStartsWith,
+        ComparisonOperator.NotStartsWith => ComparisonOperator.StartsWith,
+        _ => null,
+    };
+
+    // ── Projection ──
+
+    private enum Op { Lt, LtEq, Gt, GtEq, Eq, NotEq, StartsWith, NotStartsWith, In, NotIn, IsNull, NotNull, IsNaN, NotNaN }
+
+    /// <summary>A leaf over one column: the operator and its literals, coerced to the column's type.</summary>
+    private readonly record struct Leaf(int FieldId, Op Op, IReadOnlyList<LiteralValue> Values)
+    {
+        public LiteralValue Value => Values[0];
+    }
+
+    private static Predicate Project(Predicate p, PartitionSpec spec, Schema schema, bool inclusive)
+    {
+        switch (p)
+        {
+            case TruePredicate or FalsePredicate:
+                return p;
+            case AndPredicate a:
+                return Shared.And(a.Children.Select(c => Project(c, spec, schema, inclusive)).ToArray());
+            case OrPredicate o:
+                return Shared.Or(o.Children.Select(c => Project(c, spec, schema, inclusive)).ToArray());
+        }
+
+        var nothing = inclusive ? Shared.True : Shared.False;
+        if (ToLeaf(p, schema) is not { } leaf)
+            return nothing;
+
+        var source = PartitionTypes.FindField(schema.Fields, leaf.FieldId)!.Type;
+        var projected = new List<Predicate>();
+        foreach (var field in spec.Fields)
+        {
+            if (field.SourceId != leaf.FieldId || field.SourceIds is { Count: > 1 })
+                continue;
+            projected.Add(ProjectField(leaf, field, source, inclusive) ?? nothing);
+        }
+
+        if (projected.Count == 0)
+            return nothing;
+        return inclusive ? Shared.And(projected.ToArray()) : Shared.Or(projected.ToArray());
+    }
+
+    private static Leaf? ToLeaf(Predicate p, Schema schema)
+    {
+        switch (p)
+        {
+            case UnaryPredicate { Operand: BoundReference r } u when Source(schema, r.FieldId) is not null:
+                return new Leaf(r.FieldId, u.Op switch
+                {
+                    UnaryOperator.IsNull => Op.IsNull,
+                    UnaryOperator.IsNotNull => Op.NotNull,
+                    UnaryOperator.IsNaN => Op.IsNaN,
+                    _ => Op.NotNaN,
+                }, []);
+
+            case ComparisonPredicate c:
+            {
+                BoundReference? reference;
+                LiteralValue literal;
+                ComparisonOperator op = c.Op;
+                if (c is { Left: BoundReference l, Right: LiteralExpression lr })
+                {
+                    (reference, literal) = (l, lr.Value);
+                }
+                else if (c is { Left: LiteralExpression ll, Right: BoundReference r2 } && Flip(op) is { } flipped)
+                {
+                    (reference, literal, op) = (r2, ll.Value, flipped);
+                }
+                else
+                {
+                    return null;
+                }
+
+                var leafOp = op switch
+                {
+                    ComparisonOperator.LessThan => Op.Lt,
+                    ComparisonOperator.LessThanOrEqual => Op.LtEq,
+                    ComparisonOperator.GreaterThan => Op.Gt,
+                    ComparisonOperator.GreaterThanOrEqual => Op.GtEq,
+                    // x <=> v with a non-null v selects exactly the rows x = v selects.
+                    ComparisonOperator.Equal or ComparisonOperator.NullSafeEqual => Op.Eq,
+                    ComparisonOperator.NotEqual => Op.NotEq,
+                    ComparisonOperator.StartsWith => Op.StartsWith,
+                    ComparisonOperator.NotStartsWith => Op.NotStartsWith,
+                    _ => (Op?)null,
+                };
+                if (leafOp is null || Source(schema, reference.FieldId) is not { } type
+                    || Coerce(type, literal) is not { } value)
+                    return null;
+                if (leafOp is Op.StartsWith or Op.NotStartsWith && type is not StringType)
+                    return null;
+                return new Leaf(reference.FieldId, leafOp.Value, [value]);
+            }
+
+            case SetPredicate { Operand: BoundReference r } s when Source(schema, r.FieldId) is { } setType:
+            {
+                if (!s.TryGetLiteralValues(out var literals) || literals.Count == 0)
+                    return null;
+                var values = new List<LiteralValue>(literals.Count);
+                foreach (var literal in literals)
+                {
+                    if (Coerce(setType, literal) is not { } value)
+                        return null;
+                    values.Add(value);
+                }
+                return new Leaf(r.FieldId, s.Op == SetOperator.In ? Op.In : Op.NotIn, values);
+            }
+        }
+
+        return null;
+    }
+
+    private static ComparisonOperator? Flip(ComparisonOperator op) => op switch
+    {
+        ComparisonOperator.LessThan => ComparisonOperator.GreaterThan,
+        ComparisonOperator.LessThanOrEqual => ComparisonOperator.GreaterThanOrEqual,
+        ComparisonOperator.GreaterThan => ComparisonOperator.LessThan,
+        ComparisonOperator.GreaterThanOrEqual => ComparisonOperator.LessThanOrEqual,
+        ComparisonOperator.Equal or ComparisonOperator.NotEqual or ComparisonOperator.NullSafeEqual => op,
+        _ => null, // a literal STARTS WITH a column is not a column predicate
+    };
+
+    private static PrimitiveType? Source(Schema schema, int fieldId) =>
+        PartitionTypes.FindField(schema.Fields, fieldId)?.Type as PrimitiveType;
+
+    /// <summary>The literal as a value of <paramref name="type"/>, or null when it is not one (or is null).</summary>
+    private static LiteralValue? Coerce(IcebergType type, LiteralValue literal)
+    {
+        if (literal.IsNull)
+            return null;
+        // An int column compared with a long literal that fits: what a filter built from a C# long looks like.
+        if (type is IntegerType && literal.Type == LiteralValue.Kind.Int64)
+            return literal.AsInt64 is >= int.MinValue and <= int.MaxValue ? LiteralValue.Of((int)literal.AsInt64) : (LiteralValue?)null;
+        try
+        {
+            return IcebergLiterals.Coerce(type, literal);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    // ── One partition field ──
+
+    /// <summary>The leaf's projection onto one field, or null when the field says nothing about it.</summary>
+    private static Predicate? ProjectField(Leaf leaf, PartitionField field, IcebergType source, bool inclusive)
+    {
+        var transform = field.Transform;
+        if (transform is UnknownTransform or VoidTransform || !transform.CanTransform(source))
+            return null;
+        var target = new BoundReference(field.FieldId, field.Name);
+
+        if (leaf.Op is Op.IsNull or Op.NotNull)
+            return new UnaryPredicate(target, leaf.Op == Op.IsNull ? UnaryOperator.IsNull : UnaryOperator.IsNotNull);
+        if (transform is IdentityTransform)
+            return Same(target, leaf);
+        if (leaf.Op is Op.IsNaN or Op.NotNaN)
+            return null;
+
+        try
+        {
+            return transform switch
+            {
+                BucketTransform => inclusive ? BucketInclusive(target, transform, source, leaf) : BucketStrict(target, transform, source, leaf),
+                TruncateTransform t when source is StringType or BinaryType =>
+                    inclusive ? TruncateArrayInclusive(target, t, source, leaf) : TruncateArrayStrict(target, t, source, leaf),
+                TruncateTransform => inclusive ? OrderedInclusive(target, transform, source, leaf) : OrderedStrict(target, transform, source, leaf),
+                // day of a date is the date itself, which no writer got wrong, so it is not widened (as in Java)
+                DayTransform when source is DateType =>
+                    inclusive ? OrderedInclusive(target, transform, source, leaf) : OrderedStrict(target, transform, source, leaf),
+                // year, month, day, hour
+                _ => inclusive
+                    ? FixInclusiveTime(OrderedInclusive(target, transform, source, leaf))
+                    : FixStrictTime(OrderedStrict(target, transform, source, leaf)),
+            };
+        }
+        catch (NotSupportedException)
+        {
+            // v ± 1, or its transform, is outside what .NET's date types hold.
+            return null;
+        }
+    }
+
+    private static Predicate Same(BoundReference target, Leaf leaf) => leaf.Op switch
+    {
+        Op.IsNaN => new UnaryPredicate(target, UnaryOperator.IsNaN),
+        Op.NotNaN => new UnaryPredicate(target, UnaryOperator.IsNotNaN),
+        Op.In => new SetPredicate(target, leaf.Values, SetOperator.In),
+        Op.NotIn => new SetPredicate(target, leaf.Values, SetOperator.NotIn),
+        _ => Compare(target, leaf.Op, leaf.Value),
+    };
+
+    private static Predicate? BucketInclusive(BoundReference target, Transform t, IcebergType source, Leaf leaf) => leaf.Op switch
+    {
+        Op.Eq => Compare(target, Op.Eq, t.Apply(source, leaf.Value)),
+        Op.In => Set(target, Op.In, leaf.Values.Select(v => t.Apply(source, v))),
+        _ => null,
+    };
+
+    private static Predicate? BucketStrict(BoundReference target, Transform t, IcebergType source, Leaf leaf) => leaf.Op switch
+    {
+        Op.NotEq => Compare(target, Op.NotEq, t.Apply(source, leaf.Value)),
+        Op.NotIn => Set(target, Op.NotIn, leaf.Values.Select(v => t.Apply(source, v))),
+        _ => null,
+    };
+
+    /// <summary>
+    /// A transform that preserves order, so a range on the source is a range on the partition value: truncate
+    /// of a number, and the temporal transforms. <c>v - 1</c> and <c>v + 1</c> step by the source's unit.
+    /// </summary>
+    private static Predicate? OrderedInclusive(BoundReference target, Transform t, IcebergType source, Leaf leaf) => leaf.Op switch
+    {
+        Op.Lt => Compare(target, Op.LtEq, t.Apply(source, Step(source, leaf.Value, -1))),
+        Op.LtEq => Compare(target, Op.LtEq, t.Apply(source, leaf.Value)),
+        Op.Gt => Compare(target, Op.GtEq, t.Apply(source, Step(source, leaf.Value, 1))),
+        Op.GtEq => Compare(target, Op.GtEq, t.Apply(source, leaf.Value)),
+        Op.Eq => Compare(target, Op.Eq, t.Apply(source, leaf.Value)),
+        Op.In => Set(target, Op.In, leaf.Values.Select(v => t.Apply(source, v))),
+        _ => null,
+    };
+
+    private static Predicate? OrderedStrict(BoundReference target, Transform t, IcebergType source, Leaf leaf) => leaf.Op switch
+    {
+        Op.Lt => Compare(target, Op.Lt, t.Apply(source, leaf.Value)),
+        Op.LtEq => Compare(target, Op.Lt, t.Apply(source, Step(source, leaf.Value, 1))),
+        Op.Gt => Compare(target, Op.Gt, t.Apply(source, leaf.Value)),
+        Op.GtEq => Compare(target, Op.Gt, t.Apply(source, Step(source, leaf.Value, -1))),
+        Op.NotEq => Compare(target, Op.NotEq, t.Apply(source, leaf.Value)),
+        Op.NotIn => Set(target, Op.NotIn, leaf.Values.Select(v => t.Apply(source, v))),
+        _ => null,
+    };
+
+    /// <summary>truncate of a string (by code point) or binary (by byte): ranges keep their ends inclusive.</summary>
+    private static Predicate? TruncateArrayInclusive(BoundReference target, TruncateTransform t, IcebergType source, Leaf leaf)
+    {
+        switch (leaf.Op)
+        {
+            case Op.Lt or Op.LtEq:
+                return Compare(target, Op.LtEq, t.Apply(source, leaf.Value));
+            case Op.Gt or Op.GtEq:
+                return Compare(target, Op.GtEq, t.Apply(source, leaf.Value));
+            case Op.Eq:
+                return Compare(target, Op.Eq, t.Apply(source, leaf.Value));
+            case Op.In:
+                return Set(target, Op.In, leaf.Values.Select(v => t.Apply(source, v)));
+            case Op.StartsWith:
+            {
+                int length = CodePoints(leaf.Value.AsString);
+                // A prefix at least as long as the width fixes the whole partition value.
+                return length < t.Width ? Compare(target, Op.StartsWith, leaf.Value)
+                    : length == t.Width ? Compare(target, Op.Eq, leaf.Value)
+                    : Compare(target, Op.StartsWith, t.Apply(source, leaf.Value));
+            }
+            case Op.NotStartsWith:
+            {
+                int length = CodePoints(leaf.Value.AsString);
+                return length < t.Width ? Compare(target, Op.NotStartsWith, leaf.Value)
+                    : length == t.Width ? Compare(target, Op.NotEq, leaf.Value)
+                    : null;
+            }
+        }
+
+        return null;
+    }
+
+    private static Predicate? TruncateArrayStrict(BoundReference target, TruncateTransform t, IcebergType source, Leaf leaf)
+    {
+        switch (leaf.Op)
+        {
+            case Op.Lt or Op.LtEq:
+                return Compare(target, Op.Lt, t.Apply(source, leaf.Value));
+            case Op.Gt or Op.GtEq:
+                return Compare(target, Op.Gt, t.Apply(source, leaf.Value));
+            case Op.NotEq:
+                return Compare(target, Op.NotEq, t.Apply(source, leaf.Value));
+            case Op.NotIn:
+                return Set(target, Op.NotIn, leaf.Values.Select(v => t.Apply(source, v)));
+            case Op.StartsWith:
+            {
+                int length = CodePoints(leaf.Value.AsString);
+                return length < t.Width ? Compare(target, Op.StartsWith, leaf.Value)
+                    : length == t.Width ? Compare(target, Op.Eq, leaf.Value)
+                    : null;
+            }
+            case Op.NotStartsWith:
+            {
+                int length = CodePoints(leaf.Value.AsString);
+                return length < t.Width ? Compare(target, Op.NotStartsWith, leaf.Value)
+                    : length == t.Width ? Compare(target, Op.NotEq, leaf.Value)
+                    : Compare(target, Op.NotStartsWith, t.Apply(source, leaf.Value));
+            }
+        }
+
+        return null;
+    }
+
+    // ── Pre-1970 compensation for the temporal transforms (Java's ProjectionUtil.fix*TimeProjection) ──
+
+    /// <summary>
+    /// Old writers' temporal transforms rounded a pre-epoch value towards zero, one above the floored value.
+    /// An inclusive bound that is negative must admit that value too.
+    /// </summary>
+    private static Predicate? FixInclusiveTime(Predicate? projected) => projected switch
+    {
+        ComparisonPredicate { Op: ComparisonOperator.LessThan or ComparisonOperator.LessThanOrEqual } c
+            when Negative(c) is { } v => c with { Right = new LiteralExpression(Plus(v, 1)) },
+        ComparisonPredicate { Op: ComparisonOperator.Equal, Left: BoundReference r } c when Negative(c) is { } v =>
+            new SetPredicate(r, [v, Plus(v, 1)], SetOperator.In),
+        SetPredicate { Op: SetOperator.In } s => WithSuccessorsOfNegatives(s),
+        _ => projected,
+    };
+
+    /// <summary>
+    /// A strict bound that is negative must exclude the value an old writer may have stored. Java widens a lower
+    /// bound at zero too (<c>&gt; 0</c> becomes <c>&gt; 1</c>), which only gives up some pruning; EW matches it.
+    /// </summary>
+    private static Predicate? FixStrictTime(Predicate? projected) => projected switch
+    {
+        ComparisonPredicate { Op: ComparisonOperator.GreaterThan or ComparisonOperator.GreaterThanOrEqual, Right: LiteralExpression l } c
+            when Ordinal(l.Value) <= 0 => c with { Right = new LiteralExpression(Plus(l.Value, 1)) },
+        ComparisonPredicate { Op: ComparisonOperator.NotEqual, Left: BoundReference r } c when Negative(c) is { } v =>
+            new SetPredicate(r, [v, Plus(v, 1)], SetOperator.NotIn),
+        SetPredicate { Op: SetOperator.NotIn } s => WithSuccessorsOfNegatives(s),
+        _ => projected,
+    };
+
+    private static LiteralValue? Negative(ComparisonPredicate c) =>
+        c.Right is LiteralExpression { Value: var v } && Ordinal(v) < 0 ? v : (LiteralValue?)null;
+
+    private static Predicate WithSuccessorsOfNegatives(SetPredicate s)
+    {
+        s.TryGetLiteralValues(out var values);
+        if (!values.Any(v => Ordinal(v) < 0))
+            return s;
+        var widened = values.Concat(values.Where(v => Ordinal(v) < 0).Select(v => Plus(v, 1))).Distinct().ToList();
+        return new SetPredicate(s.Operand, widened, s.Op);
+    }
+
+    /// <summary>A temporal result as a number: an int for year, month and hour, days for day.</summary>
+    private static long Ordinal(LiteralValue v) => v.Type == LiteralValue.Kind.Int32
+        ? v.AsInt32
+        : IcebergLiterals.ToEpochDays(IcebergType.Date, v);
+
+    private static LiteralValue Plus(LiteralValue v, int delta) => v.Type == LiteralValue.Kind.Int32
+        ? LiteralValue.Of(v.AsInt32 + delta)
+        : IcebergLiterals.DateLiteral(IcebergLiterals.ToEpochDays(IcebergType.Date, v) + delta);
+
+    // ── Helpers ──
+
+    /// <summary><paramref name="value"/> plus <paramref name="delta"/> of the source's unit, wrapping as Java's arithmetic does.</summary>
+    private static LiteralValue Step(IcebergType source, LiteralValue value, int delta) => source switch
+    {
+        IntegerType => LiteralValue.Of(unchecked(value.AsInt32 + delta)),
+        LongType => LiteralValue.Of(unchecked(value.AsInt64 + delta)),
+        DecimalType => LiteralValue.HighPrecisionDecimalOf(
+            value.AsHighPrecisionDecimal.UnscaledValue + delta, value.AsHighPrecisionDecimal.Scale),
+        DateType => IcebergLiterals.DateLiteral(IcebergLiterals.ToEpochDays(source, value) + delta),
+        TimestampType or TimestamptzType => IcebergLiterals.MicrosLiteral(IcebergLiterals.ToEpochMicros(source, value) + delta),
+        TimestampNsType or TimestamptzNsType => LiteralValue.TimestampNanosOf(IcebergLiterals.ToEpochNanos(source, value) + delta),
+        _ => throw new NotSupportedException($"A {IcebergLiterals.TypeName(source)} value has no successor."),
+    };
+
+    private static Predicate Compare(BoundReference target, Op op, LiteralValue value) =>
+        new ComparisonPredicate(target, op switch
+        {
+            Op.Lt => ComparisonOperator.LessThan,
+            Op.LtEq => ComparisonOperator.LessThanOrEqual,
+            Op.Gt => ComparisonOperator.GreaterThan,
+            Op.GtEq => ComparisonOperator.GreaterThanOrEqual,
+            Op.Eq => ComparisonOperator.Equal,
+            Op.NotEq => ComparisonOperator.NotEqual,
+            Op.StartsWith => ComparisonOperator.StartsWith,
+            _ => ComparisonOperator.NotStartsWith,
+        }, new LiteralExpression(value));
+
+    /// <summary>A set of transformed values. Two values can transform to one; like Java, the list keeps both.</summary>
+    private static Predicate Set(BoundReference target, Op op, IEnumerable<LiteralValue> values) =>
+        new SetPredicate(target, values.ToList(), op == Op.In ? SetOperator.In : SetOperator.NotIn);
+
+    private static int CodePoints(string s)
+    {
+        int count = 0;
+        for (int i = 0; i < s.Length; i++, count++)
+        {
+            if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length)
+                i++;
+        }
+        return count;
+    }
+}
