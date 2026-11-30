@@ -36,4 +36,23 @@ public sealed class SchemaNode
 
     /// <summary>The name of this schema element.</summary>
     public string Name => Element.Name;
+
+    /// <summary>The element's Parquet <c>field_id</c>, or null when it has none.</summary>
+    public int? FieldId => Element.FieldId;
+
+    /// <summary>
+    /// The names from the top-level column down to this node, one per level: unambiguous where a dotted path is not,
+    /// since a name may hold a dot. Empty for the root.
+    /// </summary>
+    public IReadOnlyList<string> Path
+    {
+        get
+        {
+            var path = new List<string>();
+            for (var node = this; node.Parent is not null; node = node.Parent)
+                path.Add(node.Name);
+            path.Reverse();
+            return path;
+        }
+    }
 }

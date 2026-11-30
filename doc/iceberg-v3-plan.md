@@ -42,7 +42,8 @@ Building blocks elsewhere in the repo (details in the inventory note):
 - **Parquet.** Reads and writes field ids on every node. `WrittenMetadata` gives per-leaf min/max/null/nan/value
   counts and sizes. Also present: TIMESTAMP(NANOS); variant read and write including shredding (interop-tested);
   `IExcludedRows` row exclusion; row positions.
-  *Gaps:* projection by **nested** field id (only top-level today), GEOMETRY/GEOGRAPHY, and a public rolling writer.
+  *Gaps:* GEOMETRY/GEOGRAPHY, and a public rolling writer. (Projection by nested field id was one; item 9's first PR
+  closed it with `ColumnSelection.ByFieldIds` and `SchemaDescriptor.FindFieldId`.)
 - **Delta.** The DV roaring code serializes the *same* portable 64-bit layout Iceberg uses, with the same
   big-endian length + CRC-32 framing, **and the same magic**: Delta's `1681511377` is `0x6439D3D1`, stored
   little-endian as `D1 D3 39 64`. So a Delta DV blob *is* an Iceberg `deletion-vector-v1` blob. The only
@@ -196,6 +197,8 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
    - The output is `FileScanTask(data file, deletes, residual)`, the equivalent of Delta's `PlannedFile`.
 9. **New `EngineeredWood.Iceberg.Table` project** (Parquet + Iceberg), mirroring `DeltaLake.Table` and `Lance.Table`.
    - Parquet gains an id → nested-path resolver and projection by field id. This is the main Parquet change.
+     *Done:* `SchemaDescriptor.FindFieldId` (its `SchemaNode.Path` names a node unambiguously, dots and all), and
+     `ColumnSelection.ByFieldIds`, which every read method and `ParquetScan.Selection` take.
    - Iceberg projection: id match → rename; missing id → identity partition constant / name mapping
      (`schema.name-mapping.default`) / `initial-default` / null; type promotion.
    - Residual evaluation with `ArrowRowEvaluator`.

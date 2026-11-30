@@ -117,7 +117,7 @@ public sealed partial class ParquetFileReader
             throw new ArgumentNullException(nameof(scan));
         var metadata = await ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
         var schema = await GetSchemaAsync(cancellationToken).ConfigureAwait(false);
-        var (readColumns, dropped) = ColumnsForSelection(schema, scan.Columns, scan.RowFilter);
+        var (readColumns, dropped) = ColumnsForSelection(schema, scan.Selection, scan.RowFilter);
         var selector = new BatchSelector(
             scan.RowFilter, scan.ExcludedRows, dropped,
             new HashSet<string>(schema.Root.Children.Select(c => c.Name), StringComparer.Ordinal),
@@ -132,7 +132,7 @@ public sealed partial class ParquetFileReader
     /// How one row group is read: the columns, the selector and the two-pass split. A scan's own, or one for the
     /// predicates its statistics leave to ask (#502 phase 5c).
     /// </summary>
-    private sealed record GroupRead(IReadOnlyList<string>? ReadColumns, BatchSelector Selector, TwoPassColumns? TwoPass);
+    private sealed record GroupRead(ColumnSelection ReadColumns, BatchSelector Selector, TwoPassColumns? TwoPass);
 
     /// <summary>
     /// The read of a row group whose statistics prove the predicates <paramref name="proven"/> (a bit per predicate, by
@@ -149,7 +149,7 @@ public sealed partial class ParquetFileReader
         }
 
         var filter = remaining.Count == 0 ? null : new RowFilter(remaining);
-        var (readColumns, dropped) = ColumnsForSelection(schema, scan.Columns, filter);
+        var (readColumns, dropped) = ColumnsForSelection(schema, scan.Selection, filter);
         var selector = new BatchSelector(
             filter, scan.ExcludedRows, dropped,
             new HashSet<string>(schema.Root.Children.Select(c => c.Name), StringComparer.Ordinal),
@@ -175,7 +175,7 @@ public sealed partial class ParquetFileReader
 
         internal SelectedPlanReader(
             ParquetFileReader reader, Metadata.FileMetaData metadata, SchemaDescriptor schema, ParquetScan scan,
-            IReadOnlyList<string>? readColumns, BatchSelector selector, TwoPassColumns? twoPass, RowSkipPredicate? skipRows)
+            ColumnSelection readColumns, BatchSelector selector, TwoPassColumns? twoPass, RowSkipPredicate? skipRows)
         {
             _reader = reader;
             _metadata = metadata;
@@ -223,7 +223,7 @@ public sealed partial class ParquetFileReader
         }
 
         /// <summary>The columns the read decodes, predicate columns included: what to plan row groups with.</summary>
-        public IReadOnlyList<string>? ReadColumns { get; }
+        public ColumnSelection ReadColumns { get; }
 
         /// <summary>The rows the excluded rows rule out whole, for planning to skip unread; null for none.</summary>
         public RowSkipPredicate? SkipRows { get; }
@@ -281,10 +281,11 @@ public sealed partial class ParquetFileReader
     /// <summary>
     /// The columns a selected read decodes: the projection, then each predicate column it does not cover,
     /// which the read drops again. Returns those dropped columns' names: top-level names, which are also their
-    /// field names in the decoded batch.
+    /// field names in the decoded batch. A field id the projection names covers its top-level column whole when it is
+    /// that column's id, and in part when it is the id of something below it.
     /// </summary>
-    internal static (IReadOnlyList<string>? ReadColumns, IReadOnlyCollection<string> Dropped) ColumnsForSelection(
-        SchemaDescriptor schema, IReadOnlyList<string>? projection, RowFilter? filter)
+    internal static (ColumnSelection ReadColumns, IReadOnlyCollection<string> Dropped) ColumnsForSelection(
+        SchemaDescriptor schema, ColumnSelection projection, RowFilter? filter)
     {
         var topLevel = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in schema.Root.Children)
@@ -305,13 +306,22 @@ public sealed partial class ParquetFileReader
             }
         }
 
-        if (projection is null)
-            return (null, []);
+        if (projection.IsAll)
+            return (projection, []);
 
-        // Top-level columns the projection reads whole, and those it reads only some leaves of (a dotted path).
+        // Top-level columns the projection reads whole, and those it reads only some leaves of (a dotted path, or the
+        // field id of something below the top level).
         var whole = new HashSet<string>(StringComparer.Ordinal);
         var partial = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in projection)
+        foreach (var node in projection.FieldIdNodes(schema))
+        {
+            var top = node;
+            while (!ReferenceEquals(top.Parent, schema.Root))
+                top = top.Parent!;
+            (ReferenceEquals(top, node) ? whole : partial).Add(top.Name);
+        }
+
+        foreach (var name in projection.Names ?? [])
         {
             if (topLevel.Contains(name))
             {
@@ -329,7 +339,7 @@ public sealed partial class ParquetFileReader
             }
         }
 
-        var read = new List<string>(projection);
+        var added = new List<string>();
         var dropped = new HashSet<string>(StringComparer.Ordinal);
         if (filter is not null)
         {
@@ -347,12 +357,12 @@ public sealed partial class ParquetFileReader
                     }
 
                     whole.Add(name);
-                    read.Add(name);
+                    added.Add(name);
                     dropped.Add(name);
                 }
             }
         }
 
-        return (read, dropped);
+        return (projection.WithNames(added), dropped);
     }
 }

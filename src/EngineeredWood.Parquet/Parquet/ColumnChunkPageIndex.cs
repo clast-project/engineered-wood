@@ -6,7 +6,8 @@ using EngineeredWood.Parquet.Metadata;
 namespace EngineeredWood.Parquet;
 
 /// <summary>
-/// One column chunk's page index, as read by <see cref="ParquetFileReader.ReadPageIndexAsync"/>.
+/// One column chunk's page index, as read by
+/// <see cref="ParquetFileReader.ReadPageIndexAsync(int, IReadOnlyList{string}?, CancellationToken)"/>.
 /// </summary>
 /// <remarks>
 /// The bytes are fetched up front and decoded on first access, so a caller that needs only the

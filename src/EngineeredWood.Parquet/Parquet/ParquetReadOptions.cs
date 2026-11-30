@@ -276,10 +276,9 @@ public sealed record ParquetReadOptions
     /// filtering must do that on the returned batches themselves.
     /// <para>
     /// This is a property of the reader, so it applies to every
-    /// <see cref="ParquetFileReader.ReadAllAsync"/> made with these options, and
-    /// a skipped row group leaves no trace in the batches. A layer that issues
-    /// reads with different intents, or that counts rows to know their positions
-    /// in the file, should leave it unset and call
+    /// <see cref="ParquetFileReader.ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> made with these options,
+    /// and a skipped row group leaves no trace in the batches. A layer that issues reads with different intents, or
+    /// that counts rows to know their positions in the file, should leave it unset and call
     /// <see cref="ParquetFileReader.GetCandidateRowGroupsAsync(Predicate, System.Threading.CancellationToken)"/>
     /// per read instead.
     /// </para>
@@ -303,11 +302,13 @@ public sealed record ParquetReadOptions
     public bool FilterUseBloomFilters { get; init; }
 
     /// <summary>
-    /// When <see langword="true"/>, <see cref="ParquetFileReader.ReadAllAsync"/> under a
-    /// <see cref="Filter"/> also prunes within each row group it keeps: it reads the page index of the
-    /// columns the filter names, and decodes only the rows whose pages might match, as
+    /// When <see langword="true"/>,
+    /// <see cref="ParquetFileReader.ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> under a
+    /// <see cref="Filter"/> also prunes within each row group it keeps: it reads the page index of the columns the
+    /// filter names, and decodes only the rows whose pages might match, as
     /// <see cref="ParquetFileReader.GetCandidateRowRangesAsync"/> selects them and
-    /// <see cref="ParquetFileReader.ReadRowRangesAsync"/> reads them.
+    /// <see cref="ParquetFileReader.ReadRowRangesAsync(int, IReadOnlyList{RowRange}, IReadOnlyList{string}?, CancellationToken)"/>
+    /// reads them.
     /// </summary>
     /// <remarks>
     /// <para>The result is still a superset: the rows of a page that might match are all returned. A
@@ -438,7 +439,8 @@ public sealed record ParquetReadOptions
     public ExtensionTypeRegistry? ExtensionRegistry { get; init; }
 
     /// <summary>
-    /// How many row groups of one file <see cref="ParquetFileReader.ReadAllAsync"/> and
+    /// How many row groups of one file
+    /// <see cref="ParquetFileReader.ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> and
     /// <see cref="ParquetFileReader.ReadWithPositionsAsync(EngineeredWood.Expressions.Predicate?, IReadOnlyList{string}?, CancellationToken)"/>
     /// read and decode at once. Default: null, which means what the file suggests when it implements
     /// <see cref="EngineeredWood.IO.IReadConcurrencyHint"/> (the S3, Azure Blob and GCS files suggest the requests

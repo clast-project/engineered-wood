@@ -13539,7 +13539,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         internal bool NoRowsMatch { get; init; }
 
         /// <summary>The columns row groups are planned with: the selected read's, filter columns included.</summary>
-        internal IReadOnlyList<string>? PlanColumns => Selected is { } selected ? selected.ReadColumns : FileColumns;
+        internal ColumnSelection PlanColumns => Selected is { } selected ? selected.ReadColumns : ColumnSelection.FromNames(FileColumns);
 
         /// <summary>The rows the deletion vector deletes in full, for the reader to skip unread.</summary>
         internal RowSkipPredicate? SkipRows => DeletedRows is { IsEmpty: false } d ? d.ContainsRange : null;
@@ -15068,8 +15068,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>
     /// A Parquet data file read whole, in file order, with each batch's file position: a change feed's or a
     /// compaction's read of one file. As one unit of a parallel read it reserves before each decode and fetches row
-    /// groups ahead (<see cref="ParquetFileReader.ReadFileReservingAsync"/>, #846); a read outside one
-    /// (<see cref="ScanReservation.None"/>) reads one row group at a time, as before.
+    /// groups ahead
+    /// (<see cref="ParquetFileReader.ReadFileReservingAsync(ColumnSelection, RowSkipPredicate?, EngineeredWood.Scans.ScanReservation, int, CancellationToken)"/>,
+    /// #846); a read outside one (<see cref="ScanReservation.None"/>) reads one row group at a time, as before.
     /// </summary>
     internal static IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> ReadFileReserving(
         ParquetFileReader reader, RowSkipPredicate? skipRows, ScanReservation reservation,
@@ -15082,13 +15083,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             cancellationToken);
 
     /// <summary>
-    /// The reservation for a file's first batch, before one has been measured: the largest first batch of any row
-    /// group the read of <paramref name="fileColumns"/> (every column when null) decodes, sized by type from the
-    /// footer (<see cref="ParquetFileReader.LargestFirstBatchBytesAsync"/>). The footer's uncompressed size alone,
-    /// reserved before, measures ENCODED pages and was 10-20x short for dictionary or run-length-encoded columns, so
-    /// a change feed or a compaction read at a wide window ran several times over its budget (#846). A string
-    /// column's bytes still come from the footer, short for a dictionary; the reservation is trued up to the
-    /// measured size once a batch is decoded.
+    /// The reservation for a file's first batch, before one has been measured: the largest first batch of any row group
+    /// the read of <paramref name="fileColumns"/> (every column when null) decodes, sized by type from the footer
+    /// (<see cref="ParquetFileReader.LargestFirstBatchBytesAsync(ColumnSelection, Func{long, long, bool}?, CancellationToken, long, long)"/>).
+    /// The footer's uncompressed size alone, reserved before, measures ENCODED pages and was 10-20x short for
+    /// dictionary or run-length-encoded columns, so a change feed or a compaction read at a wide window ran several
+    /// times over its budget (#846). A string column's bytes still come from the footer, short for a dictionary; the
+    /// reservation is trued up to the measured size once a batch is decoded.
     /// </summary>
     internal static ValueTask<long> LargestFirstBatchBytesAsync(
         ParquetFileReader reader, IReadOnlyList<string>? fileColumns, RoaringPositionBitmap? deletedRows,
@@ -15142,11 +15143,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Reads the rows <paramref name="filter"/> might match (every row when null), pairing each batch with
-    /// the file position of its first row. Rows pruned before a batch, whole row groups or, under
-    /// <see cref="ParquetReadOptions.FilterUsePageIndex"/>, pages within one, still count towards its
-    /// position, which the deletion vector and row ids are keyed by; that is why this is not a filtered
-    /// <see cref="ParquetFileReader.ReadAllAsync"/>.
+    /// Reads the rows <paramref name="filter"/> might match (every row when null), pairing each batch with the file
+    /// position of its first row. Rows pruned before a batch, whole row groups or, under
+    /// <see cref="ParquetReadOptions.FilterUsePageIndex"/>, pages within one, still count towards its position, which
+    /// the deletion vector and row ids are keyed by; that is why this is not a filtered
+    /// <see cref="ParquetFileReader.ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/>.
     /// <para>Row groups <paramref name="deletedRows"/> deletes in full are skipped unread: every row in them would
     /// be dropped after decoding anyway. With no vector, or an empty one, nothing is asked per row group.</para>
     /// </summary>

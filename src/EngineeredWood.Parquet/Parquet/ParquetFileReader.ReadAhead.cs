@@ -9,8 +9,9 @@ namespace EngineeredWood.Parquet;
 public sealed partial class ParquetFileReader
 {
     /// <summary>
-    /// How many row groups a whole-file read (<see cref="ReadFileReservingAsync"/>) has fetched or fetching at once:
-    /// the one it decodes and those after it.
+    /// How many row groups a whole-file read
+    /// (<see cref="ReadFileReservingAsync(ColumnSelection, RowSkipPredicate?, EngineeredWood.Scans.ScanReservation, int, CancellationToken)"/>)
+    /// has fetched or fetching at once: the one it decodes and those after it.
     /// </summary>
     internal const int WholeFileReadAhead = 4;
 
@@ -43,7 +44,7 @@ public sealed partial class ParquetFileReader
     /// failure when it gets there. Cancellation is never deferred.</para>
     /// </summary>
     internal async IAsyncEnumerable<PositionedRecordBatch> ReadFileReservingAsync(
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         RowSkipPredicate? skipRows,
         ScanReservation reservation,
         int readAhead,

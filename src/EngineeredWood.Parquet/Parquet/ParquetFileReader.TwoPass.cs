@@ -38,7 +38,7 @@ public sealed partial class ParquetFileReader
     /// disposing one result would free buffers the next still shares.
     /// </remarks>
     internal static TwoPassColumns? TwoPassColumnsFor(
-        SchemaDescriptor schema, IReadOnlyList<string>? readColumns, IReadOnlyCollection<string> dropped, RowFilter? filter,
+        SchemaDescriptor schema, ColumnSelection readColumns, IReadOnlyCollection<string> dropped, RowFilter? filter,
         ParquetReadOptions? options = null)
     {
         if (filter is null)
@@ -51,7 +51,10 @@ public sealed partial class ParquetFileReader
                 flat.Add(child.Name);
         }
 
-        var all = readColumns ?? schema.Root.Children.Select(c => c.Name).ToList();
+        // A field id below the top level is a nested column's, which the batched read cannot read.
+        var all = readColumns.TopLevelNames(schema);
+        if (all is null)
+            return null;
         foreach (var name in all)
         {
             if (!flat.Contains(name))
@@ -282,7 +285,7 @@ public sealed partial class ParquetFileReader
         PrefetchedFile? outputIo = null,
         bool prefetchOutput = true)
     {
-        var outputCtx = await PrepareRowGroupAsync(plan.Index, columns.OutputOnly, cancellationToken).ConfigureAwait(false);
+        var outputCtx = await PrepareRowGroupAsync(plan.Index, ColumnSelection.FromNames(columns.OutputOnly), cancellationToken).ConfigureAwait(false);
         int groupRows = outputCtx.RowCount;
         // Unprefetched when a chunk is too large for one buffer: a >2 GiB chunk could not be fetched whole (#882 review).
         await using var ownPrefetch = outputIo is null && prefetchOutput
@@ -306,7 +309,7 @@ public sealed partial class ParquetFileReader
                                // The OffsetIndexes planning read with the page index, reused as ReadPlannedAsync
                                // does: a first pass cut into batches builds page maps from them, and would otherwise
                                // fetch them again.
-                               plan.Index, columns.Filter, ranges: null, plan.OffsetIndexes, cancellationToken,
+                               plan.Index, ColumnSelection.FromNames(columns.Filter), ranges: null, plan.OffsetIndexes, cancellationToken,
                                io: filterIo,
                                batchRows: keep || !SplitsGroup(groupRows) ? groupRows : null,
                                answers: selector.Answerable).ConfigureAwait(false))
@@ -437,7 +440,7 @@ public sealed partial class ParquetFileReader
                 var passTwoIndexes = plan.OffsetIndexes
                     ?? (plan.StringIndexes is { } ahead ? await ahead.ConfigureAwait(false) : null);
                 await foreach (var batch in ReadBatchesAsync(
-                                   plan.Index, columns.OutputOnly, passTwoRanges, passTwoIndexes, cancellationToken,
+                                   plan.Index, ColumnSelection.FromNames(columns.OutputOnly), passTwoRanges, passTwoIndexes, cancellationToken,
                                    io: prefetched, batchRows: keepRows is null ? null : groupRows, useOffsetIndex: false,
                                    keepRows: keepRows).ConfigureAwait(false))
                 {
@@ -500,7 +503,7 @@ public sealed partial class ParquetFileReader
         int rows = checked((int)metadata.RowGroups[rowGroupIndex].NumRows);
         RecordBatch? result = null;
         await foreach (var batch in ReadBatchesAsync(
-                           rowGroupIndex, columnNames, ranges: null, offsetIndexes: null, cancellationToken,
+                           rowGroupIndex, ColumnSelection.FromNames(columnNames), ranges: null, offsetIndexes: null, cancellationToken,
                            batchRows: Math.Max(1, rows), keepRows: keepRows).ConfigureAwait(false))
         {
             result?.Dispose();
@@ -701,7 +704,7 @@ public sealed partial class ParquetFileReader
     /// </summary>
     private async IAsyncEnumerable<SelectedRecordBatch> ReadTwoPassAsync(
         RowGroupPlan plan,
-        IReadOnlyList<string>? readColumns,
+        ColumnSelection readColumns,
         TwoPassColumns columns,
         BatchSelector selector,
         ScanReservation reservation,
@@ -722,11 +725,11 @@ public sealed partial class ParquetFileReader
         try
         {
             await reservation.HoldAsync(compressed, cancellationToken).ConfigureAwait(false);
-            var filterCtx = await PrepareRowGroupAsync(plan.Index, columns.Filter, cancellationToken).ConfigureAwait(false);
+            var filterCtx = await PrepareRowGroupAsync(plan.Index, ColumnSelection.FromNames(columns.Filter), cancellationToken).ConfigureAwait(false);
             // Null when a chunk is too large for one buffer: pass 1 then reads it as it decodes, as before.
             long prefetchCap = PrefetchCap(reservation);
             filterIo = TryPrefetch(filterCtx.Ranges, cancellationToken, prefetchCap);
-            var outputCtx = await PrepareRowGroupAsync(plan.Index, columns.OutputOnly, cancellationToken).ConfigureAwait(false);
+            var outputCtx = await PrepareRowGroupAsync(plan.Index, ColumnSelection.FromNames(columns.OutputOnly), cancellationToken).ConfigureAwait(false);
             // Null likewise, or past what remains of the cap: the second pass then reads them in page windows, never
             // whole after all (#882 review).
             long outputCap = prefetchCap - (filterIo is null ? 0 : filterCtx.Ranges.Sum(r => r.Length));
@@ -779,14 +782,16 @@ public sealed partial class ParquetFileReader
     /// (<see cref="ScanReservation.RaisePendingAsync"/>, #887).
     /// <list type="bullet">
     /// <item>The first pass is one batch of the whole group when it keeps returned predicate columns, else its
-    /// <see cref="FirstBatchBytes"/> share. A predicate column the read may answer from its dictionary
+    /// <see cref="FirstBatchBytes(long, long, Metadata.RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>
+    /// share. A predicate column the read may answer from its dictionary
     /// (<see cref="Data.DictionaryAnswer.MayAnswer"/>) adds the answers (a Boolean column and its validity); its values
     /// are left out only when the read drops it and the chunk is wholly dictionary-encoded, when the answers stand in
     /// for them. A fallback page's values are decoded (#804), and a returned column keeps them beside its answers
     /// (<see cref="Data.DictionaryAnswer"/>).</item>
-    /// <item>The second pass's first batch is its <see cref="FirstBatchBytes"/> share of the output columns, as if no
-    /// row were dropped: an upper bound, which the read replaces with a keep-rows decode's size once the first pass has
-    /// run, and otherwise reserves whole.</item>
+    /// <item>The second pass's first batch is its
+    /// <see cref="FirstBatchBytes(long, long, Metadata.RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>
+    /// share of the output columns, as if no row were dropped: an upper bound, which the read replaces with a keep-rows
+    /// decode's size once the first pass has run, and otherwise reserves whole.</item>
     /// </list>
     /// A dictionary can still decline (one no smaller than the batch's rows, or an entry that raises), and the pass then
     /// decodes values: each raw batch is charged as it is measured (<see cref="ScanReservation.Cover"/>). Both passes'
@@ -843,7 +848,7 @@ public sealed partial class ParquetFileReader
     {
         var decoded = new List<string>(columns.Filter.Count);
         var answeredColumns = new List<string>();
-        var (filterColumns, filterChunks) = ResolveColumns(schema, rowGroup, columns.Filter);
+        var (filterColumns, filterChunks) = ResolveColumns(schema, rowGroup, ColumnSelection.FromNames(columns.Filter));
         for (int i = 0; i < filterColumns.Count; i++)
         {
             var column = filterColumns[i];
@@ -885,11 +890,11 @@ public sealed partial class ParquetFileReader
         // fetched again. Without a page index the plan carries no OffsetIndexes, and these are already on the way.
         var readAhead = plan.StringIndexes is { } ahead ? await ahead.ConfigureAwait(false) : null;
         var (filterBytes, indexes) = await FirstBatchFromPagesAsync(
-            plan, columns.Filter, cancellationToken, sized: new HashSet<string>(decoded),
+            plan, ColumnSelection.FromNames(columns.Filter), cancellationToken, sized: new HashSet<string>(decoded),
             answered: new HashSet<string>(answered), fetchAlso: columns.OutputOnly, readAhead: readAhead,
             batches: PageBatches.Largest).ConfigureAwait(false);
         var (outputBytes, outputIndexes) = await FirstBatchFromPagesAsync(
-            indexes is null ? plan : plan with { OffsetIndexes = indexes }, columns.OutputOnly, cancellationToken,
+            indexes is null ? plan : plan with { OffsetIndexes = indexes }, ColumnSelection.FromNames(columns.OutputOnly), cancellationToken,
             readAhead: readAhead, batches: PageBatches.AnyStart).ConfigureAwait(false);
         return (filterBytes, outputBytes, outputIndexes ?? indexes);
     }
