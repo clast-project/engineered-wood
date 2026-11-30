@@ -219,6 +219,8 @@ internal sealed class FileProjection
                 return new ArrayData(
                     IcebergArrowSchema.ToArrowType(lt), data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [element]);
             }
+            case VariantType:
+                return Variant(fileField, data, path);
             case NestedType:
                 throw new InvalidDataException(
                     $"Field '{path}' is a {Describe(type)} in the table schema, but the data file holds {fileField.DataType.Name}.");
@@ -233,6 +235,35 @@ internal sealed class FileProjection
         throw new InvalidDataException(
             $"Field '{path}' is {Describe(type)} in the table schema, but the data file holds {Describe(data.DataType)}, " +
             "which does not promote to it.");
+    }
+
+    /// <summary>
+    /// A variant column as the reader's variant type. The Parquet reader gives a VARIANT-annotated group the variant
+    /// extension type, a shredded one reassembled into <c>metadata</c> and <c>value</c>; its storage fields are taken
+    /// by name, so their order and nullability in the file do not matter.
+    /// </summary>
+    private static ArrayData Variant(Field fileField, ArrayData data, string path)
+    {
+        if (fileField.DataType is not Apache.Arrow.VariantType { StorageType: A.StructType storage })
+            throw new InvalidDataException(
+                $"Field '{path}' is a variant in the table schema, but the data file holds {Describe(fileField.DataType)} " +
+                "without the VARIANT annotation.");
+
+        var expected = IcebergArrowSchema.ToArrowType(IcebergType.Variant);
+        var expectedStorage = (A.StructType)((Apache.Arrow.VariantType)expected).StorageType;
+        var children = new ArrayData[expectedStorage.Fields.Count];
+        for (int i = 0; i < children.Length; i++)
+        {
+            string name = expectedStorage.Fields[i].Name;
+            int index = storage.GetFieldIndex(name);
+            if (index < 0 || storage.Fields.Count != children.Length || storage.Fields[index].DataType is not A.BinaryType)
+                throw new InvalidDataException(
+                    $"Field '{path}' is a variant, but the data file's variant is not a struct of binary metadata and value.");
+            var child = data.Children[index];
+            children[i] = new ArrayData(
+                expectedStorage.Fields[i].DataType, child.Length, child.NullCount, child.Offset, Retain(child.Buffers), [], null);
+        }
+        return new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), children);
     }
 
     /// <summary>

@@ -134,6 +134,12 @@ internal static class ConstantArrays
             case A.StructType st:
                 return new ArrayData(type, length, length, 0, [validity],
                     st.Fields.Select(f => Nulls(f.DataType, length)).ToList());
+            case Apache.Arrow.ExtensionType extension:
+            {
+                // Laid out as its storage, under the extension type.
+                var storage = Nulls(extension.StorageType, length);
+                return new ArrayData(type, length, length, 0, storage.Buffers, storage.Children);
+            }
             case A.MapType map:
                 return new ArrayData(type, length, length, 0, [validity, ZeroOffsets(length)],
                     [Nulls(map.KeyValueType, 0)]);

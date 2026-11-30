@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Apache.Arrow;
+using Apache.Arrow.Scalars.Variant;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
@@ -334,6 +335,63 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Equal([1.5, 2.5], elements.Values.ToArray());
         var values = (Int64Array)((MapArray)batch.Column(2)).Values;
         Assert.Equal([9L], values.Values.ToArray());
+    }
+
+    [Fact]
+    public async Task AVariantColumnReadsAsAVariantAtAnyDepth()
+    {
+        var variants = new VariantArray.Builder();
+        variants.Append(VariantValue.FromInt32(7));
+        variants.AppendNull();
+        variants.Append(VariantValue.Null);
+        var nested = new VariantArray.Builder();
+        nested.Append(VariantValue.FromString("x"));
+        nested.Append(VariantValue.FromBoolean(true));
+        nested.AppendNull();
+        var nestedField = Field("v", Apache.Arrow.VariantType.Default, 5);
+        var st = new StructArray(new A.StructType([nestedField]), 3, [nested.Build(allocator: null)], ArrowBuffer.Empty);
+        string file = await WriteAsync("v.parquet", Batch(
+            (Int64Field("id", 1), Longs(1, 2, 3)),
+            (Field("v", Apache.Arrow.VariantType.Default, 2), variants.Build(allocator: null)),
+            (Field("st", new A.StructType([nestedField]), 4), st)));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "v", IcebergType.Variant, false),
+            new NestedField(3, "missing", IcebergType.Variant, false),
+            new NestedField(4, "st", new StructType([new NestedField(5, "v", IcebergType.Variant, false)]), false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        var v = Assert.IsType<VariantArray>(batch.Column(1));
+        Assert.Equal(7, v.GetVariantValue(0).AsInt32());
+        Assert.True(v.IsNull(1));
+        // A variant holding null is not a null variant.
+        Assert.False(v.IsNull(2));
+        Assert.True(v.GetVariantValue(2).IsNull);
+        var missing = Assert.IsType<VariantArray>(batch.Column(2));
+        Assert.Equal(3, missing.NullCount);
+        var inner = Assert.IsType<VariantArray>(((StructArray)batch.Column(3)).Fields[0]);
+        Assert.Equal("x", inner.GetVariantValue(0).AsString());
+        Assert.True(inner.GetVariantValue(1).AsBoolean());
+        Assert.True(inner.IsNull(2));
+    }
+
+    [Fact]
+    public async Task AStructWithoutTheVariantAnnotationIsNotReadAsAVariant()
+    {
+        var storage = new A.StructType([
+            new Field("metadata", A.BinaryType.Default, false),
+            new Field("value", A.BinaryType.Default, true),
+        ]);
+        var metadata = new BinaryArray.Builder().Append(new byte[] { 1, 0, 0 }).Build();
+        var value = new BinaryArray.Builder().Append(new byte[] { 0 }).Build();
+        string file = await WriteAsync("u.parquet", Batch(
+            (Field("v", storage, 1), new StructArray(storage, 1, [metadata, value], ArrowBuffer.Empty))));
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(
+            () => ReadOneAsync(new Schema(0, [new NestedField(1, "v", IcebergType.Variant, false)]), file));
+        Assert.Contains("VARIANT annotation", e.Message, StringComparison.Ordinal);
     }
 
     [Fact]

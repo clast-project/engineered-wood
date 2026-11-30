@@ -7,6 +7,8 @@ using System.Text;
 using System.Text.Json;
 using Apache.Arrow;
 using Apache.Arrow.Arrays;
+using Apache.Arrow.Operations.Shredding;
+using Apache.Arrow.Operations.VariantJson;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
@@ -18,15 +20,15 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 /// <summary>
 /// <see cref="IcebergTableReader"/> over the Spark corpus: every snapshot of every table reads as the rows Spark read
 /// from it (<c>rows_by_snapshot</c>), and as the rows Spark keeps under each of the table's filters
-/// (<c>rows_by_filter</c>), or is refused for a reason the reader does not handle yet.
+/// (<c>rows_by_filter</c>).
 /// </summary>
 public class SparkReaderCorpusTests
 {
     private static readonly IcebergCorpus Corpus = IcebergCorpus.Spark;
 
     /// <summary>
-    /// Every snapshot of every table reads as Spark read it, unless it needs what the reader does not do yet, which it
-    /// refuses: a variant column. Deletion vectors (<c>dv_multi</c>), position-delete files (<c>v2_posdel</c>,
+    /// Every snapshot of every table reads as Spark read it, the variant tables (<c>variant</c>, and
+    /// <c>variant_shred</c>'s shredded file) included. Deletion vectors (<c>dv_multi</c>), position-delete files (<c>v2_posdel</c>,
     /// <c>v1_v2</c>, <c>v2_to_v3</c> before its upgrade) and equality-delete files (<c>v2_eqdel</c>, <c>eqdel_ranges</c>)
     /// are applied. Among the snapshots read are those whose files hold a column at a type it
     /// was promoted from since: <c>promote</c> before its int-to-long, float-to-double and decimal widening, and
@@ -94,10 +96,28 @@ public class SparkReaderCorpusTests
     }
 
     /// <summary>
+    /// <c>variant_shred</c>'s file holds its variant shredded, so <see cref="SnapshotsReadAsSparkReadThem"/> covers
+    /// reassembling one; <c>variant</c>'s holds it unshredded.
+    /// </summary>
+    [Theory]
+    [InlineData("variant_shred", true)]
+    [InlineData("variant", false)]
+    public async Task TheVariantTablesFilesAreShreddedAsExpected(string table, bool shredded)
+    {
+        var plan = await new TableScan(Corpus.Metadata(table), Corpus.Resolver).PlanFilesAsync();
+        var resolved = Corpus.Resolver.Resolve(Assert.Single(plan.Tasks).File.FilePath);
+        using var reader = new EngineeredWood.Parquet.ParquetFileReader(
+            await resolved.FileSystem.OpenReadAsync(resolved.Path), ownsFile: true);
+        var variant = (await reader.GetSchemaAsync()).FindFieldId(2);
+        Assert.NotNull(variant);
+        Assert.Equal(shredded, variant.Children.Any(c => c.Name == "typed_value"));
+    }
+
+    /// <summary>
     /// Every table's current snapshot reads <c>_file</c>, <c>_pos</c>, <c>_spec_id</c> and <c>_partition</c> as Spark
     /// read them (<c>metadata_columns</c>): <c>_pos</c> counts the deleted rows of <c>dv_multi</c> and
     /// <c>v2_posdel</c>, <c>_partition</c> spans every spec of <c>spec_evo</c>, <c>t_temporal</c> and <c>v1</c>, and
-    /// is null in an unpartitioned table. The variant tables read too, as their variant column is not read.
+    /// is null in an unpartitioned table.
     /// </summary>
     [Theory]
     [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
@@ -232,10 +252,7 @@ public class SparkReaderCorpusTests
         MetadataColumns.LastUpdatedSequenceNumber,
     ]);
 
-    /// <summary>
-    /// Reads <paramref name="plan"/> and compares its rows with Spark's, or checks that it is refused for a reason the
-    /// reader does not handle yet: a variant column.
-    /// </summary>
+    /// <summary>Reads <paramref name="plan"/> and compares its rows with Spark's.</summary>
     private static Task CompareAsync(
         IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures) =>
         CompareAsync(reader, plan, plan.Schema, sparkRows, where, failures);
@@ -246,11 +263,6 @@ public class SparkReaderCorpusTests
         int? compared = null)
     {
         var sparkSchema = new Schema(schema.SchemaId, schema.Fields.Take(compared ?? schema.Fields.Count).ToList());
-        string? refusal =
-            // Refused per task: a filter that prunes every file reads nothing, so refuses nothing.
-            plan.Tasks.Count > 0 && schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
-            null;
-
         List<string> ours;
         try
         {
@@ -258,14 +270,7 @@ public class SparkReaderCorpusTests
         }
         catch (NotSupportedException e)
         {
-            if (refusal is null || !e.Message.Contains(refusal, StringComparison.Ordinal))
-                failures.Add($"{where}: refused ({e.Message}), expected {refusal ?? "to read"}");
-            return;
-        }
-
-        if (refusal is not null)
-        {
-            failures.Add($"{where}: read, expected a refusal for a {refusal}");
+            failures.Add($"{where}: refused ({e.Message}), expected to read");
             return;
         }
 
@@ -294,7 +299,7 @@ public class SparkReaderCorpusTests
     }
 
     // ── Canonical text of a row, from Arrow and from Spark's JSON. Null fields are left out, as Spark's capture
-    // leaves them out; values are compared in their Iceberg physical form. ──
+    // leaves them out; values are compared in their Iceberg physical form, a variant as its JSON. ──
 
     private static string ArrowStruct(StructType type, int count, Func<int, IArrowArray> column, int row)
     {
@@ -305,7 +310,11 @@ public class SparkReaderCorpusTests
             var array = column(f);
             if (array.IsNull(row))
                 continue;
-            text.Append(type.Fields[f].Name).Append(':').Append(ArrowValue(type.Fields[f].Type, array, row)).Append(',');
+            string value = ArrowValue(type.Fields[f].Type, array, row);
+            // Spark's to_json writes a variant holding JSON null as a null field, as it writes a null variant.
+            if (type.Fields[f].Type is VariantType && value == "null")
+                continue;
+            text.Append(type.Fields[f].Name).Append(':').Append(value).Append(',');
         }
         return text.Append('}').ToString();
     }
@@ -328,6 +337,10 @@ public class SparkReaderCorpusTests
                 entries.Sort(StringComparer.Ordinal);
                 return "map{" + string.Join(",", entries) + "}";
             }
+            case VariantType:
+                return VariantJson(
+                    JsonDocument.Parse(VariantJsonWriter.ToJson(((VariantArray)array).GetLogicalVariantValue(row), indented: false)).RootElement,
+                    fromArrow: true);
             case ListType lt:
             {
                 var list = (ListArray)array;
@@ -391,9 +404,45 @@ public class SparkReaderCorpusTests
             }
             case ListType lt:
                 return "[" + string.Join(",", json.EnumerateArray().Select(e => SparkValue(lt.ElementType, e))) + "]";
+            case VariantType:
+                return VariantJson(json, fromArrow: false);
         }
 
         return Text(ConstantArrays.Physical(type, SparkCorpusTests.SparkLiteral(type, json))!);
+    }
+
+    /// <summary>
+    /// A variant's JSON as the corpus holds Spark's: object keys sorted, and a number that is not an integer as a
+    /// string (the capture parses a non-integral number to its text). Spark writes a decimal without trailing zeros
+    /// (a decimal 5.0 as <c>5</c>), so a number read from Arrow is trimmed to match. A string that looks like a number
+    /// is indistinguishable from that number in Spark's capture; the comparison accepts the same loss.
+    /// </summary>
+    private static string VariantJson(JsonElement json, bool fromArrow)
+    {
+        switch (json.ValueKind)
+        {
+            case JsonValueKind.Object:
+                return "{" + string.Join(",", json.EnumerateObject()
+                    .OrderBy(p => p.Name, StringComparer.Ordinal)
+                    .Select(p => JsonSerializer.Serialize(p.Name) + ":" + VariantJson(p.Value, fromArrow))) + "}";
+            case JsonValueKind.Array:
+                return "[" + string.Join(",", json.EnumerateArray().Select(e => VariantJson(e, fromArrow))) + "]";
+            case JsonValueKind.Number when fromArrow:
+            {
+                string number = json.GetRawText();
+                if (number.IndexOfAny(['e', 'E']) >= 0)
+                    return JsonSerializer.Serialize(number);
+                if (number.IndexOf('.') >= 0)
+                    number = number.TrimEnd('0').TrimEnd('.');
+                return number.IndexOf('.') >= 0 ? JsonSerializer.Serialize(number) : number;
+            }
+            case JsonValueKind.Number:
+                return json.GetRawText();
+            case JsonValueKind.String:
+                return JsonSerializer.Serialize(json.GetString());
+            default:
+                return json.GetRawText();
+        }
     }
 
     private static string Text(object physical) => physical switch

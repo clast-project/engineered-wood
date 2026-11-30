@@ -44,8 +44,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. <c>_partition</c>'s type must
 /// be <see cref="MetadataColumns.Partition"/>'s for the reader's table, or a struct of some of its fields. Other
 /// reserved field ids, such as <c>_deleted</c>'s, are refused.</para>
-/// <para>Not supported yet, and refused rather than read wrongly: a variant column, and data files other than
-/// Parquet.</para>
+/// <para>A variant column reads as <see cref="IcebergArrowSchema"/> says, a shredded one reassembled. Not supported
+/// yet, and refused rather than read wrongly: data files other than Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -53,7 +53,17 @@ public sealed class IcebergTableReader
     {
         // One Arrow decimal type per Iceberg decimal, whatever physical type the writer stored it in.
         DecimalOutput = DecimalOutputKind.Decimal128,
+        // A VARIANT group reads as Arrow's variant extension, its shredding reassembled; without the registry it
+        // would read as the bare struct of the file.
+        ExtensionRegistry = VariantRegistry(),
     };
+
+    private static ExtensionTypeRegistry VariantRegistry()
+    {
+        var registry = new ExtensionTypeRegistry();
+        registry.Register(VariantExtensionDefinition.Instance);
+        return registry;
+    }
 
     // Spark's comparison rules: the planner's literal conversions follow them, and the corpus's answers are Spark's.
     private static readonly ArrowRowEvaluator Evaluator = new(new SparkFunctionRegistry());

@@ -202,8 +202,8 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
    - Iceberg projection: id match → rename; missing id → identity partition constant / name mapping
      (`schema.name-mapping.default`) / `initial-default` / null; type promotion.
      *Done:* `IcebergTableReader` (namespace `EngineeredWood.Iceberg.Data`, since
-     `EngineeredWood.Iceberg.Table` is a class) reads every Spark-corpus snapshot without deletes or variant
-     row-identical to Spark, promoted columns included (int to long, float to double, decimal precision, and v3's
+     `EngineeredWood.Iceberg.Table` is a class) reads every Spark-corpus snapshot without deletes
+     row-identical to Spark, variant columns included (#1059: Arrow's variant extension, shredding reassembled), promoted columns included (int to long, float to double, decimal precision, and v3's
      date to timestamp/timestamp_ns, where a date the type cannot hold fails the read). As Iceberg Java does, an identity-partition value wins even over a column the
      file holds, and a file with ids never consults the name mapping. Java's positional fallback ids for a file
      with neither are not in the spec, and not done.
