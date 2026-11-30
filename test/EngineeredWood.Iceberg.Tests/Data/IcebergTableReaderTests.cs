@@ -1137,6 +1137,52 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task ThePartitionColumnMustBeTheTablesOrAProjectionOfIt()
+    {
+        string file = await WriteAsync("pp.parquet", Batch((Int64Field("id", 1), Longs(1, 2))));
+        var id = new NestedField(1, "id", IcebergType.Long, false);
+        var s = new NestedField(2, "s", IcebergType.String, false);
+        var spec = new PartitionSpec(0,
+        [
+            new PartitionField(1, 1000, "id_bucket", new BucketTransform(4)),
+            new PartitionField(2, 1001, "s", Transform.Identity),
+        ]);
+        var md = TableMetadata.Create(new Schema(0, [id, s]), spec);
+        var reader = new IcebergTableReader(md, _resolver);
+        var task = Task(file) with
+        {
+            File = DataFile(file) with
+            {
+                Partition = new PartitionData(
+                    [new PartitionValue(1000, "id_bucket", IcebergType.Int, 3), new PartitionValue(1001, "s", IcebergType.String, "x")]),
+            },
+        };
+        var partition = MetadataColumns.Partition(md);
+        var whole = (StructType)partition.Type;
+
+        // The whole struct, and a projection of some of its fields (renamed, too).
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, new Schema(0, [id, partition]))));
+        Assert.Equal(3, ((Int32Array)((StructArray)batch.Column(1)).Fields[0]).GetValue(1));
+        var projected = partition with { Type = new StructType([whole.Fields[1] with { Name = "s_value" }]) };
+        batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, new Schema(0, [id, projected]))));
+        Assert.Equal("x", ((StringArray)((StructArray)batch.Column(1)).Fields[0]).GetString(0));
+
+        // A field the table's partition type lacks, or holds at another type or optionality, is refused.
+        foreach (var wrong in new[]
+        {
+            new NestedField(1002, "other", IcebergType.Int, false),
+            whole.Fields[0] with { Type = IcebergType.Long },
+            whole.Fields[0] with { IsRequired = true },
+        })
+        {
+            var schema = new Schema(0, [id, partition with { Type = new StructType([wrong]) }]);
+            await Assert.ThrowsAsync<ArgumentException>(() => DrainAsync(reader.ReadAsync(task, schema)));
+        }
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => DrainAsync(reader.ReadAsync(task, new Schema(0, [id, partition with { Type = IcebergType.Int }]))));
+    }
+
+    [Fact]
     public void ThePartitionColumnSpansEverySpecNamedAsTheNewestNamesIt()
     {
         var schema = new Schema(0,

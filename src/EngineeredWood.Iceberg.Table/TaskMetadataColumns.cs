@@ -39,8 +39,16 @@ internal sealed class TaskMetadataColumns
     /// <paramref name="task"/>'s rows, or null when it has none.
     /// </summary>
     /// <exception cref="NotSupportedException">A field has a reserved id other than these metadata columns'.</exception>
-    /// <exception cref="ArgumentException">A metadata column's field has another type than its own.</exception>
-    public static TaskMetadataColumns? Create(FileScanTask task, IReadOnlyList<NestedField> fields)
+    /// <param name="task">The task.</param>
+    /// <param name="fields">The fields the rows are to hold, in order.</param>
+    /// <param name="partitionType">
+    /// The table's <c>_partition</c> type (<see cref="MetadataColumns.Partition"/>), asked for only when
+    /// <paramref name="fields"/> has <c>_partition</c>.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// A metadata column's field has another type than its own; <c>_partition</c>'s may keep only some of its fields.
+    /// </exception>
+    public static TaskMetadataColumns? Create(FileScanTask task, IReadOnlyList<NestedField> fields, Func<StructType> partitionType)
     {
         bool any = false;
         foreach (var field in fields)
@@ -55,17 +63,36 @@ internal sealed class TaskMetadataColumns
                 MetadataColumns.SpecIdId => MetadataColumns.SpecId.Type,
                 MetadataColumns.RowIdId => MetadataColumns.RowId.Type,
                 MetadataColumns.LastUpdatedSequenceNumberId => MetadataColumns.LastUpdatedSequenceNumber.Type,
-                MetadataColumns.PartitionId => field.Type as StructType,
+                MetadataColumns.PartitionId => ProjectedPartitionType(field, partitionType()),
                 _ => throw new NotSupportedException(
                     $"Field '{field.Name}' has id {field.Id}, which is reserved for a metadata column this reader does not produce."),
             };
             if (expected != field.Type)
                 throw new ArgumentException(
                     $"Metadata column '{field.Name}' (id {field.Id}) is {field.Type}; it must be " +
-                    (expected is null ? "a struct" : expected.ToString()) + ".",
+                    (expected is null ? "a struct of the table's partition fields" : expected.ToString()) + ".",
                     nameof(fields));
         }
         return any ? new TaskMetadataColumns(task, fields) : null;
+    }
+
+    /// <summary>
+    /// <paramref name="field"/>'s own type when it is a struct of fields of the table's <c>_partition</c> type
+    /// <paramref name="table"/>, each with its id, type and optionality (a projection of it, as a name may differ);
+    /// null otherwise.
+    /// </summary>
+    private static IcebergType? ProjectedPartitionType(NestedField field, StructType table)
+    {
+        if (field.Type is not StructType projected)
+            return null;
+        foreach (var child in projected.Fields)
+        {
+            if (table.Fields.FirstOrDefault(f => f.Id == child.Id) is not { } partitionField
+                || partitionField.Type != child.Type
+                || partitionField.IsRequired != child.IsRequired)
+                return null;
+        }
+        return projected;
     }
 
     /// <summary>

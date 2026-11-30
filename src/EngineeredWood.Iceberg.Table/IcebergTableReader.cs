@@ -41,8 +41,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// equality-delete files with field ids, on top-level primitive fields, are read.</para>
 /// <para>The schema to read may add <see cref="MetadataColumns"/> (<c>_file</c>, <c>_pos</c>, <c>_spec_id</c>,
 /// <c>_partition</c>, and v3's row lineage <c>_row_id</c> and <c>_last_updated_sequence_number</c>), which are filled
-/// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. Other reserved field ids, such
-/// as <c>_deleted</c>'s, are refused.</para>
+/// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. <c>_partition</c>'s type must
+/// be <see cref="MetadataColumns.Partition"/>'s for the reader's table, or a struct of some of its fields. Other
+/// reserved field ids, such as <c>_deleted</c>'s, are refused.</para>
 /// <para>Not supported yet, and refused rather than read wrongly: a variant column, and data files other than
 /// Parquet.</para>
 /// </remarks>
@@ -60,6 +61,7 @@ public sealed class IcebergTableReader
     private readonly TableMetadata _metadata;
     private readonly StorageResolver _resolver;
     private readonly NameMapping? _nameMapping;
+    private StructType? _partitionType;
 
     /// <summary>Creates a reader of <paramref name="metadata"/>'s data files, reached through <paramref name="resolver"/>.</summary>
     /// <param name="metadata">The table's metadata: its partition specs and its name mapping.</param>
@@ -174,7 +176,7 @@ public sealed class IcebergTableReader
                 readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
         }
         var filter = new TaskRowFilter(equality, readFields, schema.Fields.Count, residual);
-        var metadataColumns = TaskMetadataColumns.Create(task, readFields);
+        var metadataColumns = TaskMetadataColumns.Create(task, readFields, PartitionType);
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
@@ -269,6 +271,9 @@ public sealed class IcebergTableReader
         }
         return builder.Build();
     }
+
+    /// <summary>The table's <c>_partition</c> type, built once.</summary>
+    private StructType PartitionType() => _partitionType ??= (StructType)MetadataColumns.Partition(_metadata).Type;
 
     /// <summary>How many of the <paramref name="rowCount"/> rows from <paramref name="firstRow"/> on are not deleted.</summary>
     private static int LiveRows(RoaringPositionBitmap? deleted, long firstRow, int rowCount)
