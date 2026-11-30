@@ -154,7 +154,7 @@ public sealed class IcebergTableReader
             if (equality is not null)
                 readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
         }
-        var filter = new RowFilter(equality, readFields, schema.Fields.Count, residual);
+        var filter = new TaskRowFilter(equality, readFields, schema.Fields.Count, residual);
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
@@ -239,14 +239,14 @@ public sealed class IcebergTableReader
     /// Takes the rows of one data file as projected (the schema to read's fields, then the equality fields it lacks) to
     /// the rows the task yields: those no equality delete matches and the residual keeps, as the schema to read.
     /// </summary>
-    private sealed class RowFilter
+    private sealed class TaskRowFilter
     {
         private readonly EqualityDeletes? _equality;
         private readonly Dictionary<int, int> _columns = new();
         private readonly int _keep;
         private readonly ResidualEvaluation? _residual;
 
-        public RowFilter(EqualityDeletes? equality, IReadOnlyList<NestedField> readFields, int keep, ResidualEvaluation? residual)
+        public TaskRowFilter(EqualityDeletes? equality, IReadOnlyList<NestedField> readFields, int keep, ResidualEvaluation? residual)
         {
             _equality = equality;
             for (int i = 0; i < readFields.Count; i++)
