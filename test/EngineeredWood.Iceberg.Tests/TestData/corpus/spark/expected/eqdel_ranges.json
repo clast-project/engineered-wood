@@ -983,6 +983,50 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 3,
+     "indexed-delete-files": 3,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 1,
+     "scanned-data-manifests": 4,
+     "scanned-delete-manifests": 3,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 4,
+     "total-delete-file-size-in-bytes": 594,
+     "total-delete-manifests": 3,
+     "total-file-size-in-bytes": 993
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/eqdel_ranges/data/00000-3-ab1b2a54-44c1-4b91-8878-09fb4d09d8f9-0-00001.parquet",
+      "deletes": [
+       {
+        "content": "EQUALITY_DELETES",
+        "content_offset": null,
+        "content_size_in_bytes": null,
+        "equality_ids": [
+         2
+        ],
+        "format": "PARQUET",
+        "path": "file:/tmp/ew-iceberg-corpus/spark/wh/db/eqdel_ranges/data/eq-delete-s-None-8bbf4a8b-8162-4d7d-9e54-60fc96770414.parquet",
+        "record_count": 1,
+        "referenced_data_file": null,
+        "spec_id": 0
+       }
+      ],
+      "record_count": 5,
+      "residual": "ref(name=\"s\") startsWith \"\"prefix\"\"",
+      "spec_id": 0
+     }
+    ]
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -1242,6 +1286,28 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 0,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 3,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 3,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 0
+    },
+    "missed_files": [],
+    "tasks": []
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -1494,6 +1560,36 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 1,
+     "indexed-delete-files": 1,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 4,
+     "scanned-delete-manifests": 1,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 4,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 1,
+     "total-file-size-in-bytes": 993
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/eqdel_ranges/data/00000-3-ab1b2a54-44c1-4b91-8878-09fb4d09d8f9-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "ref(name=\"s\") startsWith \"\"prefix\"\"",
+      "spec_id": 0
+     }
+    ]
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -1710,6 +1806,28 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 0,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 2,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 2,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 2,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 0
+    },
+    "missed_files": [],
+    "tasks": []
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -1923,6 +2041,36 @@
       "deletes": [],
       "record_count": 10,
       "residual": "ref(name=\"s\") == \"row5\"",
+      "spec_id": 0
+     }
+    ]
+   },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 4,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 4,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 993
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/eqdel_ranges/data/00000-3-ab1b2a54-44c1-4b91-8878-09fb4d09d8f9-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "ref(name=\"s\") startsWith \"\"prefix\"\"",
       "spec_id": 0
      }
     ]
@@ -2214,6 +2362,36 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 2,
+     "indexed-delete-files": 2,
+     "positional-delete-files": 0,
+     "result-data-files": 1,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 4,
+     "scanned-delete-manifests": 2,
+     "skipped-data-files": 3,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 4,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 2,
+     "total-file-size-in-bytes": 993
+    },
+    "missed_files": [],
+    "tasks": [
+     {
+      "data_file": "file:/tmp/ew-iceberg-corpus/spark/wh/db/eqdel_ranges/data/00000-3-ab1b2a54-44c1-4b91-8878-09fb4d09d8f9-0-00001.parquet",
+      "deletes": [],
+      "record_count": 5,
+      "residual": "ref(name=\"s\") startsWith \"\"prefix\"\"",
+      "spec_id": 0
+     }
+    ]
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -2429,6 +2607,28 @@
      }
     ]
    },
+   "s STARTS WITH 'prefix'": {
+    "metrics": {
+     "dvs": 0,
+     "equality-delete-files": 0,
+     "indexed-delete-files": 0,
+     "positional-delete-files": 0,
+     "result-data-files": 0,
+     "result-delete-files": 0,
+     "scanned-data-manifests": 1,
+     "scanned-delete-manifests": 0,
+     "skipped-data-files": 1,
+     "skipped-data-manifests": 0,
+     "skipped-delete-files": 0,
+     "skipped-delete-manifests": 0,
+     "total-data-manifests": 1,
+     "total-delete-file-size-in-bytes": 0,
+     "total-delete-manifests": 0,
+     "total-file-size-in-bytes": 0
+    },
+    "missed_files": [],
+    "tasks": []
+   },
    "true": {
     "metrics": {
      "dvs": 0,
@@ -2467,7 +2667,8 @@
   "id >= 50",
   "id < 50",
   "id IS NULL",
-  "s = 'row5'"
+  "s = 'row5'",
+  "s STARTS WITH 'prefix'"
  ],
  "refs": [
   {

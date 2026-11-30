@@ -628,7 +628,8 @@ FILTERS = {
     # equality deletes by key range; delete files pruned by their own metrics (the null-id delete cannot
     # match id >= 50, the 100/105 delete cannot match id < 50, the long-string delete cannot match
     # s = 'row5'), or kept for want of any (no delete has k's, the id deletes have no s).
-    "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5")],
+    "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5"),
+                     ("starts_with", "s", "prefix")],
 }
 
 

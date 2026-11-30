@@ -390,10 +390,12 @@ public static partial class StatisticsEvaluator
         LiteralValue min, LiteralValue max, LiteralValue prefix,
         bool minExact, bool maxExact)
     {
-        // Only meaningful for strings. For STARTS WITH 'foo', we can prove
-        // AlwaysFalse only when all values are lexicographically outside the
-        // range [prefix, prefix+1) — i.e. max < prefix or min >= prefix+1.
-        // Truncation makes this hard to do safely, so we keep it conservative.
+        // Only meaningful for strings. Iceberg Java's rule (InclusiveEvalVisitor.startsWith): cut each
+        // bound to the prefix's length; a cut lower bound above the prefix, or a cut upper bound below
+        // it, leaves no value that starts with the prefix. It needs no "prefix + 1", and it holds for
+        // inexact bounds as well (#1048): a truncated minimum is still at most every value, and a
+        // truncated maximum, rounded up, still at least every value. Cutting is monotone, so a value
+        // with the prefix would cut to the prefix itself, between the two cut bounds.
         if (prefix.Type != LiteralValue.Kind.String
             || min.Type != LiteralValue.Kind.String
             || max.Type != LiteralValue.Kind.String)
@@ -405,16 +407,19 @@ public static partial class StatisticsEvaluator
         string mn = min.AsString;
         string mx = max.AsString;
 
-        // If max is strictly less than prefix and exact: AlwaysFalse. Ordered over code points
-        // to match the UTF-8 byte order the bounds were written in (see StringOrdering); the
-        // StartsWith checks below are prefix tests, which are order-independent.
-        if (maxExact && StringOrdering.Compare(mx, p) < 0)
+        // The cuts are not built. Ordered over code points to match the UTF-8 byte order the bounds
+        // were written in (see StringOrdering), which compares char by char:
+        // - the cut upper bound sorts below the prefix exactly when the upper bound itself does
+        //   (one that starts with the prefix cuts to it; one that differs earlier keeps the
+        //   difference; a shorter one is a proper prefix of the prefix);
+        // - the cut lower bound sorts above the prefix exactly when the lower bound does and does
+        //   not start with it.
+        // Not cutting also never splits a surrogate pair.
+        if (StringOrdering.Compare(mx, p) < 0)
             return FilterResult.AlwaysFalse;
 
-        // If min sorts strictly after the prefix range: AlwaysFalse.
-        // The "after prefix" boundary is the smallest string that doesn't start
-        // with the prefix. Computing it correctly across all Unicode code units
-        // is non-trivial; conservatively skip this case.
+        if (StringOrdering.Compare(mn, p) > 0 && !mn.StartsWith(p, StringComparison.Ordinal))
+            return FilterResult.AlwaysFalse;
 
         // AlwaysTrue: every value starts with the prefix. Requires both bounds
         // exact and both starting with the prefix.
