@@ -337,14 +337,231 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task TasksWithDeletesOrAResidualAreRefused()
+    public async Task AResidualDropsTheRowsItIsFalseOrNullFor()
+    {
+        // The file names the column "a"; the residual names it as the schema does.
+        string file = await WriteAsync("r.parquet", Batch(
+            (Int64Field("a", 1), new Int64Array.Builder().Append(1).Append(2).Append(3).AppendNull().Append(5).Build()),
+            (Int64Field("b", 2), Longs(10, 20, 30, 40, 50))));
+        var schema = new Schema(0, [
+            new NestedField(1, "x", IcebergType.Long, false),
+            new NestedField(2, "y", IcebergType.Long, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: GreaterThan("x", 2L)), schema)));
+
+        Assert.Equal([3L, 5L], Values((Int64Array)batch.Column(0)));
+        Assert.Equal([30L, 50L], Values((Int64Array)batch.Column(1)));
+    }
+
+    [Fact]
+    public async Task AResidualThatKeepsNoRowYieldsNoBatch()
+    {
+        string file = await WriteAsync("n.parquet", Batch((Int64Field("id", 1), Longs(1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        Assert.Empty(await DrainAsync(reader.ReadAsync(Task(file, residual: GreaterThan("id", 2L)), schema)));
+        Assert.Empty(await DrainAsync(reader.ReadAsync(Task(file, residual: EngineeredWood.Expressions.Expressions.False), schema)));
+        var all = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: GreaterThan("id", 0L)), schema)));
+        Assert.Equal([1L, 2L], Values((Int64Array)all.Column(0)));
+    }
+
+    [Fact]
+    public async Task AResidualOverConstantsAloneFiltersTheFilesRows()
+    {
+        // Nothing is read from the file: p is its identity partition value, q a column it does not hold (null).
+        string file = await WriteAsync("c.parquet", Batch((Int64Field("id", 9), Longs(1, 2, 3))));
+        var schema = new Schema(0, [
+            new NestedField(1, "p", IcebergType.Long, false),
+            new NestedField(2, "q", IcebergType.Long, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, spec), _resolver);
+        var task = Task(file) with
+        {
+            File = DataFile(file) with { Partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Long, 7L)]) },
+        };
+
+        var kept = Assert.Single(await DrainAsync(reader.ReadAsync(task with { Residual = Equal("p", 7L) }, schema)));
+        Assert.Equal(3, kept.Length);
+        Assert.Empty(await DrainAsync(reader.ReadAsync(task with { Residual = Equal("p", 8L) }, schema)));
+        Assert.Empty(await DrainAsync(reader.ReadAsync(task with { Residual = Equal("q", 1L) }, schema)));
+    }
+
+    [Fact]
+    public async Task AResidualNamingAColumnTheSchemaToReadDropsIsRefused()
+    {
+        string file = await WriteAsync("m.parquet", Batch((Int64Field("id", 1), Longs(1)), (Int64Field("v", 2), Longs(2))));
+        var full = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "v", IcebergType.Long, false),
+        ]);
+        var projected = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(full), _resolver);
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(
+            () => DrainAsync(reader.ReadAsync(Task(file, residual: GreaterThan("v", 0L)), projected)));
+        Assert.Equal("schema", e.ParamName);
+        Assert.Contains("'v'", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AUuidResidualComparesTheUuidsBytesUnsigned()
+    {
+        // Ordered as their canonical text orders, which is the unsigned bytes' order (Java's signed halves would put
+        // the 8... uuid first).
+        string[] uuids = ["00000000-0000-0000-0000-000000000001", "7fffffff-ffff-ffff-ffff-ffffffffffff", "80000000-0000-0000-0000-000000000000"];
+        string file = await WriteAsync("u.parquet", Batch(
+            (Int64Field("id", 1), Longs(1, 2, 3)),
+            (Field("u", new A.FixedSizeBinaryType(16), 2), Uuids(uuids))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "u", IcebergType.Uuid, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<long[]> Ids(Predicate residual)
+        {
+            var batches = await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema));
+            return batches.SelectMany(b => Values((Int64Array)b.Column(0))).ToArray();
+        }
+
+        var u = new UnboundReference("u");
+        Assert.Equal(new long[] { 2L }, await Ids(new ComparisonPredicate(u, ComparisonOperator.Equal, Literal(uuids[1]))));
+        Assert.Equal(new long[] { 3L }, await Ids(new ComparisonPredicate(Literal(uuids[1]), ComparisonOperator.LessThan, u)));
+        Assert.Equal(new long[] { 1L, 2L }, await Ids(new ComparisonPredicate(u, ComparisonOperator.LessThan, Literal(uuids[2]))));
+        Assert.Equal(new long[] { 3L }, await Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(Guid.Parse(uuids[2]))))));
+        Assert.Equal(new long[] { 1L, 3L }, await Ids(new SetPredicate(u, [LiteralValue.Of(uuids[0]), LiteralValue.Of(uuids[2])], SetOperator.In)));
+        Assert.Empty(await Ids(new UnaryPredicate(u, UnaryOperator.IsNull)));
+
+        // Spark compares the text, so an upper-case literal matches nothing there; Java parses it. Neither is guessed.
+        await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, Literal(uuids[1].ToUpperInvariant()))));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.StartsWith, Literal("7f"))));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(7L)))));
+
+        static LiteralExpression Literal(string text) => new(LiteralValue.Of(text));
+    }
+
+    [Fact]
+    public async Task AFixedResidualComparesTheBytes()
+    {
+        var bytes = new byte[] { 0x00, 0x01, 0xFF, 0x00 };
+        var fixedArray = new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(
+            new A.FixedSizeBinaryType(2), 2, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]));
+        string file = await WriteAsync("x.parquet", Batch((Int64Field("id", 1), Longs(1, 2)), (Field("fx", new A.FixedSizeBinaryType(2), 2), fixedArray)));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "fx", IcebergType.Fixed(2), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var residual = new ComparisonPredicate(
+            new UnboundReference("fx"), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(new byte[] { 0x80, 0x00 })));
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema)));
+
+        Assert.Equal([2L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AFixedColumnComparedWithAStringReadsTheStringsBytes()
+    {
+        // Spark reads an Iceberg fixed as binary and casts a string compared with it to its UTF-8 bytes.
+        var fixedArray = new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(
+            new A.FixedSizeBinaryType(2), 2, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer("ABCD"u8.ToArray())]));
+        string file = await WriteAsync("s.parquet", Batch((Int64Field("id", 1), Longs(1, 2)), (Field("fx", new A.FixedSizeBinaryType(2), 2), fixedArray)));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "fx", IcebergType.Fixed(2), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var residual = new ComparisonPredicate(
+            new UnboundReference("fx"), ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of("CD")));
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema)));
+
+        Assert.Equal([2L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AResidualResolvesNamesCaseSensitivelyAsIcebergDoes()
+    {
+        // a and A are distinct Iceberg fields, as are st.x and st.X; the evaluator alone would call each pair ambiguous.
+        var x = new Int64Array.Builder().Append(1).Append(0).Build();
+        var upperX = new Int64Array.Builder().Append(0).Append(1).Build();
+        var st = new StructArray(
+            new A.StructType([Int64Field("x", 4), Int64Field("X", 5)]), 2, [x, upperX], ArrowBuffer.Empty);
+        string file = await WriteAsync("k.parquet", Batch(
+            (Int64Field("a", 1), Longs(1, 0)),
+            (Int64Field("A", 2), Longs(0, 1)),
+            (Field("st", st.Data.DataType, 3), st)));
+        var schema = new Schema(0, [
+            new NestedField(1, "a", IcebergType.Long, false),
+            new NestedField(2, "A", IcebergType.Long, false),
+            new NestedField(3, "st", new StructType([
+                new NestedField(4, "x", IcebergType.Long, false),
+                new NestedField(5, "X", IcebergType.Long, false),
+            ]), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<long[]> Lower(params string[] path)
+        {
+            var residual = new ComparisonPredicate(
+                UnboundReference.FromParts(path), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)));
+            var batches = await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema));
+            return batches.SelectMany(b => Values((Int64Array)b.Column(0))).ToArray();
+        }
+
+        Assert.Equal(new long[] { 1L }, await Lower("a"));
+        Assert.Equal(new long[] { 0L }, await Lower("A"));
+        Assert.Equal(new long[] { 1L }, await Lower("st", "x"));
+        Assert.Equal(new long[] { 0L }, await Lower("st", "X"));
+    }
+
+    [Fact]
+    public async Task ATimeOrNanosecondColumnIsOnlyTestedForNull()
+    {
+        // The evaluator has no time values and reads a timestamp to 100 ns ticks: 1 ns past the epoch would compare
+        // equal to it.
+        var nsData = new ArrayData(new A.TimestampType(A.TimeUnit.Nanosecond, (string?)null), 2, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer(new long[] { 0, 1 }.SelectMany(BitConverter.GetBytes).ToArray())]);
+        var timeData = new ArrayData(new A.Time64Type(A.TimeUnit.Microsecond), 2, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer(new long[] { 0, 1 }.SelectMany(BitConverter.GetBytes).ToArray())]);
+        string file = await WriteAsync("t.parquet", Batch(
+            (Field("ts", nsData.DataType, 1), new TimestampArray(nsData)),
+            (Field("t", timeData.DataType, 2), new Time64Array(timeData))));
+        var schema = new Schema(0, [
+            new NestedField(1, "ts", IcebergType.TimestampNs, false),
+            new NestedField(2, "t", IcebergType.Time, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        foreach (var column in new[] { "ts", "t" })
+        {
+            var batch = Assert.Single(await DrainAsync(reader.ReadAsync(
+                Task(file, residual: new UnaryPredicate(new UnboundReference(column), UnaryOperator.IsNotNull)), schema)));
+            Assert.Equal(2, batch.Length);
+            Assert.Empty(await DrainAsync(reader.ReadAsync(
+                Task(file, residual: new UnaryPredicate(new UnboundReference(column), UnaryOperator.IsNull)), schema)));
+            await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(
+                Task(file, residual: new ComparisonPredicate(
+                    new UnboundReference(column), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)))),
+                schema)));
+        }
+    }
+
+    [Fact]
+    public async Task TasksWithDeletesAreRefused()
     {
         string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));
         var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
         var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
-
-        var withResidual = Task(file, residual: EngineeredWood.Iceberg.Expressions.Expressions.GreaterThan("id", 0L));
-        await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withResidual, schema)));
 
         var delete = new ScanDeleteFile(DataFile(file) with { Content = FileContent.PositionDeletes }, 0, 1);
         var withDeletes = Task(file) with { Deletes = [delete] };
@@ -564,6 +781,12 @@ public sealed class IcebergTableReaderTests : IDisposable
         return Assert.Single(batches);
     }
 
+    private static Predicate GreaterThan(string column, long value) =>
+        EngineeredWood.Iceberg.Expressions.Expressions.GreaterThan(column, value);
+
+    private static Predicate Equal(string column, long value) =>
+        EngineeredWood.Iceberg.Expressions.Expressions.Equal(column, value);
+
     private FileScanTask Task(string file, Predicate? residual = null) =>
         new(DataFile(file), 0, 1, null, [], residual ?? EngineeredWood.Expressions.Expressions.True);
 
@@ -600,6 +823,14 @@ public sealed class IcebergTableReaderTests : IDisposable
 
     private static Field Field(string name, A.IArrowType type, int id) =>
         new(name, type, true, [new KeyValuePair<string, string>("PARQUET:field_id", id.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+
+    private static Apache.Arrow.Arrays.FixedSizeBinaryArray Uuids(params string[] uuids)
+    {
+        var bytes = uuids.SelectMany(u => Guid.Parse(u).ToByteArray() is var b
+            ? new[] { b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6] }.Concat(b.Skip(8)) : []).ToArray();
+        return new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(
+            new A.FixedSizeBinaryType(16), uuids.Length, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]));
+    }
 
     private static Int64Array Longs(params long[] values) => new Int64Array.Builder().AppendRange(values).Build();
 

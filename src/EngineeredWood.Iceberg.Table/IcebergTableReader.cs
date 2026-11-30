@@ -3,7 +3,10 @@
 
 using System.Runtime.CompilerServices;
 using Apache.Arrow;
+using EngineeredWood.Arrow;
 using EngineeredWood.Expressions;
+using EngineeredWood.Expressions.Arrow;
+using EngineeredWood.Expressions.Arrow.Spark;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
@@ -22,8 +25,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// null, in that order. A column written before its type was promoted (int to long, float to double, a decimal's
 /// precision, date to timestamp or timestamp_ns) reads at the promoted type, as does an identity-partition value. The
 /// rows' Arrow types are <see cref="IcebergArrowSchema"/>'s.</para>
-/// <para>Not supported yet, and refused rather than read wrongly: a task with delete files, a task whose residual is
-/// not <c>true</c> (its rows would have to be filtered), a variant column, and data files other than Parquet.</para>
+/// <para>A task's rows are those its <see cref="FileScanTask.Residual"/> keeps: the residual is evaluated on each
+/// batch as Spark evaluates the same filter (a literal compared with a column of another type is cast as Spark casts
+/// it), and a row for which it is false or null is left out.</para>
+/// <para>Not supported yet, and refused rather than read wrongly: a task with delete files, a variant column, and
+/// data files other than Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -32,6 +38,9 @@ public sealed class IcebergTableReader
         // One Arrow decimal type per Iceberg decimal, whatever physical type the writer stored it in.
         DecimalOutput = DecimalOutputKind.Decimal128,
     };
+
+    // Spark's comparison rules: the planner's literal conversions follow them, and the corpus's answers are Spark's.
+    private static readonly ArrowRowEvaluator Evaluator = new(new SparkFunctionRegistry());
 
     private readonly TableMetadata _metadata;
     private readonly StorageResolver _resolver;
@@ -64,13 +73,17 @@ public sealed class IcebergTableReader
 
     /// <summary>The rows of one task's data file, as batches of <paramref name="schema"/>.</summary>
     /// <param name="task">The task.</param>
-    /// <param name="schema">The schema to read the rows as: the plan's, or a projection of it.</param>
+    /// <param name="schema">
+    /// The schema to read the rows as: the plan's, or a projection of it that keeps every column the task's residual
+    /// names.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="NotSupportedException">The task needs what this reader does not do yet; see the remarks.</exception>
     /// <exception cref="UnsupportedTableFeatureException">
     /// The table's format version is not supported, or the table or the data file is encrypted.
     /// </exception>
     /// <exception cref="InvalidDataException">The data file cannot be read as the schema says.</exception>
+    /// <exception cref="ArgumentException">The task's residual names a column <paramref name="schema"/> does not have.</exception>
     public async IAsyncEnumerable<RecordBatch> ReadAsync(
         FileScanTask task, Schema schema, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -87,11 +100,16 @@ public sealed class IcebergTableReader
         if (task.Deletes.Count > 0)
             throw new NotSupportedException(
                 $"{task.File.FilePath} has {task.Deletes.Count} delete file(s); applying deletes is not supported yet.");
-        if (task.Residual is not TruePredicate)
-            throw new NotSupportedException(
-                $"{task.File.FilePath} has residual {task.Residual}; filtering rows is not supported yet.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
+        ResidualEvaluation? residual = null;
+        if (task.Residual is FalsePredicate)
+            yield break;
+        if (task.Residual is not TruePredicate)
+        {
+            ThrowIfUnresolved(task.Residual, schema, task);
+            residual = ResidualEvaluation.Create(task.Residual, schema.AsStruct());
+        }
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
@@ -109,8 +127,11 @@ public sealed class IcebergTableReader
             var empty = new Apache.Arrow.Schema([], metadata: null);
             foreach (var rowGroup in metadata.RowGroups)
             {
-                if (rowGroup.NumRows > 0)
-                    yield return projection.Project(new RecordBatch(empty, [], checked((int)rowGroup.NumRows)));
+                if (rowGroup.NumRows > 0
+                    && Keep(projection.Project(new RecordBatch(empty, [], checked((int)rowGroup.NumRows))), residual) is { } kept)
+                {
+                    yield return kept;
+                }
             }
             yield break;
         }
@@ -118,7 +139,58 @@ public sealed class IcebergTableReader
         await foreach (var batch in reader.ReadAllAsync(ColumnSelection.ByNames(projection.ReadColumns), cancellationToken)
             .ConfigureAwait(false))
         {
-            yield return projection.Project(batch);
+            if (Keep(projection.Project(batch), residual) is { } kept)
+                yield return kept;
+        }
+    }
+
+    /// <summary>
+    /// The rows of <paramref name="batch"/> that <paramref name="residual"/> keeps, or null when it keeps none. Takes
+    /// ownership of <paramref name="batch"/>: it is returned as it is when every row is kept, and disposed otherwise.
+    /// </summary>
+    private static RecordBatch? Keep(RecordBatch batch, ResidualEvaluation? residual)
+    {
+        if (residual is null)
+            return batch;
+        RecordBatch? owned = batch;
+        try
+        {
+            int[] kept;
+            using (var mask = Evaluator.EvaluatePredicate(residual.Predicate, residual.View(batch)))
+                kept = ArrowCompute.SelectedIndices(mask); // a null keeps no row, as in a WHERE
+            if (kept.Length == batch.Length)
+            {
+                owned = null;
+                return batch;
+            }
+            return kept.Length == 0 ? null : ArrowCompute.Take(batch, batch.Schema, kept);
+        }
+        finally
+        {
+            owned?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Refuses a residual naming a path <paramref name="schema"/> does not have: the planner bound it to the plan's
+    /// schema, and a projection of that schema may have dropped a column the residual needs.
+    /// </summary>
+    private static void ThrowIfUnresolved(Predicate residual, Schema schema, FileScanTask task)
+    {
+        var top = schema.AsStruct();
+        try
+        {
+            new ExpressionBinder(path => ResidualEvaluation.Field(path, top) is { } field
+                ? new BoundReference(field.Id, string.Join(".", path))
+                : null).Bind(residual);
+        }
+        catch (UnboundReferenceException e)
+        {
+            throw new ArgumentException(
+                $"{task.File.FilePath}'s residual {residual} names '{e.Name}', which the schema to read does not have; " +
+                "read with a schema that keeps the residual's columns.",
+                nameof(schema),
+                e);
         }
     }
 

@@ -543,6 +543,82 @@
    "s2": "x"
   }
  ],
+ "rows_by_filter": {
+  "2468059344389273806": {
+   "id < 3": [
+    {
+     "id": 0,
+     "n": 0,
+     "s": "y"
+    },
+    {
+     "id": 1,
+     "n": 10,
+     "s": "x"
+    },
+    {
+     "id": 2,
+     "n": 20,
+     "s": "y"
+    }
+   ],
+   "s2 = 'x'": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `s2` cannot be resolved. Did you mean one of the following? [`s`, `n`, `id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   }
+  },
+  "8349628310793826942": {
+   "id < 3": [
+    {
+     "id": 0,
+     "n": 0,
+     "s2": "y"
+    },
+    {
+     "id": 1,
+     "n": 10,
+     "s2": "x"
+    },
+    {
+     "id": 2,
+     "n": 20,
+     "s2": "y"
+    }
+   ],
+   "s2 = 'x'": [
+    {
+     "id": 1,
+     "n": 10,
+     "s2": "x"
+    },
+    {
+     "id": 3,
+     "n": 30,
+     "s2": "x"
+    },
+    {
+     "id": 5,
+     "n": 50,
+     "s2": "x"
+    },
+    {
+     "id": 7,
+     "n": 70,
+     "s2": "x"
+    },
+    {
+     "id": 9,
+     "n": 90,
+     "s2": "x"
+    },
+    {
+     "id": 10,
+     "n": 100,
+     "s2": "x"
+    }
+   ]
+  }
+ },
  "rows_by_snapshot": {
   "2468059344389273806": [
    {

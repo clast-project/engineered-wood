@@ -519,6 +519,69 @@
    "id": 6
   }
  ],
+ "rows_by_filter": {
+  "9206392276004082862": {
+   "st.a = 3": [
+    {
+     "id": 3,
+     "st": {
+      "a": 3,
+      "b2": "z"
+     }
+    },
+    {
+     "id": 5,
+     "mp": {
+      "k5": {
+       "v": 50
+      }
+     },
+     "st": {
+      "a": 3
+     }
+    }
+   ],
+   "st.b2 IS NULL": [
+    {
+     "id": 2,
+     "ls": [],
+     "mp": {},
+     "st": {
+      "a": 2
+     }
+    },
+    {
+     "id": 5,
+     "mp": {
+      "k5": {
+       "v": 50
+      }
+     },
+     "st": {
+      "a": 3
+     }
+    },
+    {
+     "id": 6
+    }
+   ]
+  },
+  "972026630228046330": {
+   "st.a = 3": [
+    {
+     "id": 3,
+     "st": {
+      "a": 3,
+      "b": "z"
+     }
+    }
+   ],
+   "st.b2 IS NULL": {
+    "error": "AnalysisException: [FIELD_NOT_FOUND] No such struct field `b2` in `a`, `b`. SQLSTATE: 42704; line 1 pos 0",
+    "what": "rows_by_filter"
+   }
+  }
+ },
  "rows_by_snapshot": {
   "9206392276004082862": [
    {
