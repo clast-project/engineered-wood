@@ -196,6 +196,73 @@ public sealed class RollingParquetWriterTests : IDisposable
         Assert.Empty(_paths);
     }
 
+    [Fact]
+    public async Task AFailedWriteFaultsTheWriterAndPublishesNothingMore()
+    {
+        // A cancelled write can discard the open row group, rows of earlier batches included: completing afterwards
+        // would publish a file holding fewer rows than reported (#1070 review).
+        await using (var writer = new RollingParquetWriter(_fs, NextPath, RowGroupsOf(1000), targetFileSize: long.MaxValue))
+        {
+            await writer.WriteAsync(Ints(0, 500));
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => writer.WriteAsync(Ints(500, 500), cancelled.Token).AsTask());
+
+            var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => writer.CompleteAsync().AsTask());
+            Assert.IsAssignableFrom<OperationCanceledException>(fault.InnerException);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.WriteAsync(Ints(1000, 1)).AsTask());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.FlushRowGroupAsync().AsTask());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.CloseFileAsync().AsTask());
+        }
+
+        Assert.False(await _fs.ExistsAsync(Assert.Single(_paths)));
+    }
+
+    [Fact]
+    public async Task ACallbackThatThrowsFaultsTheWriter()
+    {
+        await using var writer = new RollingParquetWriter(_fs, NextPath, null, targetFileSize: long.MaxValue);
+        await Assert.ThrowsAsync<InvalidTimeZoneException>(() =>
+            writer.WriteAsync(Ints(0, 10), (_, _) => throw new InvalidTimeZoneException(), default).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.CompleteAsync().AsTask());
+    }
+
+    [Fact]
+    public async Task ADisposedWriterRefusesEveryCall()
+    {
+        // Rows of an abandoned file must not be counted into a later one (#1070 review).
+        var writer = new RollingParquetWriter(_fs, NextPath, null, targetFileSize: long.MaxValue);
+        await writer.WriteAsync(Ints(0, 10));
+        await writer.DisposeAsync();
+        await writer.DisposeAsync();
+
+        Assert.False(writer.HasOpenFile);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.WriteAsync(Ints(10, 5)).AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.FlushRowGroupAsync().AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.CloseFileAsync().AsTask());
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.CompleteAsync().AsTask());
+        Assert.Single(_paths);
+    }
+
+    [Fact]
+    public async Task AWriterThatRetainsNoFilesStillReportsEachOne()
+    {
+        var closed = new List<RolledParquetFile>();
+        await using var writer = new RollingParquetWriter(
+            _fs, NextPath, RowGroupsOf(100), targetFileSize: 1,
+            fileClosed: (file, _) =>
+            {
+                closed.Add(file);
+                return default;
+            },
+            retainFiles: false);
+        await writer.WriteAsync(Ints(0, 250));
+
+        Assert.Empty(await writer.CompleteAsync());
+        Assert.Empty(writer.Files);
+        Assert.Equal(new long[] { 100, 100, 50 }, closed.Select(f => f.Rows));
+    }
+
     [Theory]
     [InlineData(0L)]
     [InlineData(-1L)]

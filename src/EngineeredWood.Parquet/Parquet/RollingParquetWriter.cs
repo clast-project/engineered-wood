@@ -36,6 +36,12 @@ public sealed record RolledParquetFile(
 /// caller that records paths there for cleanup finds a file whose write failed part-way. Disposing without
 /// <see cref="CompleteAsync"/> abandons the open file, unpublished.</para>
 ///
+/// <para>A failed write, flush or close <b>faults</b> the writer, including one that is cancelled or whose callback
+/// throws. The Parquet writer discards the open row group on such a failure, rows of earlier batches included, so the
+/// open file no longer holds every row reported for it. Every later call except <see cref="DisposeAsync"/> then throws
+/// <see cref="InvalidOperationException"/>, and nothing more is published. Disposing abandons the open file. After
+/// disposal every call throws <see cref="ObjectDisposedException"/>.</para>
+///
 /// <para>Not thread-safe: one caller writes at a time.</para>
 /// </summary>
 public sealed class RollingParquetWriter : IAsyncDisposable
@@ -45,6 +51,7 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     private readonly ParquetWriteOptions _options;
     private readonly long _targetFileSize;
     private readonly Func<RolledParquetFile, CancellationToken, ValueTask>? _fileClosed;
+    private readonly bool _retainFiles;
     private readonly List<RolledParquetFile> _files = new();
 
     // The file being filled. Its Parquet writer is opened by its first rows.
@@ -54,6 +61,9 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     private Apache.Arrow.Schema? _fileSchema;
     private long _fileRows;
 
+    private Exception? _fault;
+    private bool _disposed;
+
     /// <summary>Creates a writer that has written nothing yet.</summary>
     /// <param name="fs">Where the files are created.</param>
     /// <param name="nextPath">Gives the path of each new file, called once per file before its first byte.</param>
@@ -61,13 +71,17 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     /// <param name="targetFileSize">The size in bytes at or past which a file is closed, checked between row groups.</param>
     /// <param name="fileClosed">Called with each file once it is closed and published, before any further rows are
     /// written; for a caller that finishes per-file statistics there.</param>
+    /// <param name="retainFiles">Whether to keep each closed file, footer included, for <see cref="Files"/> and
+    /// <see cref="CompleteAsync"/>. A caller that takes what it needs in <paramref name="fileClosed"/> passes
+    /// <see langword="false"/>, so a long write does not hold every file's footer until it ends.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="targetFileSize"/> is not positive.</exception>
     public RollingParquetWriter(
         ITableFileSystem fs,
         Func<string> nextPath,
         ParquetWriteOptions? options,
         long targetFileSize,
-        Func<RolledParquetFile, CancellationToken, ValueTask>? fileClosed = null)
+        Func<RolledParquetFile, CancellationToken, ValueTask>? fileClosed = null,
+        bool retainFiles = true)
     {
         if (targetFileSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(targetFileSize), targetFileSize, "The target file size must be positive.");
@@ -76,9 +90,11 @@ public sealed class RollingParquetWriter : IAsyncDisposable
         _options = options ?? ParquetWriteOptions.Default;
         _targetFileSize = targetFileSize;
         _fileClosed = fileClosed;
+        _retainFiles = retainFiles;
     }
 
-    /// <summary>Every file written and closed so far, in order.</summary>
+    /// <summary>Every file written and closed so far, in order; empty when the writer was created not to retain
+    /// them.</summary>
     public IReadOnlyList<RolledParquetFile> Files => _files;
 
     /// <summary>Whether a file is open: rows have been written to it and it is not yet closed.</summary>
@@ -105,33 +121,42 @@ public sealed class RollingParquetWriter : IAsyncDisposable
         RecordBatch batch, Action<int, int>? rowsWritten, CancellationToken cancellationToken = default)
     {
         if (batch is null) throw new ArgumentNullException(nameof(batch));
+        ThrowIfUnusable();
         if (batch.Length == 0)
             return;
 
-        if (_fileSchema is not null && !ArrowTypeEquality.SameLayout(_fileSchema.FieldsList, batch.Schema.FieldsList))
-            await CloseFileAsync(cancellationToken).ConfigureAwait(false);
-
-        // The Parquet writer cuts row groups, by rows and by encoded bytes, splitting the batch where one fills; it
-        // stops at each, so the file's size is checked between row groups and a full file is closed there.
-        int offset = 0;
-        while (offset < batch.Length)
+        try
         {
-            var writer = await OpenWriterAsync(cancellationToken).ConfigureAwait(false);
-            // The whole batch and where to go on from, not the rest as a slice: the writer prepares only the rows each
-            // call takes, so a batch spanning many row groups is not prepared again for every one (#939 review).
-            int rows = await writer.WriteBatchUntilRowGroupAsync(batch, offset, cancellationToken).ConfigureAwait(false);
-            // None when rows the writer held from earlier batches filled a row group first (#941).
-            if (rows > 0)
-            {
-                _fileSchema ??= batch.Schema;
-                _fileRows += rows;
-                rowsWritten?.Invoke(offset, rows);
-            }
-            offset += rows;
+            if (_fileSchema is not null && !ArrowTypeEquality.SameLayout(_fileSchema.FieldsList, batch.Schema.FieldsList))
+                await CloseFileCoreAsync(cancellationToken).ConfigureAwait(false);
 
-            // Only between row groups: the file holds its header from the first rows on.
-            if (writer.OpenRowGroupRows == 0 && _file!.Position >= _targetFileSize)
-                await CloseFileAsync(cancellationToken).ConfigureAwait(false);
+            // The Parquet writer cuts row groups, by rows and by encoded bytes, splitting the batch where one fills; it
+            // stops at each, so the file's size is checked between row groups and a full file is closed there.
+            int offset = 0;
+            while (offset < batch.Length)
+            {
+                var writer = await OpenWriterAsync(cancellationToken).ConfigureAwait(false);
+                // The whole batch and where to go on from, not the rest as a slice: the writer prepares only the rows
+                // each call takes, so a batch spanning many row groups is not prepared again for every one (#939 review).
+                int rows = await writer.WriteBatchUntilRowGroupAsync(batch, offset, cancellationToken).ConfigureAwait(false);
+                // None when rows the writer held from earlier batches filled a row group first (#941).
+                if (rows > 0)
+                {
+                    _fileSchema ??= batch.Schema;
+                    _fileRows += rows;
+                    rowsWritten?.Invoke(offset, rows);
+                }
+                offset += rows;
+
+                // Only between row groups: the file holds its header from the first rows on.
+                if (writer.OpenRowGroupRows == 0 && _file!.Position >= _targetFileSize)
+                    await CloseFileCoreAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e)
+        {
+            _fault = e;
+            throw;
         }
     }
 
@@ -141,11 +166,20 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     /// </summary>
     public async ValueTask FlushRowGroupAsync(CancellationToken cancellationToken = default)
     {
+        ThrowIfUnusable();
         if (_writer is null || _writer.OpenRowGroupRows == 0)
             return;
-        await _writer.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
-        if (_file!.Position >= _targetFileSize)
-            await CloseFileAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _writer.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
+            if (_file!.Position >= _targetFileSize)
+                await CloseFileCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _fault = e;
+            throw;
+        }
     }
 
     /// <summary>
@@ -154,6 +188,50 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     /// </summary>
     /// <returns>The file closed, or <see langword="null"/> when none was open.</returns>
     public async ValueTask<RolledParquetFile?> CloseFileAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfUnusable();
+        try
+        {
+            return await CloseFileCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _fault = e;
+            throw;
+        }
+    }
+
+    /// <summary>Writes what is pending and closes the last file. Returns every file written, in order: empty when the
+    /// writer was created not to retain them.</summary>
+    public async ValueTask<IReadOnlyList<RolledParquetFile>> CompleteAsync(CancellationToken cancellationToken = default)
+    {
+        await CloseFileAsync(cancellationToken).ConfigureAwait(false);
+        return _files;
+    }
+
+    /// <summary>Abandons the open file, unpublished. Files already closed stay. Later calls throw
+    /// <see cref="ObjectDisposedException"/>.</summary>
+    public ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return default;
+        _disposed = true;
+        _fileSchema = null;
+        _fileRows = 0;
+        return DisposeOpenFileAsync();
+    }
+
+    private void ThrowIfUnusable()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(RollingParquetWriter));
+        if (_fault is not null)
+            throw new InvalidOperationException(
+                "An earlier write, flush or close failed, and may have discarded rows of the open file; dispose the " +
+                "writer to abandon it.", _fault);
+    }
+
+    private async ValueTask<RolledParquetFile?> CloseFileCoreAsync(CancellationToken cancellationToken)
     {
         // A writer opened by a write that then failed holds no rows: it is left to DisposeAsync, unpublished.
         if (_writer is null || _fileRows == 0)
@@ -168,21 +246,12 @@ public sealed class RollingParquetWriter : IAsyncDisposable
         _fileSchema = null;
         _fileRows = 0;
 
-        _files.Add(closed);
+        if (_retainFiles)
+            _files.Add(closed);
         if (_fileClosed is not null)
             await _fileClosed(closed, cancellationToken).ConfigureAwait(false);
         return closed;
     }
-
-    /// <summary>Writes what is pending and closes the last file. Returns every file written, in order.</summary>
-    public async ValueTask<IReadOnlyList<RolledParquetFile>> CompleteAsync(CancellationToken cancellationToken = default)
-    {
-        await CloseFileAsync(cancellationToken).ConfigureAwait(false);
-        return _files;
-    }
-
-    /// <summary>Abandons the open file, unpublished. Files already closed stay.</summary>
-    public ValueTask DisposeAsync() => DisposeOpenFileAsync();
 
     private async ValueTask<ParquetFileWriter> OpenWriterAsync(CancellationToken cancellationToken)
     {

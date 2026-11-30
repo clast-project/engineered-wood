@@ -142,8 +142,10 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         _statsSelection = statsSelection;
         _tableAllowsShredding = tableAllowsShredding;
         _columnFieldIds = columnFieldIds is { Count: > 0 } ? columnFieldIds : null;
+        // OnFileClosedAsync reduces each file to its RolledDataFile, so the shared writer keeps no footers (#1070 review).
         if (host is null)
-            _rolling = new RollingParquetWriter(fs, NewFileName, options, _targetFileSize, OnFileClosedAsync);
+            _rolling = new RollingParquetWriter(
+                fs, NewFileName, options, _targetFileSize, OnFileClosedAsync, retainFiles: false);
     }
 
     /// <summary>
