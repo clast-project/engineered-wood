@@ -77,32 +77,43 @@ public static class MetadataColumns
 
     /// <summary>
     /// <c>_partition</c> for <paramref name="table"/>: an optional struct of every partition field of every one of
-    /// the table's specs, ordered by field id, each optional and named as the newest spec holding it names it, as
-    /// Iceberg Java's <c>Partitioning.partitionType</c> builds it. A row's value holds its file's partition values
-    /// and null for the fields its file's spec lacks; it is null itself when the struct has no fields.
+    /// the table's specs whose source field the table's current schema still has, ordered by field id, each optional,
+    /// typed by the current schema and named as the newest spec holding it names it, as Iceberg Java's
+    /// <c>Partitioning.partitionType</c> builds it. A row's value holds its file's partition values and null for the
+    /// fields its file's spec lacks; it is null itself when the struct has no fields.
     /// </summary>
     /// <exception cref="NotSupportedException">
     /// A spec has a field whose type cannot be known: one of an unknown or multi-argument transform.
     /// </exception>
     /// <exception cref="InvalidDataException">
-    /// Two specs give one partition field id to fields of different sources or transforms, or a field's source is in
-    /// no schema.
+    /// Two specs give one partition field id to fields of different sources or transforms, or the table has no
+    /// current schema.
     /// </exception>
     public static NestedField Partition(TableMetadata table)
     {
         if (table is null)
             throw new ArgumentNullException(nameof(table));
 
+        // As Java, which cannot type an unknown transform's values, even of a field the current schema dropped.
+        if (table.PartitionSpecs.SelectMany(s => s.Fields).FirstOrDefault(f => f.SourceIds is { Count: > 1 } || f.Transform is UnknownTransform)
+            is { } unknown)
+            throw new NotSupportedException(
+                $"_partition cannot be typed: partition field '{unknown.Name}' has a transform this library does not know.");
+        var current = table.Schemas.FirstOrDefault(s => s.SchemaId == table.CurrentSchemaId)
+            ?? throw new InvalidDataException($"The table has no schema {table.CurrentSchemaId}, its current schema.");
+
         var fields = new SortedDictionary<int, (PartitionField Field, string Name, IcebergType Type)>();
         foreach (var spec in table.PartitionSpecs.OrderByDescending(s => s.SpecId))
         {
-            var types = PartitionType(spec, table);
-            for (int i = 0; i < spec.Fields.Count; i++)
+            foreach (var field in spec.Fields)
             {
-                var field = spec.Fields[i];
+                // A field whose source was dropped is left out (Java's allActiveFieldIds).
+                if (PartitionTypes.FindField(current.Fields, field.SourceId) is not { } source)
+                    continue;
+                var fieldType = PartitionTypes.ResultType(field.Transform, source.Type);
                 if (!fields.TryGetValue(field.FieldId, out var existing))
                 {
-                    fields[field.FieldId] = (field, field.Name, types[i].Type);
+                    fields[field.FieldId] = (field, field.Name, fieldType);
                     continue;
                 }
                 if (!Equivalent(field, existing.Field))
@@ -111,7 +122,7 @@ public static class MetadataColumns
                         $"in spec {spec.SpecId}, over another source or transform.");
                 // A v1 table keeps a dropped field as void; its type is the live field's.
                 if (existing.Field.Transform is VoidTransform && field.Transform is not VoidTransform)
-                    fields[field.FieldId] = (field, existing.Name, types[i].Type);
+                    fields[field.FieldId] = (field, existing.Name, fieldType);
             }
         }
 
@@ -121,19 +132,6 @@ public static class MetadataColumns
 
     /// <summary>Whether <paramref name="fieldId"/> is reserved for a metadata column.</summary>
     public static bool IsMetadataColumn(int fieldId) => fieldId > MaxTableFieldId;
-
-    private static IReadOnlyList<PartitionValueType> PartitionType(PartitionSpec spec, TableMetadata table)
-    {
-        var schemas = table.Schemas.Where(s => s.SchemaId == table.CurrentSchemaId)
-            .Concat(table.Schemas.Where(s => s.SchemaId != table.CurrentSchemaId).OrderByDescending(s => s.SchemaId));
-        if (!PartitionTypes.TryResolve(spec, schemas, out var type, out var reason))
-        {
-            if (spec.Fields.Any(f => f.SourceIds is { Count: > 1 } || f.Transform is UnknownTransform))
-                throw new NotSupportedException($"_partition cannot be typed: {reason}.");
-            throw new InvalidDataException($"_partition cannot be typed: {reason}.");
-        }
-        return type;
-    }
 
     // Java's equivalentIgnoringNames: one source, and one transform unless either is void (a v1 dropped field).
     private static bool Equivalent(PartitionField a, PartitionField b) =>

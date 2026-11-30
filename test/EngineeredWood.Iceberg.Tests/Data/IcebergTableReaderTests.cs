@@ -1173,6 +1173,55 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Empty(Assert.IsType<StructType>(MetadataColumns.Partition(unpartitioned).Type).Fields);
     }
 
+    [Fact]
+    public void ThePartitionColumnLeavesOutFieldsWhoseSourceTheCurrentSchemaDropped()
+    {
+        var old = new Schema(0,
+            [new NestedField(1, "a", IcebergType.Int, false), new NestedField(2, "gone", IcebergType.Long, false)]);
+        var current = new Schema(1, [old.Fields[0]]);
+        var spec0 = new PartitionSpec(0, [new PartitionField(2, 1000, "gone", new IdentityTransform())]);
+        var spec1 = new PartitionSpec(1, [new PartitionField(1, 1001, "a", new IdentityTransform())]);
+        var md = TableMetadata.Create(old, spec0) with
+        {
+            Schemas = [old, current],
+            CurrentSchemaId = 1,
+            PartitionSpecs = [spec0, spec1],
+        };
+
+        var type = Assert.IsType<StructType>(MetadataColumns.Partition(md).Type);
+        Assert.Equal([1001], type.Fields.Select(f => f.Id));
+
+        // With only the dropped field, the struct is empty, so _partition reads as null.
+        type = Assert.IsType<StructType>(MetadataColumns.Partition(md with { PartitionSpecs = [spec0] }).Type);
+        Assert.Empty(type.Fields);
+    }
+
+    [Fact]
+    public async Task AStructWithNoFieldsReadsOnlyWhereItIsNull()
+    {
+        var aField = Field("a", A.Int32Type.Default, 3);
+        var validity = new ArrowBuffer.BitmapBuilder().Append(false).Append(false).Build();
+        var allNull = new StructArray(new A.StructType([aField]), 2, [Ints(1, 2)], validity, nullCount: 2);
+        var someNonNull = new StructArray(new A.StructType([aField]), 2, [Ints(1, 2)], ArrowBuffer.Empty);
+        string nulls = await WriteAsync("empty-null.parquet", Batch((Int64Field("id", 1), Longs(1, 2)), (Field("st", new A.StructType([aField]), 2), allNull)));
+        string values = await WriteAsync("empty-values.parquet", Batch((Int64Field("id", 1), Longs(1, 2)), (Field("st", new A.StructType([aField]), 2), someNonNull)));
+        // Field 3 was dropped from the struct, leaving it no fields.
+        var schema = new Schema(0,
+            [new NestedField(1, "id", IcebergType.Long, false), new NestedField(2, "st", new StructType([]), false)]);
+
+        var batch = await ReadOneAsync(schema, nulls);
+        Assert.Equal(2, batch.Column(1).NullCount);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, values));
+
+        // A missing one reads as null, and as a non-null {} default it is refused, not read as null.
+        var missing = new Schema(0, [schema.Fields[0], new NestedField(4, "other", new StructType([]), false)]);
+        Assert.Equal(2, (await ReadOneAsync(missing, nulls)).Column(1).NullCount);
+        var defaulted = new Schema(0,
+            [schema.Fields[0], new NestedField(4, "other", new StructType([]), false, InitialDefault: Json("{}"))]);
+        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(defaulted, nulls));
+    }
+
     // ── Helpers ──
 
     private async Task<RecordBatch> ReadOneAsync(

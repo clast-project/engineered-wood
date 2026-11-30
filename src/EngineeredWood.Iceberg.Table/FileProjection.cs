@@ -186,6 +186,14 @@ internal sealed class FileProjection
     {
         switch (type)
         {
+            // No Arrow struct has no fields, so a struct whose fields were all dropped reads as Arrow's null type
+            // (see IcebergArrowSchema), which can hold only nulls.
+            case StructType { Fields.Count: 0 } when fileField.DataType is A.StructType:
+                if (data.NullCount != data.Length)
+                    throw new NotSupportedException(
+                        $"Field '{path}' is a struct with no fields, and the data file holds non-null values of it; a " +
+                        "non-null struct with no fields has no Arrow type, so it is not read.");
+                return ConstantArrays.Nulls(type, data.Length);
             case StructType st when fileField.DataType is A.StructType fileStruct:
             {
                 // A struct's children cover its offset as well as its length.

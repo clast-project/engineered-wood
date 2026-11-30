@@ -23,7 +23,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item><term>unknown</term><description>null</description></item>
 /// <item><term>struct, list, map</term><description>struct, list (element <c>element</c>), map (<c>key</c>, <c>value</c>)</description></item>
 /// <item><term>struct with no fields</term><description>null: an Arrow struct must have a field. Such a struct is
-/// null in every row read, as <c>_partition</c> of an unpartitioned table is.</description></item>
+/// read only where it is null in every row, as <c>_partition</c> of an unpartitioned table is; a reader refuses a
+/// non-null one.</description></item>
 /// </list>
 /// <para>A field is nullable unless it is required, and carries its id under <c>PARQUET:field_id</c>, as PyArrow and
 /// arrow-rs spell it. Variant has no Arrow type here yet.</para>
