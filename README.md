@@ -169,8 +169,8 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   loss, including properties it doesn't model. It refuses (`UnsupportedTableFeatureException`)
   `format-version` 4 or later, and won't read or write the data of an encrypted table.
   `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
-  partition values, name mapping and `initial-default`s. It refuses what it can't read yet: deletes, residual
-  filters, promoted types and variant columns.
+  partition values, name mapping, `initial-default`s and promoted types, and keeps only the rows each task's
+  residual filter matches. It refuses what it can't read yet: deletes and variant columns.
 
 ## Usage
 

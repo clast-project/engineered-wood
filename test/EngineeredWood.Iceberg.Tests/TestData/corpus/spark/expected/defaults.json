@@ -485,6 +485,103 @@
    "id": 100
   }
  ],
+ "rows_by_filter": {
+  "3014353663196627006": {
+   "c_int = 34": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `c_int` cannot be resolved. Did you mean one of the following? [`id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   },
+   "c_int IS NULL": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `c_int` cannot be resolved. Did you mean one of the following? [`id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   }
+  },
+  "8158746293375311390": {
+   "c_int = 34": [
+    {
+     "c_binary": "yv4=",
+     "c_bool": true,
+     "c_date": "2017-11-16",
+     "c_decimal": "14.20",
+     "c_double": "-0.1",
+     "c_fixed": "AAH/",
+     "c_float": "1.5",
+     "c_int": 34,
+     "c_long": -9007199254740993,
+     "c_string": "café",
+     "c_ts": "2017-11-16T22:31:08.123456",
+     "c_tstz": "2017-11-16T22:31:08.123456Z",
+     "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "id": 0
+    },
+    {
+     "c_binary": "yv4=",
+     "c_bool": true,
+     "c_date": "2017-11-16",
+     "c_decimal": "14.20",
+     "c_double": "-0.1",
+     "c_fixed": "AAH/",
+     "c_float": "1.5",
+     "c_int": 34,
+     "c_long": -9007199254740993,
+     "c_string": "café",
+     "c_ts": "2017-11-16T22:31:08.123456",
+     "c_tstz": "2017-11-16T22:31:08.123456Z",
+     "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "id": 1
+    },
+    {
+     "c_binary": "yv4=",
+     "c_bool": true,
+     "c_date": "2017-11-16",
+     "c_decimal": "14.20",
+     "c_double": "-0.1",
+     "c_fixed": "AAH/",
+     "c_float": "1.5",
+     "c_int": 34,
+     "c_long": -9007199254740993,
+     "c_string": "café",
+     "c_ts": "2017-11-16T22:31:08.123456",
+     "c_tstz": "2017-11-16T22:31:08.123456Z",
+     "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "id": 2
+    },
+    {
+     "c_binary": "yv4=",
+     "c_bool": true,
+     "c_date": "2017-11-16",
+     "c_decimal": "14.20",
+     "c_double": "-0.1",
+     "c_fixed": "AAH/",
+     "c_float": "1.5",
+     "c_int": 34,
+     "c_long": -9007199254740993,
+     "c_string": "café",
+     "c_ts": "2017-11-16T22:31:08.123456",
+     "c_tstz": "2017-11-16T22:31:08.123456Z",
+     "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "id": 3
+    },
+    {
+     "c_binary": "yv4=",
+     "c_bool": true,
+     "c_date": "2017-11-16",
+     "c_decimal": "14.20",
+     "c_double": "-0.1",
+     "c_fixed": "AAH/",
+     "c_float": "1.5",
+     "c_int": 34,
+     "c_long": -9007199254740993,
+     "c_string": "café",
+     "c_ts": "2017-11-16T22:31:08.123456",
+     "c_tstz": "2017-11-16T22:31:08.123456Z",
+     "c_uuid": "f79c3e09-677c-4bbd-a479-3f349cb785e7",
+     "id": 4
+    }
+   ],
+   "c_int IS NULL": []
+  }
+ },
  "rows_by_snapshot": {
   "3014353663196627006": [
    {

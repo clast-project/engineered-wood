@@ -11,8 +11,8 @@ path lands in the committed metadata. Tests map that prefix onto the copy in Tes
 Next to the warehouse, expected/<table>.json records what Spark itself reads back from each table: rows
 per ref and per snapshot, the v3 lineage columns, the _file/_pos/_spec_id/_partition metadata columns, the
 `files` metadata table (bounds raw and as readable_metrics), snapshots and refs, and Iceberg Java's own
-scan planning (tasks, attached deletes, residuals, pruning counters) for a fixed set of filters. These are
-the answers EngineeredWood is checked against.
+scan planning (tasks, attached deletes, residuals, pruning counters) for a fixed set of filters, with the
+rows Spark keeps for each of those filters. These are the answers EngineeredWood is checked against.
 
 Deliberately absent: timestamp_ns / timestamptz_ns columns (Spark refuses to read them; the iceberg-go
 corpus carries them) and the time type (Spark has none).
@@ -565,9 +565,13 @@ def identifier(name):
 
 
 def rows_json(source, order="id", drop=()):
+    df = spark.table(source) if not source.startswith("(") else sql(f"SELECT * FROM {source}")
+    return df_json(df, order, drop)
+
+
+def df_json(df, order="id", drop=()):
     from pyspark.sql import functions as F
 
-    df = spark.table(source) if not source.startswith("(") else sql(f"SELECT * FROM {source}")
     df = df.drop(*drop).orderBy(*[c.strip() for c in order.split(",")])
     options = {"timestampFormat": TS_FORMAT, "timestampNTZFormat": NTZ_FORMAT}
     # Non-integral numbers stay the text Spark wrote, so a decimal keeps its scale ("14.20", not 14.2)
@@ -757,6 +761,13 @@ def missed_files(live, plan, f):
     return matching if isinstance(matching, dict) else sorted(matching - planned)
 
 
+def filtered_rows(live, f):
+    """The snapshot's live rows that match the filter, evaluated by Spark row by row (see missed_files)."""
+    if isinstance(live, dict):  # the snapshot could not be read
+        return live
+    return try_capture("rows_by_filter", lambda: df_json(live.where(spark_filter(f)), drop=("_file",)))
+
+
 def snapshot_ids(table):
     snaps = sorted(table.snapshots(), key=lambda s: (s.sequenceNumber(), s.timestampMillis(), s.snapshotId()))
     return [s.snapshotId() for s in snaps]
@@ -840,6 +851,9 @@ def expected(name):
     filters = [("true",)] + FILTERS.get(name, [])
     out["plan_filters"] = [render_filter(f) for f in filters]
     out["plan"] = {}
+    # The rows each filter keeps at each snapshot, as Spark evaluates it over the snapshot's live rows: what a
+    # reader applying the plan's residuals must return. ("true" keeps rows_by_snapshot.)
+    out["rows_by_filter"] = {}
     for s in snaps:
         # Every live row of the snapshot with its file, materialized so that a filter applied to it is
         # evaluated row by row in Spark and never pushed back into Iceberg's planner.
@@ -851,6 +865,8 @@ def expected(name):
                 plan["missed_files"] = missed_files(live, plan, f)
             plans[render_filter(f)] = plan
         out["plan"][str(s)] = plans
+        out["rows_by_filter"][str(s)] = {
+            render_filter(f): filtered_rows(live, f) for f in filters if f[0] != "true"}
     # The schema as Java serializes it, defaults included: what initial-default / write-default hold.
     out["schema"] = json.loads(jvm.org.apache.iceberg.SchemaParser.toJson(table.schema()))
     return out

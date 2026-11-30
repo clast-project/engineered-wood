@@ -2403,6 +2403,15 @@ public sealed partial class ArrowRowEvaluator : IRowEvaluator
                 for (int i = 0; i < length; i++)
                     result[i] = a.IsNull(i) ? null : (LiteralValue?)DecimalLiteral(a, i);
                 break;
+            // A fixed-width binary (Parquet's FIXED_LEN_BYTE_ARRAY, an Iceberg fixed or uuid) compares as binary. The decimal
+            // arrays derive from it, so it comes after them.
+            case Apache.Arrow.Arrays.FixedSizeBinaryArray a:
+                for (int i = 0; i < length; i++)
+                {
+                    if (a.IsNull(i)) result[i] = null;
+                    else result[i] = LiteralValue.Of(a.GetBytes(i).ToArray());
+                }
+                break;
             default:
                 throw new NotSupportedException(
                     $"Cannot evaluate over Arrow array of type {array.Data.DataType.Name}.");

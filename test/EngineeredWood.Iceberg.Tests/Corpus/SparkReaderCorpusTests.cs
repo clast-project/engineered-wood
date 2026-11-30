@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Apache.Arrow;
 using Apache.Arrow.Arrays;
+using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Values;
@@ -15,7 +16,8 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 
 /// <summary>
 /// <see cref="IcebergTableReader"/> over the Spark corpus: every snapshot of every table reads as the rows Spark read
-/// from it (<c>rows_by_snapshot</c>), or is refused for a reason the reader does not handle yet.
+/// from it (<c>rows_by_snapshot</c>), and as the rows Spark keeps under each of the table's filters
+/// (<c>rows_by_filter</c>), or is refused for a reason the reader does not handle yet.
 /// </summary>
 public class SparkReaderCorpusTests
 {
@@ -39,44 +41,95 @@ public class SparkReaderCorpusTests
         foreach (var bySnapshot in expected.GetProperty("rows_by_snapshot").EnumerateObject())
         {
             long snapshotId = long.Parse(bySnapshot.Name, CultureInfo.InvariantCulture);
-            string where = $"{table} @{snapshotId}";
             var plan = await new TableScan(md, Corpus.Resolver).UseSnapshot(snapshotId).PlanFilesAsync();
+            await CompareAsync(reader, plan, bySnapshot.Value, $"{table} @{snapshotId}", failures);
+        }
 
-            string? refusal =
-                plan.Tasks.Any(t => t.Deletes.Count > 0) ? "delete file" :
-                plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
-                null;
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
 
-            List<string> ours;
-            try
-            {
-                ours = await ReadRowsAsync(reader, plan);
-            }
-            catch (NotSupportedException e)
-            {
-                if (refusal is null || !e.Message.Contains(refusal, StringComparison.Ordinal))
-                    failures.Add($"{where}: refused ({e.Message}), expected {refusal ?? "to read"}");
-                continue;
-            }
+    /// <summary>
+    /// Every snapshot of every table, planned with each of the table's filters, reads as the rows Spark keeps under
+    /// that filter: the planner prunes the files, and the reader drops the rows of the files it keeps that the task's
+    /// residual rules out. A filter naming a column the snapshot's schema does not have is refused by the planner, as
+    /// Spark refuses it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
+    public async Task FilteredSnapshotsReadAsSparkFilteredThem(string table)
+    {
+        var md = Corpus.Metadata(table);
+        var expected = Corpus.Expected(table);
+        var reader = new IcebergTableReader(md, Corpus.Resolver);
+        var failures = new List<string>();
+        int compared = 0;
 
-            if (refusal is not null)
+        foreach (var bySnapshot in expected.GetProperty("rows_by_filter").EnumerateObject())
+        {
+            long snapshotId = long.Parse(bySnapshot.Name, CultureInfo.InvariantCulture);
+            foreach (var byFilter in bySnapshot.Value.EnumerateObject())
             {
-                failures.Add($"{where}: read, expected a refusal for a {refusal}");
-                continue;
-            }
+                string where = $"{table} @{snapshotId} [{byFilter.Name}]";
+                var scan = new TableScan(md, Corpus.Resolver).UseSnapshot(snapshotId)
+                    .Filter(SparkPlannerCorpusTests.ParseFilter(byFilter.Name));
+                if (byFilter.Value.ValueKind == JsonValueKind.Object)
+                {
+                    // Spark could not evaluate the filter: a column the snapshot's schema lacks.
+                    Assert.Matches("UNRESOLVED_COLUMN|FIELD_NOT_FOUND", byFilter.Value.GetProperty("error").GetString());
+                    await Assert.ThrowsAsync<UnboundReferenceException>(async () => await scan.PlanFilesAsync());
+                    continue;
+                }
 
-            var spark = bySnapshot.Value.EnumerateArray().Select(r => SparkRow(plan.Schema.AsStruct(), r)).ToList();
-            ours.Sort(StringComparer.Ordinal);
-            spark.Sort(StringComparer.Ordinal);
-            if (!ours.SequenceEqual(spark, StringComparer.Ordinal))
-            {
-                failures.Add($"{where}: EW read {ours.Count} rows, Spark {spark.Count}"
-                    + "\n  EW only:    " + string.Join("\n              ", ours.Except(spark))
-                    + "\n  Spark only: " + string.Join("\n              ", spark.Except(ours)));
+                var plan = await scan.PlanFilesAsync();
+                await CompareAsync(reader, plan, byFilter.Value, where, failures);
+                compared++;
             }
         }
 
         Assert.True(failures.Count == 0, string.Join("\n", failures));
+        Assert.True(compared > 0, $"{table} has no filtered captures");
+    }
+
+    /// <summary>
+    /// Reads <paramref name="plan"/> and compares its rows with Spark's, or checks that it is refused for a reason the
+    /// reader does not handle yet: deletes (a task with delete files) and a variant column.
+    /// </summary>
+    private static async Task CompareAsync(
+        IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures)
+    {
+        string? refusal =
+            plan.Tasks.Any(t => t.Deletes.Count > 0) ? "delete file" :
+            // Refused per task: a filter that prunes every file reads nothing, so refuses nothing.
+            plan.Tasks.Count > 0 && plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
+            null;
+
+        List<string> ours;
+        try
+        {
+            ours = await ReadRowsAsync(reader, plan);
+        }
+        catch (NotSupportedException e)
+        {
+            if (refusal is null || !e.Message.Contains(refusal, StringComparison.Ordinal))
+                failures.Add($"{where}: refused ({e.Message}), expected {refusal ?? "to read"}");
+            return;
+        }
+
+        if (refusal is not null)
+        {
+            failures.Add($"{where}: read, expected a refusal for a {refusal}");
+            return;
+        }
+
+        var spark = sparkRows.EnumerateArray().Select(r => SparkRow(plan.Schema.AsStruct(), r)).ToList();
+        ours.Sort(StringComparer.Ordinal);
+        spark.Sort(StringComparer.Ordinal);
+        if (!ours.SequenceEqual(spark, StringComparer.Ordinal))
+        {
+            failures.Add($"{where}: EW read {ours.Count} rows, Spark {spark.Count}"
+                + "\n  EW only:    " + string.Join("\n              ", ours.Except(spark))
+                + "\n  Spark only: " + string.Join("\n              ", spark.Except(ours)));
+        }
     }
 
     private static async Task<List<string>> ReadRowsAsync(IcebergTableReader reader, ScanPlan plan)

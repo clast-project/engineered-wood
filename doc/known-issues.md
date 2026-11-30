@@ -772,6 +772,16 @@ field's own flag only). `AsOfTime` picks the latest snapshot of any branch at or
 time (`TimeTravel.AsOfTimestamp`), where Java follows the main branch's
 snapshot log. No incremental scans or split planning.
 
+**Reading rows (#954 item 9).** `IcebergTableReader` filters each task's rows
+by its residual as Spark evaluates the filter. A uuid column is compared by
+its bytes, unsigned, which is the order of Spark's canonical text (and of
+Parquet's statistics); Iceberg Java orders UUIDs by their signed halves
+(#978), so a range over uuids can keep different rows there. A uuid compared
+with anything but a canonical (lower-case, hyphenated) UUID string or a UUID
+literal is refused: Spark compares the text and Java parses it, so an
+upper-case literal matches in one and not the other. A schema passed to the
+per-task overload must keep every column the residual names.
+
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
 reorder, nested add, or `FIRST`/`AFTER`. No format-version upgrade.
 

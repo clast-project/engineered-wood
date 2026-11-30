@@ -1203,6 +1203,170 @@
    "id": 6
   }
  ],
+ "rows_by_filter": {
+  "2491206901438143419": {
+   "a2 = 'x'": [
+    {
+     "a2": "x",
+     "b": 10,
+     "id": 1
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "id": 3
+    },
+    {
+     "a2": "x",
+     "b": 50,
+     "c": 7,
+     "id": 5
+    }
+   ],
+   "c = 7": [
+    {
+     "a2": "x",
+     "b": 50,
+     "c": 7,
+     "id": 5
+    }
+   ],
+   "c IS NULL": [
+    {
+     "a2": "x",
+     "b": 10,
+     "id": 1
+    },
+    {
+     "a2": "y",
+     "b": 20,
+     "id": 2
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "id": 3
+    },
+    {
+     "a2": "z",
+     "b": 40,
+     "id": 4
+    }
+   ]
+  },
+  "3051933000837994438": {
+   "a2 = 'x'": [
+    {
+     "a2": "x",
+     "b": 10,
+     "c": 7,
+     "id": 1
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "c": 300,
+     "id": 3
+    }
+   ],
+   "c = 7": [
+    {
+     "a2": "x",
+     "b": 10,
+     "c": 7,
+     "id": 1
+    }
+   ],
+   "c IS NULL": []
+  },
+  "3822052872218157091": {
+   "a2 = 'x'": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `a2` cannot be resolved. Did you mean one of the following? [`a`, `b`, `c`, `id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   },
+   "c = 7": [
+    {
+     "a": "x",
+     "b": 10,
+     "c": 7,
+     "id": 1
+    }
+   ],
+   "c IS NULL": []
+  },
+  "7742409756634673835": {
+   "a2 = 'x'": [
+    {
+     "a2": "x",
+     "b": 10,
+     "id": 1
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "id": 3
+    }
+   ],
+   "c = 7": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `c` cannot be resolved. Did you mean one of the following? [`b`, `a2`, `id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   },
+   "c IS NULL": {
+    "error": "AnalysisException: [UNRESOLVED_COLUMN.WITH_SUGGESTION] A column, variable, or function parameter with name `c` cannot be resolved. Did you mean one of the following? [`b`, `a2`, `id`, `_file`]. SQLSTATE: 42703; line 1 pos 0;",
+    "what": "rows_by_filter"
+   }
+  },
+  "8981980917741013251": {
+   "a2 = 'x'": [
+    {
+     "a2": "x",
+     "b": 10,
+     "id": 1
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "id": 3
+    },
+    {
+     "a2": "x",
+     "b": 50,
+     "c": 7,
+     "id": 5
+    }
+   ],
+   "c = 7": [
+    {
+     "a2": "x",
+     "b": 50,
+     "c": 7,
+     "id": 5
+    }
+   ],
+   "c IS NULL": [
+    {
+     "a2": "x",
+     "b": 10,
+     "id": 1
+    },
+    {
+     "a2": "y",
+     "b": 20,
+     "id": 2
+    },
+    {
+     "a2": "x",
+     "b": 30,
+     "id": 3
+    },
+    {
+     "a2": "z",
+     "b": 40,
+     "id": 4
+    }
+   ]
+  }
+ },
  "rows_by_snapshot": {
   "2491206901438143419": [
    {

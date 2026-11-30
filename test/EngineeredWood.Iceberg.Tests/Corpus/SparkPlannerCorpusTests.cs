@@ -163,7 +163,7 @@ public class SparkPlannerCorpusTests
     /// A capture's filter as a predicate. The generator spells a prefix match <c>c STARTS WITH 'p'</c>, which is
     /// not Spark SQL; Spark's form is <c>startswith(c, 'p')</c>.
     /// </summary>
-    private static Predicate ParseFilter(string filter)
+    internal static Predicate ParseFilter(string filter)
     {
         var startsWith = System.Text.RegularExpressions.Regex.Match(filter, @"^(\w+) STARTS WITH '(.*)'$");
         return startsWith.Success
