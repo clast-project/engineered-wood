@@ -327,6 +327,37 @@ public class FieldIdSelectionTests : IDisposable
             ReadSelectedAsync(path, new ParquetScan { Selection = ColumnSelection.ByFieldIds([11]), RowFilter = filter }));
     }
 
+    // A list's length is 1, 2 and 0 in the fixture: keep the rows whose list is not empty.
+    private static RowFilter ListNotEmpty() => new(new RowPredicate(["l"], batch =>
+    {
+        var list = (ListArray)batch.Column(0);
+        var builder = new BooleanArray.Builder();
+        for (int i = 0; i < list.Length; i++)
+            builder.Append(list.GetValueLength(i) > 0);
+        return builder.Build();
+    }));
+
+    [Fact]
+    public async Task ASelectedRead_TakesAPredicateOnAListItReadsWhole_ThroughAnElement()
+    {
+        // An element's id, or its leaf's dotted path, reads the whole list, so a predicate on the list is answered
+        // from it rather than refused as a partly read column (#1049 review).
+        string path = await WriteAsync();
+        string elementPath;
+        await using (var input = new LocalRandomAccessFile(path))
+        {
+            using var reader = new ParquetFileReader(input, ownsFile: false);
+            elementPath = string.Join(".", (await reader.GetSchemaAsync()).FindFieldId(21)!.Path);
+        }
+
+        foreach (var selection in new[] { ColumnSelection.ByFieldIds([1, 21]), ColumnSelection.ByNames(["id", elementPath]) })
+        {
+            var read = await ReadSelectedAsync(path, new ParquetScan { Selection = selection, RowFilter = ListNotEmpty() });
+            Assert.Equal(["id", "l"], read.Single().Fields);
+            Assert.Equal([1, 2], read.Single().Ids);
+        }
+    }
+
     [Fact]
     public void ScanColumns_AndSelection_AreOneSetting()
     {

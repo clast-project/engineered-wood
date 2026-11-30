@@ -310,15 +310,14 @@ public sealed partial class ParquetFileReader
             return (projection, []);
 
         // Top-level columns the projection reads whole, and those it reads only some leaves of (a dotted path, or the
-        // field id of something below the top level).
+        // field id of something below the top level). What lies under a top-level list, map or variant reads the whole
+        // column, as its assembly does, so that column is read whole (#1049 review).
         var whole = new HashSet<string>(StringComparer.Ordinal);
         var partial = new HashSet<string>(StringComparer.Ordinal);
         foreach (var node in projection.FieldIdNodes(schema))
         {
-            var top = node;
-            while (!ReferenceEquals(top.Parent, schema.Root))
-                top = top.Parent!;
-            (ReferenceEquals(top, node) ? whole : partial).Add(top.Name);
+            var top = TopLevelOf(node);
+            (ReadsWhole(node, top) ? whole : partial).Add(top.Name);
         }
 
         foreach (var name in projection.Names ?? [])
@@ -333,7 +332,8 @@ public sealed partial class ParquetFileReader
             {
                 if (column.DottedPath == name)
                 {
-                    partial.Add(column.Path[0]);
+                    var top = TopLevelOf(column.SchemaNode);
+                    (ReadsWhole(column.SchemaNode, top) ? whole : partial).Add(top.Name);
                     break;
                 }
             }
@@ -365,4 +365,18 @@ public sealed partial class ParquetFileReader
 
         return (projection.WithNames(added), dropped);
     }
+
+    // The top-level column node lies under.
+    private static SchemaNode TopLevelOf(SchemaNode node)
+    {
+        while (node.Parent?.Parent is not null)
+            node = node.Parent;
+        return node;
+    }
+
+    // Whether selecting node reads all of its top-level column top: it is that column, or the column is the outermost
+    // group above it that a read cannot cut into (a list, a map, a variant or a repeated group), which the read
+    // expands whole (NormalizeNestedSelection).
+    private static bool ReadsWhole(SchemaNode node, SchemaNode top) =>
+        ReferenceEquals(node, top) || ReferenceEquals(OutermostAtomicGroup(node), top);
 }
