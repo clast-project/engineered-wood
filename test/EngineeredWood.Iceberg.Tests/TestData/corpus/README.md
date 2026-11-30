@@ -17,6 +17,7 @@ tables themselves (`SparkCorpusCaptureTests`):
 |---|---|---|
 | `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 21: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the eight below |
 | `iceberg-go/` | iceberg-go v0.8.0-rc0 | 5: the driver's scenarios (`v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow`, `v3_eqdel`), with timestamptz_ns columns |
+| `iceberg-rust/` | iceberg-rust 0.11.0 (crate `iceberg`), rustc 1.100.1 | 8: `v2_part` (identity, bucket and truncate; first snapshot expired), `v2_time` (year/month/day/hour on both sides of 1970), `v2_types` (every primitive type it writes, with extremes, NaN and nulls), `v2_evolve` (add a top-level and a nested column, drop one), `v1_v2` (v1 manifests, then upgraded), `v3_lineage` (timestamp_ns/timestamptz_ns, day(timestamptz_ns), row ids over three appends), `v3_defaults` (required, optional and nested initial defaults), `v2_v3` (upgraded to v3 after two appends). It only appends: 0.11.0 commits no overwrite, replace or delete files |
 
 The Spark tables added for Phase 1 (#954):
 
@@ -58,6 +59,16 @@ The Spark tables added for Phase 1 (#954):
     - A capture Spark or Java cannot make is recorded as `{"error", "what"}`. For example, `defaults` planned
       at its first snapshot refuses `c_int`, which that snapshot's schema does not have.
   - For iceberg-go: its `scan` and `describe` output.
+  - For iceberg-rust:
+    - `describe`: the metadata, and per snapshot its manifest list, manifests and entries, raw as written (an
+      added entry's sequence numbers and `first_row_id` are left for a reader to inherit);
+    - `scans`: iceberg-rust's own scan of every snapshot, with `_row_id` and `_last_updated_sequence_number` on
+      a v3 table, or the error it raised. Values are in their Iceberg physical form: integers in the column's
+      unit, a decimal as its unscaled integer in a string, NaN and the infinities as strings, a uuid as text,
+      fixed and binary as base64;
+    - `cross_check`: pyiceberg's and DuckDB's scans of every snapshot in the same form (pyiceberg without the
+      lineage columns). iceberg-rust is a weak reader oracle, so where its scan fails, EW is held to DuckDB's
+      rows, which pyiceberg must agree with (`KnownRustReaderBugs` in `IcebergRustReaderCorpusTests`).
 
 ## Regenerating
 
@@ -75,6 +86,10 @@ The Spark tables added for Phase 1 (#954):
     it. Diff the `expected/` files before committing.
   - `--only <table> ...` narrows `capture` and `add`; `full` refuses it.
 - **iceberg-go:** build the driver in `Interop/iceberg-go`, then run `Interop/iceberg-go/generate_corpus.py`.
+- **iceberg-rust:** `cargo build --release` in `Interop/iceberg-rust` (Cargo.lock pins the crates), then run
+  `Interop/iceberg-rust/generate_corpus.py` with `--oracle-python`, a Python with DuckDB 2.0 or newer and a
+  pyiceberg newer than 0.12.0. Run it on Windows: the warehouse is a C: drive location. Every snapshot id,
+  UUID and file name changes with each run.
 
 ## Gaps found while generating
 
@@ -100,3 +115,19 @@ Spark's own gaps are recorded in `expected/` as they are; the corpus does not wo
   on Windows.
 - **Lineage bounds in go:** iceberg-go's copy-on-write rewrite writes bounds for the reserved lineage
   columns (`_row_id`, `_last_updated_sequence_number`).
+- **iceberg-rust's manifest schema (apache/iceberg-rust#3399):** its v2 and v3 manifests share one Avro
+  schema, and it declares the v3-only `data_file` fields 142 `first_row_id`, 144 `content_offset` and 145
+  `content_size_in_bytes`. A v3 manifest is told apart only by its `format-version` header. The values are
+  null, so the manifests read correctly.
+- **iceberg-rust's `file:` locations on Windows:** its `LocalFsStorage` turns `file:///C:/x` into the path
+  `/C:/x`, which Windows cannot open. The driver plugs in a storage that hands it `C:/x` and leaves the recorded
+  locations as `file:///C:/...`.
+- **iceberg-rust leaves out `properties`** when a table has none. The spec makes it optional. EW read it
+  as null and its reader failed; fixed alongside this corpus.
+- **iceberg-rust's nested-field reads:** once a field is added inside a struct (`v2_evolve`'s and `v3_defaults`'
+  `st.y`), iceberg-rust 0.11.0 cannot scan a snapshot that still holds a file written before it: "Incorrect
+  number of arrays for StructArray fields, expected 2 got 1". In `v3_defaults` the field has an
+  `initial-default`, which it would not apply anyway (apache/iceberg-rust#3261). pyiceberg and DuckDB read
+  those snapshots alike, defaults included.
+- **Redundant time partitions:** iceberg-rust refuses two time transforms of one column (as Java does), so
+  `v2_time`'s `hour` has a column of its own.

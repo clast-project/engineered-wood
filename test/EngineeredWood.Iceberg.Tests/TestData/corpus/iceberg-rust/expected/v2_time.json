@@ -1,0 +1,940 @@
+{
+ "cross_check": {
+  "duckdb": {
+   "1213438853413651227": {
+    "columns": [
+     "id",
+     "dt",
+     "ts",
+     "tz",
+     "th"
+    ],
+    "rows": [
+     [
+      2,
+      19677,
+      1700046600000001,
+      1700129400000000,
+      1700046600000001
+     ],
+     [
+      3,
+      11016,
+      951782400000000,
+      951868799999999,
+      951868799999999
+     ],
+     [
+      1,
+      19676,
+      1700043000000000,
+      1700043000000000,
+      1700043000000000
+     ]
+    ]
+   },
+   "7549845593817682332": {
+    "columns": [
+     "id",
+     "dt",
+     "ts",
+     "tz",
+     "th"
+    ],
+    "rows": [
+     [
+      2,
+      19677,
+      1700046600000001,
+      1700129400000000,
+      1700046600000001
+     ],
+     [
+      3,
+      11016,
+      951782400000000,
+      951868799999999,
+      951868799999999
+     ],
+     [
+      1,
+      19676,
+      1700043000000000,
+      1700043000000000,
+      1700043000000000
+     ],
+     [
+      5,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      7,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      6,
+      -365,
+      -3600000001,
+      -86400000000,
+      -3600000001
+     ],
+     [
+      4,
+      -1,
+      -1,
+      -1,
+      -1
+     ]
+    ]
+   }
+  },
+  "pyiceberg": {
+   "1213438853413651227": {
+    "columns": [
+     "id",
+     "dt",
+     "ts",
+     "tz",
+     "th"
+    ],
+    "rows": [
+     [
+      2,
+      19677,
+      1700046600000001,
+      1700129400000000,
+      1700046600000001
+     ],
+     [
+      3,
+      11016,
+      951782400000000,
+      951868799999999,
+      951868799999999
+     ],
+     [
+      1,
+      19676,
+      1700043000000000,
+      1700043000000000,
+      1700043000000000
+     ]
+    ]
+   },
+   "7549845593817682332": {
+    "columns": [
+     "id",
+     "dt",
+     "ts",
+     "tz",
+     "th"
+    ],
+    "rows": [
+     [
+      2,
+      19677,
+      1700046600000001,
+      1700129400000000,
+      1700046600000001
+     ],
+     [
+      3,
+      11016,
+      951782400000000,
+      951868799999999,
+      951868799999999
+     ],
+     [
+      1,
+      19676,
+      1700043000000000,
+      1700043000000000,
+      1700043000000000
+     ],
+     [
+      5,
+      0,
+      0,
+      0,
+      0
+     ],
+     [
+      7,
+      null,
+      null,
+      null,
+      null
+     ],
+     [
+      6,
+      -365,
+      -3600000001,
+      -86400000000,
+      -3600000001
+     ],
+     [
+      4,
+      -1,
+      -1,
+      -1,
+      -1
+     ]
+    ]
+   }
+  }
+ },
+ "describe": {
+  "current_schema_id": 0,
+  "current_snapshot_id": 7549845593817682332,
+  "default_spec_id": 0,
+  "format_version": "V2",
+  "last_column_id": 5,
+  "last_sequence_number": 2,
+  "location": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time",
+  "next_row_id": 0,
+  "schema_ids": [
+   0
+  ],
+  "snapshot_log": [
+   1213438853413651227,
+   7549845593817682332
+  ],
+  "snapshots": [
+   {
+    "added_rows": null,
+    "first_row_id": null,
+    "manifest_list": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/snap-1213438853413651227-0-01a22e69-43ff-760c-822a-d9dd45561ad6.avro",
+    "manifests": [
+     {
+      "added_files_count": 3,
+      "added_rows_count": 3,
+      "added_snapshot_id": 1213438853413651227,
+      "content": "Data",
+      "deleted_files_count": 0,
+      "deleted_rows_count": 0,
+      "entries": [
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2023/ts_m=2023-11/tz_d=2023-11-16/th_h=2023-11-15-11/a1-00000.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AgAAAAAAAAA=",
+         "2": "3UwAAA==",
+         "3": "AdKx8S4KBgA=",
+         "4": "AI71OEIKBgA=",
+         "5": "AdKx8S4KBgA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         53,
+         646,
+         19677,
+         472235
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AgAAAAAAAAA=",
+         "2": "3UwAAA==",
+         "3": "AdKx8S4KBgA=",
+         "4": "AI71OEIKBgA=",
+         "5": "AdKx8S4KBgA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2000/ts_m=2000-02/tz_d=2000-02-29/th_h=2000-02-29-23/a1-00001.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AwAAAAAAAAA=",
+         "2": "CCsAAA==",
+         "3": "AADbG6RhAwA=",
+         "4": "/1+yObhhAwA=",
+         "5": "/1+yObhhAwA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         30,
+         361,
+         11016,
+         264407
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AwAAAAAAAAA=",
+         "2": "CCsAAA==",
+         "3": "AADbG6RhAwA=",
+         "4": "/1+yObhhAwA=",
+         "5": "/1+yObhhAwA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2023/ts_m=2023-11/tz_d=2023-11-15/th_h=2023-11-15-10/a1-00002.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AQAAAAAAAAA=",
+         "2": "3EwAAA==",
+         "3": "AC4eGy4KBgA=",
+         "4": "AC4eGy4KBgA=",
+         "5": "AC4eGy4KBgA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         53,
+         646,
+         19676,
+         472234
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AQAAAAAAAAA=",
+         "2": "3EwAAA==",
+         "3": "AC4eGy4KBgA=",
+         "4": "AC4eGy4KBgA=",
+         "5": "AC4eGy4KBgA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       }
+      ],
+      "existing_files_count": 0,
+      "existing_rows_count": 0,
+      "first_row_id": null,
+      "format_version": "V2",
+      "manifest_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/01a22e69-43ff-760c-822a-d9dd45561ad6-m0.avro",
+      "min_sequence_number": 1,
+      "partition_spec_id": 0,
+      "sequence_number": 1
+     }
+    ],
+    "operation": "Append",
+    "parent_snapshot_id": null,
+    "schema_id": 0,
+    "sequence_number": 1,
+    "snapshot_id": 1213438853413651227,
+    "summary": {
+     "added-data-files": "3",
+     "added-files-size": "6141",
+     "added-records": "3",
+     "changed-partition-count": "3",
+     "total-data-files": "3",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "6141",
+     "total-position-deletes": "0",
+     "total-records": "3"
+    }
+   },
+   {
+    "added_rows": null,
+    "first_row_id": null,
+    "manifest_list": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/snap-7549845593817682332-0-01a22e69-4410-7677-8482-ff31c985ba25.avro",
+    "manifests": [
+     {
+      "added_files_count": 3,
+      "added_rows_count": 3,
+      "added_snapshot_id": 1213438853413651227,
+      "content": "Data",
+      "deleted_files_count": 0,
+      "deleted_rows_count": 0,
+      "entries": [
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2023/ts_m=2023-11/tz_d=2023-11-16/th_h=2023-11-15-11/a1-00000.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AgAAAAAAAAA=",
+         "2": "3UwAAA==",
+         "3": "AdKx8S4KBgA=",
+         "4": "AI71OEIKBgA=",
+         "5": "AdKx8S4KBgA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         53,
+         646,
+         19677,
+         472235
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AgAAAAAAAAA=",
+         "2": "3UwAAA==",
+         "3": "AdKx8S4KBgA=",
+         "4": "AI71OEIKBgA=",
+         "5": "AdKx8S4KBgA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2000/ts_m=2000-02/tz_d=2000-02-29/th_h=2000-02-29-23/a1-00001.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AwAAAAAAAAA=",
+         "2": "CCsAAA==",
+         "3": "AADbG6RhAwA=",
+         "4": "/1+yObhhAwA=",
+         "5": "/1+yObhhAwA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         30,
+         361,
+         11016,
+         264407
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AwAAAAAAAAA=",
+         "2": "CCsAAA==",
+         "3": "AADbG6RhAwA=",
+         "4": "/1+yObhhAwA=",
+         "5": "/1+yObhhAwA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=2023/ts_m=2023-11/tz_d=2023-11-15/th_h=2023-11-15-10/a1-00002.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "AQAAAAAAAAA=",
+         "2": "3EwAAA==",
+         "3": "AC4eGy4KBgA=",
+         "4": "AC4eGy4KBgA=",
+         "5": "AC4eGy4KBgA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         53,
+         646,
+         19676,
+         472234
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 1213438853413651227,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "AQAAAAAAAAA=",
+         "2": "3EwAAA==",
+         "3": "AC4eGy4KBgA=",
+         "4": "AC4eGy4KBgA=",
+         "5": "AC4eGy4KBgA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       }
+      ],
+      "existing_files_count": 0,
+      "existing_rows_count": 0,
+      "first_row_id": null,
+      "format_version": "V2",
+      "manifest_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/01a22e69-43ff-760c-822a-d9dd45561ad6-m0.avro",
+      "min_sequence_number": 1,
+      "partition_spec_id": 0,
+      "sequence_number": 1
+     },
+     {
+      "added_files_count": 4,
+      "added_rows_count": 4,
+      "added_snapshot_id": 7549845593817682332,
+      "content": "Data",
+      "deleted_files_count": 0,
+      "deleted_rows_count": 0,
+      "entries": [
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=1970/ts_m=1970-01/tz_d=1970-01-01/th_h=1970-01-01-00/a2-00000.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "BQAAAAAAAAA=",
+         "2": "AAAAAA==",
+         "3": "AAAAAAAAAAA=",
+         "4": "AAAAAAAAAAA=",
+         "5": "AAAAAAAAAAA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 7549845593817682332,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "BQAAAAAAAAA=",
+         "2": "AAAAAA==",
+         "3": "AAAAAAAAAAA=",
+         "4": "AAAAAAAAAAA=",
+         "5": "AAAAAAAAAAA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 38,
+         "3": 38,
+         "4": 38,
+         "5": 38
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=null/ts_m=null/tz_d=null/th_h=null/a2-00001.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 1815,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "BwAAAAAAAAA="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        },
+        "partition": [
+         null,
+         null,
+         null,
+         null
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 7549845593817682332,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "BwAAAAAAAAA="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=1969/ts_m=1969-12/tz_d=1969-12-31/th_h=1969-12-31-22/a2-00002.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "BgAAAAAAAAA=",
+         "2": "k/7//w==",
+         "3": "/1tsKf////8=",
+         "4": "AKAo4uv///8=",
+         "5": "/1tsKf////8="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         -1,
+         -1,
+         -1,
+         -2
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 7549845593817682332,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "BgAAAAAAAAA=",
+         "2": "k/7//w==",
+         "3": "/1tsKf////8=",
+         "4": "AKAo4uv///8=",
+         "5": "/1tsKf////8="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       },
+       {
+        "column_sizes": {
+         "1": 41,
+         "2": 43,
+         "3": 47,
+         "4": 47,
+         "5": 47
+        },
+        "content": "Data",
+        "file_format": "Parquet",
+        "file_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/data/dt_y=1969/ts_m=1969-12/tz_d=1969-12-31/th_h=1969-12-31-23/a2-00003.parquet",
+        "file_sequence_number": null,
+        "file_size_in_bytes": 2047,
+        "first_row_id": null,
+        "lower_bounds": {
+         "1": "BAAAAAAAAAA=",
+         "2": "/////w==",
+         "3": "//////////8=",
+         "4": "//////////8=",
+         "5": "//////////8="
+        },
+        "nan_value_counts": {},
+        "null_value_counts": {
+         "1": 0,
+         "2": 0,
+         "3": 0,
+         "4": 0,
+         "5": 0
+        },
+        "partition": [
+         -1,
+         -1,
+         -1,
+         -1
+        ],
+        "record_count": 1,
+        "sequence_number": null,
+        "snapshot_id": 7549845593817682332,
+        "status": "Added",
+        "upper_bounds": {
+         "1": "BAAAAAAAAAA=",
+         "2": "/////w==",
+         "3": "//////////8=",
+         "4": "//////////8=",
+         "5": "//////////8="
+        },
+        "value_counts": {
+         "1": 1,
+         "2": 1,
+         "3": 1,
+         "4": 1,
+         "5": 1
+        }
+       }
+      ],
+      "existing_files_count": 0,
+      "existing_rows_count": 0,
+      "first_row_id": null,
+      "format_version": "V2",
+      "manifest_path": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/01a22e69-4410-7677-8482-ff31c985ba25-m0.avro",
+      "min_sequence_number": 2,
+      "partition_spec_id": 0,
+      "sequence_number": 2
+     }
+    ],
+    "operation": "Append",
+    "parent_snapshot_id": 1213438853413651227,
+    "schema_id": 0,
+    "sequence_number": 2,
+    "snapshot_id": 7549845593817682332,
+    "summary": {
+     "added-data-files": "4",
+     "added-files-size": "7956",
+     "added-records": "4",
+     "changed-partition-count": "4",
+     "total-data-files": "7",
+     "total-delete-files": "0",
+     "total-equality-deletes": "0",
+     "total-files-size": "14097",
+     "total-position-deletes": "0",
+     "total-records": "7"
+    }
+   }
+  ]
+ },
+ "metadata_location": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse/db/v2_time/metadata/00002-ed330c1d-b1ee-42b1-abe9-bf1d3bc0612b.metadata.json",
+ "scans": {
+  "1213438853413651227": {
+   "columns": [
+    "id",
+    "dt",
+    "ts",
+    "tz",
+    "th"
+   ],
+   "rows": [
+    [
+     1,
+     19676,
+     1700043000000000,
+     1700043000000000,
+     1700043000000000
+    ],
+    [
+     3,
+     11016,
+     951782400000000,
+     951868799999999,
+     951868799999999
+    ],
+    [
+     2,
+     19677,
+     1700046600000001,
+     1700129400000000,
+     1700046600000001
+    ]
+   ]
+  },
+  "7549845593817682332": {
+   "columns": [
+    "id",
+    "dt",
+    "ts",
+    "tz",
+    "th"
+   ],
+   "rows": [
+    [
+     1,
+     19676,
+     1700043000000000,
+     1700043000000000,
+     1700043000000000
+    ],
+    [
+     2,
+     19677,
+     1700046600000001,
+     1700129400000000,
+     1700046600000001
+    ],
+    [
+     3,
+     11016,
+     951782400000000,
+     951868799999999,
+     951868799999999
+    ],
+    [
+     4,
+     -1,
+     -1,
+     -1,
+     -1
+    ],
+    [
+     5,
+     0,
+     0,
+     0,
+     0
+    ],
+    [
+     7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     6,
+     -365,
+     -3600000001,
+     -86400000000,
+     -3600000001
+    ]
+   ]
+  }
+ }
+}

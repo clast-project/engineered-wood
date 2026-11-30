@@ -10,8 +10,9 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 
 /// <summary>
 /// The committed corpora in <c>TestData/corpus</c>: tables written by Spark 4.1 + Iceberg 1.12
-/// (<c>Interop/spark/generate_corpus.py</c>) and by iceberg-go (<c>Interop/iceberg-go/generate_corpus.py</c>),
-/// each with what its writer reads back in <c>expected/&lt;table&gt;.json</c>.
+/// (<c>Interop/spark/generate_corpus.py</c>), by iceberg-go (<c>Interop/iceberg-go/generate_corpus.py</c>) and by
+/// iceberg-rust (<c>Interop/iceberg-rust/generate_corpus.py</c>), each with what its writer reads back in
+/// <c>expected/&lt;table&gt;.json</c>.
 /// </summary>
 /// <remarks>
 /// The tables were written under a neutral warehouse, recorded as <c>warehouse_uri</c> in <c>corpus.json</c>,
@@ -22,6 +23,7 @@ internal sealed class IcebergCorpus
 {
     public static readonly IcebergCorpus Spark = new("spark");
     public static readonly IcebergCorpus IcebergGo = new("iceberg-go");
+    public static readonly IcebergCorpus IcebergRust = new("iceberg-rust");
 
     private readonly string _root;
     private readonly string _warehouseUri;
@@ -75,6 +77,8 @@ internal sealed class IcebergCorpus
 
     public static TheoryData<string> IcebergGoTables() => Data(IcebergGo);
 
+    public static TheoryData<string> IcebergRustTables() => Data(IcebergRust);
+
     private static TheoryData<string> Data(IcebergCorpus corpus)
     {
         var data = new TheoryData<string>();
@@ -99,9 +103,9 @@ internal sealed class IcebergCorpus
     public string MetadataLocation(string table)
     {
         var expected = Expected(table);
-        return Engine == "spark"
-            ? expected.GetProperty("metadata_location").GetString()!
-            : expected.GetProperty("scenario").GetProperty("metadata_location").GetString()!;
+        return Engine == "iceberg-go"
+            ? expected.GetProperty("scenario").GetProperty("metadata_location").GetString()!
+            : expected.GetProperty("metadata_location").GetString()!;
     }
 
     public string MetadataText(string table) => File.ReadAllText(LocalPath(MetadataLocation(table)));

@@ -240,4 +240,53 @@ public class TableMetadataSerializationTests
         Assert.Equal(2, metadata.Snapshots.Count);
         Assert.Equal("hank", metadata.Properties["owner"]);
     }
+
+    /// <summary>
+    /// The spec makes <c>properties</c>, <c>snapshots</c>, <c>snapshot-log</c>, <c>metadata-log</c>, <c>sort-orders</c>
+    /// (v1) and <c>refs</c> optional, and iceberg-rust leaves <c>properties</c> out when a table has none. A missing
+    /// one reads as empty, not null.
+    /// </summary>
+    [Theory]
+    [InlineData("properties")]
+    [InlineData("snapshots")]
+    [InlineData("snapshot-log")]
+    [InlineData("metadata-log")]
+    [InlineData("sort-orders")]
+    [InlineData("refs")]
+    public void TableMetadata_AbsentOptionalCollectionReadsAsEmpty(string absent)
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["format-version"] = "2",
+            ["table-uuid"] = "\"9c12d441-03fe-4693-9a96-a0705ddf69c1\"",
+            ["location"] = "\"s3://bucket/t\"",
+            ["last-sequence-number"] = "0",
+            ["last-updated-ms"] = "1602638573590",
+            ["last-column-id"] = "1",
+            ["current-schema-id"] = "0",
+            ["schemas"] = """[{"schema-id": 0, "type": "struct", "fields": [{"id": 1, "name": "x", "required": true, "type": "long"}]}]""",
+            ["default-spec-id"] = "0",
+            ["partition-specs"] = """[{"spec-id": 0, "fields": []}]""",
+            ["last-partition-id"] = "999",
+            ["default-sort-order-id"] = "0",
+            ["sort-orders"] = """[{"order-id": 0, "fields": []}]""",
+            ["properties"] = """{"k": "v"}""",
+            ["snapshots"] = "[]",
+            ["snapshot-log"] = "[]",
+            ["metadata-log"] = "[]",
+            ["refs"] = "{}",
+        };
+        fields.Remove(absent);
+        string json = "{" + string.Join(",", fields.Select(kv => $"\"{kv.Key}\": {kv.Value}")) + "}";
+
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(json);
+
+        Assert.NotNull(md.Properties);
+        Assert.NotNull(md.Snapshots);
+        Assert.NotNull(md.SnapshotLog);
+        Assert.NotNull(md.MetadataLog);
+        Assert.NotNull(md.SortOrders);
+        Assert.NotNull(md.Refs);
+        Assert.Equal(absent == "properties" ? 0 : 1, md.Properties.Count);
+    }
 }
