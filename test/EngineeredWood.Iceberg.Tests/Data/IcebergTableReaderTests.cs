@@ -70,19 +70,41 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task AnIdentityPartitionValueOfAPromotedTypeIsRefusedUntilPromotion()
+    public async Task AnIdentityPartitionValueWrittenBeforeAPromotionIsWidened()
     {
-        // The file was written when p was an int; the table has since promoted it to long.
-        string file = await WriteAsync("q.parquet", Batch((Int64Field("id", 2), Longs(1))));
+        // The file was written when p was an int, f a float and d a decimal(9, 2); the table has since promoted them.
+        string file = await WriteAsync("q.parquet", Batch((Int64Field("id", 4), Longs(1))));
         var schema = new Schema(0, [
             new NestedField(1, "p", IcebergType.Long, false),
-            new NestedField(2, "id", IcebergType.Long, false),
+            new NestedField(2, "f", IcebergType.Double, false),
+            new NestedField(3, "d", IcebergType.Decimal(18, 2), false),
+            new NestedField(4, "id", IcebergType.Long, false),
         ]);
-        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity)]);
-        var partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Int, 7)]);
+        var spec = new PartitionSpec(0, [
+            new PartitionField(1, 1000, "p", Transform.Identity),
+            new PartitionField(2, 1001, "f", Transform.Identity),
+            new PartitionField(3, 1002, "d", Transform.Identity),
+        ]);
+        var partition = new PartitionData([
+            new PartitionValue(1000, "p", IcebergType.Int, 7),
+            new PartitionValue(1001, "f", IcebergType.Float, 0.1f),
+            new PartitionValue(1002, "d", IcebergType.Decimal(9, 2), new System.Numerics.BigInteger(1234)),
+        ]);
 
-        var e = await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: partition));
-        Assert.Contains("promoted type", e.Message, StringComparison.Ordinal);
+        var batch = await ReadOneAsync(schema, file, spec: spec, partition: partition);
+
+        Assert.Equal([7L], Values((Int64Array)batch.Column(0)));
+        Assert.Equal((double)0.1f, ((DoubleArray)batch.Column(1)).GetValue(0));
+        Assert.Equal(18, ((A.Decimal128Type)batch.Column(2).Data.DataType).Precision);
+        Assert.Equal(12.34m, ((Decimal128Array)batch.Column(2)).GetValue(0));
+
+        // A value of a type that is no promotion of the field's is not read.
+        var other = new PartitionData([
+            new PartitionValue(1000, "p", IcebergType.String, "7"),
+            new PartitionValue(1001, "f", IcebergType.Float, 0.1f),
+            new PartitionValue(1002, "d", IcebergType.Decimal(9, 2), new System.Numerics.BigInteger(1234)),
+        ]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, spec: spec, partition: other));
     }
 
     [Fact]
@@ -191,14 +213,127 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task AFileOfAnotherTypeIsRefusedUntilPromotion()
+    public async Task AColumnWrittenBeforeAPromotionIsWidened()
     {
+        // Every promotion the spec allows a written column: int to long, float to double, a decimal's precision, and
+        // (v3) date to timestamp and timestamp_ns. Nulls stay null.
+        var date = new Date32Array.Builder().Append(new DateTime(2024, 2, 29)).AppendNull().Append(new DateTime(1969, 12, 31)).Build();
         string file = await WriteAsync("t.parquet", Batch(
-            (new Field("i", A.Int32Type.Default, true, [new("PARQUET:field_id", "1")]), new Int32Array.Builder().Append(1).Build())));
-        var schema = new Schema(0, [new NestedField(1, "i", IcebergType.Long, false)]);
+            (Field("i", A.Int32Type.Default, 1), new Int32Array.Builder().Append(int.MinValue).AppendNull().Append(int.MaxValue).Build()),
+            (Field("f", A.FloatType.Default, 2), new FloatArray.Builder().Append(0.1f).AppendNull().Append(float.NaN).Build()),
+            (Field("d", new A.Decimal128Type(9, 2), 3),
+                new Decimal128Array.Builder(new A.Decimal128Type(9, 2)).Append(1234567.89m).AppendNull().Append(-0.01m).Build()),
+            (Field("ts", A.Date32Type.Default, 4), date),
+            (Field("ns", A.Date32Type.Default, 5), date)));
+        var schema = new Schema(0, [
+            new NestedField(1, "i", IcebergType.Long, false),
+            new NestedField(2, "f", IcebergType.Double, false),
+            new NestedField(3, "d", IcebergType.Decimal(38, 2), false),
+            new NestedField(4, "ts", IcebergType.Timestamp, false),
+            new NestedField(5, "ns", IcebergType.TimestampNs, false),
+        ]);
 
-        var e = await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file));
-        Assert.Contains("promoted type", e.Message, StringComparison.Ordinal);
+        var batch = await ReadOneAsync(schema, file);
+
+        var longs = (Int64Array)batch.Column(0);
+        Assert.Equal([int.MinValue, (long?)null, int.MaxValue], [longs.GetValue(0), longs.GetValue(1), longs.GetValue(2)]);
+        var doubles = (DoubleArray)batch.Column(1);
+        Assert.Equal((double)0.1f, doubles.GetValue(0));
+        Assert.Null(doubles.GetValue(1));
+        Assert.True(double.IsNaN(doubles.GetValue(2)!.Value));
+        var decimals = (Decimal128Array)batch.Column(2);
+        Assert.Equal(38, ((A.Decimal128Type)decimals.Data.DataType).Precision);
+        Assert.Equal([1234567.89m, (decimal?)null, -0.01m], [decimals.GetValue(0), decimals.GetValue(1), decimals.GetValue(2)]);
+
+        long leapDay = 19782; // 2024-02-29, days from the epoch
+        var micros = (TimestampArray)batch.Column(3);
+        Assert.Equal(new A.TimestampType(A.TimeUnit.Microsecond, (string?)null).Unit, ((A.TimestampType)micros.Data.DataType).Unit);
+        Assert.Null(((A.TimestampType)micros.Data.DataType).Timezone);
+        Assert.Equal([leapDay * 86_400_000_000L, 0, -86_400_000_000L], micros.Values.ToArray());
+        Assert.True(micros.IsNull(1));
+        var nanos = (TimestampArray)batch.Column(4);
+        Assert.Equal(A.TimeUnit.Nanosecond, ((A.TimestampType)nanos.Data.DataType).Unit);
+        Assert.Equal(leapDay * 86_400_000_000_000L, nanos.Values[0]);
+        Assert.Equal(-86_400_000_000_000L, nanos.Values[2]);
+        Assert.True(nanos.IsNull(1));
+    }
+
+    [Fact]
+    public async Task ADateTimestampNsCannotHoldIsAnError()
+    {
+        // timestamp_ns ends in 2262; the spec requires a promoted value out of range to fail the read.
+        string file = await WriteAsync("far.parquet", Batch(
+            (Field("ns", A.Date32Type.Default, 1), new Date32Array.Builder().Append(new DateTime(2300, 1, 1)).Build())));
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(
+            () => ReadOneAsync(new Schema(0, [new NestedField(1, "ns", IcebergType.TimestampNs, false)]), file));
+        Assert.Contains("cannot hold", e.Message, StringComparison.Ordinal);
+
+        // As timestamp (microseconds) the same date reads.
+        var batch = await ReadOneAsync(new Schema(0, [new NestedField(1, "ns", IcebergType.Timestamp, false)]), file);
+        Assert.Equal(new DateTimeOffset(2300, 1, 1, 0, 0, 0, TimeSpan.Zero), ((TimestampArray)batch.Column(0)).GetTimestamp(0));
+    }
+
+    [Theory]
+    [InlineData("long", "i")] // long to int narrows: not a promotion
+    [InlineData("decimal", "d")] // decimal(9, 2) to decimal(9, 3): another scale
+    [InlineData("timestamptz", "dt")] // date to timestamptz: not a promotion the spec allows
+    [InlineData("string", "i")]
+    public async Task AColumnOfATypeThatDoesNotPromoteIsAnError(string to, string column)
+    {
+        string file = await WriteAsync("bad.parquet", Batch(
+            (Field("l", A.Int64Type.Default, 1), Longs(1)),
+            (Field("d", new A.Decimal128Type(9, 2), 2), new Decimal128Array.Builder(new A.Decimal128Type(9, 2)).Append(1m).Build()),
+            (Field("dt", A.Date32Type.Default, 3), new Date32Array.Builder().Append(new DateTime(2024, 1, 1)).Build()),
+            (Field("i", A.Int32Type.Default, 4), new Int32Array.Builder().Append(1).Build())));
+        var (id, type) = (to, column) switch
+        {
+            ("long", _) => (1, (IcebergType)IcebergType.Int),
+            ("decimal", _) => (2, IcebergType.Decimal(9, 3)),
+            ("timestamptz", _) => (3, IcebergType.Timestamptz),
+            _ => (4, IcebergType.String),
+        };
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(
+            () => ReadOneAsync(new Schema(0, [new NestedField(id, column, type, false)]), file));
+        Assert.Contains("does not promote", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task APromotedFieldInsideAStructListOrMapIsWidened()
+    {
+        var aField = Field("a", A.Int32Type.Default, 2);
+        var st = new StructArray(new A.StructType([aField]), 2, [new Int32Array.Builder().Append(5).AppendNull().Build()], ArrowBuffer.Empty);
+        var elementField = Field("element", A.FloatType.Default, 4);
+        var list = new ListArray.Builder(elementField);
+        list.Append();
+        ((FloatArray.Builder)list.ValueBuilder).Append(1.5f).Append(2.5f);
+        list.Append();
+        var keyField = new Field("key", A.StringType.Default, false, [new("PARQUET:field_id", "6")]);
+        var valueField = Field("value", A.Int32Type.Default, 7);
+        var map = new MapArray.Builder(new A.MapType(keyField, valueField));
+        map.Append();
+        ((StringArray.Builder)map.KeyBuilder).Append("k");
+        ((Int32Array.Builder)map.ValueBuilder).Append(9);
+        map.Append();
+        string file = await WriteAsync("n.parquet", Batch(
+            (Field("st", new A.StructType([aField]), 1), st),
+            (Field("ls", new A.ListType(elementField), 3), list.Build()),
+            (Field("mp", new A.MapType(keyField, valueField), 5), map.Build())));
+        var schema = new Schema(0, [
+            new NestedField(1, "st", new StructType([new NestedField(2, "a", IcebergType.Long, false)]), false),
+            new NestedField(3, "ls", new ListType(4, IcebergType.Double, ElementRequired: false), false),
+            new NestedField(5, "mp", new MapType(6, IcebergType.String, 7, IcebergType.Long, ValueRequired: false), false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        var a = (Int64Array)((StructArray)batch.Column(0)).Fields[0];
+        Assert.Equal([5L, null], [a.GetValue(0), a.GetValue(1)]);
+        var elements = (DoubleArray)((ListArray)batch.Column(1)).Values;
+        Assert.Equal([1.5, 2.5], elements.Values.ToArray());
+        var values = (Int64Array)((MapArray)batch.Column(2)).Values;
+        Assert.Equal([9L], values.Values.ToArray());
     }
 
     [Fact]
@@ -282,14 +417,14 @@ public sealed class IcebergTableReaderTests : IDisposable
             new PartitionValue(1001, "f", IcebergType.Double, 1.5),
             new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(1234)),
         ]);
-        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooWide));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooWide));
 
         var tooManyDigits = new PartitionData([
             new PartitionValue(1000, "p", IcebergType.Long, 7L),
             new PartitionValue(1001, "f", IcebergType.Double, 1.5),
             new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(12_345_678_901)),
         ]);
-        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooManyDigits));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooManyDigits));
     }
 
     [Fact]
@@ -380,9 +515,9 @@ public sealed class IcebergTableReaderTests : IDisposable
             new TimestampArray.Builder(new A.TimestampType(A.TimeUnit.Microsecond, fileZone)).Append(new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).Build())));
         IcebergType type = readAsLocal ? IcebergType.Timestamp : IcebergType.Timestamptz;
 
-        var e = await Assert.ThrowsAsync<NotSupportedException>(
+        var e = await Assert.ThrowsAsync<InvalidDataException>(
             () => ReadOneAsync(new Schema(0, [new NestedField(1, "ts", type, false)]), file));
-        Assert.Contains("timestamp", e.Message, StringComparison.Ordinal);
+        Assert.Contains("does not promote", e.Message, StringComparison.Ordinal);
 
         IcebergType same = readAsLocal ? IcebergType.Timestamptz : IcebergType.Timestamp;
         var batch = await ReadOneAsync(new Schema(0, [new NestedField(1, "ts", same, false)]), file);
@@ -462,6 +597,9 @@ public sealed class IcebergTableReaderTests : IDisposable
 
     private static Field Int64Field(string name, int id) =>
         new(name, A.Int64Type.Default, true, [new KeyValuePair<string, string>("PARQUET:field_id", id.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+
+    private static Field Field(string name, A.IArrowType type, int id) =>
+        new(name, type, true, [new KeyValuePair<string, string>("PARQUET:field_id", id.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
 
     private static Int64Array Longs(params long[] values) => new Int64Array.Builder().AppendRange(values).Build();
 
