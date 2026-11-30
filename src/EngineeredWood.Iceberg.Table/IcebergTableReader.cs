@@ -35,8 +35,12 @@ namespace EngineeredWood.Iceberg.Data;
 /// Delta Lake <c>.bin</c> file reads as one stored in Puffin does. A position-delete file deletes the rows of the task's
 /// file whose <c>file_path</c> is the file's location as its manifest entry spells it, whether the delete file is scoped
 /// to that one file or to its partition; only Parquet position-delete files are read.</para>
-/// <para>Not supported yet, and refused rather than read wrongly: a task with equality-delete files, a variant column,
-/// and data files other than Parquet.</para>
+/// <para>A task's equality-delete files remove the rows whose values of a delete file's <c>equality_ids</c> fields
+/// equal one of its rows, as Iceberg Java compares them: a null equals a null, a NaN equals a NaN, and <c>-0.0</c> is
+/// not <c>0.0</c>. The equality fields are read even when the schema to read leaves them out. Only Parquet
+/// equality-delete files with field ids, on top-level primitive fields, are read.</para>
+/// <para>Not supported yet, and refused rather than read wrongly: a variant column, and data files other than
+/// Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -104,17 +108,19 @@ public sealed class IcebergTableReader
             throw new UnsupportedTableFeatureException(
                 $"Data file '{task.File.FilePath}' is encrypted (it has key metadata); table encryption is not supported, " +
                 "so it cannot be read.");
-        if (task.Deletes.FirstOrDefault(d => d.File.Content != FileContent.PositionDeletes) is { } unsupported)
-            throw new NotSupportedException(
-                $"{task.File.FilePath} has {unsupported.File.Content} delete file {unsupported.File.FilePath}; " +
-                "applying equality-delete files is not supported yet.");
-        var dvs = task.Deletes.Where(d => DeletionVectors.IsDeletionVector(d.File)).ToList();
+        if (task.Deletes.FirstOrDefault(d => d.File.Content is not (FileContent.PositionDeletes or FileContent.EqualityDeletes))
+            is { } notDeletes)
+            throw new InvalidDataException(
+                $"{task.File.FilePath} has {notDeletes.File.FilePath} as a delete file, but it holds {notDeletes.File.Content}.");
+        var positionDeletes = task.Deletes.Where(d => d.File.Content == FileContent.PositionDeletes).Select(d => d.File).ToList();
+        var equalityDeletes = task.Deletes.Where(d => d.File.Content == FileContent.EqualityDeletes).Select(d => d.File).ToList();
+        var dvs = positionDeletes.Where(DeletionVectors.IsDeletionVector).ToList();
         if (dvs.Count > 1)
             throw new InvalidDataException(
                 $"{task.File.FilePath} has {dvs.Count} deletion vectors; a data file has at most one.");
-        if (dvs.Count == 1 && task.Deletes.Count > 1)
+        if (dvs.Count == 1 && positionDeletes.Count > 1)
             throw new InvalidDataException(
-                $"{task.File.FilePath} has a deletion vector and {task.Deletes.Count - 1} other position-delete " +
+                $"{task.File.FilePath} has a deletion vector and {positionDeletes.Count - 1} other position-delete " +
                 "file(s); a data file's deletion vector replaces its position-delete files.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
@@ -129,20 +135,32 @@ public sealed class IcebergTableReader
 
         RoaringPositionBitmap? deleted = null;
         if (dvs.Count == 1)
-            deleted = await DeletionVectors.ReadAsync(dvs[0].File, task.File.FilePath, _resolver, cancellationToken)
+            deleted = await DeletionVectors.ReadAsync(dvs[0], task.File.FilePath, _resolver, cancellationToken)
                 .ConfigureAwait(false);
-        else if (task.Deletes.Count > 0)
-            deleted = await PositionDeletes.ReadAsync(
-                    task.Deletes.Select(d => d.File).ToList(), task.File.FilePath, _resolver, cancellationToken)
+        else if (positionDeletes.Count > 0)
+            deleted = await PositionDeletes.ReadAsync(positionDeletes, task.File.FilePath, _resolver, cancellationToken)
                 .ConfigureAwait(false);
         if (deleted is { Count: 0 })
             deleted = null;
+
+        // The equality fields the schema to read lacks are read too, and dropped once the deleted rows are.
+        EqualityDeletes? equality = null;
+        var readFields = schema.Fields;
+        if (equalityDeletes.Count > 0)
+        {
+            equality = await EqualityDeletes.ReadAsync(
+                    equalityDeletes, task.File.FilePath, id => EqualityField(id, schema), _resolver, cancellationToken)
+                .ConfigureAwait(false);
+            if (equality is not null)
+                readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
+        }
+        var filter = new TaskRowFilter(equality, readFields, schema.Fields.Count, residual);
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
         using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
         var projection = new FileProjection(
-            schema.Fields,
+            readFields,
             IdentityConstants(task),
             await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false),
             _nameMapping);
@@ -157,7 +175,7 @@ public sealed class IcebergTableReader
             {
                 int rows = LiveRows(deleted, firstRow, checked((int)rowGroup.NumRows));
                 firstRow += rowGroup.NumRows;
-                if (rows > 0 && Keep(projection.Project(new RecordBatch(empty, [], rows)), residual) is { } kept)
+                if (rows > 0 && filter.Apply(projection.Project(new RecordBatch(empty, [], rows))) is { } kept)
                     yield return kept;
             }
             yield break;
@@ -168,7 +186,7 @@ public sealed class IcebergTableReader
         {
             await foreach (var batch in reader.ReadAllAsync(columns, cancellationToken).ConfigureAwait(false))
             {
-                if (Keep(projection.Project(batch), residual) is { } kept)
+                if (filter.Apply(projection.Project(batch)) is { } kept)
                     yield return kept;
             }
             yield break;
@@ -179,7 +197,7 @@ public sealed class IcebergTableReader
         await foreach (var selected in reader.ReadSelectedAsync(scan, cancellationToken).ConfigureAwait(false))
         {
             selected.Positions.Explicit?.Dispose();
-            if (Keep(projection.Project(selected.Batch), residual) is { } kept)
+            if (filter.Apply(projection.Project(selected.Batch)) is { } kept)
                 yield return kept;
         }
     }
@@ -199,29 +217,99 @@ public sealed class IcebergTableReader
     }
 
     /// <summary>
-    /// The rows of <paramref name="batch"/> that <paramref name="residual"/> keeps, or null when it keeps none. Takes
-    /// ownership of <paramref name="batch"/>: it is returned as it is when every row is kept, and disposed otherwise.
+    /// The top-level field with id <paramref name="id"/> an equality-delete file matches rows on: the schema to read's,
+    /// or else the table's current schema's, or else the newest other schema's (by schema id: the metadata's list of
+    /// schemas need not be in order), as Iceberg Java takes a field the read does not project from the table's schema.
     /// </summary>
-    private static RecordBatch? Keep(RecordBatch batch, ResidualEvaluation? residual)
+    /// <exception cref="NotSupportedException">The field is nested in a struct.</exception>
+    private NestedField? EqualityField(int id, Schema schema)
     {
-        if (residual is null)
-            return batch;
-        RecordBatch? owned = batch;
-        try
+        var schemas = new List<Schema> { schema };
+        schemas.AddRange(_metadata.Schemas.Where(s => s.SchemaId == _metadata.CurrentSchemaId));
+        schemas.AddRange(_metadata.Schemas.OrderByDescending(s => s.SchemaId));
+        if (schemas.SelectMany(s => s.Fields).FirstOrDefault(f => f.Id == id) is { } field)
+            return field;
+        if (schemas.Select(s => PartitionTypes.FindField(s.Fields, id)).FirstOrDefault(f => f is not null) is { } nested)
+            throw new NotSupportedException(
+                $"Equality field '{nested.Name}' (id {id}) is nested in a struct; deleting by a nested field is not supported.");
+        return null;
+    }
+
+    /// <summary>
+    /// Takes the rows of one data file as projected (the schema to read's fields, then the equality fields it lacks) to
+    /// the rows the task yields: those no equality delete matches and the residual keeps, as the schema to read.
+    /// </summary>
+    private sealed class TaskRowFilter
+    {
+        private readonly EqualityDeletes? _equality;
+        private readonly Dictionary<int, int> _columns = new();
+        private readonly int _keep;
+        private readonly ResidualEvaluation? _residual;
+
+        public TaskRowFilter(EqualityDeletes? equality, IReadOnlyList<NestedField> readFields, int keep, ResidualEvaluation? residual)
         {
-            int[] kept;
-            using (var mask = Evaluator.EvaluatePredicate(residual.Predicate, residual.View(batch)))
-                kept = ArrowCompute.SelectedIndices(mask); // a null keeps no row, as in a WHERE
-            if (kept.Length == batch.Length)
-            {
-                owned = null;
-                return batch;
-            }
-            return kept.Length == 0 ? null : ArrowCompute.Take(batch, batch.Schema, kept);
+            _equality = equality;
+            for (int i = 0; i < readFields.Count; i++)
+                _columns[readFields[i].Id] = i;
+            _keep = keep;
+            _residual = residual;
         }
-        finally
+
+        /// <summary>
+        /// The rows of <paramref name="batch"/> to yield, or null when there are none. Takes ownership of
+        /// <paramref name="batch"/>: it is returned as it is when every row and column is kept, and disposed otherwise.
+        /// </summary>
+        public RecordBatch? Apply(RecordBatch batch)
         {
-            owned?.Dispose();
+            if (_equality is not null)
+            {
+                int[] live;
+                try
+                {
+                    live = _equality.Kept(batch, id => _columns[id]);
+                }
+                catch
+                {
+                    batch.Dispose();
+                    throw;
+                }
+                if (Take(batch, live) is not { } taken)
+                    return null;
+                batch = taken.ColumnCount > _keep ? Drop(taken, _keep) : taken;
+            }
+            if (_residual is null)
+                return batch;
+            int[] kept;
+            try
+            {
+                using var mask = Evaluator.EvaluatePredicate(_residual.Predicate, _residual.View(batch));
+                kept = ArrowCompute.SelectedIndices(mask); // a null keeps no row, as in a WHERE
+            }
+            catch
+            {
+                batch.Dispose();
+                throw;
+            }
+            return Take(batch, kept);
+        }
+
+        /// <summary>The rows <paramref name="kept"/> of <paramref name="batch"/>, which is taken over.</summary>
+        private static RecordBatch? Take(RecordBatch batch, int[] kept)
+        {
+            if (kept.Length == batch.Length)
+                return batch;
+            using (batch)
+                return kept.Length == 0 ? null : ArrowCompute.Take(batch, batch.Schema, kept);
+        }
+
+        /// <summary><paramref name="batch"/>'s first <paramref name="count"/> columns; the others are disposed.</summary>
+        private static RecordBatch Drop(RecordBatch batch, int count)
+        {
+            var fields = batch.Schema.FieldsList.Take(count).ToList();
+            var columns = Enumerable.Range(0, count).Select(batch.Column).ToList();
+            for (int i = count; i < batch.ColumnCount; i++)
+                batch.Column(i).Dispose();
+            return new RecordBatch(new Apache.Arrow.Schema(fields, metadata: null), columns, batch.Length);
         }
     }
 

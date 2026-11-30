@@ -232,6 +232,12 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
     `ExcludedRows` path. A negative or null position is refused, as Java's bitmap refuses it. Spark's `v2_posdel`,
     `v1_v2`, `spec_evo` and `v2_to_v3` (before its upgrade) now read as Spark read them. Avro and ORC delete files
     are refused.
+    *Done (equality deletes):* as Java's `DeleteFilter` applies them: files grouped by their `equality_ids`, each
+    read by field id at the read type (promotion included, no name mapping), and a row deleted when its values of
+    one group's fields equal a delete row's, compared as Java's `StructLikeSet` does (null equals null, NaN equals
+    NaN, `-0.0` is not `0.0`). Equality fields the read leaves out are read and dropped. Spark's `v2_eqdel` and
+    `eqdel_ranges` and iceberg-go's `v3_eqdel` now read as their writers read them. Fields nested in a struct,
+    geo/variant/unknown fields and delete files without field ids are refused.
 11. **Metadata columns.** `_file`, `_pos`, `_spec_id`, `_partition`, `_row_id` and `_last_updated_sequence_number`,
     with inheritance (`first_row_id + _pos`, data sequence number; null before the upgrade).
 

@@ -171,8 +171,8 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   `format-version` 4 or later, and won't read or write the data of an encrypted table.
   `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
   partition values, name mapping, `initial-default`s and promoted types, and keeps only the rows each task's
-  residual filter matches. It applies v3 deletion vectors and v2 Parquet position-delete files. It refuses what it
-  can't read yet: equality-delete files, and variant columns.
+  residual filter matches. It applies v3 deletion vectors and v2 Parquet position- and equality-delete files. It
+  refuses what it can't read yet: variant columns.
 
 ## Usage
 
