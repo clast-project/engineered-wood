@@ -557,15 +557,88 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task TasksWithDeletesAreRefused()
+    public async Task TasksWithDeleteFilesOtherThanDeletionVectorsAreRefused()
     {
         string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));
         var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
         var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
 
-        var delete = new ScanDeleteFile(DataFile(file) with { Content = FileContent.PositionDeletes }, 0, 1);
-        var withDeletes = Task(file) with { Deletes = [delete] };
-        await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
+        foreach (var content in new[] { FileContent.PositionDeletes, FileContent.EqualityDeletes })
+        {
+            var delete = new ScanDeleteFile(DataFile(file) with { Content = content }, 0, 1);
+            var withDeletes = Task(file) with { Deletes = [delete] };
+            var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
+            Assert.Contains("delete file", e.Message);
+        }
+    }
+
+    /// <summary>
+    /// A deletion vector removes its rows, in every row group, whether or not the file has columns to read. Its blob is
+    /// read at the entry's offset and size alone: here it sits in a Delta Lake <c>.bin</c> file after the version byte,
+    /// as Databricks' IcebergCompatV3 DVs do, with no Puffin footer anywhere.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionVectorRemovesItsRowsWhereverItIsStored()
+    {
+        string file = await WriteAsync(
+            "dv.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))), rowGroupMaxRows: 4);
+        var dv = await WriteDeletionVectorAsync("deletion_vector.bin", file, [1L, 4, 5, 6, 7, 9], prefix: [1]);
+        Assert.Equal(1, dv.ContentOffset);
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(dv, 0, 1)] };
+
+        var batches = await DrainAsync(reader.ReadAsync(task, schema));
+
+        // The second row group (rows 4-7) is deleted whole and yields nothing.
+        Assert.Equal([0L, 2, 3, 8], batches.SelectMany(b => Values((Int64Array)b.Column(0))));
+
+        // No column to read: the rows are counted from the footer, less the deleted ones.
+        var defaults = new Schema(0, [new NestedField(5, "c", IcebergType.Int, false, InitialDefault: Json("34"))]);
+        batches = await DrainAsync(reader.ReadAsync(task, defaults));
+        Assert.Equal(4, batches.Sum(b => b.Length));
+        Assert.Equal(2, batches.Count);
+    }
+
+    [Fact]
+    public async Task ADeletionVectorUnderAResidualRemovesItsRowsToo()
+    {
+        string file = await WriteAsync("dvr.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5))));
+        var dv = await WriteDeletionVectorAsync("dvr.puffin", file, [4L], prefix: "PFA1"u8.ToArray());
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var task = Task(file, GreaterThan("id", 2)) with { Deletes = [new ScanDeleteFile(dv, 0, 1)] };
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, schema)));
+
+        Assert.Equal([3L, 5L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AnInvalidDeletionVectorIsRefused()
+    {
+        string file = await WriteAsync("bad.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2))));
+        var dv = await WriteDeletionVectorAsync("bad.puffin", file, [0L, 2], prefix: "PFA1"u8.ToArray());
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<string> RefusedAsync<T>(params DataFile[] dvs)
+            where T : Exception
+        {
+            var task = Task(file) with { Deletes = dvs.Select(d => new ScanDeleteFile(d, 0, 1)).ToList() };
+            return (await Assert.ThrowsAsync<T>(() => DrainAsync(reader.ReadAsync(task, schema)))).Message;
+        }
+
+        // Iceberg Java's checks: the data file it is for, where its blob is, how many rows it deletes.
+        Assert.Contains("references", await RefusedAsync<InvalidDataException>(dv with { ReferencedDataFile = file + ".other" }));
+        Assert.Contains("references", await RefusedAsync<InvalidDataException>(dv with { ReferencedDataFile = null }));
+        Assert.Contains("content_offset", await RefusedAsync<InvalidDataException>(dv with { ContentOffset = null }));
+        Assert.Contains("content_offset", await RefusedAsync<InvalidDataException>(dv with { ContentSizeInBytes = 11 }));
+        Assert.Contains("record_count", await RefusedAsync<InvalidDataException>(dv with { RecordCount = 3 }));
+        // A blob read from the wrong offset fails its own framing.
+        Assert.Contains("offset 3", await RefusedAsync<InvalidDataException>(dv with { ContentOffset = 3 }));
+        Assert.Contains("at most one", await RefusedAsync<InvalidDataException>(dv, dv));
+        await RefusedAsync<UnsupportedTableFeatureException>(dv with { KeyMetadata = [1] });
     }
 
     [Fact]
@@ -805,9 +878,37 @@ public sealed class IcebergTableReaderTests : IDisposable
         return list;
     }
 
-    private async Task<string> WriteAsync(string name, RecordBatch batch)
+    /// <summary>
+    /// Writes a deletion vector of <paramref name="positions"/> for <paramref name="dataFile"/> as one
+    /// <c>deletion-vector-v1</c> blob after <paramref name="prefix"/>, and returns its manifest entry.
+    /// </summary>
+    private async Task<DataFile> WriteDeletionVectorAsync(string name, string dataFile, long[] positions, byte[] prefix)
     {
-        await using (var writer = new ParquetFileWriter(await _fs.CreateAsync(name)))
+        byte[] bitmap = EngineeredWood.Encodings.RoaringPositionBitmap.FromPositions(positions).Serialize();
+        var blob = new byte[bitmap.Length + 12];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(blob, bitmap.Length + 4);
+        blob[4] = 0xD1; blob[5] = 0xD3; blob[6] = 0x39; blob[7] = 0x64;
+        bitmap.CopyTo(blob, 8);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(
+            blob.AsSpan(blob.Length - 4), System.IO.Hashing.Crc32.HashToUInt32(blob.AsSpan(4, bitmap.Length + 4)));
+        await _fs.WriteAllBytesAsync(name, prefix.Concat(blob).Concat("trailing"u8.ToArray()).ToArray());
+        return new DataFile
+        {
+            Content = FileContent.PositionDeletes,
+            FilePath = _fs.Location.Combine(name).ToString(),
+            FileFormat = FileFormat.Puffin,
+            RecordCount = positions.Length,
+            FileSizeInBytes = prefix.Length + blob.Length,
+            ReferencedDataFile = dataFile,
+            ContentOffset = prefix.Length,
+            ContentSizeInBytes = blob.Length,
+        };
+    }
+
+    private async Task<string> WriteAsync(string name, RecordBatch batch, int? rowGroupMaxRows = null)
+    {
+        var options = rowGroupMaxRows is { } rows ? new ParquetWriteOptions { RowGroupMaxRows = rows } : null;
+        await using (var writer = new ParquetFileWriter(await _fs.CreateAsync(name), options: options))
         {
             await writer.WriteBatchAsync(batch);
             await writer.CloseAsync();

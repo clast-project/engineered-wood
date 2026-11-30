@@ -221,6 +221,11 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
       only as a *blob* codec, alongside `lz4`, so a zstd-compressed footer is refused rather than accepted. DVs
       are read by offset and length.
     - v2 position-delete files and equality deletes (anti-join on field ids) feed `IExcludedRows` and a row mask.
+    *Done (DVs):* `EngineeredWood.TableFormat` opens with `DeletionVectorBlob` (length, magic, CRC, bitmap), which
+    Delta's file-backed DVs now decode through too. `PuffinReader` reads the footer (plain or LZ4; an unknown flag is
+    refused, as Java refuses it) and `lz4`/`zstd` blobs, checked against Java's vectors and every corpus DV. The
+    reader applies a task's DV through `ParquetScan.ExcludedRows`, after Java's checks (referenced data file,
+    offset and size present, cardinality = `record_count`); Spark's and iceberg-go's DV tables read as they did.
 11. **Metadata columns.** `_file`, `_pos`, `_spec_id`, `_partition`, `_row_id` and `_last_updated_sequence_number`,
     with inheritance (`first_row_id + _pos`, data sequence number; null before the upgrade).
 

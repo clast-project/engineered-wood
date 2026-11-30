@@ -10,6 +10,7 @@ using Apache.Arrow.Arrays;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Values;
 
 namespace EngineeredWood.Iceberg.Tests.Corpus;
@@ -25,9 +26,10 @@ public class SparkReaderCorpusTests
 
     /// <summary>
     /// Every snapshot of every table reads as Spark read it, unless it needs what the reader does not do yet, which it
-    /// refuses: deletes (a task with delete files) and a variant column. Among the snapshots read are those whose files
-    /// hold a column at a type it was promoted from since: <c>promote</c> before its int-to-long, float-to-double and
-    /// decimal widening, and <c>nested</c>'s struct field <c>st.a</c>.
+    /// refuses: position-delete and equality-delete files, and a variant column. Deletion vectors are applied
+    /// (<c>dv_multi</c>). Among the snapshots read are those whose files hold a column at a type it
+    /// was promoted from since: <c>promote</c> before its int-to-long, float-to-double and decimal widening, and
+    /// <c>nested</c>'s struct field <c>st.a</c>.
     /// </summary>
     [Theory]
     [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
@@ -92,13 +94,13 @@ public class SparkReaderCorpusTests
 
     /// <summary>
     /// Reads <paramref name="plan"/> and compares its rows with Spark's, or checks that it is refused for a reason the
-    /// reader does not handle yet: deletes (a task with delete files) and a variant column.
+    /// reader does not handle yet: position-delete and equality-delete files, and a variant column.
     /// </summary>
     private static async Task CompareAsync(
         IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures)
     {
         string? refusal =
-            plan.Tasks.Any(t => t.Deletes.Count > 0) ? "delete file" :
+            plan.Tasks.Any(t => t.Deletes.Any(d => d.File.FileFormat != FileFormat.Puffin)) ? "delete file" :
             // Refused per task: a filter that prunes every file reads nothing, so refuses nothing.
             plan.Tasks.Count > 0 && plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
             null;

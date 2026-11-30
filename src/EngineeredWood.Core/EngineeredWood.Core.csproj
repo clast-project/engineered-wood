@@ -62,6 +62,7 @@
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Table.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Benchmarks" />
+    <InternalsVisibleTo Include="EngineeredWood.TableFormat" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />

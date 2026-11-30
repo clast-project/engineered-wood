@@ -4,9 +4,11 @@
 using System.Runtime.CompilerServices;
 using Apache.Arrow;
 using EngineeredWood.Arrow;
+using EngineeredWood.Encodings;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.Expressions.Arrow.Spark;
+using EngineeredWood.Iceberg.Deletes;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
@@ -28,8 +30,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>A task's rows are those its <see cref="FileScanTask.Residual"/> keeps: the residual is evaluated on each
 /// batch as Spark evaluates the same filter (a literal compared with a column of another type is cast as Spark casts
 /// it), and a row for which it is false or null is left out.</para>
-/// <para>Not supported yet, and refused rather than read wrongly: a task with delete files, a variant column, and
-/// data files other than Parquet.</para>
+/// <para>A task's deletion vector (v3) removes the rows it names; row groups and runs of rows it deletes whole are not
+/// read. The vector's blob is read at the offset and size its entry gives, so one stored in a Delta Lake <c>.bin</c>
+/// file reads as one stored in Puffin does.</para>
+/// <para>Not supported yet, and refused rather than read wrongly: a task with position-delete or equality-delete files,
+/// a variant column, and data files other than Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -97,9 +102,13 @@ public sealed class IcebergTableReader
             throw new UnsupportedTableFeatureException(
                 $"Data file '{task.File.FilePath}' is encrypted (it has key metadata); table encryption is not supported, " +
                 "so it cannot be read.");
-        if (task.Deletes.Count > 0)
+        if (task.Deletes.FirstOrDefault(d => !DeletionVectors.IsDeletionVector(d.File)) is { } unsupported)
             throw new NotSupportedException(
-                $"{task.File.FilePath} has {task.Deletes.Count} delete file(s); applying deletes is not supported yet.");
+                $"{task.File.FilePath} has {unsupported.File.Content} delete file {unsupported.File.FilePath}; " +
+                "applying position-delete and equality-delete files is not supported yet.");
+        if (task.Deletes.Count > 1)
+            throw new InvalidDataException(
+                $"{task.File.FilePath} has {task.Deletes.Count} deletion vectors; a data file has at most one.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
         ResidualEvaluation? residual = null;
@@ -109,6 +118,15 @@ public sealed class IcebergTableReader
         {
             ThrowIfUnresolved(task.Residual, schema, task);
             residual = ResidualEvaluation.Create(task.Residual, schema.AsStruct());
+        }
+
+        RoaringPositionBitmap? deleted = null;
+        if (task.Deletes.Count == 1)
+        {
+            deleted = await DeletionVectors.ReadAsync(task.Deletes[0].File, task.File.FilePath, _resolver, cancellationToken)
+                .ConfigureAwait(false);
+            if (deleted.Count == 0)
+                deleted = null;
         }
 
         var resolved = _resolver.Resolve(task.File.FilePath);
@@ -125,23 +143,50 @@ public sealed class IcebergTableReader
             // Nothing to decode: every row is constants, defaults and nulls. The footer still says how many rows.
             var metadata = await reader.ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
             var empty = new Apache.Arrow.Schema([], metadata: null);
+            long firstRow = 0;
             foreach (var rowGroup in metadata.RowGroups)
             {
-                if (rowGroup.NumRows > 0
-                    && Keep(projection.Project(new RecordBatch(empty, [], checked((int)rowGroup.NumRows))), residual) is { } kept)
-                {
+                int rows = LiveRows(deleted, firstRow, checked((int)rowGroup.NumRows));
+                firstRow += rowGroup.NumRows;
+                if (rows > 0 && Keep(projection.Project(new RecordBatch(empty, [], rows)), residual) is { } kept)
                     yield return kept;
-                }
             }
             yield break;
         }
 
-        await foreach (var batch in reader.ReadAllAsync(ColumnSelection.ByNames(projection.ReadColumns), cancellationToken)
-            .ConfigureAwait(false))
+        var columns = ColumnSelection.ByNames(projection.ReadColumns);
+        if (deleted is null)
         {
-            if (Keep(projection.Project(batch), residual) is { } kept)
+            await foreach (var batch in reader.ReadAllAsync(columns, cancellationToken).ConfigureAwait(false))
+            {
+                if (Keep(projection.Project(batch), residual) is { } kept)
+                    yield return kept;
+            }
+            yield break;
+        }
+
+        // Deleted rows are dropped as the file is decoded; row groups and runs of rows deleted whole are not read.
+        var scan = new ParquetScan { Selection = columns, ExcludedRows = deleted };
+        await foreach (var selected in reader.ReadSelectedAsync(scan, cancellationToken).ConfigureAwait(false))
+        {
+            selected.Positions.Explicit?.Dispose();
+            if (Keep(projection.Project(selected.Batch), residual) is { } kept)
                 yield return kept;
         }
+    }
+
+    /// <summary>How many of the <paramref name="rowCount"/> rows from <paramref name="firstRow"/> on are not deleted.</summary>
+    private static int LiveRows(RoaringPositionBitmap? deleted, long firstRow, int rowCount)
+    {
+        if (deleted is null || rowCount == 0)
+            return rowCount;
+        if (deleted.ContainsRange(firstRow, rowCount))
+            return 0;
+        int live = rowCount;
+        long end = firstRow + rowCount;
+        for (long position = firstRow; deleted.TryGetNext(position, out long next) && next < end; position = next + 1)
+            live--;
+        return live;
     }
 
     /// <summary>
