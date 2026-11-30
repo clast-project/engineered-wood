@@ -1,0 +1,285 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Text.Json;
+using Apache.Arrow;
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
+using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
+using A = Apache.Arrow.Types;
+
+namespace EngineeredWood.Iceberg.Tests.Data;
+
+/// <summary>
+/// <see cref="IcebergTableReader"/> over files written here, for what the Spark corpus does not hold. The corpus
+/// itself is <see cref="Corpus.SparkReaderCorpusTests"/>.
+/// </summary>
+public sealed class IcebergTableReaderTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"iceberg-read-{Guid.NewGuid():N}");
+    private readonly LocalTableFileSystem _fs;
+    private readonly StorageResolver _resolver;
+
+    public IcebergTableReaderTests()
+    {
+        Directory.CreateDirectory(_root);
+        _fs = new LocalTableFileSystem(_root);
+        _resolver = new StorageResolver().Register(_fs);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    [Fact]
+    public async Task ColumnsMatchByIdNotByNameOrPosition()
+    {
+        // The file has id 2 under the name "a" and id 1 under "b"; the table renamed and reordered them.
+        string file = await WriteAsync("f.parquet", Batch((Int64Field("a", 2), Longs(20, 21)), (Int64Field("b", 1), Longs(10, 11))));
+        var schema = new Schema(0, [
+            new NestedField(1, "x", IcebergType.Long, false),
+            new NestedField(2, "y", IcebergType.Long, false),
+            new NestedField(3, "z", IcebergType.Long, false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        Assert.Equal(["x", "y", "z"], batch.Schema.FieldsList.Select(f => f.Name));
+        Assert.Equal([10L, 11L], Values((Int64Array)batch.Column(0)));
+        Assert.Equal([20L, 21L], Values((Int64Array)batch.Column(1)));
+        Assert.Equal(2, batch.Column(2).NullCount);
+    }
+
+    [Fact]
+    public async Task AnIdentityPartitionValueWinsOverTheFilesColumn()
+    {
+        // Iceberg Java reads an identity-partitioned column from the manifest even when the file holds it.
+        string file = await WriteAsync("p.parquet", Batch((Int64Field("p", 1), Longs(1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "p", IcebergType.Long, false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity)]);
+        var partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Long, 7L)]);
+
+        var batch = await ReadOneAsync(schema, file, spec: spec, partition: partition);
+
+        Assert.Equal([7L, 7L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AnIdentityPartitionValueOfAPromotedTypeIsRefusedUntilPromotion()
+    {
+        // The file was written when p was an int; the table has since promoted it to long.
+        string file = await WriteAsync("q.parquet", Batch((Int64Field("id", 2), Longs(1))));
+        var schema = new Schema(0, [
+            new NestedField(1, "p", IcebergType.Long, false),
+            new NestedField(2, "id", IcebergType.Long, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity)]);
+        var partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Int, 7)]);
+
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: partition));
+        Assert.Contains("promoted type", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ANullIdentityPartitionValueReadsAsNull()
+    {
+        string file = await WriteAsync("n.parquet", Batch((Int64Field("id", 1), Longs(1, 2))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "s", IcebergType.String, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "s", Transform.Identity)]);
+        var partition = new PartitionData([new PartitionValue(1000, "s", IcebergType.String, null)]);
+
+        var batch = await ReadOneAsync(schema, file, spec: spec, partition: partition);
+
+        Assert.Equal(2, batch.Column(1).NullCount);
+        Assert.IsType<StringArray>(batch.Column(1));
+    }
+
+    [Fact]
+    public async Task AFileWithNoColumnToReadStillHasItsRows()
+    {
+        string file = await WriteAsync("c.parquet", Batch((Int64Field("gone", 9), Longs(1, 2, 3))));
+        var schema = new Schema(0, [
+            new NestedField(1, "c", IcebergType.Int, false, InitialDefault: Json("34")),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        Assert.Equal(3, batch.Length);
+        Assert.Equal([34, 34, 34], ((Int32Array)batch.Column(0)).Values.ToArray());
+    }
+
+    [Fact]
+    public async Task AMissingStructWithAnEmptyDefaultIsNonNullAndHoldsItsFieldsDefaults()
+    {
+        string file = await WriteAsync("s.parquet", Batch((Int64Field("id", 1), Longs(1, 2))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "st", new StructType([
+                new NestedField(3, "a", IcebergType.String, false, InitialDefault: Json("\"x\"")),
+                new NestedField(4, "b", IcebergType.Double, false),
+            ]), false, InitialDefault: Json("{}")),
+            new NestedField(5, "plain", new StructType([new NestedField(6, "c", IcebergType.Int, false)]), false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        var st = (StructArray)batch.Column(1);
+        Assert.Equal(0, st.NullCount);
+        Assert.Equal(["x", "x"], new[] { ((StringArray)st.Fields[0]).GetString(0), ((StringArray)st.Fields[0]).GetString(1) });
+        Assert.Equal(2, st.Fields[1].NullCount);
+        Assert.Equal(2, batch.Column(2).NullCount);
+    }
+
+    [Fact]
+    public async Task ARequiredFieldMissingWithoutADefaultIsAnError()
+    {
+        string file = await WriteAsync("r.parquet", Batch((Int64Field("id", 1), Longs(1))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "must", IcebergType.Long, true),
+        ]);
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file));
+        Assert.Contains("must", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFileWithoutIdsReadsThroughTheNameMappingOnly()
+    {
+        string file = await WriteAsync("m.parquet", Batch((new Field("old", A.Int64Type.Default, true), Longs(1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "new", IcebergType.Long, false)]);
+
+        var unmapped = await ReadOneAsync(schema, file);
+        Assert.Equal(2, unmapped.Column(0).NullCount); // no ids and no mapping: no column matches (no fallback ids)
+
+        var mapping = new Dictionary<string, string> { ["schema.name-mapping.default"] = """[{"field-id": 1, "names": ["old"]}]""" };
+        var mapped = await ReadOneAsync(schema, file, properties: mapping);
+        Assert.Equal([1L, 2L], Values((Int64Array)mapped.Column(0)));
+    }
+
+    [Fact]
+    public async Task AFileWithIdsIgnoresTheNameMapping()
+    {
+        string file = await WriteAsync("i.parquet", Batch((Int64Field("x", 5), Longs(1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "x", IcebergType.Long, false)]);
+        var mapping = new Dictionary<string, string> { ["schema.name-mapping.default"] = """[{"field-id": 1, "names": ["x"]}]""" };
+
+        var batch = await ReadOneAsync(schema, file, properties: mapping);
+
+        Assert.Equal(2, batch.Column(0).NullCount);
+    }
+
+    [Fact]
+    public async Task AFileOfAnotherTypeIsRefusedUntilPromotion()
+    {
+        string file = await WriteAsync("t.parquet", Batch(
+            (new Field("i", A.Int32Type.Default, true, [new("PARQUET:field_id", "1")]), new Int32Array.Builder().Append(1).Build())));
+        var schema = new Schema(0, [new NestedField(1, "i", IcebergType.Long, false)]);
+
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file));
+        Assert.Contains("promoted type", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TasksWithDeletesOrAResidualAreRefused()
+    {
+        string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        var withResidual = Task(file, residual: EngineeredWood.Iceberg.Expressions.Expressions.GreaterThan("id", 0L));
+        await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withResidual, schema)));
+
+        var delete = new ScanDeleteFile(DataFile(file) with { Content = FileContent.PositionDeletes }, 0, 1);
+        var withDeletes = Task(file) with { Deletes = [delete] };
+        await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
+    }
+
+    [Theory]
+    [InlineData("{}", "is not a list")]
+    [InlineData("""[{"field-id": 1}]""", "has no names")]
+    [InlineData("""[{"field-id": 1, "names": ["a"]}, {"field-id": 2, "names": ["a"]}]""", "another field")]
+    [InlineData("""[{"field-id": "1", "names": ["a"]}]""", "not an int")]
+    [InlineData("[", "not JSON")]
+    public void ABadNameMappingIsRefused(string json, string why)
+    {
+        var e = Assert.Throws<InvalidDataException>(() => NameMapping.Parse(json));
+        Assert.Contains(why, e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ANameMappingMapsNestedNames()
+    {
+        var mapping = NameMapping.Parse("""
+            [{"field-id": 1, "names": ["s", "s2"], "fields": [{"field-id": 2, "names": ["element"]}]},
+             {"names": ["unmapped"]}]
+            """);
+
+        Assert.Equal(1, mapping.Find("s")!.FieldId);
+        Assert.Same(mapping.Find("s"), mapping.Find("s2"));
+        Assert.Equal(2, mapping.Find("s")!.Fields!.Find("element")!.FieldId);
+        Assert.Null(mapping.Find("unmapped")!.FieldId);
+        Assert.Null(mapping.Find("S"));
+    }
+
+    // ── Helpers ──
+
+    private async Task<RecordBatch> ReadOneAsync(
+        Schema schema, string file, PartitionSpec? spec = null, PartitionData? partition = null,
+        IReadOnlyDictionary<string, string>? properties = null)
+    {
+        var metadata = TableMetadata.Create(schema, spec, properties: properties);
+        var reader = new IcebergTableReader(metadata, _resolver);
+        var task = Task(file) with { File = DataFile(file) with { Partition = partition } };
+        var batches = await DrainAsync(reader.ReadAsync(task, schema));
+        return Assert.Single(batches);
+    }
+
+    private FileScanTask Task(string file, Predicate? residual = null) =>
+        new(DataFile(file), 0, 1, null, [], residual ?? EngineeredWood.Expressions.Expressions.True);
+
+    private static DataFile DataFile(string location) => new()
+    {
+        FilePath = location,
+        RecordCount = 0,
+        FileSizeInBytes = 0, // the reader takes the size from the file
+    };
+
+    private static async Task<List<RecordBatch>> DrainAsync(IAsyncEnumerable<RecordBatch> batches)
+    {
+        var list = new List<RecordBatch>();
+        await foreach (var batch in batches)
+            list.Add(batch);
+        return list;
+    }
+
+    private async Task<string> WriteAsync(string name, RecordBatch batch)
+    {
+        await using (var writer = new ParquetFileWriter(await _fs.CreateAsync(name)))
+        {
+            await writer.WriteBatchAsync(batch);
+            await writer.CloseAsync();
+        }
+        return _fs.Location.Combine(name).ToString();
+    }
+
+    private static RecordBatch Batch(params (Field Field, IArrowArray Array)[] columns) =>
+        new(new Apache.Arrow.Schema(columns.Select(c => c.Field).ToList(), null), columns.Select(c => c.Array), columns[0].Array.Length);
+
+    private static Field Int64Field(string name, int id) =>
+        new(name, A.Int64Type.Default, true, [new KeyValuePair<string, string>("PARQUET:field_id", id.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+
+    private static Int64Array Longs(params long[] values) => new Int64Array.Builder().AppendRange(values).Build();
+
+    private static long[] Values(Int64Array array) => Enumerable.Range(0, array.Length).Select(i => array.GetValue(i)!.Value).ToArray();
+
+    private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement;
+}

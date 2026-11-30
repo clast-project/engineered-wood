@@ -56,6 +56,7 @@ Two goals, equally important:
 | `EngineeredWood.Lance.Table` | Lance datasets: manifests, fragments, time travel, delete/update | Lance, Expressions.Arrow |
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
 | `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning (metadata only) | Core, Avro, Expressions |
+| `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
 
 ## Parquet
 
@@ -167,6 +168,9 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   values. **Do not use it to write tables other engines will read.** Table metadata round-trips without
   loss, including properties it doesn't model. It refuses (`UnsupportedTableFeatureException`)
   `format-version` 4 or later, and won't read or write the data of an encrypted table.
+  `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
+  partition values, name mapping and `initial-default`s. It refuses what it can't read yet: deletes, residual
+  filters, promoted types and variant columns.
 
 ## Usage
 

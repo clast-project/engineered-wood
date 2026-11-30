@@ -23,6 +23,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />
+    <!-- The read package converts partition values and defaults through the value helpers. -->
+    <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
   </ItemGroup>
 
   <ItemGroup>
