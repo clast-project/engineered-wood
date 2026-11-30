@@ -1,0 +1,20 @@
+{
+ "generator": "test/EngineeredWood.Iceberg.Tests/Interop/iceberg-rust/generate_corpus.py",
+ "iceberg_rust_version": "0.11.0",
+ "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "cross_check_versions": {
+  "pyiceberg": "0.12.0 (git d0e3410f1676)",
+  "duckdb": "2.0.1"
+ },
+ "warehouse_uri": "file:///C:/tmp/ew-iceberg-corpus/iceberg-rust/warehouse",
+ "tables": [
+  "v2_part",
+  "v2_time",
+  "v2_types",
+  "v2_evolve",
+  "v1_v2",
+  "v3_lineage",
+  "v3_defaults",
+  "v2_v3"
+ ]
+}

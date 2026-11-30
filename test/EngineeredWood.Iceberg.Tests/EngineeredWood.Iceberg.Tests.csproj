@@ -8,6 +8,11 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- The iceberg-rust corpus driver's cargo build output: thousands of files no item should glob. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Interop\iceberg-rust\target\**</DefaultItemExcludes>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Apache.Arrow.Operations" />
     <PackageReference Include="coverlet.collector" />
@@ -39,7 +44,7 @@
          (Interop/IcebergGo.cs). -->
     <None Update="Interop\iceberg-go\*.go;Interop\iceberg-go\go.mod;Interop\iceberg-go\go.sum" CopyToOutputDirectory="PreserveNewest" />
     <!-- The DuckDB and pyiceberg drivers (Interop/DuckDbIceberg.cs, Interop/PyIceberg.cs). Not the corpus generators
-         under Interop/spark and Interop/iceberg-go, which tests never run. -->
+         under Interop/spark, Interop/iceberg-go and Interop/iceberg-rust, which tests never run. -->
     <None Update="Interop\*.py" CopyToOutputDirectory="PreserveNewest" />
     <!-- Committed oracle vectors, read from the test output. The corpus is read in place (Corpus/IcebergCorpus.cs):
          copied under bin/, its deepest paths pass Windows' 260-character limit. -->

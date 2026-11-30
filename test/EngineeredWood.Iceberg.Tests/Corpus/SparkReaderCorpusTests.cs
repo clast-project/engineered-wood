@@ -301,7 +301,7 @@ public class SparkReaderCorpusTests
     // ── Canonical text of a row, from Arrow and from Spark's JSON. Null fields are left out, as Spark's capture
     // leaves them out; values are compared in their Iceberg physical form, a variant as its JSON. ──
 
-    private static string ArrowStruct(StructType type, int count, Func<int, IArrowArray> column, int row)
+    internal static string ArrowStruct(StructType type, int count, Func<int, IArrowArray> column, int row)
     {
         Assert.Equal(type.Fields.Count, count);
         var text = new StringBuilder("{");
@@ -319,7 +319,7 @@ public class SparkReaderCorpusTests
         return text.Append('}').ToString();
     }
 
-    private static string ArrowValue(IcebergType type, IArrowArray array, int row)
+    internal static string ArrowValue(IcebergType type, IArrowArray array, int row)
     {
         if (array.IsNull(row))
             return "null";
@@ -445,7 +445,7 @@ public class SparkReaderCorpusTests
         }
     }
 
-    private static string Text(object physical) => physical switch
+    internal static string Text(object physical) => physical switch
     {
         bool b => b ? "true" : "false",
         float f => "f" + f.ToString("R", CultureInfo.InvariantCulture),

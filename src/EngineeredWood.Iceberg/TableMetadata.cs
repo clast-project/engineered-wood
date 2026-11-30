@@ -119,32 +119,41 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <summary>The highest partition field ID assigned across all partition specs.</summary>
     public required int LastPartitionId { get; init; }
 
+    // The spec makes these optional, and System.Text.Json's source generator sets a missing init-only member to null,
+    // over its initializer: iceberg-rust leaves `properties` out of a table that has none. Each reads as empty instead.
+    private readonly IReadOnlyList<SortOrder> _sortOrders = [];
+    private readonly IReadOnlyDictionary<string, string> _properties = new Dictionary<string, string>();
+    private readonly IReadOnlyList<Snapshot> _snapshots = [];
+    private readonly IReadOnlyList<SnapshotLogEntry> _snapshotLog = [];
+    private readonly IReadOnlyList<MetadataLogEntry> _metadataLog = [];
+    private readonly IReadOnlyDictionary<string, SnapshotRef> _refs = new Dictionary<string, SnapshotRef>();
+
     /// <summary>The order ID of the default sort order for new data.</summary>
     public int DefaultSortOrderId { get; init; }
 
     /// <summary>All sort orders that have been part of this table.</summary>
-    public IReadOnlyList<SortOrder> SortOrders { get; init; } = [];
+    public IReadOnlyList<SortOrder> SortOrders { get => _sortOrders; init => _sortOrders = value ?? []; }
 
     /// <summary>User-defined key-value properties for this table.</summary>
-    public IReadOnlyDictionary<string, string> Properties { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Properties { get => _properties; init => _properties = value ?? new Dictionary<string, string>(); }
 
     /// <summary>The snapshot ID of the current table state, or <see langword="null"/> if no snapshots exist.</summary>
     public long? CurrentSnapshotId { get; init; }
 
     /// <summary>All snapshots in this table's history.</summary>
-    public IReadOnlyList<Snapshot> Snapshots { get; init; } = [];
+    public IReadOnlyList<Snapshot> Snapshots { get => _snapshots; init => _snapshots = value ?? []; }
 
     /// <summary>A log of snapshot changes, recording when each snapshot became current.</summary>
-    public IReadOnlyList<SnapshotLogEntry> SnapshotLog { get; init; } = [];
+    public IReadOnlyList<SnapshotLogEntry> SnapshotLog { get => _snapshotLog; init => _snapshotLog = value ?? []; }
 
     /// <summary>A log of metadata file locations, recording each metadata version change.</summary>
-    public IReadOnlyList<MetadataLogEntry> MetadataLog { get; init; } = [];
+    public IReadOnlyList<MetadataLogEntry> MetadataLog { get => _metadataLog; init => _metadataLog = value ?? []; }
 
     /// <summary>
     /// Named snapshot references (branches and tags). The "main" branch
     /// tracks the current snapshot and is always present after the first commit.
     /// </summary>
-    public IReadOnlyDictionary<string, SnapshotRef> Refs { get; init; } = new Dictionary<string, SnapshotRef>();
+    public IReadOnlyDictionary<string, SnapshotRef> Refs { get => _refs; init => _refs = value ?? new Dictionary<string, SnapshotRef>(); }
 
     /// <summary>The next row ID to assign for row-level lineage tracking (v3 only).</summary>
     public long? NextRowId { get; init; }
