@@ -212,7 +212,8 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
      planner's literal conversions follow), and every Spark-corpus snapshot under each of the corpus's filters reads
      row-identical to Spark (`rows_by_filter`). A uuid reads as `fixed_size_binary(16)`, so a canonical UUID literal
      compared with it is taken as its bytes, which order unsigned as Spark's text does; any other literal against a
-     uuid is refused.
+     uuid is refused, as is any use but a null test of a `time`, `timestamp_ns` or `timestamptz_ns` column. Names
+     resolve case-sensitively, as Iceberg's do (the evaluator sees positional names).
 10. **Deletes.**
     - Use the shared position-delete bitmap (see §6). Iceberg adds only the Puffin container, and reading by
       offset and length means Databricks-style DVs inside Delta `.bin` files work unchanged.

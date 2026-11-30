@@ -779,8 +779,11 @@ Parquet's statistics); Iceberg Java orders UUIDs by their signed halves
 (#978), so a range over uuids can keep different rows there. A uuid compared
 with anything but a canonical (lower-case, hyphenated) UUID string or a UUID
 literal is refused: Spark compares the text and Java parses it, so an
-upper-case literal matches in one and not the other. A schema passed to the
-per-task overload must keep every column the residual names.
+upper-case literal matches in one and not the other. A `time`,
+`timestamp_ns` or `timestamptz_ns` column may only be tested for null in a
+residual: the row evaluator has no time values and reads timestamps to
+100 ns ticks, and Spark, the reference, has neither type. A schema passed
+to the per-task overload must keep every column the residual names.
 
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
 reorder, nested add, or `FIRST`/`AFTER`. No format-version upgrade.

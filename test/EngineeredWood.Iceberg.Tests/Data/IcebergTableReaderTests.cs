@@ -469,6 +469,94 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task AFixedColumnComparedWithAStringReadsTheStringsBytes()
+    {
+        // Spark reads an Iceberg fixed as binary and casts a string compared with it to its UTF-8 bytes.
+        var fixedArray = new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(
+            new A.FixedSizeBinaryType(2), 2, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer("ABCD"u8.ToArray())]));
+        string file = await WriteAsync("s.parquet", Batch((Int64Field("id", 1), Longs(1, 2)), (Field("fx", new A.FixedSizeBinaryType(2), 2), fixedArray)));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "fx", IcebergType.Fixed(2), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var residual = new ComparisonPredicate(
+            new UnboundReference("fx"), ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of("CD")));
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema)));
+
+        Assert.Equal([2L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AResidualResolvesNamesCaseSensitivelyAsIcebergDoes()
+    {
+        // a and A are distinct Iceberg fields, as are st.x and st.X; the evaluator alone would call each pair ambiguous.
+        var x = new Int64Array.Builder().Append(1).Append(0).Build();
+        var upperX = new Int64Array.Builder().Append(0).Append(1).Build();
+        var st = new StructArray(
+            new A.StructType([Int64Field("x", 4), Int64Field("X", 5)]), 2, [x, upperX], ArrowBuffer.Empty);
+        string file = await WriteAsync("k.parquet", Batch(
+            (Int64Field("a", 1), Longs(1, 0)),
+            (Int64Field("A", 2), Longs(0, 1)),
+            (Field("st", st.Data.DataType, 3), st)));
+        var schema = new Schema(0, [
+            new NestedField(1, "a", IcebergType.Long, false),
+            new NestedField(2, "A", IcebergType.Long, false),
+            new NestedField(3, "st", new StructType([
+                new NestedField(4, "x", IcebergType.Long, false),
+                new NestedField(5, "X", IcebergType.Long, false),
+            ]), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<long[]> Lower(params string[] path)
+        {
+            var residual = new ComparisonPredicate(
+                UnboundReference.FromParts(path), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)));
+            var batches = await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema));
+            return batches.SelectMany(b => Values((Int64Array)b.Column(0))).ToArray();
+        }
+
+        Assert.Equal(new long[] { 1L }, await Lower("a"));
+        Assert.Equal(new long[] { 0L }, await Lower("A"));
+        Assert.Equal(new long[] { 1L }, await Lower("st", "x"));
+        Assert.Equal(new long[] { 0L }, await Lower("st", "X"));
+    }
+
+    [Fact]
+    public async Task ATimeOrNanosecondColumnIsOnlyTestedForNull()
+    {
+        // The evaluator has no time values and reads a timestamp to 100 ns ticks: 1 ns past the epoch would compare
+        // equal to it.
+        var nsData = new ArrayData(new A.TimestampType(A.TimeUnit.Nanosecond, (string?)null), 2, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer(new long[] { 0, 1 }.SelectMany(BitConverter.GetBytes).ToArray())]);
+        var timeData = new ArrayData(new A.Time64Type(A.TimeUnit.Microsecond), 2, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer(new long[] { 0, 1 }.SelectMany(BitConverter.GetBytes).ToArray())]);
+        string file = await WriteAsync("t.parquet", Batch(
+            (Field("ts", nsData.DataType, 1), new TimestampArray(nsData)),
+            (Field("t", timeData.DataType, 2), new Time64Array(timeData))));
+        var schema = new Schema(0, [
+            new NestedField(1, "ts", IcebergType.TimestampNs, false),
+            new NestedField(2, "t", IcebergType.Time, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        foreach (var column in new[] { "ts", "t" })
+        {
+            var batch = Assert.Single(await DrainAsync(reader.ReadAsync(
+                Task(file, residual: new UnaryPredicate(new UnboundReference(column), UnaryOperator.IsNotNull)), schema)));
+            Assert.Equal(2, batch.Length);
+            Assert.Empty(await DrainAsync(reader.ReadAsync(
+                Task(file, residual: new UnaryPredicate(new UnboundReference(column), UnaryOperator.IsNull)), schema)));
+            await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(
+                Task(file, residual: new ComparisonPredicate(
+                    new UnboundReference(column), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)))),
+                schema)));
+        }
+    }
+
+    [Fact]
     public async Task TasksWithDeletesAreRefused()
     {
         string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));

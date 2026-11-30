@@ -102,14 +102,14 @@ public sealed class IcebergTableReader
                 $"{task.File.FilePath} has {task.Deletes.Count} delete file(s); applying deletes is not supported yet.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
-        Predicate? residual = task.Residual is TruePredicate ? null : task.Residual;
-        if (residual is not null)
-        {
-            ThrowIfUnresolved(residual, schema, task);
-            residual = ResidualLiterals.ForArrow(residual, schema.AsStruct());
-        }
-        if (residual is FalsePredicate)
+        ResidualEvaluation? residual = null;
+        if (task.Residual is FalsePredicate)
             yield break;
+        if (task.Residual is not TruePredicate)
+        {
+            ThrowIfUnresolved(task.Residual, schema, task);
+            residual = ResidualEvaluation.Create(task.Residual, schema.AsStruct());
+        }
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
@@ -148,7 +148,7 @@ public sealed class IcebergTableReader
     /// The rows of <paramref name="batch"/> that <paramref name="residual"/> keeps, or null when it keeps none. Takes
     /// ownership of <paramref name="batch"/>: it is returned as it is when every row is kept, and disposed otherwise.
     /// </summary>
-    private static RecordBatch? Keep(RecordBatch batch, Predicate? residual)
+    private static RecordBatch? Keep(RecordBatch batch, ResidualEvaluation? residual)
     {
         if (residual is null)
             return batch;
@@ -156,7 +156,7 @@ public sealed class IcebergTableReader
         try
         {
             int[] kept;
-            using (var mask = Evaluator.EvaluatePredicate(residual, batch))
+            using (var mask = Evaluator.EvaluatePredicate(residual.Predicate, residual.View(batch)))
                 kept = ArrowCompute.SelectedIndices(mask); // a null keeps no row, as in a WHERE
             if (kept.Length == batch.Length)
             {
@@ -180,7 +180,7 @@ public sealed class IcebergTableReader
         var top = schema.AsStruct();
         try
         {
-            new ExpressionBinder(path => ResidualLiterals.Field(path, top) is { } field
+            new ExpressionBinder(path => ResidualEvaluation.Field(path, top) is { } field
                 ? new BoundReference(field.Id, string.Join(".", path))
                 : null).Bind(residual);
         }
