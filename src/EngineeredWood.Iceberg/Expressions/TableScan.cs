@@ -19,10 +19,13 @@ namespace EngineeredWood.Iceberg.Expressions;
 /// timestamp or a tag; the table's current schema for the current snapshot or a branch. Binding is by path and
 /// case-sensitive, and a column the schema does not have is refused with
 /// <see cref="UnboundReferenceException"/>, as Java refuses it, rather than ignored.</para>
-/// <para>Data manifests are pruned by their partition summaries, and data files by their partition tuples
-/// and column metrics, the filter projected onto each partition spec as Java projects it. Each task's
-/// residual is the filter with what its partition proves taken out. Delete files are matched to data files by sequence
-/// number, partition and referenced data file, with a deletion vector replacing a file's position deletes.</para>
+/// <para>Manifests of both kinds are pruned by their partition summaries, and data and delete files by their
+/// partition tuples and column metrics, the filter projected onto each partition spec as Java projects it. An
+/// equality delete's metrics are used for its key columns only: it deletes every row with one of its keys,
+/// whatever the row's other columns hold. Each task's residual is the filter with what its partition proves
+/// taken out. Delete files are matched to data files by sequence number, partition and referenced data file,
+/// with a deletion vector replacing a file's position deletes, and an equality delete left off a data file
+/// whose key ranges it cannot overlap.</para>
 /// </remarks>
 public sealed class TableScan
 {
@@ -125,7 +128,7 @@ public sealed class TableScan
         var partitions = filter is TruePredicate
             ? null
             : new PartitionFilter(schema, _filter, filter, scanSchema.Bind, Spec);
-        var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec));
+        var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec, FieldLookup(_metadata.Schemas)));
         await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
         var deletes = walk.Deletes;
 
@@ -159,7 +162,7 @@ public sealed class TableScan
             SkippedDataFiles = walk.SkippedDataFiles,
             TotalFileSizeInBytes = totalFileSize,
             ResultDeleteFiles = resultDeleteFiles,
-            SkippedDeleteFiles = 0,
+            SkippedDeleteFiles = walk.SkippedDeleteFiles,
             TotalDeleteFileSizeInBytes = totalDeleteFileSize,
             IndexedDeleteFiles = deletes.Count,
             EqualityDeleteFiles = deletes.EqualityDeleteFiles,
@@ -188,14 +191,70 @@ public sealed class TableScan
                 walk.TotalDelete++;
             if (!child.MayHaveLiveFiles)
                 continue;
-            // Delete manifests are not pruned by the filter yet: every live delete file is indexed.
-            if (isData && child is ManifestNode manifest && walk.Partitions?.MayMatch(manifest.Entry) == false)
+            if (child is ManifestNode manifest && walk.Partitions?.MayMatch(manifest.Entry) == false)
                 continue;
             if (isData)
                 walk.ScannedData++;
             else
                 walk.ScannedDelete++;
             await VisitChildrenAsync(child, walk, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// The metrics a delete file is pruned by. A position delete is pruned by all of its own metrics: any
+    /// deleted-row values it stores belong to the rows at its positions. An equality delete is pruned by the
+    /// metrics of its key columns only. It may also store other columns of the deleted rows, but it deletes
+    /// every row that has one of its keys, whatever those columns hold. Java prunes by the other columns too,
+    /// which is unsound; this does not.
+    /// </summary>
+    internal static DataFile DeleteMetrics(DataFile delete)
+    {
+        if (delete.Content != FileContent.EqualityDeletes)
+            return delete;
+        var keys = delete.EqualityIds is { } ids ? new HashSet<int>(ids) : [];
+        return delete with
+        {
+            ValueCounts = Keys(delete.ValueCounts, keys),
+            NullValueCounts = Keys(delete.NullValueCounts, keys),
+            NanValueCounts = Keys(delete.NanValueCounts, keys),
+            ColumnLowerBounds = Keys(delete.ColumnLowerBounds, keys),
+            ColumnUpperBounds = Keys(delete.ColumnUpperBounds, keys),
+        };
+    }
+
+    private static Dictionary<int, T>? Keys<T>(IReadOnlyDictionary<int, T>? metrics, HashSet<int> keys) =>
+        metrics?.Where(kv => keys.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+
+    /// <summary>
+    /// The table's fields by id, each from the newest schema that has it (see <see cref="DeleteIndex"/>), reached
+    /// through structs only. A field is required only if every struct enclosing it is too: a null parent makes a
+    /// required child null, so its key is null for that row (Java looks at the field's own flag only).
+    /// </summary>
+    internal static Func<int, NestedField?> FieldLookup(IEnumerable<Schema> schemas)
+    {
+        var ordered = schemas.OrderByDescending(s => s.SchemaId).ToList();
+        var cache = new Dictionary<int, NestedField?>();
+        return id =>
+        {
+            if (!cache.TryGetValue(id, out var field))
+            {
+                field = ordered.Select(s => Find(s.Fields, id, parentsRequired: true)).FirstOrDefault(f => f is not null);
+                cache[id] = field;
+            }
+            return field;
+        };
+
+        static NestedField? Find(IReadOnlyList<NestedField> fields, int id, bool parentsRequired)
+        {
+            foreach (var f in fields)
+            {
+                if (f.Id == id)
+                    return parentsRequired || !f.IsRequired ? f : f with { IsRequired = false };
+                if (f.Type is StructType s && Find(s.Fields, id, parentsRequired && f.IsRequired) is { } nested)
+                    return nested;
+            }
+            return null;
         }
     }
 
@@ -233,7 +292,7 @@ public sealed class TableScan
     private sealed class Walk(
         Predicate filter, IcebergStatisticsAccessor accessor, PartitionFilter? partitions, DeleteIndex deletes)
     {
-        public int TotalData, ScannedData, TotalDelete, ScannedDelete, SkippedDataFiles;
+        public int TotalData, ScannedData, TotalDelete, ScannedDelete, SkippedDataFiles, SkippedDeleteFiles;
 
         public List<TrackedFile> DataFiles { get; } = [];
 
@@ -243,14 +302,21 @@ public sealed class TableScan
 
         public void Add(TrackedFile file)
         {
-            if (file.File.Content != FileContent.Data)
-                deletes.Add(file);
-            else if (partitions?.MayMatch(file) == false
+            bool isData = file.File.Content == FileContent.Data;
+            if (partitions?.MayMatch(file) == false
                 || (filter is not TruePredicate
-                    && StatisticsEvaluator.Evaluate(filter, file.File, accessor) == FilterResult.AlwaysFalse))
-                SkippedDataFiles++;
-            else
+                    && StatisticsEvaluator.Evaluate(filter, isData ? file.File : DeleteMetrics(file.File), accessor)
+                        == FilterResult.AlwaysFalse))
+            {
+                if (isData)
+                    SkippedDataFiles++;
+                else
+                    SkippedDeleteFiles++;
+            }
+            else if (isData)
                 DataFiles.Add(file);
+            else
+                deletes.Add(file);
         }
     }
 }

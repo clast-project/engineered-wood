@@ -23,7 +23,7 @@ public class SparkCorpusTests
         Assert.Equal("1.12.0", Corpus.Info.GetProperty("iceberg_version").GetString());
         Assert.StartsWith("4.1.", Corpus.Info.GetProperty("spark_version").GetString());
         Assert.Empty(Corpus.Info.GetProperty("failed").EnumerateArray());
-        Assert.Equal(21, Corpus.Tables.Count);
+        Assert.Equal(22, Corpus.Tables.Count);
     }
 
     /// <summary>EW reads every table's current metadata, and sees the snapshots and refs Spark does.</summary>

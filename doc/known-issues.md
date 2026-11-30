@@ -758,9 +758,20 @@ converted only where Java's binding and Spark's cast agree: `yyyy-MM-dd`
 for a date, an ISO date-time without an offset for a `timestamp` and with a
 zero offset for a `timestamptz`, and a decimal a double holds exactly for a
 float or double. Any other literal of another type prunes nothing, and IN
-lists aren't converted. Delete manifests and files aren't pruned by the
-filter yet, and an equality delete whose key ranges cannot overlap the data
-file's is still attached, which Java skips (PR 3). `AsOfTime` picks the latest snapshot of any branch at or before the
+lists aren't converted. Delete manifests and files are pruned the same
+way, and an equality delete is left off a data file whose key ranges it
+cannot overlap (Java's `canContainEqDeletesForFile`); on the corpus the
+attached deletes and every delete counter are Java's. Three deliberate
+departures keep a delete Java drops: an equality delete is pruned by its
+key columns' metrics only (Java also uses any other column it stores,
+although the delete removes every row with its key); a float or double key
+that may be NaN in both the data and the deletes is not ruled out by its
+range (bounds leave NaN out); and a required key inside an optional struct
+is treated as nullable (a null parent makes the key null; Java reads the
+field's own flag only). EW prunes no data file by `STARTS WITH`
+over column metrics, which Java does: the shared evaluator needs exact
+string bounds, and Iceberg's string bounds are never exact (#1048;
+partition pruning does handle it). `AsOfTime` picks the latest snapshot of any branch at or before the
 time (`TimeTravel.AsOfTimestamp`), where Java follows the main branch's
 snapshot log. No incremental scans or split planning.
 

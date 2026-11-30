@@ -24,10 +24,10 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 /// the corpus README), EW only has to plan a superset.</item>
 /// <item>Each task's residual keeps the filter leaves Java's keeps. Java's residual is compared by the columns
 /// it names, not parsed: no corpus filter names a column twice.</item>
-/// <item>The deletes attached to each of Java's tasks include Java's. The only ones EW may add are equality
-/// deletes: Java also skips an equality delete whose key ranges cannot overlap the data file's
-/// (<c>canContainEqDeletesForFile</c>), which EW does not do yet.</item>
-/// <item>The delete index holds what Java's holds when nothing prunes it (no filter).</item>
+/// <item>The deletes attached to each of Java's tasks are Java's, an equality delete left off a data file whose
+/// key ranges it cannot overlap (<c>canContainEqDeletesForFile</c>) included.</item>
+/// <item>The delete-side counters are Java's: delete manifests scanned and skipped, delete files skipped by the
+/// filter and indexed (in total and by kind), and the deletes attached and their size.</item>
 /// </list>
 /// </remarks>
 public class SparkPlannerCorpusTests
@@ -95,9 +95,8 @@ public class SparkPlannerCorpusTests
                     var ewDeletes = mine.Deletes.ToDictionary(d => Key(d.File.FilePath, d.File.ContentOffset), StringComparer.Ordinal);
                     foreach (var d in javaDeletes)
                         Expect(ewDeletes.ContainsKey(d), $"{where} {path} lacks delete {d}, which Java attaches");
-                    foreach (var (key, d) in ewDeletes)
-                        Expect(javaDeletes.Contains(key) || d.File.Content == FileContent.EqualityDeletes,
-                            $"{where} {path} attaches {key}, which Java does not");
+                    foreach (var key in ewDeletes.Keys)
+                        Expect(javaDeletes.Contains(key), $"{where} {path} attaches {key}, which Java does not");
                 }
 
                 foreach (var missed in missedFiles)
@@ -124,18 +123,20 @@ public class SparkPlannerCorpusTests
                     Check("total-file-size-in-bytes", plan.Metrics.TotalFileSizeInBytes);
                 }
 
-                // Delete manifests and files are not pruned by the filter yet (#954 item 8, PR 3).
-                if (byFilter.Name == "true")
+                if (exact)
                 {
                     Check("scanned-delete-manifests", plan.Metrics.ScannedDeleteManifests);
                     Check("skipped-delete-manifests", plan.Metrics.SkippedDeleteManifests);
                     Check("indexed-delete-files", plan.Metrics.IndexedDeleteFiles);
                     Check("skipped-delete-files", plan.Metrics.SkippedDeleteFiles);
+                    Check("result-delete-files", plan.Metrics.ResultDeleteFiles);
+                    Check("total-delete-file-size-in-bytes", plan.Metrics.TotalDeleteFileSizeInBytes);
                     Check("dvs", plan.Metrics.DeletionVectors);
                     Check("positional-delete-files", plan.Metrics.PositionalDeleteFiles);
                     Check("equality-delete-files", plan.Metrics.EqualityDeleteFiles);
-                    Assert.All(plan.Tasks, t => Assert.IsType<TruePredicate>(t.Residual));
                 }
+                if (byFilter.Name == "true")
+                    Assert.All(plan.Tasks, t => Assert.IsType<TruePredicate>(t.Residual));
             }
         }
 

@@ -10,6 +10,7 @@
   "compacted",
   "defaults",
   "dv_multi",
+  "eqdel_ranges",
   "evolve",
   "hivepart",
   "namemap",

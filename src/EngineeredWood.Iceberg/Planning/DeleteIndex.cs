@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 
 namespace EngineeredWood.Iceberg.Planning;
@@ -17,6 +18,8 @@ namespace EngineeredWood.Iceberg.Planning;
 /// <c>file_path</c> column. Otherwise it is scoped to its own spec and partition tuple.</item>
 /// <item>A deletion vector (a position delete in Puffin) names its data file and replaces every other position
 /// delete of it: a data file with a DV gets the DV and its equality deletes only.</item>
+/// <item>An equality delete is left off a data file when its key columns' metrics show that no key it deletes
+/// can be one of the file's (Java's <c>canContainEqDeletesForFile</c>; see <see cref="CanContainEqualityDeletes"/>).</item>
 /// </list>
 /// </summary>
 /// <remarks>
@@ -29,15 +32,22 @@ internal sealed class DeleteIndex
     internal const int DeleteFilePathFieldId = 2147483546;
 
     private readonly Func<int, PartitionSpec?> _specs;
+    private readonly Func<int, NestedField?> _fields;
     private readonly List<TrackedFile> _globalEqualityDeletes = [];
     private readonly Dictionary<(int SpecId, PartitionData Partition), List<TrackedFile>> _equalityByPartition = new();
     private readonly Dictionary<(int SpecId, PartitionData Partition), List<TrackedFile>> _positionByPartition = new();
     private readonly Dictionary<string, List<TrackedFile>> _positionByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TrackedFile> _dvByPath = new(StringComparer.Ordinal);
 
-    public DeleteIndex(Func<int, PartitionSpec?> specs)
+    /// <param name="specs">The table's partition specs, by id.</param>
+    /// <param name="fields">
+    /// A field of the table by id, as an equality delete's key column is looked up: in the newest schema that has
+    /// it, which has its widest type and is the least likely to call it required. Null for an unknown id.
+    /// </param>
+    public DeleteIndex(Func<int, PartitionSpec?> specs, Func<int, NestedField?> fields)
     {
         _specs = specs;
+        _fields = fields;
     }
 
     /// <summary>Indexed deletion vectors.</summary>
@@ -104,14 +114,14 @@ internal sealed class DeleteIndex
 
         foreach (var d in _globalEqualityDeletes)
         {
-            if (d.DataSequenceNumber > seq)
+            if (d.DataSequenceNumber > seq && CanContainEqualityDeletes(data.File, d.File))
                 result.Add(d);
         }
         if (_equalityByPartition.TryGetValue(key, out var equality))
         {
             foreach (var d in equality)
             {
-                if (d.DataSequenceNumber > seq)
+                if (d.DataSequenceNumber > seq && CanContainEqualityDeletes(data.File, d.File))
                     result.Add(d);
             }
         }
@@ -146,6 +156,92 @@ internal sealed class DeleteIndex
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// False when no row of <paramref name="data"/> can have a key <paramref name="delete"/> deletes, from the
+    /// metrics of each key column, as Iceberg Java 1.12's <c>DeleteFileIndex.canContainEqDeletesForFile</c> decides it:
+    /// <list type="bullet">
+    /// <item>A key column that is not primitive, or that the table has no field for, proves nothing.</item>
+    /// <item>Both may hold a null key: a null deletes a null (equality deletes match nulls).</item>
+    /// <item>Every data value is null and the delete holds no null, or every deleted key is null and the data
+    /// holds no null: no overlap.</item>
+    /// <item>Otherwise the bounds: the data's range and the deleted keys' range must overlap.</item>
+    /// </list>
+    /// </summary>
+    /// <remarks>
+    /// <para>The bounds are the ones decoded for planning (<see cref="DataFile.ColumnLowerBounds"/>), which leave
+    /// out what cannot be compared safely, UUIDs among them (#978); a missing bound proves nothing. A truncated
+    /// string or binary bound still bounds its values, so the overlap test stays sound.</para>
+    /// <para>One departure from Java, for soundness: bounds leave NaN out, and a NaN key deletes a NaN row, so
+    /// a float or double key whose data and deletes may both hold NaN is not ruled out by its range.</para>
+    /// </remarks>
+    internal bool CanContainEqualityDeletes(DataFile data, DataFile delete)
+    {
+        if (delete.EqualityIds is not { } ids)
+            return true;
+        foreach (int id in ids)
+        {
+            if (_fields(id) is not { Type: PrimitiveType type } field)
+                continue;
+            bool required = field.IsRequired;
+
+            if (ContainsNull(data.NullValueCounts, id, required) && ContainsNull(delete.NullValueCounts, id, required))
+                continue;
+            if (AllNull(data.NullValueCounts, data.ValueCounts, id, required) && AllNonNull(delete.NullValueCounts, id, required))
+                return false;
+            if (AllNull(delete.NullValueCounts, delete.ValueCounts, id, required) && AllNonNull(data.NullValueCounts, id, required))
+                return false;
+
+            if (type is FloatType or DoubleType && MayHoldNaN(data, id) && MayHoldNaN(delete, id))
+                continue;
+            if (!TryBound(data.ColumnLowerBounds, id, out var dataLower) || !TryBound(data.ColumnUpperBounds, id, out var dataUpper)
+                || !TryBound(delete.ColumnLowerBounds, id, out var deleteLower)
+                || !TryBound(delete.ColumnUpperBounds, id, out var deleteUpper))
+                continue;
+            if (Compare(dataLower, deleteUpper) > 0 || Compare(deleteLower, dataUpper) > 0)
+                return false;
+        }
+        return true;
+    }
+
+    // Java's helpers: a required field holds no null; a missing count is unknown.
+
+    private static bool ContainsNull(IReadOnlyDictionary<int, long>? nulls, int id, bool required) =>
+        !required && (nulls is null || !nulls.TryGetValue(id, out long n) || n > 0);
+
+    private static bool AllNull(
+        IReadOnlyDictionary<int, long>? nulls, IReadOnlyDictionary<int, long>? values, int id, bool required) =>
+        !required && nulls is not null && values is not null
+            && nulls.TryGetValue(id, out long n) && values.TryGetValue(id, out long v) && n == v;
+
+    private static bool AllNonNull(IReadOnlyDictionary<int, long>? nulls, int id, bool required) =>
+        required || (nulls is not null && nulls.TryGetValue(id, out long n) && n <= 0);
+
+    private static bool TryBound(IReadOnlyDictionary<int, LiteralValue>? bounds, int id, out LiteralValue bound)
+    {
+        bound = default;
+        return bounds is not null && bounds.TryGetValue(id, out bound);
+    }
+
+    private static bool MayHoldNaN(DataFile file, int id) =>
+        file.NanValueCounts is not { } nans || !nans.TryGetValue(id, out long n) || n > 0;
+
+    /// <summary>
+    /// <paramref name="a"/> compared with <paramref name="b"/>, or 0 (proving no gap) when the two cannot be
+    /// compared exactly.
+    /// </summary>
+    private static int Compare(LiteralValue a, LiteralValue b)
+    {
+        try
+        {
+            int c = a.CompareTo(b, out bool exact);
+            return exact ? c : 0;
+        }
+        catch (InvalidOperationException)
+        {
+            return 0;
+        }
     }
 
     /// <summary>

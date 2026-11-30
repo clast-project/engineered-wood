@@ -30,6 +30,7 @@ The Spark tables added for Phase 1 (#954):
 | `namemap` | Parquet without field ids under `namemap/src`, added with `add_files`, read through `schema.name-mapping.default`; a column renamed afterwards |
 | `hivepart` | a hive-layout directory (`hivepart/src/p=N/`) added with `add_files`: the identity-partition column `p` is in the paths, not the files |
 | `spec_evo` | unpartitioned → identity(part) → + bucket(2, id); position deletes under each file's own spec, and an equality delete under spec 0 that applies to files of all three |
+| `eqdel_ranges` | unpartitioned (global) equality deletes left off the data files whose key ranges they cannot overlap: ids 0-9, 100-109, null ids and 200-204 with truncated string bounds; deletes of ids 100 and 105, of the null id, and of one long string; delete files pruned by a filter through their own metrics |
 
 ## Layout
 
@@ -43,10 +44,12 @@ The Spark tables added for Phase 1 (#954):
     - the lineage columns, and `metadata_columns` (`id`, `_file`, `_pos`, `_spec_id`, `_partition`);
     - the `files`, `all_delete_files`, `manifests`, `snapshots` and `refs` metadata tables. `files` includes
       the raw bounds and `readable_metrics`;
-    - `plan`: Iceberg Java's planner, `table.newScan().useSnapshot(s).filter(e).planFiles()`, at every
-      snapshot for each filter in `plan_filters` (`true` plus the table's entries in the generator's
+    - `plan`: Iceberg Java's planner, `table.newScan().useSnapshot(s).filter(e).includeColumnStats().planFiles()`,
+      at every snapshot for each filter in `plan_filters` (`true` plus the table's entries in the generator's
       `FILTERS`). Each task records the data file, the delete files attached to it and the residual. `metrics`
       carries the scan report's counters, such as `skipped-data-files` and `skipped-data-manifests`.
+      `includeColumnStats` makes Java read the data files' metrics on an unfiltered plan too; without them its
+      delete index cannot rule out an equality delete by its key ranges. It changes no other capture.
       `missed_files` checks Java's answer for soundness: it lists the data files that hold a live row
       matching the filter but are missing from the plan. The matching is done by Spark, over the snapshot's
       rows materialized with `localCheckpoint()` so the filter is not pushed back into the planner. A
