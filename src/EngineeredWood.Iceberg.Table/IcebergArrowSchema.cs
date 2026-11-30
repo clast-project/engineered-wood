@@ -20,6 +20,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item><term>string, binary</term><description>utf8, binary</description></item>
 /// <item><term>uuid, fixed(L)</term><description>fixed_size_binary(16), fixed_size_binary(L)</description></item>
 /// <item><term>geometry, geography</term><description>binary (WKB)</description></item>
+/// <item><term>variant</term><description>the <c>arrow.parquet.variant</c> extension over
+/// <c>struct&lt;metadata: binary, value: binary&gt;</c>, a shredded variant reassembled into that form</description></item>
 /// <item><term>unknown</term><description>null</description></item>
 /// <item><term>struct, list, map</term><description>struct, list (element <c>element</c>), map (<c>key</c>, <c>value</c>)</description></item>
 /// <item><term>struct with no fields</term><description>null: an Arrow struct must have a field. Such a struct is
@@ -27,7 +29,7 @@ namespace EngineeredWood.Iceberg.Data;
 /// non-null one.</description></item>
 /// </list>
 /// <para>A field is nullable unless it is required, and carries its id under <c>PARQUET:field_id</c>, as PyArrow and
-/// arrow-rs spell it. Variant has no Arrow type here yet.</para>
+/// arrow-rs spell it.</para>
 /// </remarks>
 public static class IcebergArrowSchema
 {
@@ -75,6 +77,7 @@ public static class IcebergArrowSchema
         BinaryType or GeometryType or GeographyType => A.BinaryType.Default,
         UuidType => new A.FixedSizeBinaryType(16),
         FixedType f => new A.FixedSizeBinaryType(f.Length),
+        VariantType => Apache.Arrow.VariantType.Default,
         UnknownType => A.NullType.Default,
         StructType { Fields.Count: 0 } => A.NullType.Default,
         StructType s => new A.StructType(s.Fields.Select(ToArrowField).ToList()),
