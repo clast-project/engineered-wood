@@ -203,6 +203,138 @@ public sealed class IcebergTableReaderTests : IDisposable
         await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
     }
 
+    [Fact]
+    public async Task ATaskBuiltByHandIsRefusedForAnUnsupportedVersionOrEncryption()
+    {
+        string file = await WriteAsync("e.parquet", Batch((Int64Field("id", 1), Longs(1))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+
+        var v4 = new IcebergTableReader(TableMetadata.Create(schema) with { FormatVersion = 4 }, _resolver);
+        await Assert.ThrowsAsync<UnsupportedTableFeatureException>(() => DrainAsync(v4.ReadAsync(Task(file), schema)));
+
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var encrypted = Task(file) with { File = DataFile(file) with { KeyMetadata = [1, 2, 3] } };
+        await Assert.ThrowsAsync<UnsupportedTableFeatureException>(() => DrainAsync(reader.ReadAsync(encrypted, schema)));
+    }
+
+    [Fact]
+    public async Task ASingleSourceIdsIdentityPartitionIsAConstant()
+    {
+        // v3 may spell one source as "source-ids": [1].
+        string file = await WriteAsync("v3.parquet", Batch((Int64Field("id", 2), Longs(1, 2))));
+        var schema = new Schema(0, [
+            new NestedField(1, "p", IcebergType.Long, false),
+            new NestedField(2, "id", IcebergType.Long, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity, SourceIds: [1])]);
+        var partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Long, 7L)]);
+
+        var batch = await ReadOneAsync(schema, file, spec: spec, partition: partition);
+
+        Assert.Equal([7L, 7L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AHistoricalReadNarrowsAPartitionValueTypedByThePromotedSchema()
+    {
+        // The manifest reader types a partition tuple by the current schema, where p is now a long; the snapshot read
+        // is from before the promotion, when p was an int.
+        string file = await WriteAsync("h.parquet", Batch((Int64Field("id", 2), Longs(1))));
+        var schema = new Schema(0, [
+            new NestedField(1, "p", IcebergType.Int, false),
+            new NestedField(2, "f", IcebergType.Float, false),
+            new NestedField(3, "d", IcebergType.Decimal(9, 2), false),
+            new NestedField(4, "id", IcebergType.Long, false),
+        ]);
+        var spec = new PartitionSpec(0, [
+            new PartitionField(1, 1000, "p", Transform.Identity),
+            new PartitionField(2, 1001, "f", Transform.Identity),
+            new PartitionField(3, 1002, "d", Transform.Identity),
+        ]);
+        var partition = new PartitionData([
+            new PartitionValue(1000, "p", IcebergType.Long, 7L),
+            new PartitionValue(1001, "f", IcebergType.Double, 1.5),
+            new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(1234)),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file, spec: spec, partition: partition);
+
+        Assert.Equal(7, ((Int32Array)batch.Column(0)).GetValue(0));
+        Assert.Equal(1.5f, ((FloatArray)batch.Column(1)).GetValue(0));
+        Assert.Equal(12.34m, ((Decimal128Array)batch.Column(2)).GetValue(0));
+
+        // A value the narrower type cannot hold was not written at it: that is refused, not wrapped.
+        var tooWide = new PartitionData([
+            new PartitionValue(1000, "p", IcebergType.Long, 1L << 40),
+            new PartitionValue(1001, "f", IcebergType.Double, 1.5),
+            new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(1234)),
+        ]);
+        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooWide));
+    }
+
+    [Fact]
+    public async Task AListElementOrMapValueWithAnotherIdIsMissing()
+    {
+        // The file's list element carries id 99 and its map value id 98, not the 3 and 6 the schema gives them.
+        var elementField = new Field("element", A.Int64Type.Default, true, [new("PARQUET:field_id", "99")]);
+        var list = new ListArray.Builder(elementField);
+        list.Append();
+        ((Int64Array.Builder)list.ValueBuilder).Append(1);
+        list.Append();
+        ((Int64Array.Builder)list.ValueBuilder).Append(2).Append(3);
+
+        var keyField = new Field("key", A.StringType.Default, false, [new("PARQUET:field_id", "5")]);
+        var valueField = new Field("value", A.Int64Type.Default, true, [new("PARQUET:field_id", "98")]);
+        var mapType = new A.MapType(keyField, valueField);
+        var map = new MapArray.Builder(mapType);
+        map.Append();
+        ((StringArray.Builder)map.KeyBuilder).Append("a");
+        ((Int64Array.Builder)map.ValueBuilder).Append(10);
+        map.Append();
+
+        string file = await WriteAsync("l.parquet", Batch(
+            (new Field("ls", new A.ListType(elementField), true, [new("PARQUET:field_id", "2")]), list.Build()),
+            (new Field("mp", mapType, true, [new("PARQUET:field_id", "4")]), map.Build())));
+        var schema = new Schema(0, [
+            new NestedField(2, "ls", new ListType(3, IcebergType.Long, ElementRequired: false), false),
+            new NestedField(4, "mp", new MapType(5, IcebergType.String, 6, IcebergType.Long, ValueRequired: false), false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        var ls = (ListArray)batch.Column(0);
+        Assert.Equal(0, ls.NullCount);
+        Assert.Equal([1, 2], new[] { ls.GetValueLength(0), ls.GetValueLength(1) });
+        Assert.Equal(3, ls.Values.NullCount); // the lists keep their lengths, but no element is id 3
+        var mp = (MapArray)batch.Column(1);
+        Assert.Equal("a", ((StringArray)mp.Keys).GetString(0));
+        Assert.Equal(1, mp.Values.NullCount);
+
+        // A required element with another id is an error.
+        var required = new Schema(0, [new NestedField(2, "ls", new ListType(3, IcebergType.Long, ElementRequired: true), false)]);
+        var e = await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(required, file));
+        Assert.Contains("field id 99", e.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true, "UTC")] // an adjusted (timestamptz) column read as timestamp
+    [InlineData(false, null)] // a local (timestamp) column read as timestamptz
+    public async Task ATimestampAnnotatedWithTheOtherZoneIsRefused(bool readAsLocal, string? fileZone)
+    {
+        string file = await WriteAsync("ts.parquet", Batch((
+            new Field("ts", new A.TimestampType(A.TimeUnit.Microsecond, fileZone), true, [new("PARQUET:field_id", "1")]),
+            new TimestampArray.Builder(new A.TimestampType(A.TimeUnit.Microsecond, fileZone)).Append(new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).Build())));
+        IcebergType type = readAsLocal ? IcebergType.Timestamp : IcebergType.Timestamptz;
+
+        var e = await Assert.ThrowsAsync<NotSupportedException>(
+            () => ReadOneAsync(new Schema(0, [new NestedField(1, "ts", type, false)]), file));
+        Assert.Contains("timestamp", e.Message, StringComparison.Ordinal);
+
+        IcebergType same = readAsLocal ? IcebergType.Timestamptz : IcebergType.Timestamp;
+        var batch = await ReadOneAsync(new Schema(0, [new NestedField(1, "ts", same, false)]), file);
+        Assert.Equal(0L, ((TimestampArray)batch.Column(0)).Values[0]);
+    }
+
     [Theory]
     [InlineData("{}", "is not a list")]
     [InlineData("""[{"field-id": 1}]""", "has no names")]

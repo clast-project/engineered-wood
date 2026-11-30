@@ -53,6 +53,7 @@ public sealed class IcebergTableReader
     {
         if (plan is null)
             throw new ArgumentNullException(nameof(plan));
+        _metadata.ThrowIfDataInaccessible(plan.Snapshot);
         foreach (var task in plan.Tasks)
         {
             await foreach (var batch in ReadAsync(task, plan.Schema, cancellationToken).ConfigureAwait(false))
@@ -65,6 +66,9 @@ public sealed class IcebergTableReader
     /// <param name="schema">The schema to read the rows as: the plan's, or a projection of it.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="NotSupportedException">The task needs what this reader does not do yet; see the remarks.</exception>
+    /// <exception cref="UnsupportedTableFeatureException">
+    /// The table's format version is not supported, or the table or the data file is encrypted.
+    /// </exception>
     /// <exception cref="InvalidDataException">The data file cannot be read as the schema says.</exception>
     public async IAsyncEnumerable<RecordBatch> ReadAsync(
         FileScanTask task, Schema schema, [EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -73,6 +77,12 @@ public sealed class IcebergTableReader
             throw new ArgumentNullException(nameof(task));
         if (schema is null)
             throw new ArgumentNullException(nameof(schema));
+        // The planner refuses these already; a task built by hand must be refused as well, not read as plaintext.
+        _metadata.ThrowIfDataInaccessible(snapshot: null);
+        if (task.File.KeyMetadata is not null)
+            throw new UnsupportedTableFeatureException(
+                $"Data file '{task.File.FilePath}' is encrypted (it has key metadata); table encryption is not supported, " +
+                "so it cannot be read.");
         if (task.Deletes.Count > 0)
             throw new NotSupportedException(
                 $"{task.File.FilePath} has {task.Deletes.Count} delete file(s); applying deletes is not supported yet.");
@@ -125,7 +135,8 @@ public sealed class IcebergTableReader
 
         foreach (var field in spec.Fields)
         {
-            if (field.Transform is not IdentityTransform || field.SourceIds is not null)
+            // A v3 spec may spell a single source as "source-ids": [id]; SourceId is then that id.
+            if (field.Transform is not IdentityTransform || field.SourceIds is { Count: > 1 })
                 continue;
             foreach (var value in partition.Values)
             {
