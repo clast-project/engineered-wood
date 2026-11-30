@@ -13,10 +13,24 @@ namespace EngineeredWood.Parquet;
 /// </summary>
 public sealed record ParquetScan
 {
-    /// <summary>The columns to return, as <see cref="ParquetFileReader.ReadWithPositionsAsync(Predicate?, IReadOnlyList{string}?, CancellationToken)"/>
-    /// resolves them; null returns every column. Columns <see cref="RowFilter"/> reads but this does not name
-    /// are read for the filter and left out of the result.</summary>
-    public IReadOnlyList<string>? Columns { get; init; }
+    /// <summary>The columns to return, as
+    /// <see cref="ParquetFileReader.ReadWithPositionsAsync(Predicate?, IReadOnlyList{string}?, CancellationToken)"/>
+    /// resolves them; null returns every column. Columns <see cref="RowFilter"/> reads but this does not name are read
+    /// for the filter and left out of the result. Setting this sets <see cref="Selection"/>; null when
+    /// <see cref="Selection"/> is not by name.</summary>
+    public IReadOnlyList<string>? Columns
+    {
+        get => Selection.Names;
+        init => Selection = ColumnSelection.FromNames(value);
+    }
+
+    /// <summary>
+    /// The columns to return, by name or by field id (see <see cref="ColumnSelection"/>); the default returns every
+    /// column. <see cref="Columns"/> is this, by name. A <see cref="RowFilter"/> column the selection does not cover is
+    /// read for the filter and left out of the result; one it covers only in part (a struct some of whose fields it
+    /// selects) is refused.
+    /// </summary>
+    public ColumnSelection Selection { get; init; }
 
     /// <summary>
     /// Prunes row groups and pages, as <see cref="ParquetReadOptions.Filter"/> does: a superset, never applied

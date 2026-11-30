@@ -177,10 +177,44 @@ public sealed class SchemaDescriptor
     }
 
     /// <summary>
-    /// Resolves Parquet field_ids to top-level column names.
-    /// For leaf columns, returns the dotted path. For group columns
-    /// (struct, list, map), returns the top-level group name.
-    /// Returns null for any field_id that is not found.
+    /// The node that carries Parquet <c>field_id</c> <paramref name="fieldId"/>, at any depth, or null when none does.
+    /// Its <see cref="SchemaNode.Path"/> names it unambiguously.
+    /// </summary>
+    /// <exception cref="ParquetFormatException">Two elements of the schema carry the id.</exception>
+    public SchemaNode? FindFieldId(int fieldId)
+    {
+        var byId = Volatile.Read(ref _byFieldId);
+        if (byId is null)
+        {
+            byId = new Dictionary<int, SchemaNode?>();
+            IndexFieldIds(Root, byId);
+            Volatile.Write(ref _byFieldId, byId);
+        }
+
+        if (!byId.TryGetValue(fieldId, out var node))
+            return null;
+        return node ?? throw new ParquetFormatException(
+            $"Field id {fieldId} is carried by more than one element of the schema, so it names no one column.");
+    }
+
+    // By field id, the node that carries it, or null for an id two nodes carry. Built on first use; a race builds it
+    // twice, the same.
+    private Dictionary<int, SchemaNode?>? _byFieldId;
+
+    private static void IndexFieldIds(SchemaNode node, Dictionary<int, SchemaNode?> byId)
+    {
+        foreach (var child in node.Children)
+        {
+            if (child.FieldId is int id)
+                byId[id] = byId.ContainsKey(id) ? null : child;
+            IndexFieldIds(child, byId);
+        }
+    }
+
+    /// <summary>
+    /// Resolves Parquet field_ids to the names of the top-level columns that hold them: the column itself for a
+    /// top-level id, and the top-level group for an id nested anywhere below one. Null for any field_id that is not
+    /// found. <see cref="FindFieldId"/> resolves an id to the node itself.
     /// </summary>
     public IReadOnlyList<string?> ResolveFieldIds(IReadOnlyList<int> fieldIds)
     {

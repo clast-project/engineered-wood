@@ -152,10 +152,10 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Gets the file's schema as an Arrow <see cref="Apache.Arrow.Schema"/>, without reading
-    /// any data. This is the schema every <see cref="RecordBatch"/> from
-    /// <see cref="ReadAllAsync"/> carries — and the only way to observe it for a file with no
-    /// row groups, which yields no batches at all.
+    /// Gets the file's schema as an Arrow <see cref="Apache.Arrow.Schema"/>, without reading any data. This is the
+    /// schema every <see cref="RecordBatch"/> from
+    /// <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> carries — and the only way to observe it
+    /// for a file with no row groups, which yields no batches at all.
     /// </summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     public async ValueTask<Apache.Arrow.Schema> GetArrowSchemaAsync(
@@ -184,12 +184,26 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An Arrow RecordBatch containing the requested columns.</returns>
-    public async ValueTask<RecordBatch> ReadRowGroupAsync(
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public ValueTask<RecordBatch> ReadRowGroupAsync(
         int rowGroupIndex,
         IReadOnlyList<string>? columnNames = null,
+        CancellationToken cancellationToken = default) =>
+        ReadRowGroupAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ReadRowGroupAsync(int, IReadOnlyList{string}?, CancellationToken)"/>, reading the columns
+    /// <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="rowGroupIndex">Zero-based index of the row group to read.</param>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async ValueTask<RecordBatch> ReadRowGroupAsync(
+        int rowGroupIndex,
+        ColumnSelection columns,
         CancellationToken cancellationToken = default)
     {
-        var ctx = await PrepareRowGroupAsync(rowGroupIndex, columnNames, cancellationToken)
+        var ctx = await PrepareRowGroupAsync(rowGroupIndex, columns, cancellationToken)
             .ConfigureAwait(false);
 
         // Read all column chunks in parallel via ReadRangesAsync
@@ -228,12 +242,24 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An async enumerable of RecordBatches, one per row group.</returns>
-    public async IAsyncEnumerable<RecordBatch> ReadAllAsync(
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public IAsyncEnumerable<RecordBatch> ReadAllAsync(
         IReadOnlyList<string>? columnNames = null,
+        CancellationToken cancellationToken = default) =>
+        ReadAllAsync(ColumnSelection.FromNames(columnNames), cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/>, reading the columns
+    /// <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async IAsyncEnumerable<RecordBatch> ReadAllAsync(
+        ColumnSelection columns,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken = default)
     {
-        await foreach (var positioned in ReadPositionedAsync(_options.Filter, columnNames, skipRows: null, cancellationToken)
+        await foreach (var positioned in ReadPositionedAsync(_options.Filter, columns, skipRows: null, cancellationToken)
             .ConfigureAwait(false))
         {
             yield return positioned.Batch;
@@ -241,10 +267,11 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Streams the rows <paramref name="filter"/> might match, pruned as <see cref="ReadAllAsync"/> prunes
-    /// under <see cref="ParquetReadOptions.Filter"/>, pairing each batch with the file position of its
-    /// first row: for a layer that keys rows by position (deletion vectors, row ids, positional deletes)
-    /// and so cannot count them itself once rows are skipped.
+    /// Streams the rows <paramref name="filter"/> might match, pruned as
+    /// <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> prunes under
+    /// <see cref="ParquetReadOptions.Filter"/>, pairing each batch with the file position of its first row: for a layer
+    /// that keys rows by position (deletion vectors, row ids, positional deletes) and so cannot count them itself once
+    /// rows are skipped.
     /// </summary>
     /// <remarks>
     /// <para>Row groups are pruned by statistics, then by dictionary pages and Bloom filters as
@@ -254,15 +281,31 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// the page index too. The result is a superset: rows are not filtered. Batches come in file order
     /// and never span skipped rows.</para>
     /// </remarks>
-    /// <param name="filter">The predicate; null reads every row under
-    /// <see cref="ParquetReadOptions.Filter"/> instead, as <see cref="ReadAllAsync"/> does.</param>
+    /// <param name="filter">The predicate; null reads every row under <see cref="ParquetReadOptions.Filter"/> instead,
+    /// as <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> does.</param>
     /// <param name="columnNames">Optional list of column names to read. If null, reads all columns.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
     public IAsyncEnumerable<PositionedRecordBatch> ReadWithPositionsAsync(
         EngineeredWood.Expressions.Predicate? filter,
         IReadOnlyList<string>? columnNames = null,
         CancellationToken cancellationToken = default) =>
-        ReadPositionedAsync(filter ?? _options.Filter, columnNames, skipRows: null, cancellationToken);
+        ReadPositionedAsync(filter ?? _options.Filter, ColumnSelection.FromNames(columnNames), skipRows: null, cancellationToken);
+
+    /// <summary>
+    /// As
+    /// <see cref="ReadWithPositionsAsync(EngineeredWood.Expressions.Predicate?, IReadOnlyList{string}?, CancellationToken)"/>,
+    /// reading the columns <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="filter">The predicate; null reads every row under <see cref="ParquetReadOptions.Filter"/>
+    /// instead.</param>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public IAsyncEnumerable<PositionedRecordBatch> ReadWithPositionsAsync(
+        EngineeredWood.Expressions.Predicate? filter,
+        ColumnSelection columns,
+        CancellationToken cancellationToken = default) =>
+        ReadPositionedAsync(filter ?? _options.Filter, columns, skipRows: null, cancellationToken);
 
     /// <summary>
     /// As <see cref="ReadWithPositionsAsync(EngineeredWood.Expressions.Predicate?, IReadOnlyList{string}?, CancellationToken)"/>,
@@ -287,21 +330,39 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// <see cref="EngineeredWood.IO.CoalescingOptions.MaxGapBytes"/> (1 MiB by default), as they do for any
     /// pruned group or unprojected column. A skipped group larger than the gap is never read.</para>
     /// </remarks>
-    /// <param name="filter">The predicate; null reads every row under
-    /// <see cref="ParquetReadOptions.Filter"/> instead, as <see cref="ReadAllAsync"/> does.</param>
+    /// <param name="filter">The predicate; null reads every row under <see cref="ParquetReadOptions.Filter"/> instead,
+    /// as <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> does.</param>
     /// <param name="columnNames">The columns to read; null reads all of them.</param>
     /// <param name="skipRows">The row groups to skip; null skips none beyond what pruning skips.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
     public IAsyncEnumerable<PositionedRecordBatch> ReadWithPositionsAsync(
         EngineeredWood.Expressions.Predicate? filter,
         IReadOnlyList<string>? columnNames,
         RowSkipPredicate? skipRows,
         CancellationToken cancellationToken) =>
-        ReadPositionedAsync(filter ?? _options.Filter, columnNames, skipRows, cancellationToken);
+        ReadPositionedAsync(filter ?? _options.Filter, ColumnSelection.FromNames(columnNames), skipRows, cancellationToken);
+
+    /// <summary>
+    /// As
+    /// <see cref="ReadWithPositionsAsync(EngineeredWood.Expressions.Predicate?, IReadOnlyList{string}?, RowSkipPredicate?, CancellationToken)"/>,
+    /// reading the columns <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="filter">The predicate; null reads every row under <see cref="ParquetReadOptions.Filter"/>
+    /// instead.</param>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="skipRows">The row groups to skip; null skips none beyond what pruning skips.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public IAsyncEnumerable<PositionedRecordBatch> ReadWithPositionsAsync(
+        EngineeredWood.Expressions.Predicate? filter,
+        ColumnSelection columns,
+        RowSkipPredicate? skipRows,
+        CancellationToken cancellationToken) =>
+        ReadPositionedAsync(filter ?? _options.Filter, columns, skipRows, cancellationToken);
 
     private async IAsyncEnumerable<PositionedRecordBatch> ReadPositionedAsync(
         EngineeredWood.Expressions.Predicate? filter,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         RowSkipPredicate? skipRows,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken)
@@ -360,7 +421,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </summary>
     internal async IAsyncEnumerable<RowGroupPlan> PlanRowGroupsAsync(
         EngineeredWood.Expressions.Predicate? filter,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         RowSkipPredicate? skipRows,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken,
@@ -417,7 +478,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     internal async IAsyncEnumerable<RowGroupPlan> PlanRowGroupsAsync(
         FileMetaData metadata,
         EngineeredWood.Expressions.Predicate? filter,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         RowSkipPredicate? skipRows,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken,
@@ -530,7 +591,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// <paramref name="io"/>, when given, is read in place of the file: one holding bytes fetched ahead.</summary>
     internal async IAsyncEnumerable<PositionedRecordBatch> ReadPlannedAsync(
         RowGroupPlan plan,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, AnswerPlan>? answers = null,
@@ -592,7 +653,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// fraction of what the group decodes to, so holding them keeps what batching saves. Null otherwise.
     /// </summary>
     private async ValueTask<PrefetchedFile?> TryPrefetchUnbudgetedAsync(
-        RowGroupPlan plan, IReadOnlyList<string>? columnNames, CancellationToken cancellationToken)
+        RowGroupPlan plan, ColumnSelection columnNames, CancellationToken cancellationToken)
     {
         if (_file is not IReadConcurrencyHint { PreferredConcurrentReads: >= 1 })
             return null;
@@ -625,16 +686,19 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// ran serially at fetch-plus-decode per row group. A read of some rows only fetches the pages it needs, as
     /// it decodes them, and so does a read with a chunk too large to fetch in one buffer
     /// (<see cref="TryPrefetch"/>).</item>
-    /// <item>The first batch reserves what the pages it decodes hold when the read's page maps come from
-    /// OffsetIndexes, else its share (<see cref="FirstBatchBytes"/>) of the row group's estimated decoded size
-    /// (<see cref="DecodedBytes"/>) (<see cref="FirstBatchReservationAsync"/>); either grown by how far decoded row
-    /// groups have exceeded theirs so far (<paramref name="growth"/>). Later batches of the same row group reserve
-    /// the largest batch it has produced.</item>
+    /// <item>The first batch reserves what the pages it decodes hold when the read's page maps come from OffsetIndexes,
+    /// else its share
+    /// (<see cref="FirstBatchBytes(long, long, RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>)
+    /// of the row group's estimated decoded size
+    /// (<see cref="DecodedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>)
+    /// (<see cref="FirstBatchReservationAsync(RowGroupPlan, ColumnSelection, DecodedGrowth, CancellationToken)"/>);
+    /// either grown by how far decoded row groups have exceeded theirs so far (<paramref name="growth"/>). Later
+    /// batches of the same row group reserve the largest batch it has produced.</item>
     /// </list>
     /// </summary>
     internal async IAsyncEnumerable<PositionedRecordBatch> ReadPlannedAsync(
         RowGroupPlan plan,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         ScanReservation reservation,
         DecodedGrowth growth,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
@@ -765,7 +829,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// with no usable OffsetIndex gets its page map from a header scan, which reads and holds the whole chunk.
     /// </summary>
     internal static (long Uncompressed, long Compressed) PlannedBytes(
-        RowGroup rowGroup, SchemaDescriptor schema, IReadOnlyList<string>? columnNames, IReadOnlyList<RowRange>? ranges)
+        RowGroup rowGroup, SchemaDescriptor schema, ColumnSelection columnNames, IReadOnlyList<RowRange>? ranges)
     {
         var (columns, chunks) = ResolveColumns(schema, rowGroup, columnNames);
         long uncompressed = 0, compressed = 0;
@@ -805,12 +869,13 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// then learns);</item>
     /// <item>anything else, the footer's uncompressed size;</item>
     /// </list>
-    /// plus a validity bitmap for a column that may be null, and never less than the footer's size. Rows are the
-    /// ones <paramref name="ranges"/> keeps. A read with a nested column is decoded whole and then sliced, and is
-    /// sized by the footer as before (<see cref="PlannedBytes"/>).
+    /// plus a validity bitmap for a column that may be null, and never less than the footer's size. Rows are the ones
+    /// <paramref name="ranges"/> keeps. A read with a nested column is decoded whole and then sliced, and is sized by
+    /// the footer as before
+    /// (<see cref="PlannedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>).
     /// </summary>
     internal long DecodedBytes(
-        RowGroup rowGroup, SchemaDescriptor schema, IReadOnlyList<string>? columnNames, IReadOnlyList<RowRange>? ranges)
+        RowGroup rowGroup, SchemaDescriptor schema, ColumnSelection columnNames, IReadOnlyList<RowRange>? ranges)
     {
         var (columns, chunks) = ResolveColumns(schema, rowGroup, columnNames);
         for (int c = 0; c < columns.Count; c++)
@@ -856,17 +921,19 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// The reservation for the first batch of a read of whole row groups, before one has been measured: the largest
-    /// first batch (<see cref="FirstBatchBytes"/> of <see cref="DecodedBytes"/>) of any row group the read decodes.
-    /// <paramref name="skipped"/>, given a row group's first row and row count, says whether the read skips it unread
-    /// (a deletion vector deleting it in full). For a host that reads the file through this reader but outside a
-    /// planned parallel read, such as Delta's change feed and compaction (#846): the footer's uncompressed size it
-    /// reserved before was 10-20x short for dictionary or run-length-encoded columns.
-    /// <paramref name="addedBytesPerRow"/> is what the host adds to each row before it hands the batch on, which is
-    /// the size its scan settles: a change feed's columns; <paramref name="addedBytesPerDecodedRow"/> what it adds per
-    /// row decoded (<see cref="ScanReservation.AddedBytesPerDecodedRow"/>).
+    /// first batch
+    /// (<see cref="FirstBatchBytes(long, long, RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>
+    /// of <see cref="DecodedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>) of any row
+    /// group the read decodes. <paramref name="skipped"/>, given a row group's first row and row count, says whether
+    /// the read skips it unread (a deletion vector deleting it in full). For a host that reads the file through this
+    /// reader but outside a planned parallel read, such as Delta's change feed and compaction (#846): the footer's
+    /// uncompressed size it reserved before was 10-20x short for dictionary or run-length-encoded columns.
+    /// <paramref name="addedBytesPerRow"/> is what the host adds to each row before it hands the batch on, which is the
+    /// size its scan settles: a change feed's columns; <paramref name="addedBytesPerDecodedRow"/> what it adds per row
+    /// decoded (<see cref="ScanReservation.AddedBytesPerDecodedRow"/>).
     /// </summary>
     internal async ValueTask<long> LargestFirstBatchBytesAsync(
-        IReadOnlyList<string>? columnNames, Func<long, long, bool>? skipped, CancellationToken cancellationToken,
+        ColumnSelection columnNames, Func<long, long, bool>? skipped, CancellationToken cancellationToken,
         long addedBytesPerRow = 0, long addedBytesPerDecodedRow = 0)
     {
         var metadata = await ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
@@ -895,9 +962,9 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// What <paramref name="rows"/> rows of the flat <paramref name="column"/> decode to in Arrow buffers, as
-    /// <see cref="DecodedBytes"/> sizes them: <paramref name="encodedBytes"/> is the encoded size of the same rows,
-    /// the floor and the size of anything not sized by type, and <paramref name="byteArrayBytes"/> the bytes of
-    /// a string or binary column's values.
+    /// <see cref="DecodedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/> sizes them:
+    /// <paramref name="encodedBytes"/> is the encoded size of the same rows, the floor and the size of anything not
+    /// sized by type, and <paramref name="byteArrayBytes"/> the bytes of a string or binary column's values.
     /// </summary>
     private long ColumnDecodedBytes(ColumnDescriptor column, long rows, long encodedBytes, long byteArrayBytes)
     {
@@ -921,13 +988,14 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// What a parallel read of <paramref name="plan"/> reserves for its first batch: from the pages it decodes
-    /// where the read builds its page maps from OffsetIndexes (<see cref="FirstBatchFromPagesAsync"/>), else its
-    /// share of the row group's decoded estimate (<see cref="FirstBatchBytes"/>); either grown by
-    /// <paramref name="growth"/>. Also the OffsetIndex bytes read on the way, for the read to reuse.
+    /// What a parallel read of <paramref name="plan"/> reserves for its first batch: from the pages it decodes where
+    /// the read builds its page maps from OffsetIndexes (<see cref="FirstBatchFromPagesAsync"/>), else its share of the
+    /// row group's decoded estimate
+    /// (<see cref="FirstBatchBytes(long, long, RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>);
+    /// either grown by <paramref name="growth"/>. Also the OffsetIndex bytes read on the way, for the read to reuse.
     /// </summary>
     internal async ValueTask<FirstBatchEstimate> FirstBatchReservationAsync(
-        RowGroupPlan plan, IReadOnlyList<string>? columnNames, DecodedGrowth growth, CancellationToken cancellationToken)
+        RowGroupPlan plan, ColumnSelection columnNames, DecodedGrowth growth, CancellationToken cancellationToken)
     {
         var (pages, offsetIndexes) = await FirstBatchFromPagesAsync(plan, columnNames, cancellationToken)
             .ConfigureAwait(false);
@@ -945,12 +1013,16 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// A first batch's reservation (<see cref="FirstBatchReservationAsync"/>), and what <see cref="DecodedGrowth"/>
-    /// measures decoded sizes against: <paramref name="Baseline"/>, the estimate before growth, of the same
-    /// buffers as the measurement (#847 review). From pages, that is the first batch, which holds the whole pages
-    /// it touches; otherwise the whole read's <see cref="DecodedBytes"/>, measured only when it is read as one
-    /// batch. Measuring a range inside a large page against the rows it kept learnt ~100x, which the page
-    /// estimate, already covering the page, then multiplied.
+    /// A first batch's reservation
+    /// (<see cref="FirstBatchReservationAsync(RowGroupPlan, ColumnSelection, DecodedGrowth, CancellationToken)"/>), and
+    /// what
+    /// <see cref="DecodedGrowth"/>
+    /// measures decoded sizes against: <paramref name="Baseline"/>, the estimate before growth, of the same buffers as
+    /// the measurement (#847 review). From pages, that is the first batch, which holds the whole pages it touches;
+    /// otherwise the whole read's
+    /// <see cref="DecodedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>, measured only
+    /// when it is read as one batch. Measuring a range inside a large page against the rows it kept learnt ~100x, which
+    /// the page estimate, already covering the page, then multiplied.
     /// </summary>
     internal readonly record struct FirstBatchEstimate(
         long Reserved, long Baseline, bool FromPages, Dictionary<long, byte[]>? OffsetIndexes);
@@ -959,7 +1031,8 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// The reservation for the first batch of a batched read of a flat row group, from the pages that batch
     /// decodes (#846), and the OffsetIndex bytes it read to find them, for the read's page maps; a null size
     /// when the read is not cut into batches by page maps, or a column has no usable OffsetIndex, and
-    /// <see cref="FirstBatchBytes"/> stands.
+    /// <see cref="FirstBatchBytes(long, long, RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>
+    /// stands.
     /// <para>A batch is a slice of whole decoded pages and keeps their buffers (<c>DecodedRows</c>), so it holds
     /// every row of each page it touches, not only its own. The footer cannot say how many that is;
     /// an OffsetIndex can. Each column is sized by type over those rows (<see cref="ColumnDecodedBytes"/>), a
@@ -976,7 +1049,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// <paramref name="batches"/> says which batch is sized (<see cref="PageBatches"/>).</para>
     /// </summary>
     private async ValueTask<(long? Bytes, Dictionary<long, byte[]>? OffsetIndexes)> FirstBatchFromPagesAsync(
-        RowGroupPlan plan, IReadOnlyList<string>? columnNames, CancellationToken cancellationToken,
+        RowGroupPlan plan, ColumnSelection columnNames, CancellationToken cancellationToken,
         IReadOnlyCollection<string>? sized = null, IReadOnlyCollection<string>? answered = null,
         IReadOnlyList<string>? fetchAlso = null, IReadOnlyDictionary<long, byte[]>? readAhead = null,
         PageBatches batches = PageBatches.First)
@@ -1035,7 +1108,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             Want(range);
         if (fetchAlso is { Count: > 0 })
         {
-            var also = await PrepareRowGroupAsync(plan.Index, fetchAlso, cancellationToken).ConfigureAwait(false);
+            var also = await PrepareRowGroupAsync(plan.Index, ColumnSelection.FromNames(fetchAlso), cancellationToken).ConfigureAwait(false);
             for (int i = 0; i < also.Count; i++)
             {
                 var chunk = also.Chunks[i];
@@ -1224,7 +1297,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </summary>
     internal long FirstBatchBytes(
         long groupBytes, long footerBytes, RowGroup rowGroup, SchemaDescriptor schema,
-        IReadOnlyList<string>? columnNames, IReadOnlyList<RowRange>? ranges)
+        ColumnSelection columnNames, IReadOnlyList<RowRange>? ranges)
     {
         var (columns, _) = ResolveColumns(schema, rowGroup, columnNames);
         foreach (var column in columns)
@@ -1284,11 +1357,12 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// How much larger decoded batches have come out than their row group's estimate (<see cref="DecodedBytes"/>),
-    /// across the row groups of one parallel read: the largest ratio seen, never below 1. The estimate is exact
-    /// for fixed-width columns but takes a string column's bytes from the footer, which UNDERestimates
-    /// dictionary-encoded strings, so without this every row group would reserve too little before its decode,
-    /// not only the first. Shared by the read's producers, hence the lock.
+    /// How much larger decoded batches have come out than their row group's estimate
+    /// (<see cref="DecodedBytes(RowGroup, SchemaDescriptor, ColumnSelection, IReadOnlyList{RowRange}?)"/>), across the
+    /// row groups of one parallel read: the largest ratio seen, never below 1. The estimate is exact for fixed-width
+    /// columns but takes a string column's bytes from the footer, which UNDERestimates dictionary-encoded strings, so
+    /// without this every row group would reserve too little before its decode, not only the first. Shared by the
+    /// read's producers, hence the lock.
     /// </summary>
     internal sealed class DecodedGrowth
     {
@@ -1328,11 +1402,25 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An async enumerable of RecordBatches.</returns>
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
     public IAsyncEnumerable<RecordBatch> ReadRowGroupBatchesAsync(
         int rowGroupIndex,
         IReadOnlyList<string>? columnNames = null,
         CancellationToken cancellationToken = default) =>
-        ReadBatchesAsync(rowGroupIndex, columnNames, ranges: null, offsetIndexes: null, cancellationToken);
+        ReadBatchesAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), ranges: null, offsetIndexes: null, cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ReadRowGroupBatchesAsync(int, IReadOnlyList{string}?, CancellationToken)"/>, reading the columns
+    /// <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="rowGroupIndex">Zero-based index of the row group to read.</param>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public IAsyncEnumerable<RecordBatch> ReadRowGroupBatchesAsync(
+        int rowGroupIndex,
+        ColumnSelection columns,
+        CancellationToken cancellationToken = default) =>
+        ReadBatchesAsync(rowGroupIndex, columns, ranges: null, offsetIndexes: null, cancellationToken);
 
     /// <summary>
     /// Streams only the rows of a row group that lie in <paramref name="ranges"/>, as
@@ -1340,11 +1428,10 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// those rows are in wherever a column has an OffsetIndex.
     /// </summary>
     /// <remarks>
-    /// <para>Batches follow the ranges in order, and a batch never spans the gap between two ranges;
-    /// a range longer than <see cref="ParquetReadOptions.BatchSize"/> or
-    /// <see cref="ParquetReadOptions.MaxBatchByteSize"/> allows is split as
-    /// <see cref="ReadRowGroupBatchesAsync"/> splits a row group. So the rows so far, counted across
-    /// the ranges in order, locate each batch's first row in the file.</para>
+    /// <para>Batches follow the ranges in order, and a batch never spans the gap between two ranges; a range longer
+    /// than <see cref="ParquetReadOptions.BatchSize"/> or <see cref="ParquetReadOptions.MaxBatchByteSize"/> allows is
+    /// split as <see cref="ReadRowGroupBatchesAsync(int, IReadOnlyList{string}?, CancellationToken)"/> splits a row
+    /// group. So the rows so far, counted across the ranges in order, locate each batch's first row in the file.</para>
     /// <para>A column without a usable OffsetIndex is read whole and cut to the ranges, and so is
     /// every column of a row group with a nested column: the rows are the same, only the saving is
     /// lost.</para>
@@ -1354,10 +1441,27 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// <param name="columnNames">Optional list of column names to read. If null, reads all columns.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="ArgumentException">A range is empty, outside the row group, or out of order.</exception>
-    public async IAsyncEnumerable<RecordBatch> ReadRowRangesAsync(
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public IAsyncEnumerable<RecordBatch> ReadRowRangesAsync(
         int rowGroupIndex,
         IReadOnlyList<RowRange> ranges,
         IReadOnlyList<string>? columnNames = null,
+        CancellationToken cancellationToken = default) =>
+        ReadRowRangesAsync(rowGroupIndex, ranges, ColumnSelection.FromNames(columnNames), cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ReadRowRangesAsync(int, IReadOnlyList{RowRange}, IReadOnlyList{string}?, CancellationToken)"/>,
+    /// reading the columns <paramref name="columns"/> selects.
+    /// </summary>
+    /// <param name="rowGroupIndex">Zero-based index of the row group to read.</param>
+    /// <param name="ranges">Ascending, disjoint, non-empty ranges of rows within the row group.</param>
+    /// <param name="columns">The columns to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="ArgumentException">A range is empty, outside the row group, or out of order.</exception>
+    public async IAsyncEnumerable<RecordBatch> ReadRowRangesAsync(
+        int rowGroupIndex,
+        IReadOnlyList<RowRange> ranges,
+        ColumnSelection columns,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
         CancellationToken cancellationToken = default)
     {
@@ -1385,7 +1489,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         if (ranges.Count == 0)
             yield break;
 
-        await foreach (var batch in ReadBatchesAsync(rowGroupIndex, columnNames, ranges, offsetIndexes: null, cancellationToken)
+        await foreach (var batch in ReadBatchesAsync(rowGroupIndex, columns, ranges, offsetIndexes: null, cancellationToken)
             .ConfigureAwait(false))
         {
             yield return batch;
@@ -1393,7 +1497,8 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// The batched read behind <see cref="ReadRowGroupBatchesAsync"/> and <see cref="ReadRowRangesAsync"/>:
+    /// The batched read behind <see cref="ReadRowGroupBatchesAsync(int, IReadOnlyList{string}?, CancellationToken)"/>
+    /// and <see cref="ReadRowRangesAsync(int, IReadOnlyList{RowRange}, IReadOnlyList{string}?, CancellationToken)"/>:
     /// the rows in <paramref name="ranges"/>, or the whole row group when that is null.
     /// <paramref name="offsetIndexes"/> holds OffsetIndex bytes already read, by file offset.
     /// </summary>
@@ -1409,7 +1514,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// read of a whole flat group that comes back as one batch; the caller makes sure it does.</param>
     private async IAsyncEnumerable<RecordBatch> ReadBatchesAsync(
         int rowGroupIndex,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         IReadOnlyList<RowRange>? ranges,
         IReadOnlyDictionary<long, byte[]>? offsetIndexes,
         [System.Runtime.CompilerServices.EnumeratorCancellation]
@@ -2459,7 +2564,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         IReadOnlyList<string>? columnNames = null,
         CancellationToken cancellationToken = default)
     {
-        var ctx = await PrepareRowGroupAsync(rowGroupIndex, columnNames, cancellationToken)
+        var ctx = await PrepareRowGroupAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), cancellationToken)
             .ConfigureAwait(false);
 
         var results = new ColumnResult[ctx.Count];
@@ -2489,7 +2594,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         IReadOnlyList<string>? columnNames = null,
         CancellationToken cancellationToken = default)
     {
-        var ctx = await PrepareRowGroupAsync(rowGroupIndex, columnNames, cancellationToken)
+        var ctx = await PrepareRowGroupAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), cancellationToken)
             .ConfigureAwait(false);
 
         var buffers = await _file.ReadRangesAsync(ctx.Ranges, cancellationToken)
@@ -2551,7 +2656,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         IReadOnlyList<string>? columnNames = null,
         CancellationToken cancellationToken = default)
     {
-        var ctx = await PrepareRowGroupAsync(rowGroupIndex, columnNames, cancellationToken)
+        var ctx = await PrepareRowGroupAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), cancellationToken)
             .ConfigureAwait(false);
 
         var results = new ColumnResult[ctx.Count];
@@ -2599,7 +2704,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
     private async ValueTask<RowGroupContext> PrepareRowGroupAsync(
         int rowGroupIndex,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         CancellationToken cancellationToken)
     {
 #if NET8_0_OR_GREATER
@@ -2646,7 +2751,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
         // Build the effective schema root: full root when reading all columns,
         // or a pruned root containing only the selected top-level children.
-        var effectiveRoot = columnNames == null
+        var effectiveRoot = columnNames.IsAll
             ? schema.Root
             : PruneSchemaRoot(schema.Root, selectedColumns);
 
@@ -3096,18 +3201,19 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// The leaves <paramref name="columnNames"/> select, with their chunks. For a read (<paramref name="forAssembly"/>),
-    /// in the order its assembly consumes them (<see cref="NormalizeNestedSelection"/>); otherwise as named, one entry
-    /// per leaf named and in that order, as <see cref="ReadPageIndexAsync"/> promises (#816 review: assembly order
-    /// reordered and expanded its entries).
+    /// The leaves <paramref name="columnNames"/> select, with their chunks (see <see cref="ColumnSelection"/>). For a
+    /// read (<paramref name="forAssembly"/>), in the order its assembly consumes them
+    /// (<see cref="NormalizeNestedSelection"/>); otherwise as named, one entry per leaf named and in that order, as
+    /// <see cref="ReadPageIndexAsync(int, IReadOnlyList{string}?, CancellationToken)"/> promises (#816 review: assembly
+    /// order reordered and expanded its entries).
     /// </summary>
     private static (IReadOnlyList<ColumnDescriptor>, IReadOnlyList<ColumnChunk>) ResolveColumns(
         SchemaDescriptor schema,
         RowGroup rowGroup,
-        IReadOnlyList<string>? columnNames,
+        ColumnSelection columnNames,
         bool forAssembly = true)
     {
-        if (columnNames == null)
+        if (columnNames.IsAll)
         {
             // All leaf columns (flat, struct, list, map)
             var allColumns = new List<ColumnDescriptor>();
@@ -3120,10 +3226,30 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             return (allColumns, allChunks);
         }
 
-        var columns = new List<ColumnDescriptor>(columnNames.Count);
-        var chunks = new List<ColumnChunk>(columnNames.Count);
+        var columns = new List<ColumnDescriptor>();
+        var chunks = new List<ColumnChunk>();
 
-        foreach (var name in columnNames)
+        // By field id first: each node an id names, with every leaf below it, in schema order. A leaf two ids reach
+        // (a struct's and one of its fields') is taken once. Names follow, as a selected read adds them.
+        var fieldIdNodes = columnNames.FieldIdNodes(schema);
+        if (fieldIdNodes.Count > 0)
+        {
+            var taken = new HashSet<ColumnDescriptor>();
+            foreach (var node in fieldIdNodes)
+            {
+                for (int i = 0; i < schema.Columns.Count; i++)
+                {
+                    var col = schema.Columns[i];
+                    if (IsUnder(col.SchemaNode, node) && taken.Add(col))
+                    {
+                        columns.Add(col);
+                        chunks.Add(rowGroup.Columns[i]);
+                    }
+                }
+            }
+        }
+
+        foreach (var name in columnNames.Names ?? [])
         {
             bool found = false;
 
@@ -3164,11 +3290,21 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             }
 
             if (!found)
-                throw new ArgumentException(
-                    $"Column '{name}' was not found in the schema.", nameof(columnNames));
+                throw new ArgumentException($"Column '{name}' was not found in the schema.", "columnNames");
         }
 
         return forAssembly ? NormalizeNestedSelection(schema, rowGroup, columns, chunks) : (columns, chunks);
+    }
+
+    // Whether node is ancestor or lies below it.
+    private static bool IsUnder(SchemaNode node, SchemaNode ancestor)
+    {
+        for (SchemaNode? n = node; n is not null; n = n.Parent)
+        {
+            if (ReferenceEquals(n, ancestor))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -3594,18 +3730,18 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
     /// <summary>
     /// Returns a <see cref="BitArray"/> indicating which row groups might contain a row matching
-    /// <paramref name="filter"/>: the per-read form of <see cref="ParquetReadOptions.Filter"/>, deciding
-    /// each row group exactly as <see cref="ReadAllAsync"/> does under that option (column statistics,
-    /// then dictionary pages when <see cref="ParquetReadOptions.FilterUseDictionaries"/> is set, then
-    /// Bloom filters when <see cref="ParquetReadOptions.FilterUseBloomFilters"/> is set) without reading
-    /// any data pages.
+    /// <paramref name="filter"/>: the per-read form of <see cref="ParquetReadOptions.Filter"/>, deciding each row group
+    /// exactly as <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> does under that option (column
+    /// statistics, then dictionary pages when <see cref="ParquetReadOptions.FilterUseDictionaries"/> is set, then Bloom
+    /// filters when <see cref="ParquetReadOptions.FilterUseBloomFilters"/> is set) without reading any data pages.
     /// </summary>
     /// <remarks>
-    /// Use this rather than <see cref="ParquetReadOptions.Filter"/> when one reader configuration serves
-    /// reads with different intents, or when the caller needs each row's position in the file: read the
-    /// candidates with <see cref="ReadRowGroupBatchesAsync"/> and count the rows of the skipped groups
-    /// from <see cref="RowGroup.NumRows"/>. <see cref="ReadAllAsync"/> under a filter drops row groups
-    /// silently, so a position computed by counting its batches is wrong after the first skipped group.
+    /// Use this rather than <see cref="ParquetReadOptions.Filter"/> when one reader configuration serves reads with
+    /// different intents, or when the caller needs each row's position in the file: read the candidates with
+    /// <see cref="ReadRowGroupBatchesAsync(int, IReadOnlyList{string}?, CancellationToken)"/> and count the rows of the
+    /// skipped groups from <see cref="RowGroup.NumRows"/>.
+    /// <see cref="ReadAllAsync(IReadOnlyList{string}?, CancellationToken)"/> under a filter drops row groups silently,
+    /// so a position computed by counting its batches is wrong after the first skipped group.
     /// <para>References are resolved against the file's leaf columns by dotted path (or bare name for a
     /// top-level leaf); one that resolves to nothing evaluates Unknown and keeps the row group. The
     /// result is a superset: rows of a candidate row group are not filtered.</para>
@@ -3687,7 +3823,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         }
 
         var (ranges, _) = await NarrowByPageIndexAsync(
-                filter, rowGroupIndex, rowGroup, schema, accessor, readProjection: false, projection: null,
+                filter, rowGroupIndex, rowGroup, schema, accessor, readProjection: false, projection: ColumnSelection.All,
                 readAhead: null, cancellationToken)
             .ConfigureAwait(false);
         return ranges;
@@ -3702,7 +3838,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     private async ValueTask<(IReadOnlyList<RowRange> Ranges, Dictionary<long, byte[]>? OffsetIndexes)> NarrowByPageIndexAsync(
         EngineeredWood.Expressions.Predicate filter, int rowGroupIndex, RowGroup rowGroup,
         SchemaDescriptor schema, ParquetStatisticsAccessor accessor,
-        bool readProjection, IReadOnlyList<string>? projection, IReadOnlyDictionary<long, byte[]>? readAhead,
+        bool readProjection, ColumnSelection projection, IReadOnlyDictionary<long, byte[]>? readAhead,
         CancellationToken cancellationToken)
     {
         var whole = new[] { new RowRange(0, rowGroup.NumRows) };
@@ -3800,12 +3936,12 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// and the read-ahead both ask this, so that the read-ahead holds exactly what the narrowing wants.
     /// </summary>
     private IEnumerable<FileRange> ProjectedOffsetIndexRanges(
-        SchemaDescriptor schema, RowGroup rowGroup, IReadOnlyList<string>? projection) =>
+        SchemaDescriptor schema, RowGroup rowGroup, ColumnSelection projection) =>
         ProjectedOffsetIndexes(schema, rowGroup, projection).Select(p => p.Range);
 
     /// <summary><see cref="ProjectedOffsetIndexRanges"/>, each with its chunk.</summary>
     private IEnumerable<(FileRange Range, ColumnChunk Chunk)> ProjectedOffsetIndexes(
-        SchemaDescriptor schema, RowGroup rowGroup, IReadOnlyList<string>? projection)
+        SchemaDescriptor schema, RowGroup rowGroup, ColumnSelection projection)
     {
         var (descriptors, chunks) = ResolveColumns(schema, rowGroup, projection);
         if (descriptors.Any(d => d.Path.Count > 1 || d.MaxRepetitionLevel > 0))
@@ -3875,7 +4011,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
             group.Clear();
             long groupBytes = 0;
-            foreach (var (range, chunk) in ProjectedOffsetIndexes(schema, rowGroup, columns))
+            foreach (var (range, chunk) in ProjectedOffsetIndexes(schema, rowGroup, ColumnSelection.FromNames(columns)))
             {
                 if (chunk.MetaData is { Type: PhysicalType.ByteArray } meta
                     && !Data.ColumnChunkReader.StoresStringsWhole(meta))
@@ -3983,7 +4119,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </remarks>
     private async ValueTask<int> ReadPageIndexesAheadAsync(
         EngineeredWood.Expressions.Predicate filter, int first, FileMetaData metadata, SchemaDescriptor schema,
-        ParquetStatisticsAccessor accessor, IReadOnlyList<string>? projection, bool[]? skipped,
+        ParquetStatisticsAccessor accessor, ColumnSelection projection, bool[]? skipped,
         Dictionary<long, byte[]> readAhead, CancellationToken cancellationToken)
     {
         readAhead.Clear();
@@ -4209,7 +4345,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// one, a ranged read scans the chunk's headers, reading it whole (#625), and a nested column is decoded
     /// whole anyway, so cutting rows would only cost.
     /// </summary>
-    private bool CanReadRowRanges(SchemaDescriptor schema, RowGroup rowGroup, IReadOnlyList<string>? projection)
+    private bool CanReadRowRanges(SchemaDescriptor schema, RowGroup rowGroup, ColumnSelection projection)
     {
         var (_, chunks) = ResolveColumns(schema, rowGroup, projection);
         return chunks.Count > 0 && ProjectedOffsetIndexRanges(schema, rowGroup, projection).Count() == chunks.Count;
@@ -4297,8 +4433,9 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// </summary>
     /// <param name="rowGroupIndex">The row group.</param>
     /// <param name="columnNames">
-    /// Columns to read, named as for <see cref="ReadRowGroupAsync"/>: a leaf's dotted path, or a
-    /// top-level name, which selects all of that column's leaves. Null reads every leaf column.
+    /// Columns to read, named as for <see cref="ReadRowGroupAsync(int, IReadOnlyList{string}?, CancellationToken)"/>: a
+    /// leaf's dotted path, or a top-level name, which selects all of that column's leaves. Null reads every leaf
+    /// column.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>
@@ -4319,9 +4456,24 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// <exception cref="NotSupportedException">
     /// A selected column chunk is stored in another file (<see cref="ColumnChunk.FilePath"/>).
     /// </exception>
-    public async ValueTask<IReadOnlyList<ColumnChunkPageIndex>> ReadPageIndexAsync(
+    [System.Runtime.CompilerServices.OverloadResolutionPriority(1)]
+    public ValueTask<IReadOnlyList<ColumnChunkPageIndex>> ReadPageIndexAsync(
         int rowGroupIndex,
         IReadOnlyList<string>? columnNames = null,
+        CancellationToken cancellationToken = default) =>
+        ReadPageIndexAsync(rowGroupIndex, ColumnSelection.FromNames(columnNames), cancellationToken);
+
+    /// <summary>
+    /// As <see cref="ReadPageIndexAsync(int, IReadOnlyList{string}?, CancellationToken)"/>, for the leaf columns
+    /// <paramref name="columns"/> selects: for a selection by field id, every leaf below each node an id names, in
+    /// schema order.
+    /// </summary>
+    /// <param name="rowGroupIndex">The row group.</param>
+    /// <param name="columns">The columns whose indexes to read.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public async ValueTask<IReadOnlyList<ColumnChunkPageIndex>> ReadPageIndexAsync(
+        int rowGroupIndex,
+        ColumnSelection columns,
         CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -4336,7 +4488,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                 $"The file has {metadata.RowGroups.Count} row groups.");
 
         var schema = await GetSchemaAsync(cancellationToken).ConfigureAwait(false);
-        var (descriptors, chunks) = ResolveColumns(schema, metadata.RowGroups[rowGroupIndex], columnNames, forAssembly: false);
+        var (descriptors, chunks) = ResolveColumns(schema, metadata.RowGroups[rowGroupIndex], columns, forAssembly: false);
 
         // Up to two ranges per column, remembering which entry and which index each one is.
         var ranges = new List<FileRange>(chunks.Count * 2);
