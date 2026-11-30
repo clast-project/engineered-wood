@@ -107,11 +107,12 @@ internal static class ConstantArrays
     /// <exception cref="InvalidDataException">The field is required and has no default.</exception>
     public static ArrayData Missing(NestedField field, int length)
     {
-        if (field.InitialDefault is not null)
+        // An explicit null default is no default (as Iceberg Java reads one): a required field still has no value.
+        if (field.InitialDefault is { } json && json.ValueKind != JsonValueKind.Null)
             return Default(field, length);
         if (field.IsRequired)
             throw new InvalidDataException(
-                $"Required field {field.Id} ({field.Name}) is missing from a data file and has no initial-default.");
+                $"Required field {field.Id} ({field.Name}) is missing from a data file and has no non-null initial-default.");
         return Nulls(field.Type, length);
     }
 

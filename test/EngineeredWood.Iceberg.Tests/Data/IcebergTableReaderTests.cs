@@ -149,6 +149,19 @@ public sealed class IcebergTableReaderTests : IDisposable
 
         var e = await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file));
         Assert.Contains("must", e.Message, StringComparison.Ordinal);
+
+        // An explicit null initial-default is no default: still an error for a required field, still null otherwise.
+        var nullDefault = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "must", IcebergType.Long, true, InitialDefault: Json("null")),
+        ]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(nullDefault, file));
+
+        var optional = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "may", IcebergType.Long, false, InitialDefault: Json("null")),
+        ]);
+        Assert.Equal(1, (await ReadOneAsync(optional, file)).Column(1).NullCount);
     }
 
     [Fact]
