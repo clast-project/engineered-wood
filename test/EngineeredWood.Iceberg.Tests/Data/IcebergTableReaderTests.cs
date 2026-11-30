@@ -270,6 +270,47 @@ public sealed class IcebergTableReaderTests : IDisposable
             new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(1234)),
         ]);
         await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooWide));
+
+        var tooManyDigits = new PartitionData([
+            new PartitionValue(1000, "p", IcebergType.Long, 7L),
+            new PartitionValue(1001, "f", IcebergType.Double, 1.5),
+            new PartitionValue(1002, "d", IcebergType.Decimal(18, 2), new System.Numerics.BigInteger(12_345_678_901)),
+        ]);
+        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, spec: spec, partition: tooManyDigits));
+    }
+
+    [Fact]
+    public async Task AGroupWithoutTheStructsIdMatchesNothingWhateverItsFieldsCarry()
+    {
+        // Iceberg Java's ReadBuilder.struct indexes a group's fields by their own ids, skipping one without an id: a
+        // struct whose file group has another id, or none, is missing even when the group's fields carry the struct's
+        // fields' ids.
+        var inner = new Field("a", A.Int64Type.Default, true, [new("PARQUET:field_id", "3")]);
+        var group = new StructArray(new A.StructType([inner]), 1, [Longs(5)], ArrowBuffer.Empty);
+        string file = await WriteAsync("g.parquet", Batch(
+            (Int64Field("id", 1), Longs(1)),
+            (new Field("st", new A.StructType([inner]), true), group)));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "st", new StructType([new NestedField(3, "a", IcebergType.Long, false)]), false),
+        ]);
+
+        var batch = await ReadOneAsync(schema, file);
+
+        Assert.Equal(1, batch.Column(1).NullCount);
+
+        // Through a name mapping, the same: an entry with fields but no field-id gives the group no id.
+        string unmapped = await WriteAsync("gm.parquet", Batch(
+            (new Field("id", A.Int64Type.Default, true), Longs(1)),
+            (new Field("st", new A.StructType([new Field("a", A.Int64Type.Default, true)]), true),
+                new StructArray(new A.StructType([new Field("a", A.Int64Type.Default, true)]), 1, [Longs(5)], ArrowBuffer.Empty))));
+        var mapping = new Dictionary<string, string>
+        {
+            ["schema.name-mapping.default"] = """[{"field-id": 1, "names": ["id"]}, {"names": ["st"], "fields": [{"field-id": 3, "names": ["a"]}]}]""",
+        };
+        var mapped = await ReadOneAsync(schema, unmapped, properties: mapping);
+        Assert.Equal([1L], Values((Int64Array)mapped.Column(0)));
+        Assert.Equal(1, mapped.Column(1).NullCount);
     }
 
     [Fact]

@@ -20,7 +20,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item>the file's identity-partition value for it, when the file's partition spec has one (a null value
 /// included), whether or not the file also holds the column, as Iceberg Java reads it;</item>
 /// <item>the file's column with the field's id. A file whose schema carries no field ids at all takes its ids from
-/// the table's name mapping, matching names exactly; a file with ids never consults the mapping;</item>
+/// the table's name mapping, matching names exactly; a file with ids never consults the mapping. Ids are matched
+/// level by level, as Iceberg Java's readers match them: a struct's fields among the fields of the file's group that
+/// carries the struct's id, a list's element and a map's key and value inside the file's list or map with the
+/// field's id. A file group with another id, or none (a name-mapping entry without a <c>field-id</c>), matches no
+/// field, whatever ids its own fields carry, so the field it would hold is missing;</item>
 /// <item>the field's <c>initial-default</c>;</item>
 /// <item>null, unless the field is required, which is an error.</item>
 /// </list>
@@ -150,7 +154,8 @@ internal sealed class FileProjection
             case (FloatType, DoubleType, double value) when (double)(float)value == value || double.IsNaN(value):
                 return (float)value;
             case (DecimalType to, DecimalType from, System.Numerics.BigInteger value)
-                when to.Scale == from.Scale && to.Precision <= from.Precision:
+                when to.Scale == from.Scale && to.Precision <= from.Precision
+                    && Values.IcebergLiterals.FitsPrecision(value, to.Precision):
                 return value;
         }
 
