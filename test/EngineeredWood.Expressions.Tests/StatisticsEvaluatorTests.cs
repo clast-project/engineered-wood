@@ -508,6 +508,57 @@ public class StatisticsEvaluatorTests
             Eval(Expressions.StartsWith("name", "zebra"), stats));
     }
 
+    [Fact]
+    public void StartsWith_MinAfterPrefix_AlwaysFalse()
+    {
+        var stats = new TestStats().With("name", min: "carol", max: "dave");
+        Assert.Equal(FilterResult.AlwaysFalse, Eval(Expressions.StartsWith("name", "bob"), stats));
+        // "ab" sorts below "abc"; a shorter min is a prefix of the prefix, not past it.
+        Assert.Equal(FilterResult.Unknown,
+            Eval(Expressions.StartsWith("name", "abc"), new TestStats().With("name", min: "ab", max: "dave")));
+    }
+
+    /// <summary>
+    /// A min that starts with the prefix sorts above it, yet values with the prefix may follow: Java cuts the
+    /// bound to the prefix's length before comparing (#1048).
+    /// </summary>
+    [Fact]
+    public void StartsWith_MinWithThePrefixAndMore_IsUnknown()
+    {
+        var stats = new TestStats().With("name", min: "bobby", max: "dave");
+        Assert.Equal(FilterResult.Unknown, Eval(Expressions.StartsWith("name", "bob"), stats));
+    }
+
+    /// <summary>
+    /// Iceberg truncates string bounds (a prefix for the lower one, rounded up for the upper one), so they
+    /// are never exact. Both still bound every value, which is all the AlwaysFalse rule needs (#1048).
+    /// </summary>
+    [Fact]
+    public void StartsWith_InexactBounds_StillPruneButNeverProveTrue()
+    {
+        static TestStats Inexact(string min, string max) =>
+            new TestStats().With("s", min: min, max: max, nullCount: 0, valueCount: 10, minExact: false, maxExact: false);
+
+        Assert.Equal(FilterResult.AlwaysFalse, Eval(Expressions.StartsWith("s", "zebra"), Inexact("alice", "bob")));
+        Assert.Equal(FilterResult.AlwaysFalse, Eval(Expressions.StartsWith("s", "prefix"), Inexact("row0", "row9")));
+        Assert.Equal(FilterResult.Unknown, Eval(Expressions.StartsWith("s", "prefix"), Inexact("prefix-long-stri", "prefix-long-strj")));
+        Assert.Equal(FilterResult.Unknown, Eval(Expressions.StartsWith("s", "row"), Inexact("prefix-long-stri", "row9")));
+    }
+
+    /// <summary>
+    /// Bounds compare in code-point (UTF-8 byte) order: an emoji (a surrogate pair) sorts above U+FFFD, though
+    /// its UTF-16 code units sort below it. A min of the emoji is past a U+FFFD prefix; ordinal order says not.
+    /// </summary>
+    [Fact]
+    public void StartsWith_ComparesBoundsInCodePointOrder()
+    {
+        const string emoji = "\U0001F600";
+        Assert.Equal(FilterResult.AlwaysFalse,
+            Eval(Expressions.StartsWith("s", "�"), new TestStats().With("s", min: emoji, max: emoji + "z")));
+        Assert.Equal(FilterResult.AlwaysFalse,
+            Eval(Expressions.StartsWith("s", emoji), new TestStats().With("s", min: "a", max: "�")));
+    }
+
     /// <summary>
     /// <c>'ab' STARTS WITH name</c> is not <c>name STARTS WITH 'ab'</c>: it holds for a name <c>a</c>, which the
     /// turned-round test rules out. The bounds of name say nothing about which names prefix a literal.
