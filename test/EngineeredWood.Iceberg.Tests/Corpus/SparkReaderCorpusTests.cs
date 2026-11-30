@@ -22,19 +22,10 @@ public class SparkReaderCorpusTests
     private static readonly IcebergCorpus Corpus = IcebergCorpus.Spark;
 
     /// <summary>
-    /// The snapshots whose files hold a column at a type it was promoted from since: <c>promote</c> before its
-    /// int-to-long, float-to-double and decimal widening, and <c>nested</c>'s struct field <c>st.a</c>. The reader
-    /// refuses them until type promotion (#954 item 9, step 3).
-    /// </summary>
-    private static readonly HashSet<(string Table, long Snapshot)> Promoted =
-    [
-        ("promote", 3665235101538962135),
-        ("nested", 9206392276004082862),
-    ];
-
-    /// <summary>
     /// Every snapshot of every table reads as Spark read it, unless it needs what the reader does not do yet, which it
-    /// refuses: deletes (a task with delete files), a variant column, a promoted type (<see cref="Promoted"/>).
+    /// refuses: deletes (a task with delete files) and a variant column. Among the snapshots read are those whose files
+    /// hold a column at a type it was promoted from since: <c>promote</c> before its int-to-long, float-to-double and
+    /// decimal widening, and <c>nested</c>'s struct field <c>st.a</c>.
     /// </summary>
     [Theory]
     [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
@@ -54,7 +45,6 @@ public class SparkReaderCorpusTests
             string? refusal =
                 plan.Tasks.Any(t => t.Deletes.Count > 0) ? "delete file" :
                 plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
-                Promoted.Contains((table, snapshotId)) ? "promoted type" :
                 null;
 
             List<string> ours;

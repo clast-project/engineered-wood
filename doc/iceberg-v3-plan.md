@@ -201,9 +201,10 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
      `ColumnSelection.ByFieldIds`, which every read method and `ParquetScan.Selection` take.
    - Iceberg projection: id match → rename; missing id → identity partition constant / name mapping
      (`schema.name-mapping.default`) / `initial-default` / null; type promotion.
-     *Done except promotion:* `IcebergTableReader` (namespace `EngineeredWood.Iceberg.Data`, since
-     `EngineeredWood.Iceberg.Table` is a class) reads every Spark-corpus snapshot without deletes, promotion or
-     variant row-identical to Spark. As Iceberg Java does, an identity-partition value wins even over a column the
+     *Done:* `IcebergTableReader` (namespace `EngineeredWood.Iceberg.Data`, since
+     `EngineeredWood.Iceberg.Table` is a class) reads every Spark-corpus snapshot without deletes or variant
+     row-identical to Spark, promoted columns included (int to long, float to double, decimal precision, and v3's
+     date to timestamp/timestamp_ns, where a date the type cannot hold fails the read). As Iceberg Java does, an identity-partition value wins even over a column the
      file holds, and a file with ids never consults the name mapping. Java's positional fallback ids for a file
      with neither are not in the spec, and not done.
    - Residual evaluation with `ArrowRowEvaluator`.

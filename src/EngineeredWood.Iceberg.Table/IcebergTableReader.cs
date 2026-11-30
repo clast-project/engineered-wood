@@ -19,10 +19,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>Each data file's columns are matched to the schema by field id, so renamed, reordered, dropped and re-added
 /// columns read as the schema says, at any depth. A field a file does not hold reads as its identity-partition value,
 /// its column under the table's name mapping (for files written without field ids), its <c>initial-default</c>, or
-/// null, in that order. The rows' Arrow types are <see cref="IcebergArrowSchema"/>'s.</para>
+/// null, in that order. A column written before its type was promoted (int to long, float to double, a decimal's
+/// precision, date to timestamp or timestamp_ns) reads at the promoted type, as does an identity-partition value. The
+/// rows' Arrow types are <see cref="IcebergArrowSchema"/>'s.</para>
 /// <para>Not supported yet, and refused rather than read wrongly: a task with delete files, a task whose residual is
-/// not <c>true</c> (its rows would have to be filtered), a column whose type was promoted since the file was
-/// written, a variant column, and data files other than Parquet.</para>
+/// not <c>true</c> (its rows would have to be filtered), a variant column, and data files other than Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {

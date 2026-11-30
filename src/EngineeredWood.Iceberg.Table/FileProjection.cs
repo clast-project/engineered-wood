@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Parquet.Metadata;
@@ -137,11 +139,12 @@ internal sealed class FileProjection
     }
 
     /// <summary>
-    /// An identity-partition value as a value of the field's type in the schema read. The manifest reader types a
-    /// partition tuple by the table's current schema, so a snapshot read from before a promotion (an int column since
-    /// promoted to long) gets its value at the promoted type: the value was written at the field's type, and narrows
-    /// back exactly.
+    /// An identity-partition value as a value of the field's type in the schema read. A value written before its source
+    /// column was promoted (an int since promoted to long) is widened. The manifest reader may also type a partition
+    /// tuple by the table's current schema, so a snapshot read from before a promotion gets its value at the promoted
+    /// type: the value was written at the field's type, and narrows back exactly.
     /// </summary>
+    /// <remarks>The spec forbids promoting a partition source from date to timestamp, so that is not read.</remarks>
     private static object? PartitionConstant(NestedField field, PartitionValue constant, string path)
     {
         if (constant.Type == field.Type || constant.Value is null)
@@ -149,6 +152,16 @@ internal sealed class FileProjection
 
         switch (field.Type, constant.Type, constant.Value)
         {
+            // Widening: the file was written before the promotion.
+            case (LongType, IntegerType, int value):
+                return (long)value;
+            case (DoubleType, FloatType, float value):
+                return (double)value;
+            case (DecimalType to, DecimalType from, System.Numerics.BigInteger value)
+                when to.Scale == from.Scale && to.Precision >= from.Precision:
+                return value;
+
+            // Narrowing: the tuple was typed by a schema newer than the one read.
             case (IntegerType, LongType, long value) when value is >= int.MinValue and <= int.MaxValue:
                 return (int)value;
             case (FloatType, DoubleType, double value) when (double)(float)value == value || double.IsNaN(value):
@@ -159,9 +172,9 @@ internal sealed class FileProjection
                 return value;
         }
 
-        throw new NotSupportedException(
+        throw new InvalidDataException(
             $"Field '{path}' is {Describe(field.Type)} in the table schema, but the data file's identity partition holds " +
-            $"it as {Describe(constant.Type)}; reading a promoted type is not supported yet.");
+            $"{constant.Value} as {Describe(constant.Type)}, which is not a value of that type.");
     }
 
     /// <summary>
@@ -206,10 +219,76 @@ internal sealed class FileProjection
         var expected = IcebergArrowSchema.ToArrowType(type);
         if (SameLayout(expected, data.DataType, fieldId))
             return new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null);
+        if (Promote(type, expected, data, path) is { } promoted)
+            return promoted;
 
-        throw new NotSupportedException(
-            $"Field '{path}' is {Describe(type)} in the table schema, but the data file holds {Describe(data.DataType)}; " +
-            "reading a promoted type is not supported yet.");
+        throw new InvalidDataException(
+            $"Field '{path}' is {Describe(type)} in the table schema, but the data file holds {Describe(data.DataType)}, " +
+            "which does not promote to it.");
+    }
+
+    /// <summary>
+    /// A file column written before its field was promoted, as values of the promoted type, or null when
+    /// <paramref name="type"/> is not a promotion of the file's type. The spec's promotions are int to long, float to
+    /// double, decimal(P, S) to decimal(P', S) with P' &gt; P, and from v3, date to timestamp or timestamp_ns (midnight
+    /// of the date; a date the promoted type cannot hold is an error, as the spec requires). An <c>unknown</c> column
+    /// is never written, so a field promoted from one is missing from the file, not read here.
+    /// </summary>
+    /// <remarks>
+    /// The result keeps the file's validity bitmap and offset; only the values buffer is new, converted for every
+    /// slot up to the offset plus the length. A decimal's values are already 16 bytes (the Parquet reader reads every
+    /// decimal as Decimal128 here), so it only takes the wider type.
+    /// </remarks>
+    private static ArrayData? Promote(IcebergType type, A.IArrowType expected, ArrayData data, string path) =>
+        (type, data.DataType) switch
+        {
+            (LongType, A.Int32Type) => Widen<int, long>(expected, data, static v => v),
+            (DoubleType, A.FloatType) => Widen<float, double>(expected, data, static v => v),
+            (DecimalType to, A.Decimal128Type from) when to.Scale == from.Scale && to.Precision >= from.Precision =>
+                new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null),
+            (TimestampType, A.Date32Type) => FromDates(expected, data, MicrosPerDay, path),
+            (TimestampNsType, A.Date32Type) => FromDates(expected, data, MicrosPerDay * 1000, path),
+            _ => null,
+        };
+
+    private const long MicrosPerDay = 86_400_000_000L;
+
+    private static ArrayData Widen<TFrom, TTo>(A.IArrowType expected, ArrayData data, Func<TFrom, TTo> widen)
+        where TFrom : struct
+        where TTo : struct
+    {
+        // Null slots too: whatever they hold widens as harmlessly as it reads.
+        var from = data.Buffers[1].Span.CastTo<TFrom>();
+        int end = data.Offset + data.Length;
+        var bytes = new byte[checked(end * Unsafe.SizeOf<TTo>())];
+        var to = MemoryMarshal.Cast<byte, TTo>(bytes.AsSpan());
+        for (int i = 0; i < end; i++)
+            to[i] = widen(from[i]);
+        return new ArrayData(
+            expected, data.Length, data.NullCount, data.Offset, [data.Buffers[0].Retain(), new ArrowBuffer(bytes)], [], null);
+    }
+
+    private static ArrayData FromDates(A.IArrowType expected, ArrayData data, long unitsPerDay, string path)
+    {
+        // Only valid slots are checked: a null slot's garbage must not fail the read.
+        var days = data.Buffers[1].Span.CastTo<int>();
+        var validity = data.Buffers[0];
+        int end = data.Offset + data.Length;
+        var bytes = new byte[checked(end * sizeof(long))];
+        var values = MemoryMarshal.Cast<byte, long>(bytes.AsSpan());
+        for (int i = data.Offset; i < end; i++)
+        {
+            if (!validity.IsEmpty && !BitUtility.GetBit(validity.Span, i))
+                continue;
+            long day = days[i];
+            if (day > long.MaxValue / unitsPerDay || day < long.MinValue / unitsPerDay)
+                throw new InvalidDataException(
+                    $"Field '{path}' was promoted from date to {Describe(expected)}, which cannot hold the data file's date " +
+                    $"{day} days from the epoch.");
+            values[i] = day * unitsPerDay;
+        }
+        return new ArrayData(
+            expected, data.Length, data.NullCount, data.Offset, [validity.Retain(), new ArrowBuffer(bytes)], [], null);
     }
 
     /// <summary>
