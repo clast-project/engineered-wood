@@ -1122,6 +1122,20 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task APlanReadWithADefaultTokenReadsThePlansSchema()
+    {
+        string file = await WriteAsync("plan.parquet", Batch((Int64Field("id", 1), Longs(4, 5))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var plan = new ScanPlan(null, schema, [Task(file)], new ScanMetrics());
+
+        // default binds to the cancellation token, not to the overload's schema, which would be null.
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(plan, default)));
+
+        Assert.Equal([4L, 5L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
     public async Task UnknownOrMistypedMetadataColumnsAreRefused()
     {
         string file = await WriteAsync("refuse.parquet", Batch((Int64Field("id", 1), Longs(0))));
@@ -1132,8 +1146,18 @@ public sealed class IcebergTableReaderTests : IDisposable
         var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(Task(file), deleted)));
         Assert.Contains("_deleted", e.Message, StringComparison.Ordinal);
 
-        var mistyped = new Schema(0, [id, MetadataColumns.RowPosition with { Type = IcebergType.Int }]);
-        await Assert.ThrowsAsync<ArgumentException>(() => DrainAsync(reader.ReadAsync(Task(file), mistyped)));
+        // Another type, or another optionality: _row_id may be null, so it cannot be required; _pos is never null.
+        foreach (var wrong in new[]
+        {
+            MetadataColumns.RowPosition with { Type = IcebergType.Int },
+            MetadataColumns.RowPosition with { IsRequired = false },
+            MetadataColumns.RowId with { IsRequired = true },
+            MetadataColumns.LastUpdatedSequenceNumber with { IsRequired = true },
+        })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => DrainAsync(reader.ReadAsync(Task(file), new Schema(0, [id, wrong]))));
+        }
     }
 
     [Fact]
@@ -1180,6 +1204,8 @@ public sealed class IcebergTableReaderTests : IDisposable
         }
         await Assert.ThrowsAsync<ArgumentException>(
             () => DrainAsync(reader.ReadAsync(task, new Schema(0, [id, partition with { Type = IcebergType.Int }]))));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => DrainAsync(reader.ReadAsync(task, new Schema(0, [id, partition with { IsRequired = true }]))));
     }
 
     [Fact]

@@ -46,7 +46,8 @@ internal sealed class TaskMetadataColumns
     /// <paramref name="fields"/> has <c>_partition</c>.
     /// </param>
     /// <exception cref="ArgumentException">
-    /// A metadata column's field has another type than its own; <c>_partition</c>'s may keep only some of its fields.
+    /// A metadata column's field has another type or optionality than its own (<c>_file</c>, <c>_pos</c> and
+    /// <c>_spec_id</c> are required, the others optional); <c>_partition</c>'s may keep only some of its fields.
     /// </exception>
     public static TaskMetadataColumns? Create(FileScanTask task, IReadOnlyList<NestedField> fields, Func<StructType> partitionType)
     {
@@ -56,21 +57,25 @@ internal sealed class TaskMetadataColumns
             if (!MetadataColumns.IsMetadataColumn(field.Id))
                 continue;
             any = true;
-            var expected = field.Id switch
+            // _row_id and _last_updated_sequence_number are null before the upgrade, and _partition in an
+            // unpartitioned table, so those must be optional; the others are never null, as Java declares them.
+            var (expected, required) = field.Id switch
             {
-                MetadataColumns.FilePathId => MetadataColumns.FilePath.Type,
-                MetadataColumns.RowPositionId => MetadataColumns.RowPosition.Type,
-                MetadataColumns.SpecIdId => MetadataColumns.SpecId.Type,
-                MetadataColumns.RowIdId => MetadataColumns.RowId.Type,
-                MetadataColumns.LastUpdatedSequenceNumberId => MetadataColumns.LastUpdatedSequenceNumber.Type,
-                MetadataColumns.PartitionId => ProjectedPartitionType(field, partitionType()),
+                MetadataColumns.FilePathId => (MetadataColumns.FilePath.Type, MetadataColumns.FilePath.IsRequired),
+                MetadataColumns.RowPositionId => (MetadataColumns.RowPosition.Type, MetadataColumns.RowPosition.IsRequired),
+                MetadataColumns.SpecIdId => (MetadataColumns.SpecId.Type, MetadataColumns.SpecId.IsRequired),
+                MetadataColumns.RowIdId => (MetadataColumns.RowId.Type, MetadataColumns.RowId.IsRequired),
+                MetadataColumns.LastUpdatedSequenceNumberId =>
+                    (MetadataColumns.LastUpdatedSequenceNumber.Type, MetadataColumns.LastUpdatedSequenceNumber.IsRequired),
+                MetadataColumns.PartitionId => (ProjectedPartitionType(field, partitionType()), false),
                 _ => throw new NotSupportedException(
                     $"Field '{field.Name}' has id {field.Id}, which is reserved for a metadata column this reader does not produce."),
             };
-            if (expected != field.Type)
+            if (expected != field.Type || required != field.IsRequired)
                 throw new ArgumentException(
-                    $"Metadata column '{field.Name}' (id {field.Id}) is {field.Type}; it must be " +
-                    (expected is null ? "a struct of the table's partition fields" : expected.ToString()) + ".",
+                    $"Metadata column '{field.Name}' (id {field.Id}) is {(field.IsRequired ? "a required" : "an optional")} " +
+                    $"{field.Type}; it must be {(required ? "a required" : "an optional")} " +
+                    (expected is null ? "struct of the table's partition fields" : expected.ToString()) + ".",
                     nameof(fields));
         }
         return any ? new TaskMetadataColumns(task, fields) : null;
