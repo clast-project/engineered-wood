@@ -83,13 +83,16 @@ src/
     DeltaConstraintEnforcer.cs, DeltaGeneratedColumns.cs, DeltaNotNullEnforcer.cs
     RollingDataFileWriter.cs            Partition split + target-size file rolling
     Partitioning/, Compaction/, Vacuum/, ChangeDataFeed/, IdentityColumns/, RowTracking/, Stats/, TypeWidening/
+  EngineeredWood.TableFormat/           Shared by Delta and Iceberg, metadata level: the deletion-vector blob
   EngineeredWood.Iceberg/               Iceberg metadata + scan planning
     Manifest/                           Manifest file/list types and Avro-encoded I/O
     Expressions/                        Iceberg-flavored Expressions factory + TableScan
     Serialization/                      JSON serialization for table metadata
+    Puffin/, Deletes/                   Puffin reader; deletion vectors read by offset and size
     Catalog interfaces and implementations (FileSystem, InMemory)
   EngineeredWood.Iceberg.Table/         Iceberg data reads (namespace EngineeredWood.Iceberg.Data): a scan plan's
-                                        rows from Parquet by field id, with partition values, name mapping, defaults
+                                        rows from Parquet by field id, with partition values, name mapping, defaults,
+                                        deletion vectors
   EngineeredWood.Azure/                 Azure Blob backends (namespace EngineeredWood.IO.Azure)
   EngineeredWood.Gcs/                   Google Cloud Storage backends (namespace EngineeredWood.IO.Gcs)
   EngineeredWood.Aws/                   Amazon S3 backends (namespace EngineeredWood.IO.Aws)
@@ -113,13 +116,13 @@ format dependencies.
 EngineeredWood.Expressions
   ├── EngineeredWood.Expressions.Arrow                (+ Apache.Arrow)
   ├── EngineeredWood.Parquet
-  │     └── EngineeredWood.DeltaLake                  (checkpoints are Parquet)
+  │     └── EngineeredWood.DeltaLake                  (checkpoints are Parquet; + TableFormat)
   │           └── EngineeredWood.DeltaLake.Table      (+ Expressions.Arrow)
-  ├── EngineeredWood.Iceberg                          (+ Avro)
+  ├── EngineeredWood.Iceberg                          (+ Avro, TableFormat)
   │     └── EngineeredWood.Iceberg.Table              (+ Parquet)
   ├── EngineeredWood.Vortex
   └── EngineeredWood.Lance.Table                      (+ Lance, Expressions.Arrow)
-EngineeredWood.Orc, .Avro, .Lance, .Azure, .Gcs, .Aws  (Core only)
+EngineeredWood.Orc, .Avro, .Lance, .Azure, .Gcs, .Aws, .TableFormat  (Core only)
 ```
 
 ## Conventions

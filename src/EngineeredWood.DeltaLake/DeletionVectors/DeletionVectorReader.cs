@@ -3,10 +3,10 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
-using System.IO.Hashing;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.Encodings;
 using EngineeredWood.IO;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.DeletionVectors;
 
@@ -178,16 +178,16 @@ public sealed class DeletionVectorReader
                 $"Deletion vector at {path} offset {offset}: the stored size {dataSize} does not match " +
                 $"the descriptor's sizeInBytes {size}.");
 
-        ReadOnlySpan<byte> bitmap = stored.Slice(DataSizeLength, size);
-        uint expected = BinaryPrimitives.ReadUInt32BigEndian(stored.Slice(DataSizeLength + size));
-        uint actual = Crc32.HashToUInt32(bitmap);
-        if (actual != expected)
+        // The rest (magic, checksum, bitmap) is the deletion-vector-v1 blob Iceberg stores too.
+        try
+        {
+            return DeletionVectorBlob.Decode(stored.ToArray());
+        }
+        catch (InvalidDataException ex)
+        {
             throw new DeltaFormatException(
-                DeltaErrorCodes.InvalidDeletionVector,
-                $"Deletion vector at {path} offset {offset}: checksum mismatch " +
-                $"(stored 0x{expected:X8}, computed 0x{actual:X8}).");
-
-        return RoaringBitmapReader.Deserialize(bitmap);
+                DeltaErrorCodes.InvalidDeletionVector, $"Deletion vector at {path} offset {offset}: {ex.Message}", ex);
+        }
     }
 
 }

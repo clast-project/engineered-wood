@@ -47,7 +47,8 @@ Two goals, equally important:
 | `EngineeredWood.Expressions` | Expression/predicate trees, statistics evaluator, Spark SQL parser | — |
 | `EngineeredWood.Expressions.Arrow` | Row-level evaluation against a `RecordBatch` | Core, Expressions |
 | `EngineeredWood.Parquet` | Parquet reader and writer | Core, Expressions |
-| `EngineeredWood.DeltaLake` | Delta transaction log: actions, snapshots, checkpoints, commits | Core, Parquet, Expressions |
+| `EngineeredWood.TableFormat` | What Delta and Iceberg share: the deletion-vector blob (internal) | Core |
+| `EngineeredWood.DeltaLake` | Delta transaction log: actions, snapshots, checkpoints, commits | Core, Parquet, Expressions, TableFormat |
 | `EngineeredWood.DeltaLake.Table` | Delta table API: Arrow read/write, DML, maintenance | DeltaLake, Parquet, Expressions.Arrow |
 | `EngineeredWood.Azure` / `.Gcs` / `.Aws` | Azure Blob, GCS and S3 backends | Core |
 | `EngineeredWood.Orc` | ORC reader and writer | Core |
@@ -55,7 +56,7 @@ Two goals, equally important:
 | `EngineeredWood.Lance` | Lance file reader and writer (v2.0–v2.2) | Core |
 | `EngineeredWood.Lance.Table` | Lance datasets: manifests, fragments, time travel, delete/update | Lance, Expressions.Arrow |
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
-| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning (metadata only) | Core, Avro, Expressions |
+| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin (metadata only) | Core, Avro, Expressions, TableFormat |
 | `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
 
 ## Parquet
@@ -170,7 +171,8 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   `format-version` 4 or later, and won't read or write the data of an encrypted table.
   `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
   partition values, name mapping, `initial-default`s and promoted types, and keeps only the rows each task's
-  residual filter matches. It refuses what it can't read yet: deletes and variant columns.
+  residual filter matches. It applies v3 deletion vectors. It refuses what it can't read yet: position-delete and
+  equality-delete files, and variant columns.
 
 ## Usage
 
