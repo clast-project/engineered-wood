@@ -145,7 +145,7 @@ internal sealed class FileProjection
     /// type: the value was written at the field's type, and narrows back exactly.
     /// </summary>
     /// <remarks>The spec forbids promoting a partition source from date to timestamp, so that is not read.</remarks>
-    private static object? PartitionConstant(NestedField field, PartitionValue constant, string path)
+    internal static object? PartitionConstant(NestedField field, PartitionValue constant, string path)
     {
         if (constant.Type == field.Type || constant.Value is null)
             return constant.Value;

@@ -71,6 +71,8 @@ internal sealed class ResidualEvaluation
     {
         switch (type)
         {
+            case StructType { Fields.Count: 0 }:
+                return data; // read as Arrow's null type (see IcebergArrowSchema)
             case StructType st:
             {
                 // Data.Children are the unsliced children; the parent's offset still applies to them.

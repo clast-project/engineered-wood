@@ -94,21 +94,167 @@ public class SparkReaderCorpusTests
     }
 
     /// <summary>
+    /// Every table's current snapshot reads <c>_file</c>, <c>_pos</c>, <c>_spec_id</c> and <c>_partition</c> as Spark
+    /// read them (<c>metadata_columns</c>): <c>_pos</c> counts the deleted rows of <c>dv_multi</c> and
+    /// <c>v2_posdel</c>, <c>_partition</c> spans every spec of <c>spec_evo</c>, <c>t_temporal</c> and <c>v1</c>, and
+    /// is null in an unpartitioned table. The variant tables read too, as their variant column is not read.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
+    public async Task MetadataColumnsReadAsSparkReadThem(string table)
+    {
+        var md = Corpus.Metadata(table);
+        var plan = await new TableScan(md, Corpus.Resolver).PlanFilesAsync();
+        var schema = new Schema(plan.Schema.SchemaId,
+        [
+            plan.Schema.Fields.Single(f => f.Name == "id"),
+            MetadataColumns.FilePath,
+            MetadataColumns.RowPosition,
+            MetadataColumns.SpecId,
+            MetadataColumns.Partition(md),
+        ]);
+        var failures = new List<string>();
+        await CompareAsync(new IcebergTableReader(md, Corpus.Resolver), plan, schema,
+            Corpus.Expected(table).GetProperty("metadata_columns"), table, failures);
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// Every v3 table's current snapshot reads <c>_row_id</c> and <c>_last_updated_sequence_number</c> as Spark read
+    /// them (<c>lineage</c>): inherited from the file's <c>first_row_id</c> and data sequence number, or as
+    /// <c>compacted</c>'s rewritten files store them, and null in <c>v2_to_v3</c>'s files from before the upgrade
+    /// until a commit after it assigns their row ids.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
+    public async Task LineageColumnsReadAsSparkReadThem(string table)
+    {
+        var md = Corpus.Metadata(table);
+        if (!Corpus.Expected(table).TryGetProperty("lineage", out var lineage))
+        {
+            Assert.True(md.FormatVersion < 3, $"{table} is v3 but has no lineage capture");
+            return;
+        }
+        var plan = await new TableScan(md, Corpus.Resolver).PlanFilesAsync();
+        var schema = new Schema(plan.Schema.SchemaId,
+        [
+            plan.Schema.Fields.Single(f => f.Name == "id"),
+            MetadataColumns.RowId,
+            MetadataColumns.LastUpdatedSequenceNumber,
+        ]);
+        var failures = new List<string>();
+        await CompareAsync(new IcebergTableReader(md, Corpus.Resolver), plan, schema, lineage, table, failures);
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    /// <summary>
+    /// A v3 table's snapshots from before its upgrade (their manifests assign no row ids) read <c>_row_id</c> and
+    /// <c>_last_updated_sequence_number</c> as null in every row, as the spec says, and those after it read them
+    /// non-null.
+    /// </summary>
+    [Fact]
+    public async Task LineageColumnsAreNullBeforeTheUpgrade()
+    {
+        var md = Corpus.Metadata("v2_to_v3");
+        var reader = new IcebergTableReader(md, Corpus.Resolver);
+        int before = 0, after = 0;
+        foreach (var snapshot in md.Snapshots)
+        {
+            var plan = await new TableScan(md, Corpus.Resolver).UseSnapshot(snapshot.SnapshotId).PlanFilesAsync();
+            var schema = new Schema(plan.Schema.SchemaId,
+                [.. plan.Schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber]);
+            bool assigned = snapshot.FirstRowId is not null;
+            int rows = 0;
+            await foreach (var batch in reader.ReadAsync(plan, schema))
+            {
+                using (batch)
+                {
+                    var rowIds = batch.Column(MetadataColumns.RowId.Name);
+                    var sequenceNumbers = batch.Column(MetadataColumns.LastUpdatedSequenceNumber.Name);
+                    Assert.Equal(assigned ? 0 : batch.Length, rowIds.NullCount);
+                    Assert.Equal(assigned ? 0 : batch.Length, sequenceNumbers.NullCount);
+                    rows += batch.Length;
+                }
+            }
+            Assert.True(rows > 0, $"snapshot {snapshot.SnapshotId} has no rows");
+            if (assigned)
+                after++;
+            else
+                before++;
+        }
+        Assert.True(before > 0 && after > 0, $"{before} snapshots before the upgrade, {after} after");
+    }
+
+    /// <summary>
+    /// Adding every metadata column to the schema read leaves the table's columns as they were, at every snapshot and
+    /// under every filter: they are carried through equality deletes and residuals with the rows.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IcebergCorpus.SparkTables), MemberType = typeof(IcebergCorpus))]
+    public async Task MetadataColumnsLeaveTheTableColumnsAlone(string table)
+    {
+        var md = Corpus.Metadata(table);
+        var expected = Corpus.Expected(table);
+        var reader = new IcebergTableReader(md, Corpus.Resolver);
+        var partition = MetadataColumns.Partition(md);
+        var failures = new List<string>();
+
+        foreach (var bySnapshot in expected.GetProperty("rows_by_snapshot").EnumerateObject())
+        {
+            long snapshotId = long.Parse(bySnapshot.Name, CultureInfo.InvariantCulture);
+            var plan = await new TableScan(md, Corpus.Resolver).UseSnapshot(snapshotId).PlanFilesAsync();
+            await CompareAsync(reader, plan, WithMetadataColumns(plan.Schema, partition), bySnapshot.Value,
+                $"{table} @{snapshotId}", failures, compared: plan.Schema.Fields.Count);
+        }
+        foreach (var bySnapshot in expected.GetProperty("rows_by_filter").EnumerateObject())
+        {
+            long snapshotId = long.Parse(bySnapshot.Name, CultureInfo.InvariantCulture);
+            foreach (var byFilter in bySnapshot.Value.EnumerateObject().Where(f => f.Value.ValueKind == JsonValueKind.Array))
+            {
+                var plan = await new TableScan(md, Corpus.Resolver).UseSnapshot(snapshotId)
+                    .Filter(SparkPlannerCorpusTests.ParseFilter(byFilter.Name)).PlanFilesAsync();
+                await CompareAsync(reader, plan, WithMetadataColumns(plan.Schema, partition), byFilter.Value,
+                    $"{table} @{snapshotId} [{byFilter.Name}]", failures, compared: plan.Schema.Fields.Count);
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join("\n", failures));
+    }
+
+    private static Schema WithMetadataColumns(Schema schema, NestedField partition) => new(schema.SchemaId,
+    [
+        .. schema.Fields,
+        MetadataColumns.FilePath,
+        MetadataColumns.RowPosition,
+        MetadataColumns.SpecId,
+        partition,
+        MetadataColumns.RowId,
+        MetadataColumns.LastUpdatedSequenceNumber,
+    ]);
+
+    /// <summary>
     /// Reads <paramref name="plan"/> and compares its rows with Spark's, or checks that it is refused for a reason the
     /// reader does not handle yet: a variant column.
     /// </summary>
+    private static Task CompareAsync(
+        IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures) =>
+        CompareAsync(reader, plan, plan.Schema, sparkRows, where, failures);
+
+    /// <param name="compared">How many of <paramref name="schema"/>'s first fields Spark's rows hold; all when null.</param>
     private static async Task CompareAsync(
-        IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures)
+        IcebergTableReader reader, ScanPlan plan, Schema schema, JsonElement sparkRows, string where, List<string> failures,
+        int? compared = null)
     {
+        var sparkSchema = new Schema(schema.SchemaId, schema.Fields.Take(compared ?? schema.Fields.Count).ToList());
         string? refusal =
             // Refused per task: a filter that prunes every file reads nothing, so refuses nothing.
-            plan.Tasks.Count > 0 && plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
+            plan.Tasks.Count > 0 && schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
             null;
 
         List<string> ours;
         try
         {
-            ours = await ReadRowsAsync(reader, plan);
+            ours = await ReadRowsAsync(reader, plan, schema, sparkSchema.Fields.Count);
         }
         catch (NotSupportedException e)
         {
@@ -123,7 +269,7 @@ public class SparkReaderCorpusTests
             return;
         }
 
-        var spark = sparkRows.EnumerateArray().Select(r => SparkRow(plan.Schema.AsStruct(), r)).ToList();
+        var spark = sparkRows.EnumerateArray().Select(r => SparkRow(sparkSchema.AsStruct(), r)).ToList();
         ours.Sort(StringComparer.Ordinal);
         spark.Sort(StringComparer.Ordinal);
         if (!ours.SequenceEqual(spark, StringComparer.Ordinal))
@@ -134,15 +280,15 @@ public class SparkReaderCorpusTests
         }
     }
 
-    private static async Task<List<string>> ReadRowsAsync(IcebergTableReader reader, ScanPlan plan)
+    private static async Task<List<string>> ReadRowsAsync(IcebergTableReader reader, ScanPlan plan, Schema schema, int compared)
     {
         var rows = new List<string>();
-        var type = plan.Schema.AsStruct();
-        await foreach (var batch in reader.ReadAsync(plan))
+        var type = new StructType(schema.Fields.Take(compared).ToList());
+        await foreach (var batch in reader.ReadAsync(plan, schema))
         {
-            Assert.Equal(IcebergArrowSchema.ToArrowSchema(plan.Schema).FieldsList.Select(f => f.Name), batch.Schema.FieldsList.Select(f => f.Name));
+            Assert.Equal(IcebergArrowSchema.ToArrowSchema(schema).FieldsList.Select(f => f.Name), batch.Schema.FieldsList.Select(f => f.Name));
             for (int i = 0; i < batch.Length; i++)
-                rows.Add(ArrowStruct(type, batch.Schema.FieldsList.Count, f => batch.Column(f), i));
+                rows.Add(ArrowStruct(type, compared, f => batch.Column(f), i));
         }
         return rows;
     }

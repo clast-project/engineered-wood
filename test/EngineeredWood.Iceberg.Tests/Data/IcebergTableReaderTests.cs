@@ -1058,6 +1058,121 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Null(mapping.Find("S"));
     }
 
+    [Fact]
+    public async Task MetadataColumnsCountPositionsAcrossDeletedRowsWithOrWithoutDataColumns()
+    {
+        string file = await WriteAsync(
+            "meta.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))), rowGroupMaxRows: 4);
+        var dv = await WriteDeletionVectorAsync("meta.bin", file, [1L, 4, 5, 6, 7, 9], prefix: [1]);
+        var id = new NestedField(1, "id", IcebergType.Long, false);
+        var reader = new IcebergTableReader(TableMetadata.Create(new Schema(0, [id])), _resolver);
+        var task = Task(file) with { SpecId = 0, FirstRowId = 100, DataSequenceNumber = 7, Deletes = [new ScanDeleteFile(dv, 0, 1)] };
+        long[] live = [0, 2, 3, 8];
+
+        // With a data column (rows decoded with their positions), and without one (rows counted from the footer).
+        foreach (var fields in new[] { new[] { id }, [] })
+        {
+            var schema = new Schema(0,
+            [
+                .. fields,
+                MetadataColumns.FilePath,
+                MetadataColumns.RowPosition,
+                MetadataColumns.SpecId,
+                MetadataColumns.RowId,
+                MetadataColumns.LastUpdatedSequenceNumber,
+            ]);
+            var batches = await DrainAsync(reader.ReadAsync(task, schema));
+
+            Assert.Equal(["_file", "_pos", "_spec_id", "_row_id", "_last_updated_sequence_number"],
+                batches[0].Schema.FieldsList.Skip(fields.Length).Select(f => f.Name));
+            Assert.Equal(live, batches.SelectMany(b => Values((Int64Array)b.Column("_pos"))));
+            Assert.Equal(live.Select(p => 100 + p), batches.SelectMany(b => Values((Int64Array)b.Column("_row_id"))));
+            Assert.All(batches.SelectMany(b => Values((Int64Array)b.Column("_last_updated_sequence_number"))), v => Assert.Equal(7, v));
+            Assert.All(batches, b => Assert.All(Enumerable.Range(0, b.Length), i =>
+            {
+                Assert.Equal(file, ((StringArray)b.Column("_file")).GetString(i));
+                Assert.Equal(0, ((Int32Array)b.Column("_spec_id")).GetValue(i));
+            }));
+            if (fields.Length > 0)
+                Assert.Equal(live, batches.SelectMany(b => Values((Int64Array)b.Column("id"))));
+        }
+    }
+
+    [Fact]
+    public async Task StoredLineageValuesWinAndOnlyTheirNullsAreInherited()
+    {
+        var rowIds = new Int64Array.Builder().Append(50).AppendNull().Append(52).Build();
+        var sequenceNumbers = new Int64Array.Builder().AppendNull().Append(3).Append(4).Build();
+        string file = await WriteAsync("lineage.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2)),
+            (Field("_row_id", A.Int64Type.Default, MetadataColumns.RowIdId), rowIds),
+            (Field("_last_updated_sequence_number", A.Int64Type.Default, MetadataColumns.LastUpdatedSequenceNumberId), sequenceNumbers)));
+        var schema = new Schema(0,
+            [new NestedField(1, "id", IcebergType.Long, false), MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber]);
+        var reader = new IcebergTableReader(TableMetadata.Create(new Schema(0, [schema.Fields[0]])), _resolver);
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file) with { FirstRowId = 10, DataSequenceNumber = 9 }, schema)));
+        Assert.Equal([50L, 11, 52], Values((Int64Array)batch.Column(1)));
+        Assert.Equal([9L, 3, 4], Values((Int64Array)batch.Column(2)));
+
+        // A file with no first row id (from before the upgrade) has no lineage, whatever it stores.
+        batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file) with { FirstRowId = null }, schema)));
+        Assert.Equal(3, batch.Column(1).NullCount);
+        Assert.Equal(3, batch.Column(2).NullCount);
+    }
+
+    [Fact]
+    public async Task UnknownOrMistypedMetadataColumnsAreRefused()
+    {
+        string file = await WriteAsync("refuse.parquet", Batch((Int64Field("id", 1), Longs(0))));
+        var id = new NestedField(1, "id", IcebergType.Long, false);
+        var reader = new IcebergTableReader(TableMetadata.Create(new Schema(0, [id])), _resolver);
+
+        var deleted = new Schema(0, [id, new NestedField(MetadataColumns.IsDeletedId, "_deleted", IcebergType.Boolean, true)]);
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(Task(file), deleted)));
+        Assert.Contains("_deleted", e.Message, StringComparison.Ordinal);
+
+        var mistyped = new Schema(0, [id, MetadataColumns.RowPosition with { Type = IcebergType.Int }]);
+        await Assert.ThrowsAsync<ArgumentException>(() => DrainAsync(reader.ReadAsync(Task(file), mistyped)));
+    }
+
+    [Fact]
+    public void ThePartitionColumnSpansEverySpecNamedAsTheNewestNamesIt()
+    {
+        var schema = new Schema(0,
+            [new NestedField(1, "a", IcebergType.Int, false), new NestedField(2, "b", IcebergType.String, false)]);
+        var spec0 = new PartitionSpec(0, [new PartitionField(1, 1000, "a_old", new IdentityTransform())]);
+        // v1 keeps a dropped field as void; the next spec renames field 1000 and adds 1001.
+        var spec1 = new PartitionSpec(1,
+        [
+            new PartitionField(1, 1000, "a_new", new IdentityTransform()),
+            new PartitionField(2, 1001, "b_bucket", new BucketTransform(4)),
+        ]);
+        var spec2 = new PartitionSpec(2,
+        [
+            new PartitionField(1, 1000, "a_new", new VoidTransform()),
+            new PartitionField(2, 1001, "b_bucket", new BucketTransform(4)),
+        ]);
+        var md = TableMetadata.Create(schema, spec0) with { PartitionSpecs = [spec0, spec1, spec2] };
+
+        var partition = MetadataColumns.Partition(md);
+
+        Assert.Equal(MetadataColumns.PartitionId, partition.Id);
+        var type = Assert.IsType<StructType>(partition.Type);
+        Assert.Equal([(1000, "a_new", (IcebergType)IcebergType.Int), (1001, "b_bucket", IcebergType.Int)],
+            type.Fields.Select(f => (f.Id, f.Name, f.Type)));
+        Assert.All(type.Fields, f => Assert.False(f.IsRequired));
+
+        var conflicting = md with
+        {
+            PartitionSpecs = [spec0, new PartitionSpec(1, [new PartitionField(2, 1000, "b", new IdentityTransform())])],
+        };
+        Assert.Throws<InvalidDataException>(() => MetadataColumns.Partition(conflicting));
+
+        var unpartitioned = TableMetadata.Create(schema);
+        Assert.Empty(Assert.IsType<StructType>(MetadataColumns.Partition(unpartitioned).Type).Fields);
+    }
+
     // ── Helpers ──
 
     private async Task<RecordBatch> ReadOneAsync(

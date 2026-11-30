@@ -90,6 +90,8 @@ internal static class ConstantArrays
             if (json.ValueKind != JsonValueKind.Object || json.EnumerateObject().Any())
                 throw new InvalidDataException(
                     $"Field {field.Id} ({field.Name}) has initial-default {json.GetRawText()}; a struct's may only be null or {{}}.");
+            if (st.Fields.Count == 0)
+                return Nulls(st, length); // no Arrow struct has no fields; see IcebergArrowSchema
             var children = st.Fields.Select(f => Missing(f, length)).ToList();
             return new ArrayData(IcebergArrowSchema.ToArrowType(st), length, 0, 0, [ArrowBuffer.Empty], children);
         }
