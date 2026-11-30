@@ -557,19 +557,109 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
-    public async Task TasksWithDeleteFilesOtherThanDeletionVectorsAreRefused()
+    public async Task TasksWithEqualityDeleteFilesAreRefused()
     {
         string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));
         var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
         var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
 
-        foreach (var content in new[] { FileContent.PositionDeletes, FileContent.EqualityDeletes })
+        var delete = new ScanDeleteFile(DataFile(file) with { Content = FileContent.EqualityDeletes }, 0, 1);
+        var withDeletes = Task(file) with { Deletes = [delete] };
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
+        Assert.Contains("equality-delete files", e.Message);
+    }
+
+    /// <summary>
+    /// Position-delete files remove the rows of the task's file they name, all of them together: a partition-scoped one
+    /// that also names other files' rows (out of order, and twice), and a file-scoped one. Rows of other files, and a
+    /// path that only differs in case or by a suffix, delete nothing. A row group deleted whole yields nothing, and with
+    /// no column to read the rows are counted from the footer less the deleted ones.
+    /// </summary>
+    [Fact]
+    public async Task PositionDeleteFilesRemoveTheRowsTheyNameForTheTasksFile()
+    {
+        string file = await WriteAsync(
+            "pd.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))), rowGroupMaxRows: 4);
+        string other = _fs.Location.Combine("other.parquet").ToString();
+        var partitionScoped = await WritePositionDeletesAsync(
+            "partition-deletes.parquet",
+            [(other, 0), (file, 7), (file, 1), (other, 2), (file.ToUpperInvariant(), 3), (file + "x", 3), (file, 4), (file, 1)]);
+        var fileScoped = await WritePositionDeletesAsync("file-deletes.parquet", [(file, 5), (file, 6), (file, 12)])
+            with { ReferencedDataFile = file };
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var task = Task(file) with
         {
-            var delete = new ScanDeleteFile(DataFile(file) with { Content = content }, 0, 1);
-            var withDeletes = Task(file) with { Deletes = [delete] };
-            var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
-            Assert.Contains("delete file", e.Message);
+            Deletes = [new ScanDeleteFile(partitionScoped, 0, 1), new ScanDeleteFile(fileScoped, 0, 1)],
+        };
+
+        var batches = await DrainAsync(reader.ReadAsync(task, schema));
+
+        // Rows 4-7 are the second row group, deleted whole; position 12 is past the file's end and deletes nothing.
+        Assert.Equal([0L, 2, 3, 8, 9], batches.SelectMany(b => Values((Int64Array)b.Column(0))));
+        Assert.Equal(2, batches.Count);
+
+        var defaults = new Schema(0, [new NestedField(5, "c", IcebergType.Int, false, InitialDefault: Json("34"))]);
+        batches = await DrainAsync(reader.ReadAsync(task, defaults));
+        Assert.Equal(5, batches.Sum(b => b.Length));
+
+        var filtered = await DrainAsync(reader.ReadAsync(task with { Residual = GreaterThan("id", 2) }, schema));
+        Assert.Equal([3L, 8, 9], filtered.SelectMany(b => Values((Int64Array)b.Column(0))));
+
+        // A delete file naming none of the file's rows deletes nothing.
+        var elsewhere = await WritePositionDeletesAsync("elsewhere.parquet", [(other, 0), (other, 1)]);
+        batches = await DrainAsync(reader.ReadAsync(task with { Deletes = [new ScanDeleteFile(elsewhere, 0, 1)] }, schema));
+        Assert.Equal(10, batches.Sum(b => b.Length));
+    }
+
+    /// <summary>
+    /// A position-delete file's columns are found by their reserved field ids, whatever they are called; one written
+    /// without field ids is read by the columns' reserved names.
+    /// </summary>
+    [Fact]
+    public async Task PositionDeleteColumnsAreFoundByIdOrElseByName()
+    {
+        string file = await WriteAsync("ids.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        var renamed = await WritePositionDeletesAsync("renamed.parquet", [(file, 0)], pathName: "p", positionName: "n");
+        var withoutIds = await WritePositionDeletesAsync("no-ids.parquet", [(file, 2)], ids: false);
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(renamed, 0, 1), new ScanDeleteFile(withoutIds, 0, 1)] };
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, schema)));
+        Assert.Equal([1L], Values((Int64Array)batch.Column(0)));
+    }
+
+    [Fact]
+    public async Task AnInvalidPositionDeleteFileIsRefused()
+    {
+        string file = await WriteAsync("pbad.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<string> RefusedAsync<T>(params DataFile[] deletes)
+            where T : Exception
+        {
+            var task = Task(file) with { Deletes = deletes.Select(d => new ScanDeleteFile(d, 0, 1)).ToList() };
+            return (await Assert.ThrowsAsync<T>(() => DrainAsync(reader.ReadAsync(task, schema)))).Message;
         }
+
+        var valid = await WritePositionDeletesAsync("valid.parquet", [(file, 1)]);
+        // Java's bitmap refuses a negative position, and the spec makes both columns required.
+        Assert.Contains("position -1", await RefusedAsync<InvalidDataException>(
+            await WritePositionDeletesAsync("negative.parquet", [(file, 0), (file, -1)])));
+        Assert.Contains("null pos", await RefusedAsync<InvalidDataException>(
+            await WritePositionDeletesAsync("null-pos.parquet", [(file, null)])));
+        Assert.Contains("null file_path", await RefusedAsync<InvalidDataException>(
+            await WritePositionDeletesAsync("null-path.parquet", [(file, 0), (null, 1)])));
+        Assert.Contains("no pos column", await RefusedAsync<InvalidDataException>(
+            await WritePositionDeletesAsync("no-pos.parquet", [(file, 0)], positionId: 7)));
+        // A deletion vector replaces its file's position-delete files; the planner never attaches both.
+        var dv = await WriteDeletionVectorAsync("pbad.puffin", file, [0L], prefix: "PFA1"u8.ToArray());
+        Assert.Contains("replaces", await RefusedAsync<InvalidDataException>(dv, valid));
+        Assert.Contains("only Parquet", await RefusedAsync<NotSupportedException>(valid with { FileFormat = FileFormat.Avro }));
+        await RefusedAsync<UnsupportedTableFeatureException>(valid with { KeyMetadata = [1] });
     }
 
     /// <summary>
@@ -902,6 +992,37 @@ public sealed class IcebergTableReaderTests : IDisposable
             ReferencedDataFile = dataFile,
             ContentOffset = prefix.Length,
             ContentSizeInBytes = blob.Length,
+        };
+    }
+
+    /// <summary>
+    /// Writes a position-delete file of <paramref name="rows"/>, its <c>file_path</c> and <c>pos</c> columns carrying
+    /// the reserved field ids (or <paramref name="positionId"/>) unless <paramref name="ids"/> is false, and returns its
+    /// manifest entry, partition-scoped.
+    /// </summary>
+    private async Task<DataFile> WritePositionDeletesAsync(
+        string name, (string? Path, long? Position)[] rows, bool ids = true, string pathName = "file_path",
+        string positionName = "pos", int positionId = 2147483545)
+    {
+        var paths = new StringArray.Builder();
+        var positions = new Int64Array.Builder();
+        foreach (var (path, position) in rows)
+        {
+            if (path is null) paths.AppendNull(); else paths.Append(path);
+            if (position is { } p) positions.Append(p); else positions.AppendNull();
+        }
+        Field Column(string column, A.IArrowType type, int id) =>
+            ids ? Field(column, type, id) : new Field(column, type, true);
+        string location = await WriteAsync(name, Batch(
+            (Column(pathName, A.StringType.Default, 2147483546), paths.Build()),
+            (Column(positionName, A.Int64Type.Default, positionId), positions.Build())));
+        return new DataFile
+        {
+            Content = FileContent.PositionDeletes,
+            FilePath = location,
+            FileFormat = FileFormat.Parquet,
+            RecordCount = rows.Length,
+            FileSizeInBytes = 0,
         };
     }
 

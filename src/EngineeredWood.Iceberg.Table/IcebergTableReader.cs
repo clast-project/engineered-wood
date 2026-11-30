@@ -30,11 +30,13 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>A task's rows are those its <see cref="FileScanTask.Residual"/> keeps: the residual is evaluated on each
 /// batch as Spark evaluates the same filter (a literal compared with a column of another type is cast as Spark casts
 /// it), and a row for which it is false or null is left out.</para>
-/// <para>A task's deletion vector (v3) removes the rows it names; row groups and runs of rows it deletes whole are not
-/// read. The vector's blob is read at the offset and size its entry gives, so one stored in a Delta Lake <c>.bin</c>
-/// file reads as one stored in Puffin does.</para>
-/// <para>Not supported yet, and refused rather than read wrongly: a task with position-delete or equality-delete files,
-/// a variant column, and data files other than Parquet.</para>
+/// <para>A task's deletion vector (v3) or position-delete files (v2) remove the rows they name; row groups and runs of
+/// rows deleted whole are not read. The vector's blob is read at the offset and size its entry gives, so one stored in a
+/// Delta Lake <c>.bin</c> file reads as one stored in Puffin does. A position-delete file deletes the rows of the task's
+/// file whose <c>file_path</c> is the file's location as its manifest entry spells it, whether the delete file is scoped
+/// to that one file or to its partition; only Parquet position-delete files are read.</para>
+/// <para>Not supported yet, and refused rather than read wrongly: a task with equality-delete files, a variant column,
+/// and data files other than Parquet.</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -102,13 +104,18 @@ public sealed class IcebergTableReader
             throw new UnsupportedTableFeatureException(
                 $"Data file '{task.File.FilePath}' is encrypted (it has key metadata); table encryption is not supported, " +
                 "so it cannot be read.");
-        if (task.Deletes.FirstOrDefault(d => !DeletionVectors.IsDeletionVector(d.File)) is { } unsupported)
+        if (task.Deletes.FirstOrDefault(d => d.File.Content != FileContent.PositionDeletes) is { } unsupported)
             throw new NotSupportedException(
                 $"{task.File.FilePath} has {unsupported.File.Content} delete file {unsupported.File.FilePath}; " +
-                "applying position-delete and equality-delete files is not supported yet.");
-        if (task.Deletes.Count > 1)
+                "applying equality-delete files is not supported yet.");
+        var dvs = task.Deletes.Where(d => DeletionVectors.IsDeletionVector(d.File)).ToList();
+        if (dvs.Count > 1)
             throw new InvalidDataException(
-                $"{task.File.FilePath} has {task.Deletes.Count} deletion vectors; a data file has at most one.");
+                $"{task.File.FilePath} has {dvs.Count} deletion vectors; a data file has at most one.");
+        if (dvs.Count == 1 && task.Deletes.Count > 1)
+            throw new InvalidDataException(
+                $"{task.File.FilePath} has a deletion vector and {task.Deletes.Count - 1} other position-delete " +
+                "file(s); a data file's deletion vector replaces its position-delete files.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
         ResidualEvaluation? residual = null;
@@ -121,13 +128,15 @@ public sealed class IcebergTableReader
         }
 
         RoaringPositionBitmap? deleted = null;
-        if (task.Deletes.Count == 1)
-        {
-            deleted = await DeletionVectors.ReadAsync(task.Deletes[0].File, task.File.FilePath, _resolver, cancellationToken)
+        if (dvs.Count == 1)
+            deleted = await DeletionVectors.ReadAsync(dvs[0].File, task.File.FilePath, _resolver, cancellationToken)
                 .ConfigureAwait(false);
-            if (deleted.Count == 0)
-                deleted = null;
-        }
+        else if (task.Deletes.Count > 0)
+            deleted = await PositionDeletes.ReadAsync(
+                    task.Deletes.Select(d => d.File).ToList(), task.File.FilePath, _resolver, cancellationToken)
+                .ConfigureAwait(false);
+        if (deleted is { Count: 0 })
+            deleted = null;
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);

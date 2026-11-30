@@ -226,6 +226,12 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
     refused, as Java refuses it) and `lz4`/`zstd` blobs, checked against Java's vectors and every corpus DV. The
     reader applies a task's DV through `ParquetScan.ExcludedRows`, after Java's checks (referenced data file,
     offset and size present, cardinality = `record_count`); Spark's and iceberg-go's DV tables read as they did.
+    *Done (position deletes):* Parquet position-delete files are read as Java's `BaseDeleteLoader` reads them: the
+    rows whose `file_path` is the data file's location, file-scoped or partition-scoped alike, with `file_path =
+    location` pruning row groups; the positions of all of a task's files go into one bitmap and through the same
+    `ExcludedRows` path. A negative or null position is refused, as Java's bitmap refuses it. Spark's `v2_posdel`,
+    `v1_v2`, `spec_evo` and `v2_to_v3` (before its upgrade) now read as Spark read them. Avro and ORC delete files
+    are refused.
 11. **Metadata columns.** `_file`, `_pos`, `_spec_id`, `_partition`, `_row_id` and `_last_updated_sequence_number`,
     with inheritance (`first_row_id + _pos`, data sequence number; null before the upgrade).
 
