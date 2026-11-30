@@ -39,6 +39,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// equal one of its rows, as Iceberg Java compares them: a null equals a null, a NaN equals a NaN, and <c>-0.0</c> is
 /// not <c>0.0</c>. The equality fields are read even when the schema to read leaves them out. Only Parquet
 /// equality-delete files with field ids, on top-level primitive fields, are read.</para>
+/// <para>The schema to read may add <see cref="MetadataColumns"/> (<c>_file</c>, <c>_pos</c>, <c>_spec_id</c>,
+/// <c>_partition</c>, and v3's row lineage <c>_row_id</c> and <c>_last_updated_sequence_number</c>), which are filled
+/// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. <c>_partition</c>'s type must
+/// be <see cref="MetadataColumns.Partition"/>'s for the reader's table, or a struct of some of its fields. Other
+/// reserved field ids, such as <c>_deleted</c>'s, are refused.</para>
 /// <para>Not supported yet, and refused rather than read wrongly: a variant column, and data files other than
 /// Parquet.</para>
 /// </remarks>
@@ -56,6 +61,7 @@ public sealed class IcebergTableReader
     private readonly TableMetadata _metadata;
     private readonly StorageResolver _resolver;
     private readonly NameMapping? _nameMapping;
+    private StructType? _partitionType;
 
     /// <summary>Creates a reader of <paramref name="metadata"/>'s data files, reached through <paramref name="resolver"/>.</summary>
     /// <param name="metadata">The table's metadata: its partition specs and its name mapping.</param>
@@ -69,15 +75,27 @@ public sealed class IcebergTableReader
     }
 
     /// <summary>The rows of every task of <paramref name="plan"/>, as batches of the plan's schema, task by task.</summary>
+    public IAsyncEnumerable<RecordBatch> ReadAsync(ScanPlan plan, CancellationToken cancellationToken = default) =>
+        ReadAsync(plan, plan?.Schema!, cancellationToken);
+
+    /// <summary>The rows of every task of <paramref name="plan"/>, as batches of <paramref name="schema"/>, task by task.</summary>
+    /// <param name="plan">The plan.</param>
+    /// <param name="schema">
+    /// The schema to read the rows as: the plan's, or a projection of it that keeps every column the tasks' residuals
+    /// name, with or without <see cref="MetadataColumns"/>.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
     public async IAsyncEnumerable<RecordBatch> ReadAsync(
-        ScanPlan plan, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        ScanPlan plan, Schema schema, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (plan is null)
             throw new ArgumentNullException(nameof(plan));
+        if (schema is null)
+            throw new ArgumentNullException(nameof(schema));
         _metadata.ThrowIfDataInaccessible(plan.Snapshot);
         foreach (var task in plan.Tasks)
         {
-            await foreach (var batch in ReadAsync(task, plan.Schema, cancellationToken).ConfigureAwait(false))
+            await foreach (var batch in ReadAsync(task, schema, cancellationToken).ConfigureAwait(false))
                 yield return batch;
         }
     }
@@ -86,7 +104,7 @@ public sealed class IcebergTableReader
     /// <param name="task">The task.</param>
     /// <param name="schema">
     /// The schema to read the rows as: the plan's, or a projection of it that keeps every column the task's residual
-    /// names.
+    /// names, with or without <see cref="MetadataColumns"/>.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="NotSupportedException">The task needs what this reader does not do yet; see the remarks.</exception>
@@ -94,7 +112,10 @@ public sealed class IcebergTableReader
     /// The table's format version is not supported, or the table or the data file is encrypted.
     /// </exception>
     /// <exception cref="InvalidDataException">The data file cannot be read as the schema says.</exception>
-    /// <exception cref="ArgumentException">The task's residual names a column <paramref name="schema"/> does not have.</exception>
+    /// <exception cref="ArgumentException">
+    /// The task's residual names a column <paramref name="schema"/> does not have, or a metadata column of
+    /// <paramref name="schema"/> has another type than its own.
+    /// </exception>
     public async IAsyncEnumerable<RecordBatch> ReadAsync(
         FileScanTask task, Schema schema, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -155,12 +176,13 @@ public sealed class IcebergTableReader
                 readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
         }
         var filter = new TaskRowFilter(equality, readFields, schema.Fields.Count, residual);
+        var metadataColumns = TaskMetadataColumns.Create(task, readFields, PartitionType);
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
         using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
         var projection = new FileProjection(
-            readFields,
+            metadataColumns?.FileFields ?? readFields,
             IdentityConstants(task),
             await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false),
             _nameMapping);
@@ -173,10 +195,18 @@ public sealed class IcebergTableReader
             long firstRow = 0;
             foreach (var rowGroup in metadata.RowGroups)
             {
-                int rows = LiveRows(deleted, firstRow, checked((int)rowGroup.NumRows));
-                firstRow += rowGroup.NumRows;
-                if (rows > 0 && filter.Apply(projection.Project(new RecordBatch(empty, [], rows))) is { } kept)
-                    yield return kept;
+                int count = checked((int)rowGroup.NumRows);
+                int rows = LiveRows(deleted, firstRow, count);
+                if (rows > 0)
+                {
+                    using var positions = deleted is not null && rows < count && metadataColumns is { NeedsPositions: true }
+                        ? LivePositions(deleted, firstRow, count, rows)
+                        : null;
+                    var batch = Assemble(metadataColumns, projection.Project(new RecordBatch(empty, [], rows)), firstRow, positions);
+                    if (filter.Apply(batch) is { } kept)
+                        yield return kept;
+                }
+                firstRow += count;
             }
             yield break;
         }
@@ -184,10 +214,13 @@ public sealed class IcebergTableReader
         var columns = ColumnSelection.ByNames(projection.ReadColumns);
         if (deleted is null)
         {
+            long firstRow = 0;
             await foreach (var batch in reader.ReadAllAsync(columns, cancellationToken).ConfigureAwait(false))
             {
-                if (filter.Apply(projection.Project(batch)) is { } kept)
+                int rows = batch.Length;
+                if (filter.Apply(Assemble(metadataColumns, projection.Project(batch), firstRow, positions: null)) is { } kept)
                     yield return kept;
+                firstRow += rows;
             }
             yield break;
         }
@@ -196,11 +229,51 @@ public sealed class IcebergTableReader
         var scan = new ParquetScan { Selection = columns, ExcludedRows = deleted };
         await foreach (var selected in reader.ReadSelectedAsync(scan, cancellationToken).ConfigureAwait(false))
         {
-            selected.Positions.Explicit?.Dispose();
-            if (filter.Apply(projection.Project(selected.Batch)) is { } kept)
+            RecordBatch? kept;
+            using (selected.Positions.Explicit)
+            {
+                var positions = selected.Positions;
+                kept = filter.Apply(Assemble(metadataColumns, projection.Project(selected.Batch), positions.FirstRow, positions.Explicit));
+            }
+            if (kept is not null)
                 yield return kept;
         }
     }
+
+    /// <summary>
+    /// <paramref name="projected"/> with the task's metadata columns, if any, its rows being those of the file from
+    /// <paramref name="firstRow"/> on, or at <paramref name="positions"/> when given. Takes over <paramref name="projected"/>.
+    /// </summary>
+    private static RecordBatch Assemble(
+        TaskMetadataColumns? metadataColumns, RecordBatch projected, long firstRow, Int64Array? positions)
+    {
+        if (metadataColumns is null)
+            return projected;
+        try
+        {
+            return metadataColumns.Assemble(projected, firstRow, positions);
+        }
+        catch
+        {
+            projected.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The positions of the <paramref name="live"/> rows of <paramref name="rowCount"/> from <paramref name="firstRow"/> on that are not deleted.</summary>
+    private static Int64Array LivePositions(RoaringPositionBitmap deleted, long firstRow, int rowCount, int live)
+    {
+        var builder = new Int64Array.Builder().Reserve(live);
+        for (long position = firstRow; position < firstRow + rowCount; position++)
+        {
+            if (!deleted.Contains(position))
+                builder.Append(position);
+        }
+        return builder.Build();
+    }
+
+    /// <summary>The table's <c>_partition</c> type, built once.</summary>
+    private StructType PartitionType() => _partitionType ??= (StructType)MetadataColumns.Partition(_metadata).Type;
 
     /// <summary>How many of the <paramref name="rowCount"/> rows from <paramref name="firstRow"/> on are not deleted.</summary>
     private static int LiveRows(RoaringPositionBitmap? deleted, long firstRow, int rowCount)

@@ -240,6 +240,13 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
     geo/variant/unknown fields and delete files without field ids are refused.
 11. **Metadata columns.** `_file`, `_pos`, `_spec_id`, `_partition`, `_row_id` and `_last_updated_sequence_number`,
     with inheritance (`first_row_id + _pos`, data sequence number; null before the upgrade).
+    *Done:* `MetadataColumns` holds the fields, with the spec's reserved ids; a caller adds them to the schema it
+    reads, as Java joins them to a projection, and `IcebergTableReader` fills them. `_pos` counts deleted rows;
+    `_partition` is Java's union of every spec's fields, null in an unpartitioned table (and typed as Arrow's null
+    type, since an Arrow struct must have a field). A stored lineage value wins over the inherited one, and a file
+    with no `first_row_id` reads both lineage columns as null whatever it stores, as Java's Parquet reader does.
+    Every Spark capture's `metadata_columns` and `lineage`, and iceberg-go's lineage columns, read identically.
+    Not done: `_deleted`, the changelog columns, and filtering on a metadata column.
 
 **Exit:** every corpus table reads row-identical to Spark, including deletes, defaults, promotions, lineage
 columns and time travel. Pruning counts are reported and tested.

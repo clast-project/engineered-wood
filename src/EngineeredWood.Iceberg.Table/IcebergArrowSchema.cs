@@ -22,6 +22,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item><term>geometry, geography</term><description>binary (WKB)</description></item>
 /// <item><term>unknown</term><description>null</description></item>
 /// <item><term>struct, list, map</term><description>struct, list (element <c>element</c>), map (<c>key</c>, <c>value</c>)</description></item>
+/// <item><term>struct with no fields</term><description>null: an Arrow struct must have a field. Such a struct is
+/// read only where it is null in every row, as <c>_partition</c> of an unpartitioned table is; a reader refuses a
+/// non-null one.</description></item>
 /// </list>
 /// <para>A field is nullable unless it is required, and carries its id under <c>PARQUET:field_id</c>, as PyArrow and
 /// arrow-rs spell it. Variant has no Arrow type here yet.</para>
@@ -73,6 +76,7 @@ public static class IcebergArrowSchema
         UuidType => new A.FixedSizeBinaryType(16),
         FixedType f => new A.FixedSizeBinaryType(f.Length),
         UnknownType => A.NullType.Default,
+        StructType { Fields.Count: 0 } => A.NullType.Default,
         StructType s => new A.StructType(s.Fields.Select(ToArrowField).ToList()),
         ListType l => new A.ListType(Field(l.ElementId, "element", l.ElementType, !l.ElementRequired)),
         MapType m => new A.MapType(

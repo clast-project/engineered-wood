@@ -90,6 +90,10 @@ internal static class ConstantArrays
             if (json.ValueKind != JsonValueKind.Object || json.EnumerateObject().Any())
                 throw new InvalidDataException(
                     $"Field {field.Id} ({field.Name}) has initial-default {json.GetRawText()}; a struct's may only be null or {{}}.");
+            if (st.Fields.Count == 0)
+                throw new NotSupportedException(
+                    $"Field {field.Id} ({field.Name}) is a struct with no fields and initial-default {{}}; a non-null " +
+                    "struct with no fields has no Arrow type, so it is not read.");
             var children = st.Fields.Select(f => Missing(f, length)).ToList();
             return new ArrayData(IcebergArrowSchema.ToArrowType(st), length, 0, 0, [ArrowBuffer.Empty], children);
         }

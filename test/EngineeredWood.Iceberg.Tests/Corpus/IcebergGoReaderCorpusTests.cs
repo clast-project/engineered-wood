@@ -1,6 +1,8 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Globalization;
+using System.Text.Json;
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
@@ -10,9 +12,10 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 
 /// <summary>
 /// <see cref="IcebergTableReader"/> over the iceberg-go corpus: each table's current snapshot reads the rows iceberg-go
-/// scanned (<c>scan.rows</c>), compared by <c>id</c> and <c>name</c>. iceberg-go writes its deletion vectors,
-/// position-delete files and equality-delete files itself, partitioned ones included, so they are a second writer's
-/// beside Spark's.
+/// scanned (<c>scan.rows</c>), compared in every column it scanned (<c>scan.columns</c>): the table's columns, a
+/// <c>timestamptz_ns</c> among them, and the row-lineage columns <c>_row_id</c> and
+/// <c>_last_updated_sequence_number</c>. iceberg-go writes its deletion vectors, position-delete files and
+/// equality-delete files itself, partitioned ones included, so they are a second writer's beside Spark's.
 /// </summary>
 public class IcebergGoReaderCorpusTests
 {
@@ -25,24 +28,37 @@ public class IcebergGoReaderCorpusTests
         var md = Corpus.Metadata(table);
         var plan = await new TableScan(md, Corpus.Resolver).PlanFilesAsync();
         var reader = new IcebergTableReader(md, Corpus.Resolver);
+        var scan = Corpus.Expected(table).GetProperty("scan");
+        var columns = scan.GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("name").GetString()!).ToList();
+        var schema = new Schema(plan.Schema.SchemaId,
+            [.. plan.Schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber]);
+        Assert.All(columns, c => Assert.Contains(schema.Fields, f => f.Name == c));
 
         var ours = new List<string>();
-        await foreach (var batch in reader.ReadAsync(plan))
+        await foreach (var batch in reader.ReadAsync(plan, schema))
         {
             using (batch)
             {
-                var ids = (Int64Array)batch.Column("id");
-                var names = (StringArray)batch.Column("name");
                 for (int i = 0; i < batch.Length; i++)
-                    ours.Add($"{ids.GetValue(i)}:{names.GetString(i)}");
+                    ours.Add(string.Join(",", columns.Select(c => Value(batch.Column(c), i))));
             }
         }
 
-        var theirs = Corpus.Expected(table).GetProperty("scan").GetProperty("rows").EnumerateArray()
-            .Select(r => $"{r[0].GetInt64()}:{r[1].GetString()}")
+        var theirs = scan.GetProperty("rows").EnumerateArray()
+            .Select(r => string.Join(",", r.EnumerateArray().Select(v => v.GetRawText())))
             .ToList();
         ours.Sort(StringComparer.Ordinal);
         theirs.Sort(StringComparer.Ordinal);
         Assert.Equal(theirs, ours);
     }
+
+    /// <summary>A value as iceberg-go's capture spells it: JSON, a timestamp as its integer count of units.</summary>
+    private static string Value(IArrowArray array, int row) => array.IsNull(row) ? "null" : array switch
+    {
+        Int32Array a => a.Values[row].ToString(CultureInfo.InvariantCulture),
+        Int64Array a => a.Values[row].ToString(CultureInfo.InvariantCulture),
+        TimestampArray a => a.Values[row].ToString(CultureInfo.InvariantCulture),
+        StringArray a => JsonSerializer.Serialize(a.GetString(row)),
+        _ => throw new InvalidOperationException($"No capture form for {array.Data.DataType.Name}"),
+    };
 }
