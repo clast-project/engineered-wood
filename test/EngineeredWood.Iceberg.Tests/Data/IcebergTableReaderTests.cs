@@ -556,17 +556,113 @@ public sealed class IcebergTableReaderTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Equality-delete files remove the rows whose equality fields equal one of their rows, as Iceberg Java compares
+    /// them: a null equals a null and a NaN any NaN, but <c>-0.0</c> is not <c>0.0</c>. Files with the same
+    /// <c>equality_ids</c> pool their rows; files with other ids each delete on their own fields. A delete file holding a
+    /// column at a type since promoted (int for a long) matches at the promoted type.
+    /// </summary>
     [Fact]
-    public async Task TasksWithEqualityDeleteFilesAreRefused()
+    public async Task EqualityDeleteFilesRemoveTheRowsTheyMatch()
     {
-        string file = await WriteAsync("d.parquet", Batch((Int64Field("id", 1), Longs(1))));
-        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        string file = await WriteAsync("eq.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5, 6, 7)),
+            (Field("name", A.StringType.Default, 2), Strings("a", "b", null, "c", "a", "d", "e", "f")),
+            (Field("score", A.DoubleType.Default, 3), Doubles(1, 2, 3, double.NaN, 0.0, -0.0, 7, 8))));
+        var schema = Schema3();
         var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
 
-        var delete = new ScanDeleteFile(DataFile(file) with { Content = FileContent.EqualityDeletes }, 0, 1);
-        var withDeletes = Task(file) with { Deletes = [delete] };
-        var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(withDeletes, schema)));
-        Assert.Contains("equality-delete files", e.Message);
+        // By id, written as int: deletes 1 and 7; 9 matches nothing.
+        var byId = await WriteEqualityDeletesAsync("by-id.parquet", [1], (Field("id", A.Int32Type.Default, 1), Ints(1, 9)));
+        var byIdToo = await WriteEqualityDeletesAsync("by-id-2.parquet", [1], (Int64Field("id", 1), Longs(7)));
+        // By (name, score): (null, 3) deletes 2, ("c", NaN) deletes 3, ("d", 0.0) does not delete -0.0's row 5,
+        // ("a", 2) matches no row.
+        var byNameScore = await WriteEqualityDeletesAsync("by-name-score.parquet", [3, 2],
+            (Field("name", A.StringType.Default, 2), Strings(null, "c", "d", "a")),
+            (Field("score", A.DoubleType.Default, 3), Doubles(3, BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000001)), 0.0, 2)));
+        var task = Task(file) with
+        {
+            Deletes = [new ScanDeleteFile(byId, 0, 2), new ScanDeleteFile(byIdToo, 0, 2), new ScanDeleteFile(byNameScore, 0, 2)],
+        };
+
+        var batches = await DrainAsync(reader.ReadAsync(task, schema));
+        Assert.Equal([0L, 4, 5, 6], batches.SelectMany(b => Values((Int64Array)b.Column(0))));
+
+        // The equality fields are read even when the schema to read leaves them out, and are not returned.
+        var nameOnly = new Schema(0, [schema.Fields[1]]);
+        batches = await DrainAsync(reader.ReadAsync(task, nameOnly));
+        var batch = Assert.Single(batches);
+        Assert.Equal(1, batch.ColumnCount);
+        Assert.Equal(["a", "a", "d", "e"], Enumerable.Range(0, batch.Length).Select(i => ((StringArray)batch.Column(0)).GetString(i)));
+
+        // With nothing to read but the equality fields, and with a residual.
+        Assert.Equal(4, (await DrainAsync(reader.ReadAsync(task, new Schema(0, [])))).Sum(b => b.Length));
+        var filtered = await DrainAsync(reader.ReadAsync(task with { Residual = GreaterThan("id", 4) }, schema));
+        Assert.Equal([5L, 6], filtered.SelectMany(b => Values((Int64Array)b.Column(0))));
+    }
+
+    /// <summary>A task's position deletes and equality deletes both apply.</summary>
+    [Fact]
+    public async Task PositionAndEqualityDeletesApplyTogether()
+    {
+        string file = await WriteAsync(
+            "both.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))), rowGroupMaxRows: 4);
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var positions = await WritePositionDeletesAsync("both-pos.parquet", [(file, 0), (file, 4), (file, 5), (file, 6), (file, 7)]);
+        var equality = await WriteEqualityDeletesAsync("both-eq.parquet", [1], (Int64Field("id", 1), Longs(2, 9)));
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(positions, 0, 2), new ScanDeleteFile(equality, 0, 2)] };
+
+        var batches = await DrainAsync(reader.ReadAsync(task, schema));
+        Assert.Equal([1L, 3, 8], batches.SelectMany(b => Values((Int64Array)b.Column(0))));
+    }
+
+    /// <summary>
+    /// An equality-delete file that lacks one of its fields reads it as its default or null; one whose rows are all
+    /// null in a field deletes the rows null in it.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityFieldTheDeleteFileLacksReadsAsItsDefault()
+    {
+        string file = await WriteAsync("eqdef.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2)),
+            (Field("name", A.StringType.Default, 2), Strings("a", null, "b"))));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false), new NestedField(2, "name", IcebergType.String, false)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var lacking = await WriteEqualityDeletesAsync("lacking.parquet", [2], (Int64Field("other", 99), Longs(5)));
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(lacking, 0, 2)] };
+
+        Assert.Equal([0L, 2], (await DrainAsync(reader.ReadAsync(task, schema))).SelectMany(b => Values((Int64Array)b.Column(0))));
+    }
+
+    [Fact]
+    public async Task AnUnsupportedOrInvalidEqualityDeleteFileIsRefused()
+    {
+        string file = await WriteAsync("eqbad.parquet", Batch((Int64Field("id", 1), Longs(0, 1, 2))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(4, "st", new StructType([new NestedField(5, "a", IcebergType.Long, false)]), false),
+            new NestedField(6, "g", IcebergType.Geometry("srid:4326"), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<string> RefusedAsync<T>(DataFile delete)
+            where T : Exception
+        {
+            var task = Task(file) with { Deletes = [new ScanDeleteFile(delete, 0, 2)] };
+            return (await Assert.ThrowsAsync<T>(() => DrainAsync(reader.ReadAsync(task, schema)))).Message;
+        }
+
+        var valid = await WriteEqualityDeletesAsync("eqvalid.parquet", [1], (Int64Field("id", 1), Longs(1)));
+        Assert.Contains("no equality_ids", await RefusedAsync<InvalidDataException>(valid with { EqualityIds = null }));
+        Assert.Contains("does not have", await RefusedAsync<InvalidDataException>(valid with { EqualityIds = [77] }));
+        Assert.Contains("nested", await RefusedAsync<NotSupportedException>(valid with { EqualityIds = [5] }));
+        Assert.Contains("of type", await RefusedAsync<NotSupportedException>(valid with { EqualityIds = [6] }));
+        Assert.Contains("only Parquet", await RefusedAsync<NotSupportedException>(valid with { FileFormat = FileFormat.Avro }));
+        await RefusedAsync<UnsupportedTableFeatureException>(valid with { KeyMetadata = [1] });
+        var withoutIds = await WriteEqualityDeletesAsync("eq-no-ids.parquet", [1], (new Field("id", A.Int64Type.Default, true), Longs(1)));
+        Assert.Contains("without field ids", await RefusedAsync<NotSupportedException>(withoutIds));
+        Assert.Contains("holds Data", await RefusedAsync<InvalidDataException>(valid with { Content = FileContent.Data }));
     }
 
     /// <summary>
@@ -1025,6 +1121,41 @@ public sealed class IcebergTableReaderTests : IDisposable
             FileSizeInBytes = 0,
         };
     }
+
+    /// <summary>Writes an equality-delete file of <paramref name="columns"/> and returns its manifest entry.</summary>
+    private async Task<DataFile> WriteEqualityDeletesAsync(string name, int[] equalityIds, params (Field Field, IArrowArray Array)[] columns)
+    {
+        string location = await WriteAsync(name, Batch(columns));
+        return new DataFile
+        {
+            Content = FileContent.EqualityDeletes,
+            FilePath = location,
+            FileFormat = FileFormat.Parquet,
+            RecordCount = columns[0].Array.Length,
+            FileSizeInBytes = 0,
+            EqualityIds = equalityIds,
+        };
+    }
+
+    private static Schema Schema3() => new(0, [
+        new NestedField(1, "id", IcebergType.Long, false),
+        new NestedField(2, "name", IcebergType.String, false),
+        new NestedField(3, "score", IcebergType.Double, false),
+    ]);
+
+    private static StringArray Strings(params string?[] values)
+    {
+        var builder = new StringArray.Builder();
+        foreach (var value in values)
+        {
+            if (value is null) builder.AppendNull(); else builder.Append(value);
+        }
+        return builder.Build();
+    }
+
+    private static DoubleArray Doubles(params double[] values) => new DoubleArray.Builder().AppendRange(values).Build();
+
+    private static Int32Array Ints(params int[] values) => new Int32Array.Builder().AppendRange(values).Build();
 
     private async Task<string> WriteAsync(string name, RecordBatch batch, int? rowGroupMaxRows = null)
     {

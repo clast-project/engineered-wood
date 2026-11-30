@@ -26,8 +26,9 @@ public class SparkReaderCorpusTests
 
     /// <summary>
     /// Every snapshot of every table reads as Spark read it, unless it needs what the reader does not do yet, which it
-    /// refuses: equality-delete files and a variant column. Deletion vectors (<c>dv_multi</c>) and position-delete files
-    /// (<c>v2_posdel</c>, <c>v1_v2</c>, <c>v2_to_v3</c> before its upgrade) are applied. Among the snapshots read are those whose files hold a column at a type it
+    /// refuses: a variant column. Deletion vectors (<c>dv_multi</c>), position-delete files (<c>v2_posdel</c>,
+    /// <c>v1_v2</c>, <c>v2_to_v3</c> before its upgrade) and equality-delete files (<c>v2_eqdel</c>, <c>eqdel_ranges</c>)
+    /// are applied. Among the snapshots read are those whose files hold a column at a type it
     /// was promoted from since: <c>promote</c> before its int-to-long, float-to-double and decimal widening, and
     /// <c>nested</c>'s struct field <c>st.a</c>.
     /// </summary>
@@ -94,13 +95,12 @@ public class SparkReaderCorpusTests
 
     /// <summary>
     /// Reads <paramref name="plan"/> and compares its rows with Spark's, or checks that it is refused for a reason the
-    /// reader does not handle yet: equality-delete files and a variant column.
+    /// reader does not handle yet: a variant column.
     /// </summary>
     private static async Task CompareAsync(
         IcebergTableReader reader, ScanPlan plan, JsonElement sparkRows, string where, List<string> failures)
     {
         string? refusal =
-            plan.Tasks.Any(t => t.Deletes.Any(d => d.File.Content == FileContent.EqualityDeletes)) ? "equality-delete files" :
             // Refused per task: a filter that prunes every file reads nothing, so refuses nothing.
             plan.Tasks.Count > 0 && plan.Schema.Fields.Any(f => f.Type is VariantType) ? "no Arrow type" :
             null;
