@@ -165,6 +165,37 @@ public sealed class PuffinReaderTests : IDisposable
         Assert.Contains("content size", e.Message);
     }
 
+    /// <summary>
+    /// A frame header claiming more than its stored bytes could ever decompress to is refused before the buffer is
+    /// allocated: a few bytes must not be able to ask for gigabytes.
+    /// </summary>
+    [Theory]
+    [InlineData("lz4", 1L << 30)]
+    [InlineData("zstd", 1L << 30)]
+    [InlineData("zstd", 1L << 40)] // past what an int can size
+    public async Task AFrameClaimingMoreThanItsBytesCanHoldIsRefused(string codec, long claimed)
+    {
+        byte[] frame = codec == "lz4" ? Lz4Frame([1, 2, 3], compress: false) : ZstdHeader(claimed);
+        if (codec == "lz4")
+            BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(6), (ulong)claimed); // header checksum left stale
+        string path = await WriteAsync($"huge-{codec}-{claimed}.puffin", BuildPuffin([("a", frame, codec)]));
+        await using var reader = new PuffinReader(await _fs.OpenReadAsync(path));
+        var file = await reader.ReadFileMetadataAsync();
+
+        var e = await Assert.ThrowsAsync<InvalidDataException>(async () => await reader.ReadBlobAsync(file.Blobs[0]));
+        // Refused by the bound, not by a decode after the allocation (the LZ4 header checksum is stale too).
+        Assert.Contains(claimed > int.MaxValue ? "does not decompress" : "more than", e.Message);
+
+        // The same in the footer: flag bit 0 makes the payload an LZ4 frame.
+        if (codec == "lz4")
+        {
+            byte[] puffin = BuildPuffin([], """{"blobs":[]}""", lz4Footer: false);
+            var withFrame = puffin.Take(8).Concat(frame).Concat(LittleEndian(frame.Length)).Concat(LittleEndian(1))
+                .Concat("PFA1"u8.ToArray()).ToArray();
+            await AssertRefusedAsync<InvalidDataException>(withFrame, "more than");
+        }
+    }
+
     [Fact]
     public async Task ABlobNotWhereTheFooterSaysIsRefusedWhenRead()
     {
@@ -248,6 +279,20 @@ public sealed class PuffinReaderTests : IDisposable
         var bytes = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
         return bytes;
+    }
+
+    /// <summary>
+    /// A whole zstd frame claiming <paramref name="size"/> bytes of content (single segment, 8-byte content size)
+    /// and holding none: its one block is the last, raw and empty.
+    /// </summary>
+    private static byte[] ZstdHeader(long size)
+    {
+        var frame = new byte[4 + 1 + 8 + 3];
+        BinaryPrimitives.WriteUInt32LittleEndian(frame, 0xFD2FB528);
+        frame[4] = 0xE0; // content size field 8 bytes, single segment
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(5), (ulong)size);
+        frame[13] = 0x01; // block header: last block, raw, size 0
+        return frame;
     }
 
     /// <summary>One LZ4 frame of one block, compressed or stored, recording its content size unless told not to.</summary>

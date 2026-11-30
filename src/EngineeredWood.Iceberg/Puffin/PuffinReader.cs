@@ -137,28 +137,33 @@ public sealed class PuffinReader : IAsyncDisposable, IDisposable
             throw new NotSupportedException($"The {what} blob is compressed with '{codec}'; Puffin defines only lz4 and zstd.");
     }
 
-    /// <summary>Decompresses one frame of <paramref name="codec"/> to the size it records.</summary>
+    /// <summary>
+    /// Decompresses one frame of <paramref name="codec"/> to the size it records. That size is checked against the most
+    /// the stored bytes can decompress to before anything is allocated, so a few bytes of header cannot claim gigabytes.
+    /// </summary>
     private static byte[] Decompress(string codec, ReadOnlySpan<byte> stored, string what)
     {
         try
         {
-            if (codec == "zstd")
-            {
-                var zstd = new byte[Decompressor.GetDecompressedLength(CompressionCodec.Zstd, stored)];
-                int written = Decompressor.Decompress(CompressionCodec.Zstd, stored, zstd);
-                if (written != zstd.Length)
-                    throw new InvalidDataException($"{what} decompressed to {written} bytes, not the {zstd.Length} its frame records.");
-                return zstd;
-            }
+            var kind = codec == "zstd" ? CompressionCodec.Zstd : CompressionCodec.Lz4;
+            int size = kind == CompressionCodec.Zstd
+                ? Decompressor.GetDecompressedLength(CompressionCodec.Zstd, stored)
+                : Lz4ContentSize(stored, what);
+            if (size > Decompressor.MaxDecompressedLength(kind, stored.Length))
+                throw new InvalidDataException(
+                    $"{what}'s {codec} frame records {size} bytes, more than its {stored.Length} stored bytes can hold.");
 
-            var lz4 = new byte[Lz4ContentSize(stored, what)];
-            int decoded = Lz4FrameDecoder.Decode(stored, lz4);
-            if (decoded != lz4.Length)
-                throw new InvalidDataException($"{what} decompressed to {decoded} bytes, not the {lz4.Length} its frame records.");
-            return lz4;
+            var data = new byte[size];
+            int written = kind == CompressionCodec.Zstd
+                ? Decompressor.Decompress(CompressionCodec.Zstd, stored, data)
+                : Lz4FrameDecoder.Decode(stored, data);
+            if (written != data.Length)
+                throw new InvalidDataException($"{what} decompressed to {written} bytes, not the {data.Length} its frame records.");
+            return data;
         }
-        catch (Exception e) when (e is not InvalidDataException and not NotSupportedException and not OverflowException)
+        catch (Exception e) when (e is not InvalidDataException and not NotSupportedException)
         {
+            // OverflowException included: a zstd frame recording more than 2 GiB.
             throw new InvalidDataException($"{what} does not decompress as {codec}: {e.Message}", e);
         }
     }
