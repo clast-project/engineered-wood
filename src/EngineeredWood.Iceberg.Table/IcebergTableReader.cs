@@ -218,15 +218,15 @@ public sealed class IcebergTableReader
 
     /// <summary>
     /// The top-level field with id <paramref name="id"/> an equality-delete file matches rows on: the schema to read's,
-    /// or else the table's current schema's, or else the newest other schema's, as Iceberg Java takes a field the read
-    /// does not project from the table's schema.
+    /// or else the table's current schema's, or else the newest other schema's (by schema id: the metadata's list of
+    /// schemas need not be in order), as Iceberg Java takes a field the read does not project from the table's schema.
     /// </summary>
     /// <exception cref="NotSupportedException">The field is nested in a struct.</exception>
     private NestedField? EqualityField(int id, Schema schema)
     {
         var schemas = new List<Schema> { schema };
         schemas.AddRange(_metadata.Schemas.Where(s => s.SchemaId == _metadata.CurrentSchemaId));
-        schemas.AddRange(_metadata.Schemas.Reverse());
+        schemas.AddRange(_metadata.Schemas.OrderByDescending(s => s.SchemaId));
         if (schemas.SelectMany(s => s.Fields).FirstOrDefault(f => f.Id == id) is { } field)
             return field;
         if (schemas.Select(s => PartitionTypes.FindField(s.Fields, id)).FirstOrDefault(f => f is not null) is { } nested)

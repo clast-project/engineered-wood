@@ -635,6 +635,37 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Equal([0L, 2], (await DrainAsync(reader.ReadAsync(task, schema))).SelectMany(b => Values((Int64Array)b.Column(0))));
     }
 
+    /// <summary>
+    /// An equality field neither the schema to read nor the current schema holds is taken from the newest schema that
+    /// does, by schema id, though the metadata lists its schemas out of order: here schema 1 (field 1 a long) is listed
+    /// before schema 0 (field 1 an int), and schema 2 dropped it. Taking schema 0's int would refuse the long delete
+    /// column as a narrowing.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityFieldTheCurrentSchemaDroppedComesFromTheNewestSchemaById()
+    {
+        string file = await WriteAsync("eqdropped.parquet", Batch(
+            (Int64Field("k", 1), Longs(4, 5, 6)),
+            (Field("name", A.StringType.Default, 2), Strings("a", "b", "c"))));
+        var name = new NestedField(2, "name", IcebergType.String, false);
+        var current = new Schema(2, [name]);
+        var metadata = TableMetadata.Create(current) with
+        {
+            Schemas = [
+                new Schema(1, [new NestedField(1, "k", IcebergType.Long, false), name]),
+                new Schema(0, [new NestedField(1, "k", IcebergType.Int, false), name]),
+                current,
+            ],
+            CurrentSchemaId = 2,
+        };
+        var reader = new IcebergTableReader(metadata, _resolver);
+        var deletes = await WriteEqualityDeletesAsync("eqdropped-deletes.parquet", [1], (Int64Field("k", 1), Longs(5)));
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(deletes, 0, 2)] };
+
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, current)));
+        Assert.Equal(["a", "c"], Enumerable.Range(0, batch.Length).Select(i => ((StringArray)batch.Column(0)).GetString(i)));
+    }
+
     [Fact]
     public async Task AnUnsupportedOrInvalidEqualityDeleteFileIsRefused()
     {
