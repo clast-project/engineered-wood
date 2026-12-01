@@ -27,12 +27,13 @@ public sealed class OverwriteFiles : SnapshotProducer
     private protected override string Operation =>
         _added.Count == 0 ? "delete" : _removed.Count == 0 ? "append" : "overwrite";
 
-    private protected override bool DropsManifestsWithoutLiveFiles => true;
+    private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
 
-    /// <summary>Adds a data file. It must be written for the table's default partition spec (see <c>BasedOn</c>).</summary>
+    /// <summary>Adds a data file. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
+    /// the change is bound to (see <c>BasedOn</c>).</summary>
     public OverwriteFiles AddFile(DataFile file)
     {
         ThrowIfApplied();
@@ -60,10 +61,13 @@ public sealed class OverwriteFiles : SnapshotProducer
 
     /// <summary>
     /// Binds the change to <paramref name="table"/>, as loaded before the change's files were written for it. New
-    /// files take its default partition spec, even if another writer changes the default before the commit, and the
-    /// change is refused if the table is dropped and re-created meanwhile. Without it, both come from the table as the
-    /// first attempt finds it.
+    /// files with no <see cref="DataFile.SpecId"/> take its default partition spec, even if another writer changes the
+    /// default before the commit, and the change is refused if the table is dropped and re-created meanwhile. Without
+    /// it, both come from the table as the first attempt finds it. Once bound, each file's partition is checked against
+    /// its spec in <paramref name="table"/> as the file is added, and those added before are checked now.
     /// </summary>
+    /// <exception cref="ArgumentException">A file's spec is not in <paramref name="table"/>, or its partition does not
+    /// fit that spec.</exception>
     public OverwriteFiles BasedOn(TableMetadata table)
     {
         SetBase(table);

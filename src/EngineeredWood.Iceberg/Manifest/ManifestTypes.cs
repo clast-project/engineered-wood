@@ -95,6 +95,15 @@ public sealed record DataFile
     /// file. Not part of the JSON manifest format.
     /// </summary>
     [JsonIgnore] public PartitionData? Partition { get; init; }
+    /// <summary>
+    /// <para>The id of the partition spec the file was written for, which types <see cref="Partition"/>. A commit
+    /// lists the file in a manifest of that spec. <see langword="null"/> means unknown: a commit then puts the file
+    /// under the spec the commit is bound to (see <see cref="AppendFiles.BasedOn"/>).</para>
+    /// <para>As in Iceberg Java, where every <c>ContentFile</c> has a <c>specId()</c>, a manifest entry does not store
+    /// it: a file read through a manifest list takes its manifest's <c>partition_spec_id</c>, and
+    /// <c>IcebergDataFileWriter</c> sets it on the files it writes. Not serialized.</para>
+    /// </summary>
+    [JsonIgnore] public int? SpecId { get; init; }
     /// <summary>The v1 <c>block_size_in_bytes</c>, which v1 manifests require; <see langword="null"/> otherwise.</summary>
     public long? BlockSizeInBytes { get; init; }
     /// <summary>Per-column sizes in bytes, keyed by field ID.</summary>

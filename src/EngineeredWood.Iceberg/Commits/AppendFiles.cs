@@ -8,7 +8,8 @@ namespace EngineeredWood.Iceberg;
 
 /// <summary>
 /// <para>Appends data files to a table as a new <c>append</c> snapshot: Iceberg Java's fast append. The new files
-/// go into one new manifest, and every manifest of the base snapshot is carried over as it is.</para>
+/// go into one new manifest per partition spec (see <see cref="DataFile.SpecId"/>), and every manifest of the base
+/// snapshot is carried over as it is.</para>
 /// <para>An append conflicts with nothing, so a retry after a concurrent commit always succeeds. See
 /// <see cref="SnapshotProducer"/> for what a retry recomputes and for row lineage.</para>
 /// </summary>
@@ -25,12 +26,13 @@ public sealed class AppendFiles : SnapshotProducer
     public AppendFiles(StorageResolver resolver) : base(resolver) { }
 
     private protected override string Operation => "append";
-    private protected override bool DropsManifestsWithoutLiveFiles => false;
+    private protected override bool IsMerging => false;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _files;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => [];
 
-    /// <summary>Adds a data file to append. It must be written for the table's default partition spec (see <c>BasedOn</c>).</summary>
+    /// <summary>Adds a data file to append. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
+    /// the change is bound to (see <c>BasedOn</c>).</summary>
     public AppendFiles AppendFile(DataFile file)
     {
         ThrowIfApplied();
@@ -45,10 +47,13 @@ public sealed class AppendFiles : SnapshotProducer
 
     /// <summary>
     /// Binds the change to <paramref name="table"/>, as loaded before the change's files were written for it. New
-    /// files take its default partition spec, even if another writer changes the default before the commit, and the
-    /// change is refused if the table is dropped and re-created meanwhile. Without it, both come from the table as the
-    /// first attempt finds it.
+    /// files with no <see cref="DataFile.SpecId"/> take its default partition spec, even if another writer changes the
+    /// default before the commit, and the change is refused if the table is dropped and re-created meanwhile. Without
+    /// it, both come from the table as the first attempt finds it. Once bound, each file's partition is checked against
+    /// its spec in <paramref name="table"/> as the file is added, and those added before are checked now.
     /// </summary>
+    /// <exception cref="ArgumentException">A file's spec is not in <paramref name="table"/>, or its partition does not
+    /// fit that spec.</exception>
     public AppendFiles BasedOn(TableMetadata table)
     {
         SetBase(table);
