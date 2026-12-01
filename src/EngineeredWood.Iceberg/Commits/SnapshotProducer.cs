@@ -210,6 +210,7 @@ public abstract class SnapshotProducer
                     SequenceNumber = sequenceNumber,
                     MinSequenceNumber = p.MinLiveSequenceNumber ?? sequenceNumber,
                     AddedSnapshotId = snapshotId,
+                    // A manifest this change wrote takes a new range, a rewritten one included (as in Java).
                     FirstRowId = null,
                 };
             }
@@ -418,10 +419,9 @@ public abstract class SnapshotProducer
             AddedRowsCount = 0,
             ExistingRowsCount = live.Sum(e => e.DataFile.RecordCount),
             DeletedRowsCount = gone.Sum(e => e.DataFile.RecordCount),
-            // Every entry now carries its row id, and the manifest is given a new first_row_id when the list is
-            // written, as Iceberg Java gives one to every manifest it rewrites. The partition summaries still bound
-            // what is left, so they are kept.
-            FirstRowId = null,
+            // Every entry now carries its row id. The manifest's own first_row_id is cleared with every attempt, below,
+            // and a new one given when the list is written, as Iceberg Java gives one to every manifest it rewrites.
+            // The partition summaries still bound what is left, so they are kept.
         };
         return rewrite.Written;
     }
