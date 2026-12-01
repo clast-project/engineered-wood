@@ -436,6 +436,98 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
+    /// <para>Spark reads a v3 table whose rows rely on field defaults (#1067): rows written before a column existed
+    /// read as its <c>initial-default</c>, rows the writer gave no value read as its <c>write-default</c>
+    /// (<see cref="IcebergDefaultsInteropTests"/> builds it). Its own pruning keeps every matching row, and it then
+    /// deletes on top.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsInitialAndWriteDefaultsOfATableEwWrote()
+    {
+        const string scenario = "ew_defaults";
+        IcebergSpark.Require();
+        string location = await IcebergDefaultsInteropTests.BuildAsync(_warehouse);
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var rows = Items(after, "rows");
+        Assert.Equal(IcebergDefaultsInteropTests.Expected.Keys.OrderBy(k => k), rows.Select(r => r.GetProperty("id").GetInt64()));
+        foreach (var row in rows)
+        {
+            var (cInt, cString, cLate) = IcebergDefaultsInteropTests.Expected[row.GetProperty("id").GetInt64()];
+            Assert.Equal(cInt, row.GetProperty("c_int").GetInt32());
+            Assert.Equal(cString, row.GetProperty("c_string").GetString());
+            // to_json leaves a null field out.
+            Assert.Equal(cLate, row.TryGetProperty("c_late", out var late) ? late.GetInt64() : null);
+            Assert.Equal("2017-11-16", row.GetProperty("c_date").GetString());
+            Assert.Equal("14.20", row.GetProperty("c_dec").GetString());
+            // The driver writes a timestamptz in UTC (spark.sql.session.timeZone), with its offset.
+            Assert.Equal("2017-11-16T22:31:08.123456Z", row.GetProperty("c_tstz").GetString());
+            Assert.True(row.GetProperty("c_flag").GetBoolean());
+        }
+
+        AssertPrunesAsItScans(after);
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var table = await catalog.LoadTableAsync(IcebergDefaultsInteropTests.Target);
+        Assert.Equal(location, table.MetadataLocation);
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, new TestTableOps(catalog.Resolver),
+            table.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
+    }
+
+    /// <summary>
+    /// Spark reads boolean columns <see cref="Iceberg.Data.IcebergDataFileWriter"/> wrote, a required one and an
+    /// optional one with nulls, through Iceberg's vectorized reader (Spark's default), which refuses RLE booleans: the
+    /// writer writes them PLAIN, as Iceberg Java does.
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsBooleansEwWrote()
+    {
+        const string scenario = "ew_booleans";
+        IcebergSpark.Require();
+        Directory.CreateDirectory(_warehouse);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        await catalog.CreateNamespaceAsync(Target.Namespace);
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "flag", IcebergType.Boolean, true),
+            new NestedField(3, "opt", IcebergType.Boolean, false),
+        ]);
+        await catalog.CreateTableAsync(Target, schema);
+
+        var id = new Int64Array.Builder();
+        var flag = new BooleanArray.Builder();
+        var opt = new BooleanArray.Builder();
+        for (int k = 0; k < 100; k++)
+        {
+            id.Append(k);
+            flag.Append(k % 3 == 0 || k >= 70);
+            if (k % 4 == 0) opt.AppendNull(); else opt.Append(k % 2 == 1);
+        }
+
+        var arrowSchema = new Apache.Arrow.Schema(
+        [
+            new Field("id", Apache.Arrow.Types.Int64Type.Default, false),
+            new Field("flag", Apache.Arrow.Types.BooleanType.Default, false),
+            new Field("opt", Apache.Arrow.Types.BooleanType.Default, true),
+        ], null);
+        await new Iceberg.Data.IcebergTable(catalog, Target, catalog.Resolver)
+            .AppendAsync([new RecordBatch(arrowSchema, [id.Build(), flag.Build(), opt.Build()], 100)]);
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var rows = Items(after, "rows");
+        Assert.Equal(Enumerable.Range(0, 100).Select(i => (long)i), rows.Select(r => r.GetProperty("id").GetInt64()));
+        foreach (var row in rows)
+        {
+            long k = row.GetProperty("id").GetInt64();
+            Assert.Equal(k % 3 == 0 || k >= 70, row.GetProperty("flag").GetBoolean());
+            // to_json leaves a null field out.
+            Assert.Equal(k % 4 == 0 ? null : k % 2 == 1, row.TryGetProperty("opt", out var o) ? o.GetBoolean() : (bool?)null);
+        }
+
+        AssertPrunesAsItScans(after);
+    }
+
+    /// <summary>
     /// <para>Spark commits the scenario's next change (inserts and deletes) on top of EW's commit, then rewrites every
     /// manifest, which reads each entry EW wrote.</para>
     ///

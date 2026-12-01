@@ -52,6 +52,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <returns>A new <see cref="TableMetadata"/> instance.</returns>
     /// <exception cref="ArgumentException">The <c>format-version</c> property is not an integer, the version is not
     /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree.</exception>
+    /// <exception cref="InvalidOperationException">The schema has a type or a non-null <c>initial-default</c> the
+    /// format version does not allow (Iceberg Java's <c>Schema.checkCompatibility</c>).</exception>
+    /// <exception cref="InvalidDataException">A field's default is not a value of its type.</exception>
     public static TableMetadata Create(
         Schema schema,
         PartitionSpec? partitionSpec = null,
@@ -69,6 +72,8 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
                 nameof(formatVersion));
         var version = formatVersion ?? fromProperty ?? DefaultFormatVersion;
         ThrowIfUnsupportedTarget(version, nameof(formatVersion));
+        SchemaDefaults.Validate(schema);
+        SchemaDefaults.CheckCompatibility(schema, version);
 
         var stored = new Dictionary<string, string>(StringComparer.Ordinal) { [ParquetCompressionCodecProperty] = "zstd" };
         foreach (var pair in properties ?? new Dictionary<string, string>())
@@ -377,7 +382,14 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
                 $"Table {TableUuid}'s current-snapshot-id {id} names no snapshot in its metadata.");
     }
 
-    void IJsonOnDeserialized.OnDeserialized() => ThrowIfUnsupportedVersion("read");
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        ThrowIfUnsupportedVersion("read");
+        // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
+        // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
+        foreach (var schema in Schemas)
+            SchemaDefaults.Validate(schema);
+    }
 
     // Writing is checked too: metadata built with `with { FormatVersion = 4 }` would otherwise be written as a
     // table this library (and any v3 reader) then refuses, while the files it describes follow v3 rules.

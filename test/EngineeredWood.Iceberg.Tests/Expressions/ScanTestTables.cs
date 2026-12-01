@@ -28,7 +28,8 @@ internal static class ScanTestTables
         EngineeredWood.IO.Local.LocalTableFileSystem fs, Schema schema, string location, IReadOnlyList<DataFile> files,
         Func<TableScan, TableScan>? configure = null)
     {
-        var metadata = TableMetadata.Create(schema, location: location);
+        // v3, so that a schema may hold the types and defaults v3 introduced.
+        var metadata = TableMetadata.Create(schema, location: location, formatVersion: 3);
         if (files.Count > 0)
             metadata = await new TestTableOps(TestResolvers.For(fs)).AppendFilesAsync(
                 metadata, files.Select(f => WithRawBounds(f, schema)).ToList());

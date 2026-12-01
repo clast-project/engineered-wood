@@ -1510,6 +1510,70 @@ public class ParquetFileWriterTests : IDisposable
     }
 
     /// <summary>
+    /// <see cref="ParquetWriteOptions.BooleanEncoding"/> chooses the encoding of BOOLEAN data pages, on both page
+    /// versions, for a required column and for an optional one with nulls: RLE by default, PLAIN on request (what
+    /// Iceberg Java's vectorized reader needs). The values read back either way.
+    /// </summary>
+    [Theory]
+    [InlineData(DataPageVersion.V1, BooleanEncoding.Rle)]
+    [InlineData(DataPageVersion.V1, BooleanEncoding.Plain)]
+    [InlineData(DataPageVersion.V2, BooleanEncoding.Rle)]
+    [InlineData(DataPageVersion.V2, BooleanEncoding.Plain)]
+    public async Task BooleanEncoding_ChoosesTheDataPageEncoding(DataPageVersion pageVersion, BooleanEncoding booleanEncoding)
+    {
+        string path = TempPath($"booleans_{pageVersion}_{booleanEncoding}.parquet");
+        var options = ParquetWriteOptions.Default with { DataPageVersion = pageVersion, BooleanEncoding = booleanEncoding };
+        Assert.Equal(BooleanEncoding.Rle, ParquetWriteOptions.Default.BooleanEncoding);
+
+        var required = new BooleanArray.Builder();
+        var optional = new BooleanArray.Builder();
+        for (int i = 0; i < 1000; i++)
+        {
+            required.Append(i % 3 == 0 || i > 600);
+            if (i % 7 == 0)
+                optional.AppendNull();
+            else
+                optional.Append(i % 2 == 0);
+        }
+
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("req", BooleanType.Default, false))
+            .Field(new Field("opt", BooleanType.Default, true))
+            .Build();
+        var batch = new RecordBatch(schema, [required.Build(), optional.Build()], 1000);
+
+        await using (var file = new LocalSequentialFile(path))
+        await using (var writer = new ParquetFileWriter(file, ownsFile: false, options))
+        {
+            await writer.WriteRowGroupAsync(batch);
+            await writer.CloseAsync();
+        }
+
+        await using var readFile = new LocalRandomAccessFile(path);
+        await using var reader = new ParquetFileReader(readFile, ownsFile: false);
+        var metadata = await reader.ReadMetadataAsync();
+        var expected = booleanEncoding == BooleanEncoding.Plain ? Encoding.Plain : Encoding.Rle;
+        foreach (var column in metadata.RowGroups[0].Columns)
+        {
+            var dataPages = column.MetaData!.EncodingStats!
+                .Where(e => e.PageType is PageType.DataPage or PageType.DataPageV2).ToList();
+            Assert.NotEmpty(dataPages);
+            Assert.All(dataPages, e => Assert.Equal(expected, e.Encoding));
+        }
+
+        var read = new List<(bool, bool?)>();
+        await foreach (var b in reader.ReadAllAsync())
+        {
+            for (int i = 0; i < b.Length; i++)
+                read.Add((((BooleanArray)b.Column(0)).GetValue(i)!.Value, ((BooleanArray)b.Column(1)).GetValue(i)));
+        }
+
+        Assert.Equal(
+            Enumerable.Range(0, 1000).Select(i => (i % 3 == 0 || i > 600, i % 7 == 0 ? (bool?)null : i % 2 == 0)),
+            read);
+    }
+
+    /// <summary>
     /// A V1 data page honours the encoding options, same as a V2 page (#270). It used to write PLAIN
     /// for every type no matter what was asked for — the option was accepted and discarded, with the
     /// footer honestly reporting PLAIN and nothing reporting that a choice had been dropped.

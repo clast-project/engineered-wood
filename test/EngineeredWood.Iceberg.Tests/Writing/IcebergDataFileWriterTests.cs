@@ -90,6 +90,47 @@ public sealed class IcebergDataFileWriterTests : IDisposable
 
     // ── Round trip ──
 
+    /// <summary>
+    /// Booleans are written PLAIN, as Iceberg Java writes them: Java's vectorized reader, which Spark uses for Iceberg
+    /// tables, refuses RLE booleans ("Cannot support vectorized reads for column ... with encoding RLE").
+    /// </summary>
+    [Fact]
+    public async Task BooleansAreWrittenPlain()
+    {
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "req", IcebergType.Boolean, true),
+            new NestedField(3, "opt", IcebergType.Boolean, false),
+        ]);
+        var table = Table(schema);
+        var req = new BooleanArray.Builder();
+        var opt = new BooleanArray.Builder();
+        for (int i = 0; i < 100; i++)
+        {
+            req.Append(i < 60);
+            if (i % 5 == 0) opt.AppendNull(); else opt.Append(i % 2 == 0);
+        }
+
+        var file = Assert.Single(await WriteAsync(table, Batch(
+            (Named("id", A.Int64Type.Default, false), Longs(Enumerable.Range(0, 100).Select(i => (long)i).ToArray())),
+            (Named("req", A.BooleanType.Default, false), req.Build()),
+            (Named("opt", A.BooleanType.Default), opt.Build()))));
+
+        var footer = await FooterAsync(file);
+        foreach (var column in footer.RowGroups[0].Columns.Skip(1))
+        {
+            var dataPages = column.MetaData!.EncodingStats!
+                .Where(e => e.PageType is Parquet.PageType.DataPage or Parquet.PageType.DataPageV2).ToList();
+            Assert.NotEmpty(dataPages);
+            Assert.All(dataPages, e => Assert.Equal(Parquet.Encoding.Plain, e.Encoding));
+        }
+
+        var rows = await ReadTableAsync(await new TestTableOps(_resolver).AppendFilesAsync(table, [file]));
+        var batch = Assert.Single(rows);
+        Assert.Equal(60, Enumerable.Range(0, 100).Count(i => ((BooleanArray)batch.Column(1)).GetValue(i) == true));
+        Assert.Equal(20, batch.Column(2).NullCount);
+    }
+
     [Fact]
     public async Task WrittenRowsReadBackThroughTheTable()
     {

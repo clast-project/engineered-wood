@@ -2855,7 +2855,8 @@ internal sealed class ColumnChunkWriter
         }
 
         encoding = EncodingStrategyResolver.GetValueEncoding(
-            physicalType, options.ByteArrayEncoding, options.FloatingPointEncoding, options.IntegerEncoding);
+            physicalType, options.ByteArrayEncoding, options.FloatingPointEncoding, options.IntegerEncoding,
+            options.BooleanEncoding);
 
         // FSST is decided per column chunk, not per page: when the chunk declined it (nothing
         // trainable, or no size win) the resolver's answer is stale and the page falls back.
@@ -2869,6 +2870,8 @@ internal sealed class ColumnChunkWriter
         {
             PhysicalType.ByteArray when useFsst =>
                 EncodeFsstToBuffer(fsstColumn!, valueIndex, nonNullCount),
+            PhysicalType.Boolean when options.BooleanEncoding == BooleanEncoding.Plain =>
+                EncodePlainToBuffer(array, offset, numValues, nonNullCount, physicalType, typeLength, defLevels),
             PhysicalType.Boolean => EncodeBooleanValuesRleToBuffer(array, offset, numValues, nonNullCount, defLevels, options.MaxLiteralGroups),
             PhysicalType.Int32 when usePfor => EncodePforInt32ToBuffer(
                 array, offset, numValues, nonNullCount, defLevels, ref encoding),

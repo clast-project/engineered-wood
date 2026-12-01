@@ -738,6 +738,46 @@ manifest EW rewrote. Remaining gaps:
     - **No metrics-config check.** Java's `UpdateProperties` also checks the `write.metadata.metrics.*`
       properties against the schema, and refuses a column the schema does not have. `PropertiesUpdate` stores
       them as given, and the data writer ignores a value it cannot parse, as Java's writers do.
+- **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
+  Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
+  `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a
+  boolean column EW had written.
+- **Field defaults follow Iceberg Java 1.12 (#1067).**
+  - **Load.** A field's `initial-default` or `write-default` that is not a value of its type refuses the table
+    (`InvalidDataException`), in any schema, as Java's parser does. A list's or map's default, and one of
+    `unknown`, `variant`, `geometry` or `geography`, must be null. A date or timestamp default outside the years
+    .NET's types hold (`+10000-01-01`) loads, as in Java; only a reader or writer that needs its value refuses it.
+  - **Create and `SchemaUpdate`.** Java's `Schema.checkCompatibility` runs whenever a schema is added: before v3,
+    the v3 types and a non-null `initial-default` are refused (`InvalidOperationException`). A `write-default` is
+    allowed in every version, as in Java.
+  - **`SchemaUpdate`.** `AddColumn`/`AddRequiredColumn` take a default, which becomes both the `initial-default`
+    and the `write-default`. A required column needs one unless `AllowIncompatibleChanges` was called.
+    `UpdateColumnDefault` changes the `write-default` only, so the `initial-default` is fixed once set. Its value
+    is cast to the column's type as it stands at the call, as in Java: after `UpdateColumnType` in the same
+    update, the promoted type. A promotion converts the defaults set before it (a float's becomes the double the
+    float holds); a promotion to the same type changes nothing. A column this update drops cannot also be given a
+    default, promoted or renamed, in either order, as in Java. Names resolve in the table's schema, as in Java: a
+    column added in the same update can be given a default, promoted or made optional, but not renamed or dropped,
+    and a name the table does not have is refused. A field of an added column whose default is not a
+    value of its type is refused. A nested type's
+    field, element, key and value ids are replaced with new ones after the column's, breadth first, as Java's
+    `TypeUtil.assignFreshIds` does; the ids a caller gave are ignored. The promotions are Java's
+    `UpdateSchema` ones: int to long, float to double, and decimal precision. Java refuses date to timestamp and
+    unknown to any type there, though the spec lets a reader widen them. `TestData/defaults/DefaultsOracle.java`
+    pins all of this (`Values/DefaultsTests`).
+  - **Writing.** `IcebergDataFileWriter` fills a column the batch leaves out with its `write-default`, as Spark
+    does.
+  - **Deviations from Java:**
+    - **A struct default of `{}` loads**, as the spec allows, for a struct with fields: the struct is non-null and
+      each field takes its own default. A struct with no fields has no non-null value, so its `{}` is refused. Java can represent only a null struct default, and refuses to load `{}`. `SchemaUpdate` never sets
+      one.
+    - **An explicit `"initial-default": null` reads as no default.** Java's parser fails on it.
+    - **A default is a value of the column's type.** `SchemaUpdate` takes a `LiteralValue` of the type, except
+      that it takes an `int` for a `long` and a `float` for a `double`. Java also converts a string to a date or a
+      timestamp, and a long that fits to an int.
+    - **A decimal default must fit its precision**, at load too. Java accepts `12.50` for `decimal(3, 2)`.
+  - **iceberg-go v0.8.0-rc0 cannot read a date, time or timestamp default.** It takes them for JSON numbers, but
+    the spec and Java write ISO-8601 strings. `IcebergDefaultsInteropTests` pins the failure.
 - **Conflict validation follows Java's `OverwriteFiles` (#1065).**
   - **Opt-in.** `OverwriteFiles` and `DeleteFiles` check other writers' commits only when asked:
     `ValidateFromSnapshot`, `ConflictDetectionFilter`, and
@@ -864,7 +904,8 @@ residual: the row evaluator has no time values and reads timestamps to
 to the per-task overload must keep every column the residual names.
 
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
-reorder, nested add, or `FIRST`/`AFTER`.
+reorder, nested add, `FIRST`/`AFTER`, or required-making change
+(`requireColumn`), and sets defaults on top-level columns only.
 
 **Views, materialized views, manifest compaction.** Not implemented.
 
@@ -949,11 +990,6 @@ skip whole manifests by partition.
 **No byte encoders for bounds.** There is no Iceberg canonical-byte encoder
 (date, timestamp, decimal, string, binary, uuid, ...), so callers cannot
 build bounds to hand in.
-
-**V3 features are declarative only.** `NestedField` initial/write defaults
-are parsed but not applied on read. `TableMetadata.NextRowId` is never
-incremented, so row lineage is not maintained. `DataFile.FirstRowId` is not
-in the codec. `last-updated-sequence-number` is not tracked per row.
 
 **V3 types without I/O.** `IcebergType.cs` declares all primitive and nested
 types (including geometry, geography, variant, `timestamp_ns`,

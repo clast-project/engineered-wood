@@ -342,8 +342,30 @@ class EwUpgraded:
             ("delete", None, "id = 3")]
 
 
+class EwDefaults:
+    """Not built by Spark: EW creates a v3 target whose rows rely on initial-default and write-default (#1067; see
+    IcebergDefaultsInteropTests.BuildAsync). Spark reads it, then deletes on top."""
+
+    name = "ew_defaults"
+    predicates = ["c_int = 34", "c_int = 35", "c_string = 'w'", "c_late IS NULL", "c_late = 9", "id >= 100"]
+    lineage = True
+    build = None
+    more = [("delete", None, "id = 3")]
+
+
+class EwBooleans:
+    """Not built by Spark: EW writes the target's data files itself, with a required and an optional boolean column
+    (IcebergSparkInteropTests.Spark_ReadsBooleansEwWrote). Spark reads them through Iceberg's vectorized reader, which
+    refuses RLE booleans. There is no `create` for it, only `describe`."""
+
+    name = "ew_booleans"
+    predicates = ["flag", "NOT flag", "opt IS NULL", "opt", "id >= 50"]
+    build = None
+    more = []
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite, EwUpgraded)}
+                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans)}
 
 
 # ── What Spark reads ──

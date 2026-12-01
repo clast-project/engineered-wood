@@ -268,6 +268,9 @@ columns and time travel. Pruning counts are reported and tested.
       serializable isolation.
 14. **Schema and spec evolution.**
     - Typed defaults: validate `initial-default` is fixed once set, apply `write-default` on write.
+      *Done:* defaults are checked against their types when metadata is loaded. `SchemaUpdate` adds columns with
+      defaults and changes `write-default`s, following Java's `UpdateSchema` and `Schema.checkCompatibility`.
+      Spark, pyiceberg and DuckDB read the initial- and write-defaults of a table EW wrote (#1067).
     - `UpgradeFormatVersion(3)`.
       *Done:* the catalogs create a table at its `format-version` property and store no reserved property;
       `PropertiesUpdate` upgrades a table when `format-version` is set, through `TableMetadata.UpgradeFormatVersion`,
