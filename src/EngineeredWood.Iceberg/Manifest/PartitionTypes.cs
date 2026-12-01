@@ -59,7 +59,9 @@ internal static class PartitionTypes
 
     /// <summary>
     /// Refuses a file whose partition tuple does not fit <paramref name="partitionType"/>, its spec's type: values for
-    /// an unpartitioned spec, none for a partitioned one, a missing or extra field, or a value typed otherwise. Iceberg
+    /// an unpartitioned spec, none for a partitioned one, a missing or extra field, a value typed otherwise, or a value
+    /// whose physical form the manifest cannot encode as its type (a <c>long</c> for an <c>int</c> field, a decimal
+    /// with more digits than its precision), checked by the encoder's own conversion. Iceberg
     /// Java's file builders are bound to a spec and cannot build such a file. Throws <see cref="ArgumentException"/>,
     /// and <see cref="NotSupportedException"/> for a non-null fixed value, which no manifest can encode safely yet.
     /// </summary>
@@ -98,6 +100,17 @@ internal static class PartitionTypes
                 throw new NotSupportedException(
                     $"Cannot write data file '{df.FilePath}': its partition field '{t.Name}' is a non-null fixed " +
                     "value, and readers disagree on how a manifest encodes fixed (apache/iceberg#17501).");
+            // The conversion the manifest encoder makes, so a value it would refuse is refused before any manifest of
+            // the commit is written.
+            try
+            {
+                IcebergAvroTypes.ToAvro(value, t.Type);
+            }
+            catch (ArgumentException e)
+            {
+                throw new ArgumentException(
+                    $"Data file '{df.FilePath}' has partition field {t.FieldId} ({t.Name}) of {spec} with a value it cannot hold: {e.Message}", e);
+            }
         }
     }
 

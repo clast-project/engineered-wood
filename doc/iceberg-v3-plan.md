@@ -115,7 +115,7 @@ real v3 tables. **P2** = needed to write v3. **P3** = row-level DML. **P4** = ma
 | G15 | REST catalog client | P2 | Production deployments (Polaris, Unity, Glue, S3 Tables), and how DuckDB writes |
 | G16 | DV/Puffin writer and DV merge rules | P3 | Merge-on-read DELETE/UPDATE/MERGE |
 | G17 | DELETE/UPDATE/MERGE (DV and copy-on-write modes) with lineage carry-over and isolation checks | P3 | Row-level DML |
-| G18 | Expire snapshots aware of delete and Puffin files; orphan removal; compaction carrying lineage; rewrite manifests | P4 | Operating a table |
+| G18 | Expire snapshots aware of delete and Puffin files; orphan removal; compaction carrying lineage; rewrite manifests; merge manifests at commit | P4 | Operating a table |
 | G19 | Partition statistics (v3 `dv_count`) and table statistics (Puffin theta) | P4 | Preserve at P0; write later |
 | G20 | Variant bounds; ORC/Avro data files (EW has both codecs) | P4 | Breadth |
 | G21 | Geometry/geography: Parquet logical types, geo bbox bounds | P5 | Rarely deployed; Parquet work first |
@@ -301,6 +301,8 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
   drops their metadata entries, but leaves the files in place.
 - Compaction that carries lineage and drops DVs it has applied.
 - Rewrite manifests.
+- Merge manifests at commit, as Java's merging operations do by default (`commit.manifest-merge.enabled`,
+  `commit.manifest.min-count-to-merge`), so a busy table's manifest list stays bounded without maintenance.
 - Write partition stats files (including `dv_count`), and keep table statistics.
 - Variant bounds.
 - ORC and Avro data files on read.

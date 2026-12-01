@@ -247,11 +247,13 @@ public class MultiSpecCommitTests : IDisposable
         var valuesForUnpartitioned = File("y", specId: 0, partition: Bucket(md, 1));
         var bucket = md.PartitionSpecs.Single(s => s.SpecId == 1).Fields.Single();
         var wrongType = File("z", specId: 1, partition: new PartitionData([new PartitionValue(bucket.FieldId, bucket.Name, IcebergType.Long, 1L)]));
+        // Typed int, as the spec types it, but holding a long: the manifest encoder cannot write it (Copilot on #1075).
+        var wrongPhysical = File("u", specId: 1, partition: new PartitionData([new PartitionValue(bucket.FieldId, bucket.Name, IcebergType.Int, 1L)]));
         var unknownSpec = File("w", specId: 7);
         // No spec id: the bound table's default, spec 1, which has a field.
         var unpartitionedDefault = File("v");
 
-        foreach (var file in new[] { noValues, valuesForUnpartitioned, wrongType, unknownSpec, unpartitionedDefault })
+        foreach (var file in new[] { noValues, valuesForUnpartitioned, wrongType, wrongPhysical, unknownSpec, unpartitionedDefault })
         {
             Assert.Throws<ArgumentException>(() => new AppendFiles(_resolver).BasedOn(md).AppendFile(file));
             Assert.Throws<ArgumentException>(() => new OverwriteFiles(_resolver).BasedOn(md).AddFile(file));
@@ -266,6 +268,10 @@ public class MultiSpecCommitTests : IDisposable
         var before = Directory.GetFiles(metadataDir).Length;
         var e = await Assert.ThrowsAsync<ArgumentException>(() => new AppendFiles(_resolver).AppendFile(File("ok", specId: 0)).AppendFile(noValues).ApplyAsync(md).AsTask());
         Assert.Contains("has no partition values, but partition spec 1 has 1 field(s)", e.Message);
+        Assert.Equal(before, Directory.GetFiles(metadataDir).Length);
+        // A value the encoder cannot write is refused before the spec-0 manifest, listed first, is written.
+        e = await Assert.ThrowsAsync<ArgumentException>(() => new AppendFiles(_resolver).AppendFile(File("ok", specId: 0)).AppendFile(wrongPhysical).ApplyAsync(md).AsTask());
+        Assert.Contains("cannot hold", e.Message);
         Assert.Equal(before, Directory.GetFiles(metadataDir).Length);
 
         // A file that fits its spec is taken, bound or not.

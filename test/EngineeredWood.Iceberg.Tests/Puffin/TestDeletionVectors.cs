@@ -17,12 +17,16 @@ namespace EngineeredWood.Iceberg.Tests.Puffin;
 /// EW's own DV reader.</para>
 /// <para>The blob (spec, "Deletion Vector"): its length (magic and bitmap) as a big-endian int, the magic
 /// <c>D1 D3 39 64</c>, a portable 64-bit Roaring bitmap, and the CRC-32 of magic and bitmap, big-endian. The bitmap
-/// here is one 32-bit bitmap (key 0) with one array container, so it holds positions below 65,536.</para>
+/// here is one 32-bit bitmap (key 0) with one array container, so it holds up to 4,096 positions, each below 65,536:
+/// a portable Roaring reader takes a non-run container of more than 4,096 values for a bitmap container.</para>
 /// </summary>
 internal static class TestDeletionVectors
 {
     /// <summary>The field id Java's DV writer lists for a DV blob: <c>MetadataColumns.ROW_POSITION</c>.</summary>
     private const int RowPositionFieldId = int.MaxValue - 2;
+
+    /// <summary>The most values an array container holds; Roaring stores more as a bitmap container.</summary>
+    private const int MaxArrayCardinality = 4096;
 
     /// <summary>
     /// Writes a DV deleting <paramref name="positions"/> of <paramref name="dataFile"/> to <paramref name="location"/>
@@ -32,8 +36,9 @@ internal static class TestDeletionVectors
         ITableFileSystem fs, string location, DataFile dataFile, IReadOnlyCollection<long> positions)
     {
         var sorted = positions.Distinct().OrderBy(p => p).ToArray();
-        if (sorted.Length == 0 || sorted[0] < 0 || sorted[^1] > ushort.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(positions), "Between one position and 65,536, each below 65,536.");
+        if (sorted.Length is 0 or > MaxArrayCardinality || sorted[0] < 0 || sorted[^1] > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(positions),
+                $"Between one and {MaxArrayCardinality} distinct positions, each below 65,536 (one array container).");
 
         byte[] blob = Blob(sorted);
         const int blobOffset = 4; // after the leading magic
@@ -135,6 +140,12 @@ public class TestDeletionVectorsTests : IDisposable
 
         var positions = await Deletes.DeletionVectors.ReadAsync(dv, data.FilePath, resolver, default);
         Assert.Equal([0L, 7L, 65535L], positions.ToArray());
+
+        // A full array container reads back; one more value would need a bitmap container, which this writer refuses.
+        var full = await TestDeletionVectors.WriteAsync(fs, StorageLocation.Parse(_dir).Combine("full.puffin").ToString(), data, Enumerable.Range(0, 4096).Select(i => (long)i * 16).ToList());
+        Assert.Equal(4096, (await Deletes.DeletionVectors.ReadAsync(full, data.FilePath, resolver, default)).Count);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => TestDeletionVectors.WriteAsync(fs, location, data, Enumerable.Range(0, 4097).Select(i => (long)i).ToList()));
 
         await using var reader = new Iceberg.Puffin.PuffinReader(await fs.OpenReadAsync(location));
         var blob = Assert.Single((await reader.ReadFileMetadataAsync()).Blobs);
