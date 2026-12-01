@@ -1,130 +1,360 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.Iceberg.Values;
+
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
-/// Evolves a table's partition spec. Follows Iceberg's partition evolution rules:
-/// - New fields get new, never-reused field IDs
-/// - "Removing" a field replaces its transform with void (the field stays in the spec)
-/// - Old data files keep their old partition layout; only new writes use the new spec
-/// - All historical specs are preserved in metadata
+/// <para>Evolves a table's partition spec, as Iceberg Java 1.12's <c>UpdatePartitionSpec</c> does. Call
+/// <see cref="Apply"/> to produce the updated metadata, and commit it through the catalog.</para>
+/// <list type="bullet">
+///   <item><b>Names.</b> A field added without a name gets Java's: the source column's name for <c>identity</c>, else
+///   <c>col_bucket_N</c>, <c>col_trunc_W</c>, <c>col_year</c>, <c>col_month</c>, <c>col_day</c> or <c>col_hour</c>
+///   (a nested source by its dotted name).</item>
+///   <item><b>Removal.</b> From format version 2 a removed field leaves the spec. In version 1, whose specs must keep
+///   every field's position, it becomes a <c>void</c> field, and is renamed <c>name_&lt;field id&gt;</c> if a later
+///   field takes its name.</item>
+///   <item><b>Field ids.</b> From version 2, a field whose source and transform match a field of any of the table's
+///   specs (and whose name matches it, when one is given) is that field again: same id, and its old name when none
+///   is given. Otherwise it gets the next id after <c>last-partition-id</c>.</item>
+///   <item><b>Spec ids.</b> A result with the same fields (source, transform and name, in order) as one of the
+///   table's specs is that spec; otherwise it is a new spec. An unchanged spec leaves the metadata as it was.</item>
+///   <item><b>Refusals</b> (<see cref="ArgumentException"/>, with Java's messages): a field that duplicates one of
+///   the spec's or of this update's, two time transforms of one source in one update, a name used twice or that is
+///   another schema column's, removing or renaming a field added in this update, renaming and removing one field, a
+///   source that is missing, not primitive or that the transform cannot take, and any change to a spec with a
+///   transform this library does not know.</item>
+/// </list>
+/// <para>Names are matched case-sensitively, as Java's default is; there is no case-insensitive mode.</para>
 /// </summary>
 public sealed class PartitionSpecUpdate
 {
     private readonly TableMetadata _metadata;
-    private int _nextPartitionFieldId;
-    private readonly List<(string SourceColumn, Transform Transform, string? Name)> _addedFields = [];
-    private readonly HashSet<string> _removedFieldNames = [];
+    private readonly PartitionSpec _spec;
+    private readonly Schema _schema;
+    private int _lastPartitionId;
+    private bool _setAsDefault = true;
 
+    private readonly Dictionary<string, PartitionField> _nameToField = new(StringComparer.Ordinal);
+    private readonly Dictionary<(int SourceId, string Transform), PartitionField> _transformToField = [];
+    private readonly List<PartitionField> _adds = [];
+    private readonly Dictionary<string, PartitionField> _nameToAddedField = new(StringComparer.Ordinal);
+    private readonly Dictionary<(int SourceId, string Transform), PartitionField> _transformToAddedField = [];
+    private readonly Dictionary<int, PartitionField> _addedTimeFields = [];
+    private readonly HashSet<int> _deletes = [];
+    private readonly Dictionary<string, string> _renames = new(StringComparer.Ordinal);
+
+    /// <summary>Starts an update of <paramref name="metadata"/>'s default partition spec.</summary>
+    /// <exception cref="ArgumentException">The default spec has a transform this library does not know.</exception>
     public PartitionSpecUpdate(TableMetadata metadata)
     {
-        _metadata = metadata;
-        _nextPartitionFieldId = metadata.LastPartitionId;
+        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
+        _spec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
+        _schema = metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId);
+        _lastPartitionId = metadata.LastPartitionId;
+
+        if (_spec.Fields.FirstOrDefault(f => f.Transform is UnknownTransform) is { } unknown)
+            throw new ArgumentException($"Cannot update partition spec with unknown transform: {JavaField(unknown)}");
+
+        foreach (var field in _spec.Fields)
+        {
+            _nameToField[field.Name] = field;
+            _transformToField[(field.SourceId, TransformText(field.Transform))] = field;
+        }
     }
 
+    /// <summary>Adds an <c>identity</c> partition field on <paramref name="sourceColumn"/>, named after it.</summary>
+    public PartitionSpecUpdate AddField(string sourceColumn) => AddField(sourceColumn, Transform.Identity);
+
     /// <summary>
-    /// Add a partition field by source column name.
-    /// The partition field name defaults to "{column}_{transform}" if not specified.
+    /// Adds a partition field: <paramref name="transform"/> of <paramref name="sourceColumn"/> (a dotted name for a
+    /// field inside a struct), named <paramref name="name"/> or, without one, as Java names it.
     /// </summary>
+    /// <exception cref="ArgumentException">See the remarks on <see cref="PartitionSpecUpdate"/>.</exception>
     public PartitionSpecUpdate AddField(string sourceColumn, Transform transform, string? name = null)
     {
-        _addedFields.Add((sourceColumn, transform, name));
-        return this;
-    }
+        if (sourceColumn is null) throw new ArgumentNullException(nameof(sourceColumn));
+        if (transform is null) throw new ArgumentNullException(nameof(transform));
 
-    /// <summary>
-    /// Remove a partition field by name. The field's transform becomes void —
-    /// the field is retained in the spec so existing data files remain valid.
-    /// </summary>
-    public PartitionSpecUpdate RemoveField(string partitionFieldName)
-    {
-        _removedFieldNames.Add(partitionFieldName);
-        return this;
-    }
+        if (name is not null && _nameToAddedField.TryGetValue(name, out var alreadyAdded))
+            throw new ArgumentException($"Cannot add duplicate partition field: {JavaField(alreadyAdded)}", nameof(name));
 
-    /// <summary>
-    /// Applies all pending changes and returns updated table metadata with a new partition spec.
-    /// Returns the original metadata unchanged if no fields were modified.
-    /// </summary>
-    public TableMetadata Apply()
-    {
-        var currentSpec = _metadata.PartitionSpecs.First(
-            s => s.SpecId == _metadata.DefaultSpecId);
+        int sourceId = Resolve(sourceColumn, transform);
+        var key = (sourceId, TransformText(transform));
+        string term = JavaTerm(sourceColumn, transform);
 
-        var schema = _metadata.Schemas.First(
-            s => s.SchemaId == _metadata.CurrentSchemaId);
-
-        var fields = new List<PartitionField>();
-
-        // Carry forward existing fields, voiding any that were removed
-        foreach (var field in currentSpec.Fields)
+        if (_transformToField.TryGetValue(key, out var existing) && _deletes.Contains(existing.FieldId))
         {
-            if (_removedFieldNames.Contains(field.Name))
+            // Removed and added back in one update: the field stays, renamed if the add names it otherwise.
+            _deletes.Remove(existing.FieldId);
+            return name is null || existing.Name == name ? this : RenameField(existing.Name, name);
+        }
+
+        if (existing is not null)
+            throw new ArgumentException(
+                $"Cannot add duplicate partition field {name ?? "null"}={term}, conflicts with {JavaField(existing)}", nameof(transform));
+        if (_transformToAddedField.TryGetValue(key, out var added))
+            throw new ArgumentException(
+                $"Cannot add duplicate partition field {name ?? "null"}={term}, already added: {JavaField(added)}", nameof(transform));
+
+        var newField = RecycleOrCreate(sourceId, transform, name);
+        if (newField.Name is null)
+            newField = newField with { Name = DefaultName(sourceColumn, transform) };
+
+        if (IsTimeTransform(transform))
+        {
+            if (_addedTimeFields.TryGetValue(sourceId, out var timeField))
+                throw new ArgumentException(
+                    $"Cannot add redundant partition field: {JavaField(timeField)} conflicts with {JavaField(newField)}", nameof(transform));
+            _addedTimeFields[sourceId] = newField;
+        }
+
+        _transformToAddedField[key] = newField;
+
+        if (_nameToField.TryGetValue(newField.Name, out var sameName))
+        {
+            if (!_deletes.Contains(sameName.FieldId))
             {
-                if (field.Transform is VoidTransform)
-                    throw new ArgumentException($"Partition field already removed: {field.Name}");
-                fields.Add(field with { Transform = Transform.Void });
+                // Only a void field (v1's removed one) gives up its name, by taking its field id as a suffix.
+                if (sameName.Transform is not VoidTransform)
+                    throw new ArgumentException($"Cannot add duplicate partition field name: {name ?? "null"}", nameof(name));
+                RenameField(sameName.Name, $"{sameName.Name}_{sameName.FieldId}");
             }
             else
             {
-                fields.Add(field);
+                _renames[sameName.Name] = $"{sameName.Name}_{sameName.FieldId}";
             }
         }
 
-        // Add new partition fields
-        foreach (var (sourceColumn, transform, explicitName) in _addedFields)
-        {
-            var schemaField = schema.Fields.FirstOrDefault(f => f.Name == sourceColumn)
-                ?? throw new ArgumentException($"Source column not found: {sourceColumn}");
+        _nameToAddedField[newField.Name] = newField;
+        _adds.Add(newField);
+        return this;
+    }
 
-            _nextPartitionFieldId++;
-            var name = explicitName ?? $"{sourceColumn}_{TransformLabel(transform)}";
-            fields.Add(new PartitionField(schemaField.Id, _nextPartitionFieldId, name, transform));
+    /// <summary>
+    /// Removes the partition field named <paramref name="partitionFieldName"/>: from format version 2 it leaves the
+    /// spec; in version 1 it becomes <c>void</c>.
+    /// </summary>
+    /// <exception cref="ArgumentException">There is no such field, or it was added or renamed in this update.</exception>
+    public PartitionSpecUpdate RemoveField(string partitionFieldName)
+    {
+        if (partitionFieldName is null) throw new ArgumentNullException(nameof(partitionFieldName));
+        if (_nameToAddedField.TryGetValue(partitionFieldName, out var added))
+            throw new ArgumentException($"Cannot delete newly added field: {JavaField(added)}", nameof(partitionFieldName));
+        if (_renames.ContainsKey(partitionFieldName))
+            throw new ArgumentException($"Cannot rename and delete partition field: {partitionFieldName}", nameof(partitionFieldName));
+        if (!_nameToField.TryGetValue(partitionFieldName, out var field))
+            throw new ArgumentException($"Cannot find partition field to remove: {partitionFieldName}", nameof(partitionFieldName));
+        _deletes.Add(field.FieldId);
+        return this;
+    }
+
+    /// <summary>Removes the partition field that is <paramref name="transform"/> of <paramref name="sourceColumn"/>.</summary>
+    /// <exception cref="ArgumentException">There is no such field, or it was added or renamed in this update.</exception>
+    public PartitionSpecUpdate RemoveField(string sourceColumn, Transform transform)
+    {
+        if (sourceColumn is null) throw new ArgumentNullException(nameof(sourceColumn));
+        if (transform is null) throw new ArgumentNullException(nameof(transform));
+        int sourceId = Resolve(sourceColumn, transform);
+        var key = (sourceId, TransformText(transform));
+        if (_transformToAddedField.TryGetValue(key, out var added))
+            throw new ArgumentException($"Cannot delete newly added field: {JavaField(added)}", nameof(transform));
+        if (!_transformToField.TryGetValue(key, out var field))
+            throw new ArgumentException(
+                $"Cannot find partition field to remove: {JavaTerm(sourceColumn, transform)}", nameof(transform));
+        if (_renames.ContainsKey(field.Name))
+            throw new ArgumentException($"Cannot rename and delete partition field: {field.Name}", nameof(transform));
+        _deletes.Add(field.FieldId);
+        return this;
+    }
+
+    /// <summary>Renames the partition field <paramref name="name"/> to <paramref name="newName"/>.</summary>
+    /// <exception cref="ArgumentException">There is no such field, it was added or removed in this update, or (when
+    /// applied) the new name is used twice or is another column's.</exception>
+    public PartitionSpecUpdate RenameField(string name, string newName)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        if (newName is null) throw new ArgumentNullException(nameof(newName));
+        if (_nameToField.TryGetValue(newName, out var taken) && taken.Transform is VoidTransform)
+            RenameField(taken.Name, $"{taken.Name}_{taken.FieldId}");
+        if (_nameToAddedField.ContainsKey(name))
+            throw new ArgumentException($"Cannot rename newly added partition field: {name}", nameof(name));
+        if (!_nameToField.TryGetValue(name, out var field))
+            throw new ArgumentException($"Cannot find partition field to rename: {name}", nameof(name));
+        if (_deletes.Contains(field.FieldId))
+            throw new ArgumentException($"Cannot delete and rename partition field: {name}", nameof(name));
+        _renames[name] = newName;
+        return this;
+    }
+
+    /// <summary>Adds the new spec to the table without making it the default spec.</summary>
+    public PartitionSpecUpdate AddNonDefaultSpec()
+    {
+        _setAsDefault = false;
+        return this;
+    }
+
+    /// <summary>
+    /// Applies the changes and returns the updated metadata: the new spec (or the table's spec it equals) as the
+    /// default spec, unless <see cref="AddNonDefaultSpec"/> was called. An unchanged spec returns the metadata as it
+    /// was.
+    /// </summary>
+    /// <exception cref="ArgumentException">A name is empty, used twice, or is the name of another schema column.</exception>
+    public TableMetadata Apply()
+    {
+        var fields = new List<PartitionField>();
+        foreach (var field in _spec.Fields)
+        {
+            string name = _renames.TryGetValue(field.Name, out var renamed) ? renamed : field.Name;
+            if (!_deletes.Contains(field.FieldId))
+                fields.Add(field with { Name = name });
+            else if (_metadata.FormatVersion < 2)
+                // v1 specs carry no field ids of their own: every spec must keep each field's position, so a removed
+                // field stays as one that is always null.
+                fields.Add(field with { Name = name, Transform = Transform.Void });
         }
 
-        // Check if the spec actually changed
-        if (SpecEquals(currentSpec.Fields, fields))
+        fields.AddRange(_adds);
+        ValidateNames(fields);
+
+        // Java's TableMetadata.Builder reuses the first spec this one is compatible with (same source, transform and
+        // name per field; field ids aside), and keeps last-partition-id when it does.
+        var reused = _metadata.PartitionSpecs.FirstOrDefault(s => Compatible(s.Fields, fields));
+        if (reused is not null && (!_setAsDefault || reused.SpecId == _metadata.DefaultSpecId))
             return _metadata;
 
-        // If the result is all void transforms, it's effectively unpartitioned.
-        // Still create a new spec to preserve history.
-
-        var newSpecId = _metadata.PartitionSpecs.Max(s => s.SpecId) + 1;
-        var newSpec = new PartitionSpec(newSpecId, fields);
-
         var specs = _metadata.PartitionSpecs.ToList();
-        specs.Add(newSpec);
+        int specId = reused?.SpecId ?? _metadata.PartitionSpecs.Max(s => s.SpecId) + 1;
+        if (reused is null)
+            specs.Add(new PartitionSpec(specId, fields));
 
         return _metadata with
         {
             LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            DefaultSpecId = newSpecId,
+            DefaultSpecId = _setAsDefault ? specId : _metadata.DefaultSpecId,
             PartitionSpecs = specs,
-            LastPartitionId = _nextPartitionFieldId,
+            LastPartitionId = reused is null ? Math.Max(_metadata.LastPartitionId, _lastPartitionId) : _metadata.LastPartitionId,
         };
     }
 
-    private static string TransformLabel(Transform t) => t switch
+    /// <summary>
+    /// The checks Java's <c>PartitionSpec.Builder</c> makes of each field's name: not empty, not the name of a schema
+    /// column other than the field's source, and not used twice.
+    /// </summary>
+    private void ValidateNames(IEnumerable<PartitionField> fields)
     {
-        IdentityTransform => "identity",
-        BucketTransform b => $"bucket_{b.NumBuckets}",
-        TruncateTransform tr => $"truncate_{tr.Width}",
-        YearTransform => "year",
-        MonthTransform => "month",
-        DayTransform => "day",
-        HourTransform => "hour",
-        VoidTransform => "void",
-        _ => "unknown",
-    };
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in fields)
+        {
+            if (field.Name.Length == 0)
+                throw new ArgumentException("Invalid column name: (empty)");
+            if (FindField(field.Name) is { } column && column.Id != field.SourceId)
+                throw new ArgumentException(
+                    $"Cannot create identity partition sourced from different field in schema: {field.Name}");
+            if (!names.Add(field.Name))
+                throw new ArgumentException($"Cannot use partition name more than once: {field.Name}");
+        }
+    }
 
-    private static bool SpecEquals(IReadOnlyList<PartitionField> a, IReadOnlyList<PartitionField> b)
+    private static bool Compatible(IReadOnlyList<PartitionField> a, IReadOnlyList<PartitionField> b)
     {
-        if (a.Count != b.Count) return false;
+        if (a.Count != b.Count)
+            return false;
         for (int i = 0; i < a.Count; i++)
         {
-            if (a[i] != b[i]) return false;
+            if (a[i].SourceId != b[i].SourceId || TransformText(a[i].Transform) != TransformText(b[i].Transform)
+                || a[i].Name != b[i].Name)
+                return false;
         }
         return true;
     }
+
+    /// <summary>
+    /// The field for <paramref name="transform"/> of a source: from format version 2, a field of any of the table's
+    /// specs with that source and transform (and name, if one is given), name and id included; otherwise a new field
+    /// with the next id. Its name is <see langword="null"/> when it is new and none was given.
+    /// </summary>
+    private PartitionField RecycleOrCreate(int sourceId, Transform transform, string? name)
+    {
+        if (_metadata.FormatVersion >= 2)
+        {
+            // The latest spec's copy wins, so a field renamed since keeps its latest name (Java picks from a set).
+            foreach (var spec in _metadata.PartitionSpecs.OrderByDescending(s => s.SpecId))
+            {
+                foreach (var field in spec.Fields)
+                {
+                    if (field.SourceId == sourceId && TransformText(field.Transform) == TransformText(transform)
+                        && (name is null || field.Name == name))
+                        return field;
+                }
+            }
+        }
+
+        return new PartitionField(sourceId, ++_lastPartitionId, name!, transform);
+    }
+
+    /// <summary>
+    /// The source column's field id, as Java binds the term: the column must exist (a dotted name reaches into
+    /// structs), be primitive, and be a type the transform takes.
+    /// </summary>
+    private int Resolve(string sourceColumn, Transform transform)
+    {
+        var field = FindField(sourceColumn)
+            ?? throw new ArgumentException($"Cannot find field '{sourceColumn}' in struct: {_schema.AsStruct()}");
+        if (field.Type is NestedType)
+            throw new ArgumentException(
+                $"Cannot partition by non-primitive source field: {IcebergLiterals.TypeName(field.Type)}");
+        if (!transform.CanTransform(field.Type))
+            throw new ArgumentException(
+                $"Cannot bind: {TransformText(transform)} cannot transform {IcebergLiterals.TypeName(field.Type)} values from '{sourceColumn}'");
+        return field.Id;
+    }
+
+    /// <summary>A schema field by its full dotted name, through structs.</summary>
+    private NestedField? FindField(string dottedName)
+    {
+        return Walk(_schema.Fields, "").FirstOrDefault(f => f.Name == dottedName).Field;
+
+        static IEnumerable<(NestedField? Field, string Name)> Walk(IReadOnlyList<NestedField> fields, string prefix)
+        {
+            foreach (var field in fields)
+            {
+                string name = prefix + field.Name;
+                yield return (field, name);
+                if (field.Type is StructType st)
+                {
+                    foreach (var inner in Walk(st.Fields, name + "."))
+                        yield return inner;
+                }
+            }
+        }
+    }
+
+    private static string DefaultName(string source, Transform transform) => transform switch
+    {
+        IdentityTransform => source,
+        BucketTransform b => $"{source}_bucket_{b.NumBuckets}",
+        TruncateTransform t => $"{source}_trunc_{t.Width}",
+        YearTransform => $"{source}_year",
+        MonthTransform => $"{source}_month",
+        DayTransform => $"{source}_day",
+        HourTransform => $"{source}_hour",
+        _ => $"{source}_null",
+    };
+
+    private static bool IsTimeTransform(Transform transform) =>
+        transform is YearTransform or MonthTransform or DayTransform or HourTransform;
+
+    private static string TransformText(Transform transform) => TransformConverter.Format(transform);
+
+    /// <summary>A partition field as Java's <c>PartitionField.toString</c> writes it, for messages.</summary>
+    private static string JavaField(PartitionField field) =>
+        $"{field.FieldId}: {field.Name}: {TransformText(field.Transform)}({field.SourceId})";
+
+    /// <summary>A term as Java's <c>toString</c> writes it, for messages.</summary>
+    private static string JavaTerm(string source, Transform transform) => transform is IdentityTransform
+        ? $"ref(name=\"{source}\")"
+        : $"{TransformText(transform)}(ref(name=\"{source}\"))";
 }

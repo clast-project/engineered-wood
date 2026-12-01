@@ -97,9 +97,10 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
             Schemas = [schema],
             DefaultSpecId = spec.SpecId,
             PartitionSpecs = [spec],
+            // As Java's: partition field ids start at 1000, so an unpartitioned table's last one is 999.
             LastPartitionId = spec.Fields.Count > 0
                 ? spec.Fields.Max(f => f.FieldId)
-                : 0,
+                : 999,
             DefaultSortOrderId = order.OrderId,
             SortOrders = [order],
             Properties = stored,
