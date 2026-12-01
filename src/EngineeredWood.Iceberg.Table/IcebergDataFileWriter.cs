@@ -1,0 +1,368 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Globalization;
+using Apache.Arrow;
+using EngineeredWood.Arrow;
+using EngineeredWood.Compression;
+using EngineeredWood.IO;
+using EngineeredWood.Iceberg.Data.Writing;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Parquet;
+
+namespace EngineeredWood.Iceberg.Data;
+
+/// <summary>
+/// Writes rows of an Iceberg table as Parquet data files, and describes them as <see cref="DataFile"/>s ready to
+/// commit. It does not commit them.
+/// </summary>
+/// <remarks>
+/// <para><b>Schema.</b> Rows are written as the table's current schema, each column carrying its Iceberg field id. A
+/// batch's columns are matched to the schema by <c>PARQUET:field_id</c>, else by name, at any struct depth. A field the
+/// batch does not have is written as its <c>write-default</c>, else null; a required one with no default is refused,
+/// as is a column the schema does not have. New rows leave the row lineage columns out, for readers to inherit. A
+/// column's Arrow type must be the one <see cref="IcebergArrowSchema"/> reads its Iceberg type as: nothing is cast.
+/// Variant, geometry, geography and unknown columns are not written yet.</para>
+/// <para><b>Partitions.</b> Each row goes to a file of its partition under the table's default spec, whose transforms
+/// (identity, bucket, truncate, year, month, day, hour and void) are evaluated as Iceberg Java evaluates them. A
+/// partition's files go in the directory Java's <c>PartitionSpec.partitionToPath</c> names, under
+/// <c>write.data.path</c> (else <c>write.folder-storage.path</c>, else <c>&lt;location&gt;/data</c>). A transform this
+/// library cannot evaluate is refused, as is <c>write.object-storage.enabled</c>.</para>
+/// <para><b>Files.</b> A file is closed between row groups once it reaches <c>write.target-file-size-bytes</c>
+/// (512 MiB). The Parquet writer takes <c>write.parquet.compression-codec</c> (zstd) and
+/// <c>-level</c>, <c>write.parquet.row-group-size-bytes</c> (128 MiB), <c>write.parquet.page-size-bytes</c> (1 MiB) and
+/// <c>write.parquet.dict-size-bytes</c> (2 MiB). Rows are written in the order given: they are not sorted, and no file
+/// records a sort order.</para>
+/// <para><b>Metrics.</b> Each file's column sizes, value, null and NaN counts and lower and upper bounds follow
+/// <c>write.metadata.metrics.default</c> (<c>truncate(16)</c>), <c>write.metadata.metrics.column.&lt;name&gt;</c> and
+/// <c>write.metadata.metrics.max-inferred-column-defaults</c>, as Iceberg Java's <c>ParquetMetrics</c> computes them. A
+/// column in a list or a map gets only its size.</para>
+/// <para><b>Open files.</b> A partition's open file holds a stream and its open row group. At most
+/// <c>maxOpenFiles</c> (<see cref="DefaultMaxOpenFiles"/>) are open at once: writing to one more closes the least
+/// recently written, and that partition's next rows start a new file. So rows that interleave many partitions make
+/// more, smaller files rather than holding a file per partition; rows clustered by partition make one file each. What
+/// the open row groups hold together is capped at one row group's worth (<c>write.parquet.row-group-size-bytes</c>):
+/// past it, the largest is written out early.</para>
+/// <para>A failed write leaves the writer unusable: dispose it. Disposing without <see cref="CompleteAsync"/> leaves the
+/// files already closed where they are, uncommitted; the caller deletes them or leaves them for orphan-file removal.
+/// Not thread-safe.</para>
+/// </remarks>
+public sealed class IcebergDataFileWriter : IAsyncDisposable
+{
+    /// <summary>Iceberg Java's default <c>write.target-file-size-bytes</c>: 512 MiB.</summary>
+    public const long DefaultTargetFileSize = 512L * 1024 * 1024;
+
+    /// <summary>How many files a writer holds open at once unless told otherwise.</summary>
+    public const int DefaultMaxOpenFiles = 16;
+
+    private readonly TableMetadata _metadata;
+    private readonly PartitionSpec _spec;
+    private readonly ITableFileSystem _fs;
+    private readonly WriteSchema _schema;
+    private readonly PartitionKeys _partitions;
+    private readonly FileMetrics _metrics;
+    private readonly ParquetWriteOptions _options;
+    private readonly long _targetFileSize;
+    private readonly string _dataLocation;
+    private readonly string _operationId = Guid.NewGuid().ToString();
+    private readonly Dictionary<PartitionData, PartitionFiles> _open = new();
+    private readonly List<DataFile> _files = new();
+    private readonly int _maxOpenFiles;
+    private int _fileCount;
+    private long _clock;
+    private Exception? _fault;
+    private bool _completed;
+    private bool _disposed;
+
+    /// <summary>Creates a writer of new data files for <paramref name="metadata"/>'s table.</summary>
+    /// <param name="metadata">The table: its current schema, default partition spec, location and properties.</param>
+    /// <param name="resolver">Resolves the absolute locations the files are written at.</param>
+    /// <param name="maxOpenFiles">How many files may be open at once, one per partition being written.</param>
+    /// <exception cref="NotSupportedException">The table is encrypted, its default spec has a transform this writer
+    /// cannot evaluate, its schema has a type it does not write yet, or a write property asks for what it does not
+    /// do.</exception>
+    /// <exception cref="ArgumentException">A partition field's source column is missing, nested in a list or a map, or
+    /// does not take the field's transform, or a write property has a value that does not parse.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxOpenFiles"/> is not positive.</exception>
+    public IcebergDataFileWriter(TableMetadata metadata, StorageResolver resolver, int maxOpenFiles = DefaultMaxOpenFiles)
+    {
+        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
+        if (resolver is null)
+            throw new ArgumentNullException(nameof(resolver));
+        if (maxOpenFiles <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxOpenFiles), maxOpenFiles, "At least one file must be open to write.");
+        _maxOpenFiles = maxOpenFiles;
+        if (metadata.IsEncrypted)
+            throw new NotSupportedException("The table is encrypted; this writer does not write encrypted data files.");
+
+        var schema = metadata.Schemas.FirstOrDefault(s => s.SchemaId == metadata.CurrentSchemaId)
+            ?? throw new InvalidDataException($"The table's current schema {metadata.CurrentSchemaId} is not among its schemas.");
+        _spec = metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == metadata.DefaultSpecId)
+            ?? throw new InvalidDataException($"The table's default partition spec {metadata.DefaultSpecId} is not among its specs.");
+        var sortOrder = metadata.SortOrders.FirstOrDefault(o => o.OrderId == metadata.DefaultSortOrderId);
+
+        _fs = new LocationFileSystem(resolver);
+        _schema = new WriteSchema(schema);
+        _partitions = new PartitionKeys(metadata, schema, _spec);
+        _metrics = new FileMetrics(schema, MetricsConfig.From(metadata.Properties, schema, sortOrder));
+
+        var properties = metadata.Properties;
+        if (properties.TryGetValue("write.object-storage.enabled", out string? objectStorage)
+            && string.Equals(objectStorage, "true", StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException(
+                "The table sets write.object-storage.enabled; this writer writes only the default data file layout.");
+        _dataLocation = (properties.TryGetValue("write.data.path", out string? dataPath) ? dataPath
+            : properties.TryGetValue("write.folder-storage.path", out string? folderPath) ? folderPath
+            : metadata.Location.TrimEnd('/') + "/data").TrimEnd('/');
+        _targetFileSize = PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
+        _options = ParquetOptions(properties);
+    }
+
+    /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
+    /// <exception cref="ArgumentException">The batch's columns do not fit the table's schema.</exception>
+    public async ValueTask WriteAsync(RecordBatch batch, CancellationToken cancellationToken = default)
+    {
+        ThrowIfUnusable();
+        if (batch is null)
+            throw new ArgumentNullException(nameof(batch));
+        if (batch.Length == 0)
+            return;
+
+        // A batch that does not fit is refused before anything is written, and leaves the writer usable.
+        var rows = _schema.Conform(batch);
+        try
+        {
+            if (!_partitions.IsPartitioned)
+            {
+                await WriteAsync(PartitionData.Empty, rows, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            var keys = _partitions.Of(rows);
+            var groups = new Dictionary<PartitionData, List<int>>();
+            var order = new List<PartitionData>();
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (!groups.TryGetValue(keys[i], out var indices))
+                {
+                    groups[keys[i]] = indices = new List<int>();
+                    order.Add(keys[i]);
+                }
+
+                indices.Add(i);
+            }
+
+            foreach (var key in order)
+            {
+                var indices = groups[key];
+                var part = indices.Count == rows.Length ? rows : ArrowCompute.Take(rows, rows.Schema, indices);
+                await WriteAsync(key, part, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e)
+        {
+            _fault = e;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Closes every open file and returns every file written, in the order they were closed: each a
+    /// <see cref="DataFile"/> with its partition, size, row count and metrics, ready to commit.
+    /// </summary>
+    public async ValueTask<IReadOnlyList<DataFile>> CompleteAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfUnusable();
+        try
+        {
+            foreach (var files in _open.Values)
+                await files.Writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var files in _open.Values)
+                await files.Writer.DisposeAsync().ConfigureAwait(false);
+            _open.Clear();
+            _completed = true;
+            return _files.ToArray();
+        }
+        catch (Exception e)
+        {
+            _fault = e;
+            throw;
+        }
+    }
+
+    /// <summary>Abandons every open file, unpublished. Files already closed are left where they are.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        foreach (var files in _open.Values)
+            await files.Writer.DisposeAsync().ConfigureAwait(false);
+        _open.Clear();
+    }
+
+    private async ValueTask WriteAsync(PartitionData partition, RecordBatch rows, CancellationToken cancellationToken)
+    {
+        if (!_open.TryGetValue(partition, out var files))
+        {
+            string directory = _partitions.HasDirectories
+                ? _dataLocation + "/" + PartitionPaths.ToPath(_spec, partition)
+                : _dataLocation;
+            files = new PartitionFiles(this, partition, directory);
+            _open[partition] = files;
+        }
+
+        await files.Writer.WriteAsync(rows, (offset, count) => files.Bounds.Add(rows, offset, count), cancellationToken)
+            .ConfigureAwait(false);
+        files.LastWritten = ++_clock;
+        await BoundOpenFilesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Writes out the largest open row group while those open hold more than one row group's worth, and closes the
+    /// least recently written file while more than the most allowed are open. <see cref="_open"/> holds at most one
+    /// more than that, so each pass is short.
+    /// </summary>
+    private async ValueTask BoundOpenFilesAsync(CancellationToken cancellationToken)
+    {
+        long limit = Math.Max(1, _options.RowGroupMaxBytes);
+        while (true)
+        {
+            long held = 0;
+            PartitionFiles? largest = null;
+            foreach (var files in _open.Values)
+            {
+                long bytes = files.Writer.OpenRowGroupBytes;
+                held += bytes;
+                if (largest is null || bytes > largest.Writer.OpenRowGroupBytes)
+                    largest = files;
+            }
+
+            if (held <= limit || largest is null || largest.Writer.OpenRowGroupBytes == 0)
+                break;
+            await largest.Writer.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        while (_open.Count > _maxOpenFiles)
+        {
+            var oldest = _open.Values.OrderBy(f => f.LastWritten).First();
+            await oldest.Writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            await oldest.Writer.DisposeAsync().ConfigureAwait(false);
+            _open.Remove(oldest.Partition);
+        }
+    }
+
+    private string NextFileName() =>
+        $"00000-0-{_operationId}-{(++_fileCount).ToString("D5", CultureInfo.InvariantCulture)}.parquet";
+
+    private DataFile Describe(PartitionData partition, RolledParquetFile file, ValueBounds bounds)
+    {
+        var metrics = _metrics.Compute(file.Metadata, bounds);
+        return new DataFile
+        {
+            Content = FileContent.Data,
+            FilePath = file.Path,
+            FileFormat = FileFormat.Parquet,
+            RecordCount = file.Rows,
+            FileSizeInBytes = file.Size,
+            Partition = _partitions.IsPartitioned ? partition : null,
+            // v1 manifests require block_size_in_bytes; Java writes its 64 MiB default.
+            BlockSizeInBytes = _metadata.FormatVersion == 1 ? 64L * 1024 * 1024 : null,
+            ColumnSizes = metrics.ColumnSizes,
+            ValueCounts = metrics.ValueCounts,
+            NullValueCounts = metrics.NullValueCounts,
+            NanValueCounts = metrics.NanValueCounts,
+            LowerBounds = metrics.LowerBounds,
+            UpperBounds = metrics.UpperBounds,
+            SplitOffsets = metrics.SplitOffsets,
+        };
+    }
+
+    private void ThrowIfUnusable()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(IcebergDataFileWriter));
+        if (_completed)
+            throw new InvalidOperationException("The writer has completed; create another to write more rows.");
+        if (_fault is not null)
+            throw new InvalidOperationException(
+                "An earlier write failed, and may have discarded rows of open files; dispose the writer.", _fault);
+    }
+
+    /// <summary>The Parquet writer's options under the table's <c>write.parquet.*</c> properties.</summary>
+    private static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties)
+    {
+        string codecName = properties.TryGetValue("write.parquet.compression-codec", out string? c) ? c : "zstd";
+        var codec = codecName.ToLowerInvariant() switch
+        {
+            "uncompressed" or "none" => CompressionCodec.Uncompressed,
+            "snappy" => CompressionCodec.Snappy,
+            "gzip" => CompressionCodec.Gzip,
+            "brotli" => CompressionCodec.Brotli,
+            "lz4" => CompressionCodec.Lz4Hadoop,
+            "lz4_raw" => CompressionCodec.Lz4,
+            "zstd" => CompressionCodec.Zstd,
+            _ => throw new NotSupportedException(
+                $"write.parquet.compression-codec is '{codecName}', which this writer does not write."),
+        };
+
+        int? level = null;
+        if (properties.TryGetValue("write.parquet.compression-level", out string? levelText))
+        {
+            level = int.TryParse(levelText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsed)
+                ? parsed
+                : throw new ArgumentException($"write.parquet.compression-level is '{levelText}', not an integer.");
+        }
+
+        return new ParquetWriteOptions
+        {
+            Compression = codec,
+            CustomCompressionLevel = level,
+            RowGroupMaxBytes = PositiveLong(properties, "write.parquet.row-group-size-bytes", 128L * 1024 * 1024),
+            DataPageSize = checked((int)PositiveLong(properties, "write.parquet.page-size-bytes", 1024 * 1024)),
+            DictionaryPageSizeLimit = checked((int)PositiveLong(properties, "write.parquet.dict-size-bytes", 2 * 1024 * 1024)),
+            // Readers of an Iceberg table read its schema from the metadata and the field ids, not from an Arrow schema.
+            WriteArrowSchema = false,
+        };
+    }
+
+    private static long PositiveLong(IReadOnlyDictionary<string, string> properties, string key, long defaultValue)
+    {
+        if (!properties.TryGetValue(key, out string? text))
+            return defaultValue;
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) && value > 0
+            ? value
+            : throw new ArgumentException($"{key} is '{text}', not a positive integer.");
+    }
+
+    /// <summary>The files of one partition: the rolling writer, and the bounds of its open file's values.</summary>
+    private sealed class PartitionFiles
+    {
+        public PartitionFiles(IcebergDataFileWriter owner, PartitionData partition, string directory)
+        {
+            Partition = partition;
+            Bounds = new ValueBounds(owner._metrics.BoundedValueColumns);
+            Writer = new RollingParquetWriter(
+                owner._fs,
+                () => directory + "/" + owner.NextFileName(),
+                owner._options,
+                owner._targetFileSize,
+                (file, _) =>
+                {
+                    owner._files.Add(owner.Describe(partition, file, Bounds));
+                    Bounds = new ValueBounds(owner._metrics.BoundedValueColumns);
+                    return default;
+                },
+                retainFiles: false);
+        }
+
+        public RollingParquetWriter Writer { get; }
+
+        public PartitionData Partition { get; }
+
+        /// <summary>When rows were last written to the partition, by the writer's clock.</summary>
+        public long LastWritten { get; set; }
+
+        public ValueBounds Bounds { get; private set; }
+    }
+}

@@ -1,0 +1,228 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Globalization;
+using Apache.Arrow;
+using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Tests.Corpus;
+using EngineeredWood.IO;
+using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
+using EngineeredWood.Parquet.Metadata;
+
+namespace EngineeredWood.Iceberg.Tests.Writing;
+
+/// <summary>
+/// The metrics oracle: each data file Spark (Iceberg Java 1.12) wrote into the corpus is written again, its rows in
+/// its order, under the schema and partition spec Spark wrote it with, and the <see cref="DataFile"/> EW makes must
+/// carry the metrics Spark's manifest entry does, byte for byte: value, null and NaN counts and lower and upper bounds
+/// (truncation, nested leaves, floats, decimals, UUIDs and every temporal type), and the same partition tuple in a
+/// directory of the same name. Column sizes are left out, since another Parquet writer's encodings differ.
+/// </summary>
+public sealed class SparkWriterMetricsCorpusTests : IDisposable
+{
+    private const string Warehouse = "file:/ew-writer/wh";
+
+    private static readonly ParquetReadOptions ReadOptions = new() { DecimalOutput = DecimalOutputKind.Decimal128 };
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "ew-writer-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+    private readonly StorageResolver _resolver;
+
+    public SparkWriterMetricsCorpusTests()
+    {
+        Directory.CreateDirectory(_root);
+        _resolver = new StorageResolver().Register(StorageLocation.Parse(Warehouse), new LocalTableFileSystem(_root));
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private static IcebergCorpus Corpus => IcebergCorpus.Spark;
+
+    // Every table but the variant ones (variant columns are not written yet), namemap and hivepart (files without
+    // field ids, registered by add_files), and tables with no data file.
+    [Theory]
+    [InlineData("t_bucket", 12)]
+    [InlineData("t_truncate", 12)]
+    [InlineData("t_temporal", 24)]
+    [InlineData("t_javatypes", 4)]
+    [InlineData("dv_multi", 3)]
+    [InlineData("v2_posdel", 6)]
+    [InlineData("v2_eqdel", 3)]
+    [InlineData("eqdel_ranges", 4)]
+    [InlineData("v2_to_v3", 3)]
+    [InlineData("defaults", 2)]
+    [InlineData("branches", 2)]
+    [InlineData("compacted", 1)]
+    [InlineData("v1", 10)]
+    [InlineData("v1_v2", 4)]
+    [InlineData("promote", 7)]
+    [InlineData("evolve", 5)]
+    [InlineData("nested", 2)]
+    [InlineData("spec_evo", 7)]
+    public async Task RewrittenFilesCarrySparksMetrics(string table, int expectedFiles)
+    {
+        var md = Corpus.Metadata(table);
+        var current = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
+        var fs = Corpus.FileSystem;
+
+        int compared = 0;
+        foreach (var mle in await ManifestIO.ReadSnapshotManifestListAsync(fs, md, current, default))
+        {
+            if (mle.Content != ManifestContent.Data)
+                continue;
+            foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, md, current, mle, default))
+            {
+                if (entry.Status == ManifestEntryStatus.Deleted)
+                    continue;
+                if (await CompareAsync(table, md, mle.PartitionSpecId, entry.DataFile, compared))
+                    compared++;
+            }
+        }
+
+        Assert.Equal(expectedFiles, compared);
+    }
+
+    private async Task<bool> CompareAsync(string table, TableMetadata md, int specId, DataFile spark, int ordinal)
+    {
+        string where = $"{table} {Path.GetFileName(spark.FilePath)}";
+        var (footer, batches) = await ReadAsync(Corpus.LocalPath(spark.FilePath));
+
+        // The schema Spark wrote the file with: the latest whose field ids are the file's and whose types its columns
+        // have (a column renamed later keeps its id; one promoted later does not keep its type).
+        var fileIds = footer.Schema.Skip(1).Where(e => e.FieldId is not null).Select(e => e.FieldId!.Value).ToHashSet();
+        // A file Spark rewrote carries its rows' lineage columns: rewriting rows is the snapshot producer's (#1064).
+        if (fileIds.Any(MetadataColumns.IsMetadataColumn))
+            return false;
+        var candidates = md.Schemas.Where(s => AllIds(s).SetEquals(fileIds)).OrderByDescending(s => s.SchemaId).ToList();
+        Assert.True(candidates.Count > 0, $"{where}: no schema has the file's field ids {string.Join(",", fileIds.OrderBy(i => i))}");
+
+        string location = $"{Warehouse}/{table}-{ordinal}";
+        var properties = md.Properties.Where(p => !p.Key.StartsWith("write.data.path", StringComparison.Ordinal))
+            .ToDictionary(p => p.Key, p => p.Value);
+        DataFile? written = null;
+        foreach (var schema in candidates)
+        {
+            var target = md with
+            {
+                Location = location,
+                CurrentSchemaId = schema.SchemaId,
+                DefaultSpecId = specId,
+                Properties = properties,
+            };
+            await using var writer = new IcebergDataFileWriter(target, _resolver);
+            try
+            {
+                foreach (var batch in batches)
+                    await writer.WriteAsync(batch);
+            }
+            catch (ArgumentException) when (schema != candidates[candidates.Count - 1])
+            {
+                continue;
+            }
+
+            written = Assert.Single(await writer.CompleteAsync());
+            break;
+        }
+
+        var ew = written!;
+        Assert.True(spark.RecordCount == ew.RecordCount, $"{where}: record count");
+        AssertCounts(spark.ValueCounts, ew.ValueCounts, where + " value_counts");
+        AssertCounts(spark.NullValueCounts, ew.NullValueCounts, where + " null_value_counts");
+        AssertCounts(spark.NanValueCounts, ew.NanValueCounts, where + " nan_value_counts");
+        AssertBounds(spark.LowerBounds, ew.LowerBounds, where + " lower_bounds");
+        AssertBounds(spark.UpperBounds, ew.UpperBounds, where + " upper_bounds");
+        Assert.Equal(spark.ColumnSizes?.Keys.OrderBy(k => k), ew.ColumnSizes?.Keys.OrderBy(k => k));
+
+        var spec = md.PartitionSpecs.Single(s => s.SpecId == specId);
+        if (spec.Fields.Count == 0)
+        {
+            Assert.Null(ew.Partition);
+        }
+        else
+        {
+            Assert.True(Equals(spark.Partition, ew.Partition), $"{where}: partition {spark.Partition} vs {ew.Partition}");
+        }
+
+        if (spec.Fields.All(f => f.Transform is VoidTransform))
+        {
+            // No directory of its own, as Java writes a file of a spec with no fields or only void ones.
+            Assert.Equal(md.Location.TrimEnd('/') + "/data/" + spark.FilePath.Substring(spark.FilePath.LastIndexOf('/') + 1), spark.FilePath);
+            Assert.Equal(location + "/data/" + Path.GetFileName(ew.FilePath), ew.FilePath);
+        }
+        else
+        {
+            Assert.Equal(
+                PartitionDirectory(spark.FilePath, md.Location.TrimEnd('/') + "/data/"),
+                PartitionDirectory(ew.FilePath, location + "/data/"));
+        }
+
+        return true;
+    }
+
+    private static string PartitionDirectory(string path, string dataLocation)
+    {
+        Assert.StartsWith(dataLocation, path, StringComparison.Ordinal);
+        string relative = path.Substring(dataLocation.Length);
+        int slash = relative.LastIndexOf('/');
+        Assert.True(slash > 0, $"{path} is not in a partition directory");
+        return relative.Substring(0, slash);
+    }
+
+    private static void AssertCounts(IReadOnlyDictionary<int, long>? expected, IReadOnlyDictionary<int, long>? actual, string where)
+    {
+        string Show(IReadOnlyDictionary<int, long>? m) =>
+            m is null ? "" : string.Join(", ", m.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}"));
+        Assert.True(Show(expected) == Show(actual), $"{where}: Spark {{{Show(expected)}}}, EW {{{Show(actual)}}}");
+    }
+
+    private static void AssertBounds(IReadOnlyDictionary<int, byte[]>? expected, IReadOnlyDictionary<int, byte[]>? actual, string where)
+    {
+        string Show(IReadOnlyDictionary<int, byte[]>? m) => m is null
+            ? ""
+            : string.Join(", ", m.OrderBy(p => p.Key).Select(p => $"{p.Key}={string.Concat(p.Value.Select(b => b.ToString("x2", CultureInfo.InvariantCulture)))}"));
+        Assert.True(Show(expected) == Show(actual), $"{where}: Spark {{{Show(expected)}}}, EW {{{Show(actual)}}}");
+    }
+
+    private static HashSet<int> AllIds(Schema schema)
+    {
+        var ids = new HashSet<int>();
+        foreach (var field in schema.Fields)
+            Add(field.Id, field.Type);
+        return ids;
+
+        void Add(int id, IcebergType type)
+        {
+            ids.Add(id);
+            switch (type)
+            {
+                case StructType s:
+                    foreach (var f in s.Fields)
+                        Add(f.Id, f.Type);
+                    break;
+                case ListType l:
+                    Add(l.ElementId, l.ElementType);
+                    break;
+                case MapType m:
+                    Add(m.KeyId, m.KeyType);
+                    Add(m.ValueId, m.ValueType);
+                    break;
+            }
+        }
+    }
+
+    private static async Task<(FileMetaData Footer, List<RecordBatch> Batches)> ReadAsync(string path)
+    {
+        var file = new LocalRandomAccessFile(path);
+        using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
+        var footer = await reader.ReadMetadataAsync();
+        var batches = new List<RecordBatch>();
+        await foreach (var batch in reader.ReadAllAsync())
+            batches.Add(batch);
+        return (footer, batches);
+    }
+}

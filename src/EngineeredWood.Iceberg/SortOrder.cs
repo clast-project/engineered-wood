@@ -27,8 +27,9 @@ public sealed record SortOrder(int OrderId, IReadOnlyList<SortField> Fields)
 /// <param name="Direction">The sort direction (ascending or descending).</param>
 /// <param name="NullOrder">Whether nulls sort before or after non-null values.</param>
 /// <param name="SourceIds">
-/// The source field ids of a multi-argument transform (v3 <c>source-ids</c>), or <see langword="null"/> for a
-/// single-argument one. When set, <paramref name="SourceId"/> is its first element.
+/// The field's v3 <c>source-ids</c> when its metadata spells them so, or <see langword="null"/> when it has a
+/// <c>source-id</c>. When set, <paramref name="SourceId"/> is its first element. One element is a single-argument
+/// field spelled the v3 way; more than one is a multi-argument transform.
 /// </param>
 [JsonConverter(typeof(SortFieldConverter))]
 public sealed record SortField(
