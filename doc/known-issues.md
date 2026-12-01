@@ -745,14 +745,17 @@ manifest EW rewrote. Remaining gaps:
 - **Field defaults follow Iceberg Java 1.12 (#1067).**
   - **Load.** A field's `initial-default` or `write-default` that is not a value of its type refuses the table
     (`InvalidDataException`), in any schema, as Java's parser does. A list's or map's default, and one of
-    `unknown`, `variant`, `geometry` or `geography`, must be null.
+    `unknown`, `variant`, `geometry` or `geography`, must be null. A date or timestamp default outside the years
+    .NET's types hold (`+10000-01-01`) loads, as in Java; only a reader or writer that needs its value refuses it.
   - **Create and `SchemaUpdate`.** Java's `Schema.checkCompatibility` runs whenever a schema is added: before v3,
     the v3 types and a non-null `initial-default` are refused (`InvalidOperationException`). A `write-default` is
     allowed in every version, as in Java.
   - **`SchemaUpdate`.** `AddColumn`/`AddRequiredColumn` take a default, which becomes both the `initial-default`
     and the `write-default`. A required column needs one unless `AllowIncompatibleChanges` was called.
-    `UpdateColumnDefault` changes the `write-default` only, so the `initial-default` is fixed once set. A
-    promotion converts the defaults (a float's becomes the double the float holds). The promotions are Java's
+    `UpdateColumnDefault` changes the `write-default` only, so the `initial-default` is fixed once set. Its value
+    is cast to the column's type as it stands at the call, as in Java: after `UpdateColumnType` in the same
+    update, the promoted type. A promotion converts the defaults set before it (a float's becomes the double the
+    float holds). A field of an added column whose default is not a value of its type is refused. The promotions are Java's
     `UpdateSchema` ones: int to long, float to double, and decimal precision. Java refuses date to timestamp and
     unknown to any type there, though the spec lets a reader widen them. `TestData/defaults/DefaultsOracle.java`
     pins all of this (`Values/DefaultsTests`).
