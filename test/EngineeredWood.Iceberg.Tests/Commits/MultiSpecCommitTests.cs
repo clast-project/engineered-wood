@@ -4,6 +4,8 @@
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
+using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Tests.Writing;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.Iceberg.Tests.Commits;
@@ -243,7 +245,8 @@ public class MultiSpecCommitTests : IDisposable
         var md = table.Metadata;
         var noValues = File("x", specId: 1);
         var valuesForUnpartitioned = File("y", specId: 0, partition: Bucket(md, 1));
-        var wrongType = File("z", specId: 1, partition: new PartitionData([new PartitionValue(1000, "id_bucket", IcebergType.Long, 1L)]));
+        var bucket = md.PartitionSpecs.Single(s => s.SpecId == 1).Fields.Single();
+        var wrongType = File("z", specId: 1, partition: new PartitionData([new PartitionValue(bucket.FieldId, bucket.Name, IcebergType.Long, 1L)]));
         var unknownSpec = File("w", specId: 7);
         // No spec id: the bound table's default, spec 1, which has a field.
         var unpartitionedDefault = File("v");
@@ -267,6 +270,34 @@ public class MultiSpecCommitTests : IDisposable
 
         // A file that fits its spec is taken, bound or not.
         new AppendFiles(_resolver).BasedOn(md).AppendFile(File("ok", specId: 0)).AppendFile(File("ok1", specId: 1, partition: Bucket(md, 1)));
+    }
+
+    /// <summary>
+    /// <see cref="IcebergDataFileWriter"/> stamps its files with the spec it wrote them for, so files written before a
+    /// spec change commit under that spec without <c>BasedOn</c>: the default at the commit is another.
+    /// </summary>
+    [Fact]
+    public async Task FilesWrittenBeforeASpecChange_CommitUnderTheSpecTheyWereWrittenFor()
+    {
+        var catalog = TestCatalogs.FileSystem(_fs);
+        await catalog.CreateNamespaceAsync(_ns);
+        var table = await catalog.CreateTableAsync(_id, WriterRows.Schema());
+        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+
+        IReadOnlyList<DataFile> written;
+        await using (var writer = new IcebergDataFileWriter(table.Metadata, _resolver))
+        {
+            await writer.WriteAsync(WriterRows.Batch(0, 10));
+            written = await writer.CompleteAsync();
+        }
+        Assert.All(written, f => Assert.Equal(0, f.SpecId));
+
+        table = await catalog.CommitTableAsync(table, new PartitionSpecUpdate(table.Metadata).AddField("id", Transform.Bucket(4)).Apply());
+        var append = new AppendFiles(_resolver);
+        foreach (var file in written)
+            append.AppendFile(file);
+        table = await append.CommitAsync(catalog, _id);
+        Assert.Equal(0, Assert.Single(await ManifestsAsync(table.Metadata)).PartitionSpecId);
     }
 
     /// <summary>
