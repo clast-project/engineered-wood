@@ -120,8 +120,8 @@ public sealed class RollingParquetWriter : IAsyncDisposable
     public async ValueTask WriteAsync(
         RecordBatch batch, Action<int, int>? rowsWritten, CancellationToken cancellationToken = default)
     {
-        if (batch is null) throw new ArgumentNullException(nameof(batch));
         ThrowIfUnusable();
+        if (batch is null) throw new ArgumentNullException(nameof(batch));
         if (batch.Length == 0)
             return;
 

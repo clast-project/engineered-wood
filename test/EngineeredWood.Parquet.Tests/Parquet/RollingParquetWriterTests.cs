@@ -238,6 +238,8 @@ public sealed class RollingParquetWriterTests : IDisposable
 
         Assert.False(writer.HasOpenFile);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.WriteAsync(Ints(10, 5)).AsTask());
+        // Disposal is checked before the arguments, as the Parquet writers do (#1070 review).
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.WriteAsync(null!).AsTask());
         await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.FlushRowGroupAsync().AsTask());
         await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.CloseFileAsync().AsTask());
         await Assert.ThrowsAsync<ObjectDisposedException>(() => writer.CompleteAsync().AsTask());
