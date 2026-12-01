@@ -86,8 +86,73 @@ public static class IcebergJsonSerializer
 
     /// <summary>Deserializes an Iceberg JSON string into the specified type.</summary>
     public static T Deserialize<T>(string json) =>
-        JsonSerializer.Deserialize(json, Options.TypeInfo<T>())
+        JsonSerializer.Deserialize(typeof(T) == typeof(TableMetadata) ? NormalizeV1(json) : json, Options.TypeInfo<T>())
         ?? throw new JsonException($"Failed to deserialize {typeof(T).Name}");
+
+    /// <summary>
+    /// v1 table metadata as Iceberg Java's <c>TableMetadataParser</c> reads it when it has only v1's singular
+    /// fields, as older writers wrote it: <c>schema</c> is the only schema and the current one (its <c>schema-id</c>,
+    /// else 0), <c>partition-spec</c> is spec 0 and the default spec (a field without a <c>field-id</c> takes 1000,
+    /// 1001, ... by position), and a missing <c>last-partition-id</c> is the greatest field id (999 with none). Any
+    /// other metadata is returned as it is.
+    /// </summary>
+    private static string NormalizeV1(string json)
+    {
+        if (JsonNode.Parse(json) is not JsonObject root
+            || root["format-version"] is not JsonValue version || !version.TryGetValue(out int formatVersion) || formatVersion != 1)
+            return json;
+
+        bool changed = false;
+        if (!root.ContainsKey("schemas") && root["schema"] is JsonObject schema)
+        {
+            var only = schema.DeepClone().AsObject();
+            int schemaId = only["schema-id"] is JsonValue id && id.TryGetValue(out int sid) ? sid : 0;
+            only["schema-id"] = schemaId;
+            root["schemas"] = new JsonArray(only);
+            if (!root.ContainsKey("current-schema-id"))
+                root["current-schema-id"] = schemaId;
+            changed = true;
+        }
+
+        if (!root.ContainsKey("partition-specs") && root["partition-spec"] is JsonArray specFields)
+        {
+            var fields = new JsonArray();
+            int position = 0;
+            foreach (var field in specFields)
+            {
+                var copy = field!.DeepClone().AsObject();
+                if (!copy.ContainsKey("field-id"))
+                    copy["field-id"] = 1000 + position;
+                fields.Add((JsonNode)copy);
+                position++;
+            }
+
+            root["partition-specs"] = new JsonArray(new JsonObject { ["spec-id"] = 0, ["fields"] = fields });
+            if (!root.ContainsKey("default-spec-id"))
+                root["default-spec-id"] = 0;
+            changed = true;
+        }
+
+        if (!root.ContainsKey("last-partition-id") && root["partition-specs"] is JsonArray specs)
+        {
+            int last = 999;
+            foreach (var spec in specs)
+            {
+                if (spec?["fields"] is JsonArray fs)
+                {
+                    foreach (var f in fs)
+                    {
+                        if (f?["field-id"] is JsonValue fid && fid.TryGetValue(out int fieldId))
+                            last = Math.Max(last, fieldId);
+                    }
+                }
+            }
+            root["last-partition-id"] = last;
+            changed = true;
+        }
+
+        return changed ? root.ToJsonString() : json;
+    }
 
     /// <summary>Returns the shared <see cref="JsonSerializerOptions"/> configured for Iceberg serialization.</summary>
     public static JsonSerializerOptions GetOptions() => Options;

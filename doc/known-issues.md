@@ -763,6 +763,9 @@ manifest EW rewrote. Remaining gaps:
     - **No case-insensitive mode.** Names match case-sensitively, Java's default.
     - **One recycled field among several.** When several earlier fields match, the latest spec's is recycled.
       Java picks one from a hash set.
+    - **v1 metadata with only `schema` and `partition-spec`** (as older writers wrote it) loads as Java loads it:
+      one schema and spec 0, field ids from 1000 where absent. Java also loads v1 metadata without a `table-uuid`;
+      EW refuses it.
     - **Loading a spec that no longer fits.** Java refuses to load a table whose default spec partitions by a
       column the schema lacks. EW loads it, and refuses to update its spec or drop more columns.
   - **iceberg-go v0.8.0-rc0 cannot open a file under an escaped partition path.** EW, like Java, escapes a

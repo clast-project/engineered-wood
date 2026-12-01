@@ -19,6 +19,8 @@
 //   - "upgrade": TableMetadata.buildFrom(v"from").upgradeFormatVersion("to").
 //   - "upgrade_loaded": metadata JSON of a v"from" table that carries a "next-row-id" (meaningless below v3), read with
 //     TableMetadataParser and upgraded to "to"; records the version and next-row-id Java gives it.
+//   - "load_v1": metadata JSON with v1's singular schema / partition-spec (as older writers wrote it) read with
+//     TableMetadataParser; records the schemas, specs, default ids and last-partition-id Java reads, or the exception.
 //   - "lineage": a table created at "from" gets an append of 5 rows, is upgraded by setting format-version to "to",
 //     then gets an append of 3 rows; records each snapshot's first-row-id and added-rows, and next-row-id.
 
@@ -83,6 +85,19 @@ public class FormatVersionOracle {
     for (int from = 1; from <= 2; from++)
       for (int to = from; to <= 3; to++) upgradeLoaded(from, to);
 
+    // -- v1 metadata with only the singular schema / partition-spec --
+    String schema = "{\"type\":\"struct\",\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":true,\"type\":\"int\"},{\"id\":2,\"name\":\"p\",\"required\":false,\"type\":\"int\"}]}";
+    String head = "\"table-uuid\":\"f2421770-dd06-4eff-b004-b1a4f73a0468\",\"location\":\"file:/t\",\"last-updated-ms\":1,";
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[{\"name\":\"p\",\"transform\":\"identity\",\"source-id\":2,\"field-id\":1000}],\"properties\":{},\"snapshots\":[]}");
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[{\"name\":\"p\",\"transform\":\"identity\",\"source-id\":2},{\"name\":\"b\",\"transform\":\"bucket[2]\",\"source-id\":1}]}");
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[]}");
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema.replace("{\"type\":\"struct\",", "{\"type\":\"struct\",\"schema-id\":5,") + ",\"partition-spec\":[]}");
+    loadV1("{\"format-version\":1," + head + "\"schema\":" + schema + ",\"partition-spec\":[]}");
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema + ",\"schemas\":[" + schema.replace("{\"type\":\"struct\",", "{\"type\":\"struct\",\"schema-id\":0,") + "],\"partition-spec\":[]}");
+    loadV1("{\"format-version\":1," + head + "\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[],\"partition-specs\":[{\"spec-id\":3,\"fields\":[]}]}");
+    loadV1("{\"format-version\":2," + head + "\"last-sequence-number\":0,\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[]}");
+    loadV1("{\"format-version\":1,\"location\":\"file:/t\",\"last-updated-ms\":1,\"last-column-id\":2,\"schema\":" + schema + ",\"partition-spec\":[]}");
+
     // -- Lineage across an upgrade --
     lineage("1", "3");
     lineage("2", "3");
@@ -137,6 +152,29 @@ public class FormatVersionOracle {
       + "\"default-spec-id\":0,\"partition-specs\":[{\"spec-id\":0,\"fields\":[]}],\"last-partition-id\":999,"
       + "\"default-sort-order-id\":0,\"sort-orders\":[{\"order-id\":0,\"fields\":[]}],\"properties\":{},"
       + "\"current-snapshot-id\":null,\"next-row-id\":7,\"refs\":{},\"snapshots\":[],\"snapshot-log\":[],\"metadata-log\":[]}";
+
+  static void loadV1(String json) {
+    String head = "{\"op\": \"load_v1\", \"metadata\": " + quote(json);
+    try {
+      TableMetadata m = TableMetadataParser.fromJson(json);
+      List<String> schemaIds = new ArrayList<>();
+      for (org.apache.iceberg.Schema s : m.schemas()) schemaIds.add("" + s.schemaId());
+      List<String> specs = new ArrayList<>();
+      for (PartitionSpec spec : m.specs()) {
+        List<String> fields = new ArrayList<>();
+        for (org.apache.iceberg.PartitionField f : spec.fields())
+          fields.add("{\"field-id\": " + f.fieldId() + ", \"name\": " + quote(f.name()) + ", \"source-id\": " + f.sourceId()
+              + ", \"transform\": \"" + f.transform() + "\"}");
+        specs.add("{\"spec-id\": " + spec.specId() + ", \"fields\": [" + String.join(", ", fields) + "]}");
+      }
+      out.add(head + ", \"uuid\": " + (m.uuid() == null ? "null" : quote(m.uuid())) + ", \"schema_ids\": [" + String.join(", ", schemaIds)
+          + "], \"current_schema_id\": " + m.currentSchemaId() + ", \"specs\": [" + String.join(", ", specs) + "], \"default_spec_id\": "
+          + m.defaultSpecId() + ", \"last_partition_id\": " + m.lastAssignedPartitionId() + ", \"sort_orders\": " + m.sortOrders().size()
+          + ", \"default_sort_order_id\": " + m.defaultSortOrderId() + "}");
+    } catch (Exception e) {
+      out.add(head + ", \"error\": " + quote(e.getClass().getSimpleName() + ": " + e.getMessage()) + "}");
+    }
+  }
 
   static void upgradeLoaded(int from, int to) {
     String json = String.format(STALE_METADATA, from);

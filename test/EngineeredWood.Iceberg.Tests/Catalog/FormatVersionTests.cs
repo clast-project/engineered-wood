@@ -91,6 +91,99 @@ public class FormatVersionTests : IDisposable
         Assert.Equal(15, Cases("upgrade").Count);
         Assert.Equal(3, Cases("lineage").Count);
         Assert.Equal(5, Cases("upgrade_loaded").Count);
+        Assert.Equal(9, Cases("load_v1").Count);
+    }
+
+    public static TheoryData<int> LoadV1Cases()
+    {
+        var data = new TheoryData<int>();
+        for (int i = 0; i < Cases("load_v1").Count; i++)
+            data.Add(i);
+        return data;
+    }
+
+    /// <summary>
+    /// v1 metadata with only the singular <c>schema</c> and <c>partition-spec</c>, as older writers wrote it, loads
+    /// as Java's parser loads it: the same schema and spec ids, field ids (assigned from 1000 when absent) and
+    /// <c>last-partition-id</c>; what Java refuses, EW refuses. One divergence: Java loads v1 metadata without a
+    /// <c>table-uuid</c> (optional in v1); EW refuses it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(LoadV1Cases))]
+    public async Task LoadV1Metadata_MatchesJava(int index)
+    {
+        var java = Cases("load_v1")[index];
+        string json = java.GetProperty("metadata").GetString()!;
+        bool noUuid = !json.Contains("\"table-uuid\"");
+        if (java.TryGetProperty("error", out _) || noUuid)
+        {
+            Assert.ThrowsAny<JsonException>(() => EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(json));
+            Assert.Equal(noUuid, !java.TryGetProperty("error", out _));
+            return;
+        }
+
+        var md = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(json);
+        Assert.Equal(java.GetProperty("uuid").GetString(), md.TableUuid);
+        Assert.Equal(java.GetProperty("schema_ids").EnumerateArray().Select(e => e.GetInt32()), md.Schemas.Select(s => s.SchemaId));
+        Assert.Equal(java.GetProperty("current_schema_id").GetInt32(), md.CurrentSchemaId);
+        Assert.Equal(java.GetProperty("default_spec_id").GetInt32(), md.DefaultSpecId);
+        Assert.Equal(java.GetProperty("last_partition_id").GetInt32(), md.LastPartitionId);
+        var javaSpecs = java.GetProperty("specs").EnumerateArray().Select(s => (
+            s.GetProperty("spec-id").GetInt32(),
+            string.Join(",", s.GetProperty("fields").EnumerateArray().Select(f =>
+                $"{f.GetProperty("field-id").GetInt32()}:{f.GetProperty("name").GetString()}:{f.GetProperty("source-id").GetInt32()}:{f.GetProperty("transform").GetString()}"))));
+        Assert.Equal(javaSpecs, md.PartitionSpecs.Select(s => (s.SpecId,
+            string.Join(",", s.Fields.Select(f => $"{f.FieldId}:{f.Name}:{f.SourceId}:{EngineeredWood.Iceberg.Serialization.TransformConverter.Format(f.Transform)}")))));
+
+        // What it loads is a table EW writes and reads again, evolves (the next field id follows Java's
+        // last-partition-id), and commits to.
+        var text = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Serialize(md);
+        var again = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(text);
+        Assert.Equal(text, EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Serialize(again));
+        var evolved = new PartitionSpecUpdate(md).AddField("id", Transform.Bucket(3)).Apply();
+        Assert.Equal(md.LastPartitionId + 1, evolved.PartitionSpecs.Single(s => s.SpecId == evolved.DefaultSpecId).Fields[^1].FieldId);
+        if (md.PartitionSpecs.Single().Fields.Count > 0)
+            return;
+        var located = md with { Location = StorageLocation.Parse(_warehouse).Combine("v1-" + index).ToString() };
+        var appended = await new TestTableOps(_resolver).AppendFilesAsync(located, [File("a", 5)]);
+        await LineageValidator.ValidateAsync(_resolver, located, appended);
+        Assert.Equal(1, appended.FormatVersion);
+    }
+
+    [Fact]
+    public async Task V1MetadataACatalogWrote_LoadsWithAndWithoutThePluralFields()
+    {
+        // A v1 table created, its schema and spec evolved, through the file-system catalog: the metadata file it
+        // wrote loads, through the catalog and on its own; and with only the singular fields (an older writer's
+        // shape), it loads as the same table.
+        var catalog = TestCatalogs.FileSystem(_fs);
+        await catalog.CreateNamespaceAsync(_ns);
+        var id = new TableIdentifier(_ns, "v1_written");
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Int, true), new NestedField(2, "p", IcebergType.Int, false)]);
+        var created = await catalog.CreateTableAsync(id, schema,
+            new PartitionSpec(0, [new PartitionField(2, 1000, "p", Transform.Identity)]), properties: TestCatalogs.FormatVersion(1));
+        var evolved = await catalog.CommitTableAsync(created, new SchemaUpdate(created.Metadata).AddColumn("z", IcebergType.Long).Apply());
+        await catalog.CommitTableAsync(evolved, new PartitionSpecUpdate(evolved.Metadata).AddField("id", Transform.Bucket(2)).Apply());
+        var loaded = (await TestCatalogs.FileSystem(_fs).LoadTableAsync(id)).Metadata;
+
+        var file = Directory.GetFiles(_warehouse, "*.metadata.json", SearchOption.AllDirectories)
+            .OrderBy(f => f, StringComparer.Ordinal).Last();
+        string written = System.IO.File.ReadAllText(file);
+        var root = System.Text.Json.Nodes.JsonNode.Parse(written)!.AsObject();
+        Assert.True(root.ContainsKey("schema") && root.ContainsKey("partition-spec") && root.ContainsKey("schemas"));
+        string Serialize(TableMetadata md) => EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Serialize(md);
+        Assert.Equal(Serialize(loaded), Serialize(EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(written)));
+
+        // Without the plural fields, there is one schema (the current one) and one spec (the default one's fields,
+        // as spec 0): the history an older writer did not keep.
+        foreach (var key in new[] { "schemas", "current-schema-id", "partition-specs", "default-spec-id", "last-partition-id" })
+            root.Remove(key);
+        var singular = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(root.ToJsonString());
+        Assert.Equal(loaded.CurrentSchemaId, singular.CurrentSchemaId);
+        Assert.Equal(["id", "p", "z"], singular.Schemas.Single().Fields.Select(f => f.Name));
+        Assert.Equal(0, singular.DefaultSpecId);
+        Assert.Equal([1000, 1001], singular.PartitionSpecs.Single().Fields.Select(f => f.FieldId));
+        Assert.Equal(1001, singular.LastPartitionId);
     }
 
     /// <summary>
