@@ -139,7 +139,8 @@ internal sealed class ScanRows
             $"A reader reported the column type '{arrowType}', which {nameof(LogicalType)} does not map; add it.");
     }
 
-    /// <summary>A struct's fields as the readers print them, split at the commas between them.</summary>
+    /// <summary>A struct's fields as the readers print them, split at the commas between them: not at those inside a
+    /// field's type, as in <c>decimal128(10, 2)</c>, <c>timestamp[us, tz=UTC]</c> or a nested struct.</summary>
     private static IEnumerable<string> StructFields(string fields)
     {
         int depth = 0, start = 0;
@@ -147,8 +148,8 @@ internal sealed class ScanRows
         {
             switch (fields[i])
             {
-                case '<': depth++; break;
-                case '>': depth--; break;
+                case '<' or '(' or '[': depth++; break;
+                case '>' or ')' or ']': depth--; break;
                 case ',' when depth == 0:
                     yield return fields.Substring(start, i - start);
                     start = i + 1;
@@ -200,9 +201,7 @@ internal sealed class ScanRows
             return "null";
         if (type.StartsWith("decimal(", StringComparison.Ordinal))
         {
-            string text = v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText();
-            // G29 drops the trailing zeros a decimal's scale keeps.
-            return decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture).ToString("G29", CultureInfo.InvariantCulture);
+            return DecimalText(v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText());
         }
 
         if (type is "float32" or "float64" && v.ValueKind == JsonValueKind.Number)
@@ -225,6 +224,50 @@ internal sealed class ScanRows
         }
 
         return Value(v);
+    }
+
+    /// <summary>
+    /// A decimal's digits in one spelling: no exponent, no leading zeros, no trailing fractional zeros or bare point,
+    /// and no sign on zero. Done on the text, not through <see cref="decimal"/>, which rounds past 28 digits and so
+    /// would make Iceberg's 38-digit decimals that differ in their last digits compare equal.
+    /// </summary>
+    private static string DecimalText(string text)
+    {
+        string s = text.Trim();
+        bool negative = s.StartsWith("-", StringComparison.Ordinal);
+        if (negative || s.StartsWith("+", StringComparison.Ordinal))
+            s = s.Substring(1);
+
+        int exponent = 0;
+        int e = s.IndexOfAny(['e', 'E']);
+        if (e >= 0)
+        {
+            exponent = int.Parse(s.Substring(e + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+            s = s.Substring(0, e);
+        }
+
+        int point = s.IndexOf('.');
+        string digits = point < 0 ? s : s.Remove(point, 1);
+        if (digits.Length == 0 || digits.Any(c => c is < '0' or > '9'))
+            throw new Xunit.Sdk.XunitException($"A reader printed the decimal '{text}', which is not one.");
+
+        // Where the point falls among the digits, padded with zeros where the exponent moves it past them.
+        int at = (point < 0 ? s.Length : point) + exponent;
+        if (at < 0)
+        {
+            digits = new string('0', -at) + digits;
+            at = 0;
+        }
+        else if (at > digits.Length)
+        {
+            digits += new string('0', at - digits.Length);
+        }
+
+        string whole = digits.Substring(0, at).TrimStart('0');
+        string fraction = digits.Substring(at).TrimEnd('0');
+        if (whole.Length == 0 && fraction.Length == 0)
+            return "0";
+        return (negative ? "-" : "") + (whole.Length == 0 ? "0" : whole) + (fraction.Length == 0 ? "" : "." + fraction);
     }
 
     private static string Value(JsonElement v) => v.ValueKind switch
