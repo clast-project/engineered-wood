@@ -60,7 +60,6 @@ internal sealed class PartitionGroups : IEnumerable<PartitionGroups.Group>
 
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }
-
 /// <summary>One data file a <see cref="RollingDataFileWriter"/> wrote: its path relative to the table root
 /// (decoded, as written to storage), its byte size, its row count and its stats JSON (null when stats were not
 /// asked for).</summary>
@@ -71,13 +70,11 @@ internal readonly record struct RolledDataFile(string FileName, long Size, long 
 /// allows, however the caller happened to batch them (#559). Before this, every input batch became a file of its
 /// own, with a single row group the size of that batch.
 ///
-/// <para>With the built-in Parquet writer, each batch is handed to <see cref="ParquetFileWriter.WriteBatchAsync"/> as it
-/// comes, which encodes it into the open row group's pages and cuts row groups itself, at
-/// <see cref="ParquetWriteOptions.RowGroupMaxRows"/> rows or <see cref="ParquetWriteOptions.RowGroupMaxBytes"/> of
-/// estimated encoded bytes (#936). Nothing of a batch is held once it is written, only the open row group's
-/// compressed pages. After each row group the file's actual size is checked, and at or past the target the file is
-/// closed and the next row group starts a new one. A file can therefore overshoot the target by up to one row group,
-/// as delta-rs's and Spark's can.</para>
+/// <para>With the built-in Parquet writer, the rolling is <see cref="RollingParquetWriter"/>'s (shared with Iceberg,
+/// #1062): batches are encoded as they come, row groups cut by rows and estimated bytes, and a file closed between row
+/// groups once it reaches the target, overshooting by up to one row group as delta-rs's and Spark's can. This class
+/// adds what is Delta's: per-file stats JSON with variant bounds, the written-file ledger, batch leases, the
+/// materialized row-tracking field ids, and the host writer.</para>
 ///
 /// <para>A host <see cref="IDataFileWriter"/> is handed each file's batches as they came, and cuts its own row
 /// groups. Its output size is known only once it returns, so its files are cut by the batches' Arrow size
@@ -93,7 +90,6 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
 {
     private readonly ITableFileSystem _fs;
     private readonly IDataFileWriter? _host;
-    private readonly ParquetWriteOptions _options;
     private readonly long _targetFileSize;
     private readonly string _partitionDirectory;
     private readonly WrittenFileLedger? _written;
@@ -103,19 +99,19 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     private readonly IReadOnlyDictionary<string, int>? _columnFieldIds;
     private readonly List<RolledDataFile> _files = new();
 
+    // The built-in writer's rolling; null under a host writer.
+    private readonly RollingParquetWriter? _rolling;
+
     // The last batch schema given ids by WithColumnFieldIds, and the schema it became: a writer's batches share one.
     private Apache.Arrow.Schema? _idsFrom;
     private Apache.Arrow.Schema? _idsTo;
 
-    // The file being filled: its layout, rows and stats so far. Its Parquet writer is opened by the first rows.
+    // The stats of the file being filled, under either writer.
+    private Stats.StatsCollector.Accumulator? _fileStats;
+
+    // Under a host writer, the file being filled: its layout, rows and batches, which it is handed whole.
     private Apache.Arrow.Schema? _fileSchema;
     private long _fileRows;
-    private Stats.StatsCollector.Accumulator? _fileStats;
-    private string? _fileName;
-    private ISequentialFile? _file;
-    private ParquetFileWriter? _writer;
-
-    // Under a host writer, the batches of the file being filled, which it is handed whole.
     private readonly List<RecordBatch> _pending = new();
     private long _pendingBytes;
 
@@ -139,7 +135,6 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     {
         _fs = fs;
         _host = host;
-        _options = options;
         _targetFileSize = Math.Max(1, targetFileSize);
         _partitionDirectory = partitionDirectory;
         _written = written;
@@ -147,6 +142,10 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         _statsSelection = statsSelection;
         _tableAllowsShredding = tableAllowsShredding;
         _columnFieldIds = columnFieldIds is { Count: > 0 } ? columnFieldIds : null;
+        // OnFileClosedAsync reduces each file to its RolledDataFile, so the shared writer keeps no footers (#1070 review).
+        if (host is null)
+            _rolling = new RollingParquetWriter(
+                fs, NewFileName, options, _targetFileSize, OnFileClosedAsync, retainFiles: false);
     }
 
     /// <summary>
@@ -168,6 +167,22 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         if (_columnFieldIds is not null)
             writeBatch = WithColumnFieldIds(writeBatch);
 
+        if (_rolling is not null)
+        {
+            if (lease is not null)
+                _leases.Add(lease.Acquire());
+            await _rolling.WriteAsync(
+                writeBatch,
+                _collectStats
+                    ? (offset, rows) => AccountStats(rows == statsBatch.Length ? statsBatch : statsBatch.Slice(offset, rows))
+                    : null,
+                cancellationToken).ConfigureAwait(false);
+            // Every row is encoded, and the Parquet writer keeps nothing of the batch. A failed write keeps the lease
+            // until DisposeAsync, which abandons the file.
+            ReleaseLeases();
+            return;
+        }
+
         if (_fileSchema is not null && !SameLayout(_fileSchema.FieldsList, writeBatch.Schema.FieldsList))
             await CloseFileAsync(cancellationToken).ConfigureAwait(false);
 
@@ -176,51 +191,15 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         if (lease is not null)
             _leases.Add(lease.Acquire());
 
-        if (_host is not null)
-        {
-            long batchBytes = EstimatedBytes(writeBatch);
-            Account(writeBatch, statsBatch);
-            _pending.Add(writeBatch);
-            _pendingBytes += batchBytes;
-            if (_pendingBytes >= _targetFileSize)
-                await CloseFileAsync(cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        // The Parquet writer cuts row groups, by rows and by encoded bytes, splitting the batch where one fills; it
-        // stops at each, so the file's size is checked between row groups and a full file is closed there.
-        int offset = 0;
-        while (offset < writeBatch.Length)
-        {
-            var writer = await OpenWriterAsync(cancellationToken).ConfigureAwait(false);
-            // The whole batch and where to go on from, not the rest as a slice: the writer prepares only the rows each
-            // call takes, so a batch spanning many row groups is not prepared again for every one (#939 review).
-            int rows = await writer.WriteBatchUntilRowGroupAsync(writeBatch, offset, cancellationToken).ConfigureAwait(false);
-            // None when rows the writer held from earlier batches filled a row group first (#941).
-            if (rows > 0)
-                Account(
-                    rows == writeBatch.Length ? writeBatch : writeBatch.Slice(offset, rows),
-                    rows == writeBatch.Length ? statsBatch : statsBatch.Slice(offset, rows));
-            offset += rows;
-
-            // Only between row groups: the file holds its header from the first rows on.
-            if (writer.OpenRowGroupRows == 0 && _file!.Position >= _targetFileSize)
-                await CloseFileAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        // Every row is encoded, and the Parquet writer keeps nothing of the batch.
-        ReleaseLeases();
-    }
-
-    private async ValueTask<ParquetFileWriter> OpenWriterAsync(CancellationToken cancellationToken)
-    {
-        if (_writer is null)
-        {
-            _fileName = NewFileName();
-            _file = await _fs.CreateAsync(_fileName, cancellationToken: cancellationToken).ConfigureAwait(false);
-            _writer = new ParquetFileWriter(_file, ownsFile: false, _options);
-        }
-        return _writer;
+        long batchBytes = EstimatedBytes(writeBatch);
+        _fileSchema ??= writeBatch.Schema;
+        _fileRows += writeBatch.Length;
+        if (_collectStats)
+            AccountStats(statsBatch);
+        _pending.Add(writeBatch);
+        _pendingBytes += batchBytes;
+        if (_pendingBytes >= _targetFileSize)
+            await CloseFileAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private RecordBatch WithColumnFieldIds(RecordBatch batch)
@@ -272,24 +251,19 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         return builder.Build();
     }
 
-    // Counts rows into the file being filled, and its stats.
-    private void Account(RecordBatch writeBatch, RecordBatch statsBatch)
-    {
-        _fileSchema ??= writeBatch.Schema;
-        _fileRows += writeBatch.Length;
-        if (_collectStats)
-            (_fileStats ??= new Stats.StatsCollector.Accumulator(_statsSelection)).Add(statsBatch);
-    }
+    // Counts rows into the stats of the file being filled.
+    private void AccountStats(RecordBatch statsBatch) =>
+        (_fileStats ??= new Stats.StatsCollector.Accumulator(_statsSelection)).Add(statsBatch);
 
     /// <summary>What the writer holds for the file being filled: under the built-in writer the open row group's
-    /// estimated encoded size (<see cref="ParquetFileWriter.OpenRowGroupBytes"/>), which
+    /// estimated encoded size (<see cref="RollingParquetWriter.OpenRowGroupBytes"/>), which
     /// <see cref="FlushPendingAsync"/> writes out; under a host writer the estimated Arrow bytes of the batches it
     /// will be handed.</summary>
-    public long RetainedBytes => _host is not null ? _pendingBytes : _writer?.OpenRowGroupBytes ?? 0;
+    public long RetainedBytes => _rolling?.OpenRowGroupBytes ?? _pendingBytes;
 
-    /// <summary>Whether a file is open: rows have been written to it and it is not yet closed.</summary>
-    public bool HasOpenFile => _writer is not null;
-
+    /// <summary>Whether a file is open under the built-in writer: rows have been written to it and it is not yet
+    /// closed. Always false under a host writer, which writes a file only when it is closed.</summary>
+    public bool HasOpenFile => _rolling?.HasOpenFile ?? false;
 
     /// <summary>
     /// Writes the open row group now, before it is full, and closes the file if that takes it to the target; for a
@@ -298,16 +272,12 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     /// </summary>
     public async ValueTask FlushPendingAsync(CancellationToken cancellationToken)
     {
-        if (_host is not null)
+        if (_rolling is not null)
         {
-            if (_pending.Count > 0)
-                await CloseFileAsync(cancellationToken).ConfigureAwait(false);
+            await _rolling.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
-        if (_writer is null || _writer.OpenRowGroupRows == 0)
-            return;
-        await _writer.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
-        if (_file!.Position >= _targetFileSize)
+        if (_pending.Count > 0)
             await CloseFileAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -340,77 +310,59 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     /// caller that bounds how many files its writers hold open.</summary>
     public async ValueTask CloseFileAsync(CancellationToken cancellationToken)
     {
+        if (_rolling is not null)
+        {
+            // Its fileClosed callback (OnFileClosedAsync) records the file.
+            await _rolling.CloseFileAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (_fileRows == 0)
             return;
 
-        string fileName;
-        long size;
-        if (_host is not null)
-        {
-            fileName = NewFileName();
-            var batches = _pending.ToArray();
-            _pending.Clear();
-            _pendingBytes = 0;
-            size = await _host.WriteAsync(batches.ToAsyncEnumerable(), fileName, cancellationToken)
-                .ConfigureAwait(false);
-            ReleaseLeases();
-            await AddVariantBoundsAsync(writtenFooter: null, fileName, size, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            fileName = _fileName!;
-            // CloseAsync writes the open row group and the footer, and publishes the file before Position is read.
-            await _writer!.CloseAsync(cancellationToken).ConfigureAwait(false);
-            size = _file!.Position;
-            await AddVariantBoundsAsync(_writer.WrittenMetadata, fileName, size, cancellationToken).ConfigureAwait(false);
-            await DisposeOpenFileAsync().ConfigureAwait(false);
-        }
-
-        _files.Add(new RolledDataFile(fileName, size, _fileRows, _fileStats?.Serialize()));
+        string fileName = NewFileName();
+        var batches = _pending.ToArray();
+        _pending.Clear();
+        _pendingBytes = 0;
+        long size = await _host!.WriteAsync(batches.ToAsyncEnumerable(), fileName, cancellationToken)
+            .ConfigureAwait(false);
+        ReleaseLeases();
+        await FinishFileAsync(fileName, size, _fileRows, _fileSchema!, writtenFooter: null, cancellationToken)
+            .ConfigureAwait(false);
         _fileSchema = null;
         _fileRows = 0;
-        _fileStats = null;
     }
 
-    /// <summary>
-    /// Variant min/max for the file just closed, as delta-spark derives them: from the footer this writer wrote, or a
-    /// host writer's read back (see <see cref="Stats.VariantFooterStats.OfWrittenFileAsync"/>).
-    /// </summary>
-    private async ValueTask AddVariantBoundsAsync(
-        EngineeredWood.Parquet.Metadata.FileMetaData? writtenFooter, string fileName, long fileSize,
-        CancellationToken cancellationToken)
+    private ValueTask OnFileClosedAsync(RolledParquetFile file, CancellationToken cancellationToken) =>
+        FinishFileAsync(file.Path, file.Size, file.Rows, file.Schema, file.Metadata, cancellationToken);
+
+    // Records a closed file with its stats, which take the file's variant bounds as delta-spark derives them: from the
+    // footer the built-in writer wrote, or a host writer's read back (see Stats.VariantFooterStats.OfWrittenFileAsync).
+    private async ValueTask FinishFileAsync(
+        string fileName, long size, long rows, Apache.Arrow.Schema fileSchema,
+        EngineeredWood.Parquet.Metadata.FileMetaData? writtenFooter, CancellationToken cancellationToken)
     {
-        if (_fileStats is null || _fileSchema is null)
-            return;
-        if (await Stats.VariantFooterStats.OfWrittenFileAsync(
-                writtenFooter, _fs, fileName, fileSize, _fileSchema, _tableAllowsShredding, StringPrefixLength, cancellationToken)
+        var stats = _fileStats;
+        _fileStats = null;
+        if (stats is not null &&
+            await Stats.VariantFooterStats.OfWrittenFileAsync(
+                    writtenFooter, _fs, fileName, size, fileSchema, _tableAllowsShredding, StringPrefixLength, cancellationToken)
                 .ConfigureAwait(false) is { } bounds)
         {
-            _fileStats.AddVariantBounds(bounds);
+            stats.AddVariantBounds(bounds);
         }
+        _files.Add(new RolledDataFile(fileName, size, rows, stats?.Serialize()));
     }
 
     private int StringPrefixLength => (_statsSelection ?? Stats.StatsColumnSelection.All).StringPrefixLength;
-
-    private async ValueTask DisposeOpenFileAsync()
-    {
-        var writer = _writer;
-        var file = _file;
-        _writer = null;
-        _file = null;
-        _fileName = null;
-        if (writer is not null)
-            await writer.DisposeAsync().ConfigureAwait(false);
-        if (file is not null)
-            await file.DisposeAsync().ConfigureAwait(false);
-    }
 
     /// <summary>Abandons the open file, unpublished, and lets go of every lease still held.</summary>
     public async ValueTask DisposeAsync()
     {
         try
         {
-            await DisposeOpenFileAsync().ConfigureAwait(false);
+            if (_rolling is not null)
+                await _rolling.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
