@@ -19,7 +19,8 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 /// A column the schema does not have is refused: so are <c>_row_id</c> and <c>_last_updated_sequence_number</c>,
 /// which new rows leave null for readers to inherit.</para>
 /// <para>A field the batch does not have is written as its <c>write-default</c>, else null; a required field with no
-/// default is refused, as is a null in a required field.</para>
+/// default is refused, as is a null in a required field; both only where the field has a value: not under a null
+/// struct, nor outside the range of a sliced list or map.</para>
 /// <para>A column's Arrow type must be the one the field's Iceberg type is read as, with two allowances: field names
 /// and metadata may differ, and a <c>timestamptz</c> may carry any time zone, since its values are UTC instants
 /// either way. Nothing is cast.</para>
@@ -48,8 +49,8 @@ internal sealed class WriteSchema
             var field = _schema.Fields[i];
             var arrowField = ArrowSchema.FieldsList[i];
             ArrayData data = inputs[i] is int index
-                ? Conform(batch.Column(index).Data, field.Type, arrowField, field.Name, field.IsRequired)
-                : Missing(field, field.Name, batch.Length);
+                ? Conform(batch.Column(index).Data, field.Type, arrowField, field.Name, field.IsRequired, present: null)
+                : Missing(field, field.Name, batch.Length, present: null);
             columns[i] = ArrowArrayFactory.BuildArray(data);
         }
 
@@ -114,11 +115,17 @@ internal sealed class WriteSchema
             ? id
             : null;
 
-    private static ArrayData Conform(ArrayData data, IcebergType type, Field target, string path, bool required)
+    /// <summary>
+    /// <paramref name="data"/> as the Arrow form of <paramref name="type"/>, refusing a null in a required field where
+    /// the value is present: where <paramref name="present"/> says so for its slot (every struct above it is not null,
+    /// and it is inside a list or map entry that is), or everywhere when <paramref name="present"/> is null. A slot
+    /// outside every present entry (under a null struct, or past a sliced list's range) holds no value.
+    /// </summary>
+    private static ArrayData Conform(ArrayData data, IcebergType type, Field target, string path, bool required, bool[]? present)
     {
         var targetType = target.DataType;
-        if (required && NullCount(data) > 0)
-            throw new ArgumentException($"Column {path} is required, and the batch holds a null in it.");
+        if (required)
+            ThrowIfNullWherePresent(data, present, path);
 
         switch (type)
         {
@@ -128,23 +135,22 @@ internal sealed class WriteSchema
                     throw TypeMismatch(path, type, data.DataType, targetType);
                 var targetStruct = (A.StructType)targetType;
                 var inputs = MatchFields(st.Fields, inputType.Fields, path);
-                var children = new List<ArrayData>(st.Fields.Count);
+                // A struct's children are indexed as the struct is, its offset included.
                 int childLength = data.Offset + data.Length;
+                var childPresent = new bool[childLength];
+                var array = ArrowArrayFactory.BuildArray(data);
+                for (int i = 0; i < data.Length; i++)
+                    childPresent[data.Offset + i] = (present is null || present[i]) && !array.IsNull(i);
+
+                var children = new List<ArrayData>(st.Fields.Count);
                 for (int i = 0; i < st.Fields.Count; i++)
                 {
                     var field = st.Fields[i];
                     string childPath = Path(path, field.Name);
-                    if (inputs[i] is int index)
-                    {
-                        var child = data.Children[index];
-                        if (field.IsRequired)
-                            ThrowIfNullUnderValidParent(data, child, childPath);
-                        children.Add(Conform(child, field.Type, targetStruct.Fields[i], childPath, required: false));
-                    }
-                    else
-                    {
-                        children.Add(Missing(field, childPath, childLength));
-                    }
+                    children.Add(inputs[i] is int index
+                        ? Conform(data.Children[index], field.Type, targetStruct.Fields[i], childPath, field.IsRequired,
+                            Fit(childPresent, data.Children[index].Length))
+                        : Missing(field, childPath, childLength, childPresent));
                 }
 
                 return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, children);
@@ -155,8 +161,10 @@ internal sealed class WriteSchema
                 if (data.DataType is not A.ListType)
                     throw TypeMismatch(path, type, data.DataType, targetType);
                 var element = ((A.ListType)targetType).ValueField;
-                var values = Conform(data.Children[0], lt.ElementType, element, path + ".element", lt.ElementRequired);
-                return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, [values]);
+                var values = data.Children[0];
+                var valuesPresent = EntriesPresent((ListArray)ArrowArrayFactory.BuildArray(data), present, values.Length);
+                var conformed = Conform(values, lt.ElementType, element, path + ".element", lt.ElementRequired, valuesPresent);
+                return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, [conformed]);
             }
 
             case MapType mt:
@@ -167,8 +175,14 @@ internal sealed class WriteSchema
                 var entries = data.Children[0];
                 if (entries.Children.Length != 2)
                     throw TypeMismatch(path, type, data.DataType, targetType);
-                var key = Conform(entries.Children[0], mt.KeyType, targetMap.KeyField, path + ".key", required: true);
-                var value = Conform(entries.Children[1], mt.ValueType, targetMap.ValueField, path + ".value", mt.ValueRequired);
+                var entriesPresent = EntriesPresent((ListArray)ArrowArrayFactory.BuildArray(data), present, entries.Length);
+                // The key and value are indexed as the entries are, their offset included.
+                var fieldsPresent = new bool[entries.Offset + entries.Length];
+                System.Array.Copy(entriesPresent, 0, fieldsPresent, entries.Offset, entries.Length);
+                var key = Conform(entries.Children[0], mt.KeyType, targetMap.KeyField, path + ".key", required: true,
+                    Fit(fieldsPresent, entries.Children[0].Length));
+                var value = Conform(entries.Children[1], mt.ValueType, targetMap.ValueField, path + ".value", mt.ValueRequired,
+                    Fit(fieldsPresent, entries.Children[1].Length));
                 var conformedEntries = new ArrayData(
                     targetMap.KeyValueType, entries.Length, entries.NullCount, entries.Offset, entries.Buffers, [key, value]);
                 return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, [conformedEntries]);
@@ -181,22 +195,47 @@ internal sealed class WriteSchema
         }
     }
 
-    /// <summary>Refuses a null in a required struct field where its struct is not null.</summary>
-    private static void ThrowIfNullUnderValidParent(ArrayData parent, ArrayData child, string path)
+    /// <summary>
+    /// Which of a list's (or map's) <paramref name="valuesLength"/> values are present: those in the range of an entry
+    /// that is present and not null. A sliced list leaves values outside its range.
+    /// </summary>
+    private static bool[] EntriesPresent(ListArray lists, bool[]? present, int valuesLength)
     {
-        if (NullCount(child) == 0)
-            return;
-        var parentArray = ArrowArrayFactory.BuildArray(parent);
-        var childArray = ArrowArrayFactory.BuildArray(child);
-        for (int i = 0; i < parent.Length; i++)
+        var values = new bool[valuesLength];
+        var offsets = lists.ValueOffsets;
+        for (int i = 0; i < lists.Length; i++)
         {
-            if (!parentArray.IsNull(i) && childArray.IsNull(parent.Offset + i))
+            if ((present is null || present[i]) && !lists.IsNull(i))
+            {
+                for (int k = offsets[i]; k < offsets[i + 1]; k++)
+                    values[k] = true;
+            }
+        }
+
+        return values;
+    }
+
+    /// <summary><paramref name="present"/> at <paramref name="length"/> slots, a slot past its end not present.</summary>
+    private static bool[] Fit(bool[] present, int length)
+    {
+        if (present.Length == length)
+            return present;
+        var fitted = new bool[length];
+        System.Array.Copy(present, fitted, Math.Min(length, present.Length));
+        return fitted;
+    }
+
+    private static void ThrowIfNullWherePresent(ArrayData data, bool[]? present, string path)
+    {
+        var array = ArrowArrayFactory.BuildArray(data);
+        if (array.NullCount == 0)
+            return;
+        for (int i = 0; i < data.Length; i++)
+        {
+            if ((present is null || present[i]) && array.IsNull(i))
                 throw new ArgumentException($"Column {path} is required, and the batch holds a null in it.");
         }
     }
-
-    private static int NullCount(ArrayData data) =>
-        data.NullCount >= 0 ? data.NullCount : ArrowArrayFactory.BuildArray(data).NullCount;
 
     private static bool SameLeaf(A.IArrowType input, A.IArrowType target) => (input, target) switch
     {
@@ -210,8 +249,12 @@ internal sealed class WriteSchema
             or A.ArrowTypeId.List or A.ArrowTypeId.Map),
     };
 
-    /// <summary>The rows of a field the batch does not have: its <c>write-default</c>, else null.</summary>
-    private static ArrayData Missing(NestedField field, string path, int length)
+    /// <summary>
+    /// The rows of a field the batch does not have: its <c>write-default</c>, else null. A required field with no
+    /// default is refused unless no row has a value of it (<paramref name="present"/>, as for
+    /// <see cref="Conform(ArrayData, IcebergType, Field, string, bool, bool[])"/>).
+    /// </summary>
+    private static ArrayData Missing(NestedField field, string path, int length, bool[]? present)
     {
         if (field.WriteDefault is { } json && json.ValueKind != JsonValueKind.Null)
         {
@@ -221,7 +264,7 @@ internal sealed class WriteSchema
                 if (json.ValueKind != JsonValueKind.Object || json.EnumerateObject().Any())
                     throw new InvalidDataException(
                         $"Field {field.Id} ({path}) has write-default {json.GetRawText()}; a struct's may only be null or {{}}.");
-                var children = st.Fields.Select(f => Missing(f, Path(path, f.Name), length)).ToList();
+                var children = st.Fields.Select(f => Missing(f, Path(path, f.Name), length, present)).ToList();
                 return new ArrayData(IcebergArrowSchema.ToArrowType(st), length, 0, 0, [ArrowBuffer.Empty], children);
             }
 
@@ -231,7 +274,7 @@ internal sealed class WriteSchema
             return ConstantArrays.Of(field.Type, ConstantArrays.Physical(field.Type, SingleValueJson.Parse(field.Type, json)), length);
         }
 
-        if (field.IsRequired)
+        if (field.IsRequired && (present is null || System.Array.IndexOf(present, true) >= 0))
             throw new ArgumentException($"Column {path} is required, and the batch does not have it.");
         return ConstantArrays.Nulls(field.Type, length);
     }

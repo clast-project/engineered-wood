@@ -87,7 +87,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         _fs = new LocationFileSystem(resolver);
         _schema = new WriteSchema(schema);
-        _partitions = new PartitionKeys(schema, _spec);
+        _partitions = new PartitionKeys(metadata, schema, _spec);
         _metrics = new FileMetrics(schema, MetricsConfig.From(metadata.Properties, schema, sortOrder));
 
         var properties = metadata.Properties;

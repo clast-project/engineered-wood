@@ -21,8 +21,8 @@ internal sealed class PartitionKeys
     /// <exception cref="NotSupportedException">A partition field's transform cannot be evaluated: an unknown or
     /// multi-argument one.</exception>
     /// <exception cref="ArgumentException">A source column is missing, is not a primitive outside lists and maps, or
-    /// does not take its transform.</exception>
-    public PartitionKeys(Schema schema, PartitionSpec spec)
+    /// does not take its transform; a <c>void</c> field's source may be anything, or dropped.</exception>
+    public PartitionKeys(TableMetadata table, Schema schema, PartitionSpec spec)
     {
         _spec = spec;
         _sources = new Source[spec.Fields.Count];
@@ -33,6 +33,14 @@ internal sealed class PartitionKeys
                 throw new NotSupportedException(
                     $"Partition field {field.FieldId} ({field.Name}) has transform {Serialization.TransformConverter.Format(field.Transform)}" +
                     (field.SourceIds is not null ? " over several source columns" : "") + ", which this writer cannot evaluate.");
+            if (field.Transform is VoidTransform)
+            {
+                // Always null, so its source is not read: it may since have been dropped, and its type is the one the
+                // manifests give the field, resolved through earlier schemas as the manifest codec resolves it.
+                _sources[i] = new Source(null, IcebergType.Unknown, VoidType(table, spec, field));
+                continue;
+            }
+
             var (path, type) = Find(schema, field.SourceId)
                 ?? throw new ArgumentException(
                     $"Partition field {field.FieldId} ({field.Name}) has source column {field.SourceId}, which is not a " +
@@ -63,6 +71,8 @@ internal sealed class PartitionKeys
         for (int f = 0; f < _sources.Length; f++)
         {
             var path = _sources[f].Path;
+            if (path is null)
+                continue;
             arrays[f] = new IArrowArray[path.Length];
             IArrowArray array = batch.Column(path[0]);
             arrays[f][0] = array;
@@ -82,10 +92,14 @@ internal sealed class PartitionKeys
             {
                 var source = _sources[f];
                 var field = _spec.Fields[f];
-                var literal = Read(arrays[f], source.Type, row);
-                var transformed = field.Transform.Apply(source.Type, literal);
-                values[f] = new PartitionValue(field.FieldId, field.Name, source.ResultType,
-                    ConstantArrays.Physical(source.ResultType, transformed));
+                object? value = null;
+                if (source.Path is not null)
+                {
+                    var transformed = field.Transform.Apply(source.Type, Read(arrays[f], source.Type, row));
+                    value = ConstantArrays.Physical(source.ResultType, transformed);
+                }
+
+                values[f] = new PartitionValue(field.FieldId, field.Name, source.ResultType, value);
             }
 
             var partition = new PartitionData(values);
@@ -165,5 +179,19 @@ internal sealed class PartitionKeys
         }
     }
 
-    private readonly record struct Source(int[] Path, IcebergType Type, IcebergType ResultType);
+    /// <summary>The type of a <c>void</c> field's values, as the table's manifests give it.</summary>
+    private static IcebergType VoidType(TableMetadata table, PartitionSpec spec, PartitionField field)
+    {
+        // The current schema first, then the others newest first; a source no schema has leaves the type int, which
+        // the spec allows any void field.
+        var schemas = table.Schemas.Where(s => s.SchemaId == table.CurrentSchemaId)
+            .Concat(table.Schemas.Where(s => s.SchemaId != table.CurrentSchemaId).Reverse());
+        return PartitionTypes.TryResolve(new PartitionSpec(spec.SpecId, [field]), schemas, out var types, out _)
+            ? types[0].Type
+            : IcebergType.Int;
+    }
+
+    /// <summary>A partition field's source: its field-index path (null for a <c>void</c> field, which reads none),
+    /// its type, and the field's result type.</summary>
+    private readonly record struct Source(int[]? Path, IcebergType Type, IcebergType ResultType);
 }
