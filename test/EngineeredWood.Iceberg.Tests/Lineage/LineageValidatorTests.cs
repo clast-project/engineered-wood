@@ -147,6 +147,20 @@ public class LineageValidatorTests : IDisposable
     }
 
     [Fact]
+    public async Task TheTestCatalogs_RefuseABrokenCommit_AndWriteNothing()
+    {
+        var catalog = TestCatalogs.FileSystem(_fs);
+        await catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        var id = new TableIdentifier(Namespace.Of("db"), "t");
+        var table = await catalog.CreateTableAsync(id, IdSchema);
+        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        table = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, id);
+
+        await Assert.ThrowsAsync<XunitException>(() => catalog.CommitTableAsync(table, table.Metadata with { NextRowId = 3 }));
+        Assert.Equal(10, (await catalog.LoadTableAsync(id)).Metadata.NextRowId);
+    }
+
+    [Fact]
     public async Task AManifestOfTheWrongFormatVersion_IsCaught()
     {
         // A v3 manifest committed into a v2 table: iceberg-rust #3399's mistake, the other way round.
