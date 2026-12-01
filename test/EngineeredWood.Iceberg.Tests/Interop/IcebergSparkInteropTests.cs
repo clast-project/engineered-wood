@@ -307,7 +307,7 @@ public sealed class IcebergSparkInteropTests : IDisposable
         long overwriteSequence = overwritten.Metadata.LastSequenceNumber;
         var summary = overwritten.Metadata.Snapshots.Single(s => s.SnapshotId == overwrite.SnapshotId).Summary;
         Assert.Equal("overwrite", summary["operation"]);
-        Assert.Equal(rowsBefore.Count(r => Part(r) == 1) + int.Parse(summary.GetValueOrDefault("removed-position-deletes", "0")),
+        Assert.Equal(rowsBefore.Count(r => Part(r) == 1) + (summary.TryGetValue("removed-position-deletes", out var removedPositions) ? int.Parse(removedPositions) : 0),
             int.Parse(summary["deleted-records"]));
 
         var afterOverwrite = IcebergSpark.Describe(_warehouse, scenario);

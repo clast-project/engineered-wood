@@ -298,7 +298,7 @@ public class ConflictMatrixTests : IDisposable
                 var t = await new OverwriteFiles(_resolver).DeleteFile(F2).AddFile(DataFile("f2c", 1, 5, 11, 15)).CommitAsync(catalog, _id);
                 var snapshots = t.Metadata.Snapshots.Select(s => s.SnapshotId != t.Metadata.CurrentSnapshotId ? s : s with
                 {
-                    Summary = new Dictionary<string, string>(s.Summary) { ["operation"] = "replace" },
+                    Summary = s.Summary.Where(kv => kv.Key != "operation").Append(new KeyValuePair<string, string>("operation", "replace")).ToDictionary(kv => kv.Key, kv => kv.Value),
                 }).ToList();
                 await catalog.CommitTableAsync(t, t.Metadata with { Snapshots = snapshots });
                 return s0;
