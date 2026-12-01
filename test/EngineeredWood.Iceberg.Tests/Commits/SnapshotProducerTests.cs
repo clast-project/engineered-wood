@@ -205,17 +205,22 @@ public class SnapshotProducerTests : IDisposable
     [Fact]
     public async Task ARetry_KeepsTheSpecTheFilesWereWrittenFor()
     {
-        var (catalog, table) = await CreateAsync();
+        var (catalog, table) = await CreateAsync(formatVersion: 2);
         var append = new AppendFiles(_resolver).AppendFile(File("a"));
         var first = await append.ApplyAsync(table.Metadata);
-        Assert.Equal(0, (await ManifestsAsync(Current(first)))[0].PartitionSpecId);
+        var firstManifest = (await ManifestsAsync(Current(first)))[0];
+        Assert.Equal(0, firstManifest.PartitionSpecId);
 
-        // The default spec changes before the retry.
+        // Before the retry, the default spec changes and the table is upgraded to v3, so the new-files manifest must
+        // be written again (in the v3 schema): still under the spec its files were written for.
         var evolved = new PartitionSpecUpdate(table.Metadata).AddField("id", Transform.Bucket(4)).Apply();
-        table = await catalog.CommitTableAsync(table, evolved);
+        table = await catalog.CommitTableAsync(table, evolved with { FormatVersion = 3, NextRowId = 0 });
         var second = await append.ApplyAsync(table.Metadata);
         Assert.NotEqual(0, table.Metadata.DefaultSpecId);
-        Assert.Equal(0, (await ManifestsAsync(Current(second)))[0].PartitionSpecId);
+        var secondManifest = (await ManifestsAsync(Current(second)))[0];
+        Assert.NotEqual(firstManifest.ManifestPath, secondManifest.ManifestPath);
+        Assert.Equal(0, secondManifest.PartitionSpecId);
+        Assert.Equal((0, 10), (Current(second).FirstRowId, Current(second).AddedRows));
     }
 
     /// <summary>A catalog that lets a rival writer commit just before the first commit it is asked for.</summary>
