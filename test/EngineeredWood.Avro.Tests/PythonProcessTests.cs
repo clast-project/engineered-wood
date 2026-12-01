@@ -63,24 +63,35 @@ public class PythonProcessTests
     /// </summary>
     private static bool TryOverrun()
     {
+        string id = Guid.NewGuid().ToString("N");
         // An apostrophe in the path: spliced into the script's source, it ended the string literal.
-        string pidFile = Path.Combine(Path.GetTempPath(), $"ew_python_pid_o'brien_{Guid.NewGuid():N}.txt");
+        string pidFile = Path.Combine(Path.GetTempPath(), $"ew_python_pid_o'brien_{id}.txt");
+        string script = Path.Combine(Path.GetTempPath(), $"ew_python_overrun_{id}.py");
+        // The script sleeps past the run's timeout, but stops as soon as its id file is gone. Deleting the file
+        // in the finally below ends the interpreter of this attempt even when the kill missed it (a launcher's
+        // child, which .NET Framework cannot kill) and the test never opened it, with no process id involved.
+        File.WriteAllText(script, """
+            import os, sys, time
+            pid_file = sys.argv[1]
+            with open(pid_file, "w") as f:
+                f.write(str(os.getpid()))
+            deadline = time.monotonic() + 60
+            while os.path.exists(pid_file) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            """);
         System.Diagnostics.Process? interpreter = null;
         bool openedInTime = false;
         try
         {
             var started = DateTime.UtcNow;
             // Long enough for the interpreter to start and write its id on a busy machine, far short of the sleep.
-            var run = Task.Run(() => PythonProcess.Run(
-                Python.Value!,
-                $"-c \"import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)\" \"{pidFile}\"",
-                10_000));
+            var run = Task.Run(() => PythonProcess.Run(Python.Value!, $"-I \"{script}\" \"{pidFile}\"", 10_000));
 
             while (!run.IsCompleted)
             {
-                if (TryReadPid(pidFile) is int id)
+                if (TryReadPid(pidFile) is int pid)
                 {
-                    interpreter = TryOpen(id);
+                    interpreter = TryOpen(pid);
                     break;
                 }
                 Thread.Sleep(20);
@@ -110,6 +121,7 @@ public class PythonProcessTests
                 interpreter.Dispose();
             }
             File.Delete(pidFile);
+            File.Delete(script);
         }
     }
 
