@@ -76,9 +76,9 @@ public class ConflictMatrixTests : IDisposable
     [Fact]
     public void TheVectorsCoverEveryPairAndLevel()
     {
-        // 12 concurrent commits x (3 overwrites x 3 levels + 2 deletes x 4 levels) x 2 versions, and 10 special cases
+        // 12 concurrent commits x (3 overwrites x 3 levels + 2 deletes x 4 levels) x 2 versions, and 16 special cases
         // x 3 levels x 2 versions: regenerate with ConflictOracle.java if this changes.
-        Assert.Equal(12 * (3 * 3 + 2 * 4) * 2 + 10 * 3 * 2, Vectors.Value.Count);
+        Assert.Equal(12 * (3 * 3 + 2 * 4) * 2 + 16 * 3 * 2, Vectors.Value.Count);
         Assert.Contains(Vectors.Value, v => v.GetProperty("outcome").GetString() == "refused");
         Assert.Contains(Vectors.Value, v => v.GetProperty("outcome").GetString() == "committed");
     }
@@ -219,6 +219,14 @@ public class ConflictMatrixTests : IDisposable
             // The special deletes run as Java's DeleteFiles at every level: files-exist, which EW always checks.
             case "delete-filter-id-lt-5": await new DeleteFiles(_resolver).DeleteFromRowFilter(IcebergExpressions.LessThan("id", 5)).CommitAsync(catalog, _id); break;
             case "delete-filter-id-le-15": await new DeleteFiles(_resolver).DeleteFromRowFilter(IcebergExpressions.LessThanOrEqual("id", 15)).CommitAsync(catalog, _id); break;
+            case "overwrite-filter-p2-and-f1":
+                await Overwrite(new OverwriteFiles(_resolver).DeleteFile(F1).OverwriteByRowFilter(IcebergExpressions.Equal("p", 2)).AddFile(R1),
+                    isolation, start).CommitAsync(catalog, _id);
+                break;
+            case "overwrite-files-cdf-p2":
+                await Overwrite(new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1).ConflictDetectionFilter(IcebergExpressions.Equal("p", 2)),
+                    isolation, start).CommitAsync(catalog, _id);
+                break;
             case "delete-f1-f2-f3": await new DeleteFiles(_resolver).DeleteFile(F1).DeleteFile(F2).DeleteFile(F3).CommitAsync(catalog, _id); break;
             default: throw new ArgumentException(name);
         }
@@ -283,6 +291,37 @@ public class ConflictMatrixTests : IDisposable
                 var t = await new AppendFiles(_resolver).AppendFile(DataFile("n3", 3, 3, 300, 302)).CommitAsync(catalog, _id);
                 return t.Metadata.CurrentSnapshotId;
             }
+            case "concurrent-replace":
+            {
+                // EW has no compaction producer: the same files change as Java's RewriteFiles changes them, and the
+                // snapshot is then labelled "replace", as Java labels it.
+                var t = await new OverwriteFiles(_resolver).DeleteFile(F2).AddFile(DataFile("f2c", 1, 5, 11, 15)).CommitAsync(catalog, _id);
+                var snapshots = t.Metadata.Snapshots.Select(s => s.SnapshotId != t.Metadata.CurrentSnapshotId ? s : s with
+                {
+                    Summary = new Dictionary<string, string>(s.Summary) { ["operation"] = "replace" },
+                }).ToList();
+                await catalog.CommitTableAsync(t, t.Metadata with { Snapshots = snapshots });
+                return s0;
+            }
+            case "rewritten-delete-manifest":
+            {
+                var t = await new RowDelta(_resolver).AddDeletes(PositionDelete(version, "f1", 1)).AddDeletes(PositionDelete(version, "f2", 1))
+                    .CommitAsync(catalog, _id);
+                await new RowDelta(_resolver).RemoveDeletes(PositionDelete(version, "f2", 1)).CommitAsync(catalog, _id);
+                return t.Metadata.CurrentSnapshotId;
+            }
+            case "eqdel-outside-filter":
+                await new RowDelta(_resolver).AddDeletes(EqualityDelete("eq2x", 2, keyId: 5)).CommitAsync(catalog, _id);
+                return s0;
+            case "append-mixed-partitions":
+                await new AppendFiles(_resolver).AppendFile(NoMetrics("m0", 0)).AppendFile(NoMetrics("m2", 2)).CommitAsync(catalog, _id);
+                return s0;
+            case "overwrite-filter-and-file":
+                await new AppendFiles(_resolver).AppendFile(DataFile("n1", 1, 3, 100, 102)).CommitAsync(catalog, _id);
+                return s0;
+            case "named-file-outside-conflict-filter":
+                await new RowDelta(_resolver).AddDeletes(PositionDelete(version, "f1", 1)).CommitAsync(catalog, _id);
+                return s0;
             default:
                 return s0;
         }
@@ -304,6 +343,11 @@ public class ConflictMatrixTests : IDisposable
         "overwrite-by-metrics" => "overwrite-filter-id-ge-21",
         "dangling-delete" => "overwrite-files",
         "aged-out-deletes" => "delete-f1-f2-f3",
+        "concurrent-replace" or "rewritten-delete-manifest" => "overwrite-files",
+        "eqdel-outside-filter" => "overwrite-filter-id-ge-21",
+        "append-mixed-partitions" => "overwrite-filter",
+        "overwrite-filter-and-file" => "overwrite-filter-p2-and-f1",
+        "named-file-outside-conflict-filter" => "overwrite-files-cdf-p2",
         _ => throw new ArgumentException(name),
     };
 
@@ -357,9 +401,24 @@ public class ConflictMatrixTests : IDisposable
             ReferencedDataFile = Data + dataFile + ".parquet",
         };
 
-    /// <summary>An equality delete on id, in partition p, of one row.</summary>
-    private static DataFile EqualityDelete(string name, int p) => new()
+    /// <summary>A data file in partition p with no column metrics.</summary>
+    private static DataFile NoMetrics(string name, int p) => new()
     {
+        FilePath = Data + name + ".parquet",
+        FileFormat = FileFormat.Parquet,
+        RecordCount = 3,
+        FileSizeInBytes = 1003,
+        Partition = Partition(p),
+    };
+
+    /// <summary>An equality delete on id, in partition p, of one row; with <paramref name="keyId"/>, the bounds of its
+    /// key column.</summary>
+    private static DataFile EqualityDelete(string name, int p, int? keyId = null) => new()
+    {
+        ValueCounts = keyId is null ? null : new Dictionary<int, long> { [1] = 1 },
+        NullValueCounts = keyId is null ? null : new Dictionary<int, long> { [1] = 0 },
+        LowerBounds = keyId is { } k ? new Dictionary<int, byte[]> { [1] = Bound(k) } : null,
+        UpperBounds = keyId is { } k2 ? new Dictionary<int, byte[]> { [1] = Bound(k2) } : null,
         Content = FileContent.EqualityDeletes,
         FilePath = Data + name + ".parquet",
         FileFormat = FileFormat.Parquet,

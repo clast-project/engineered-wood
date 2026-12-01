@@ -95,7 +95,9 @@ public class ConflictOracle {
       for (String special : new String[] {
           "start-expired", "intermediate-expired", "start-not-ancestor", "no-start-snapshot",
           "overwrite-partial-match", "delete-partial-match", "delete-by-metrics", "overwrite-by-metrics",
-          "dangling-delete", "aged-out-deletes"}) {
+          "dangling-delete", "aged-out-deletes", "concurrent-replace", "rewritten-delete-manifest",
+          "eqdel-outside-filter", "append-mixed-partitions", "overwrite-filter-and-file",
+          "named-file-outside-conflict-filter"}) {
         for (String isolation : new String[] {"none", "snapshot", "serializable"}) {
           out.add(run(version, "special", special, isolation, special));
         }
@@ -194,6 +196,10 @@ public class ConflictOracle {
       }
       case "delete-filter-id-lt-5" -> delete(table.newDelete().deleteFromRowFilter(Expressions.lessThan("id", 5)), isolation);
       case "delete-filter-id-le-15" -> delete(table.newDelete().deleteFromRowFilter(Expressions.lessThanOrEqual("id", 15)), isolation);
+      case "overwrite-filter-p2-and-f1" -> overwrite(
+          table.newOverwrite().deleteFile(f1()).overwriteByRowFilter(Expressions.equal("p", 2)).addFile(r1()), isolation, start, null);
+      case "overwrite-files-cdf-p2" ->
+          overwrite(table.newOverwrite().deleteFile(f1()).addFile(r1()), isolation, start, Expressions.equal("p", 2));
       case "delete-f1-f2-f3" -> delete(table.newDelete().deleteFile(f1()).deleteFile(f2()).deleteFile(f3()), isolation);
       default -> throw new IllegalArgumentException(name);
     }
@@ -262,6 +268,38 @@ public class ConflictOracle {
         table.refresh();
         return table.currentSnapshot().snapshotId();
       }
+      case "concurrent-replace" -> {
+        // A compaction (operation "replace") of f2: it adds a data file, but no conflicting data.
+        table.newRewrite().deleteFile(f2()).addFile(data("f2c", 1, 5, 11, 15)).commit();
+        return s0;
+      }
+      case "rewritten-delete-manifest" -> {
+        // Delete files of f1 and f2 share a manifest; another writer removes f2's, rewriting the manifest. f1's delete
+        // is then an EXISTING entry of a manifest added after the start, but it is older than the start.
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).addDeletes(positionDelete(version, "f2", 1)).commit();
+        table.refresh();
+        long start = table.currentSnapshot().snapshotId();
+        table.newRowDelta().removeDeletes(positionDelete(version, "f2", 1)).commit();
+        return start;
+      }
+      case "eqdel-outside-filter" -> {
+        // An equality delete in p=2 whose key bounds (id 5) the filter id >= 21 cannot match.
+        table.newRowDelta().addDeletes(equalityDelete("eq2x", 2, 5)).commit();
+        return s0;
+      }
+      case "append-mixed-partitions" -> {
+        // Files in p=0 and p=2 with no column metrics: the manifest's partition range covers p=1, the files do not.
+        table.newFastAppend().appendFile(noMetrics("m0", 0)).appendFile(noMetrics("m2", 2)).commit();
+        return s0;
+      }
+      case "overwrite-filter-and-file" -> {
+        table.newFastAppend().appendFile(data("n1", 1, 3, 100, 102)).commit();
+        return s0;
+      }
+      case "named-file-outside-conflict-filter" -> {
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
+        return s0;
+      }
       default -> {
         return s0;
       }
@@ -277,6 +315,11 @@ public class ConflictOracle {
       case "overwrite-by-metrics" -> "overwrite-filter-id-ge-21";
       case "dangling-delete" -> "overwrite-files";
       case "aged-out-deletes" -> "delete-f1-f2-f3";
+      case "concurrent-replace", "rewritten-delete-manifest" -> "overwrite-files";
+      case "eqdel-outside-filter" -> "overwrite-filter-id-ge-21";
+      case "append-mixed-partitions" -> "overwrite-filter";
+      case "overwrite-filter-and-file" -> "overwrite-filter-p2-and-f1";
+      case "named-file-outside-conflict-filter" -> "overwrite-files-cdf-p2";
       default -> throw new IllegalArgumentException(name);
     };
   }
@@ -316,6 +359,22 @@ public class ConflictOracle {
   }
 
   /** An equality delete on id, in partition p, of one row. */
+  /** A data file in partition p with no column metrics. */
+  static DataFile noMetrics(String name, int p) {
+    return DataFiles.builder(SPEC).withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET)
+        .withFileSizeInBytes(1003).withPartitionPath("p=" + p).withRecordCount(3).build();
+  }
+
+  /** An equality delete on id, in partition p, of one row whose id is keyId (key-column metrics). */
+  static DeleteFile equalityDelete(String name, int p, int keyId) {
+    return FileMetadata.deleteFileBuilder(SPEC).ofEqualityDeletes(1)
+        .withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET)
+        .withPartitionPath("p=" + p).withFileSizeInBytes(700)
+        .withMetrics(new Metrics(1L, null, Map.of(1, 1L), Map.of(1, 0L), null,
+            Map.of(1, bound(keyId)), Map.of(1, bound(keyId))))
+        .build();
+  }
+
   static DeleteFile equalityDelete(String name, int p) {
     return FileMetadata.deleteFileBuilder(SPEC).ofEqualityDeletes(1)
         .withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET)
