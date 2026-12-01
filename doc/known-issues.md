@@ -727,7 +727,7 @@ manifest EW rewrote. Remaining gaps:
     `WithIsolation(Snapshot | Serializable)` (or `ValidateNoConflictingDeletes` /
     `ValidateNoConflictingData`).
   - **Java parity.** The rules are Java 1.12's, and `Commits/ConflictMatrixTests` checks them
-    against 468 scenarios that `TestData/conflicts/ConflictOracle.java` ran through Java.
+    against every scenario that `TestData/conflicts/ConflictOracle.java` ran through Java.
   - **Failures.** A failed check is a `CommitValidationException`, which is not retried. A lost
     race is a `CommitFailedException`, which is.
   - **Deviations from Java:**
