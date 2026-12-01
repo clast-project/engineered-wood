@@ -275,6 +275,31 @@ public class SnapshotProducerTests : IDisposable
         Assert.Equal((0, 10), (Current(second).FirstRowId, Current(second).AddedRows));
     }
 
+    /// <summary>
+    /// A rewrite written while the table was v2 is in the v2 manifest format; after a concurrent upgrade to v3, the
+    /// retry writes it again in the v3 format, as it does the new-files manifest (Copilot on #1072).
+    /// </summary>
+    [Fact]
+    public async Task ARetry_WritesARewriteAgain_WhenTheTableWasUpgraded()
+    {
+        var (catalog, table) = await CreateAsync(formatVersion: 2);
+        table = await new AppendFiles(_resolver).AppendFile(File("a")).AppendFile(File("b")).CommitAsync(catalog, _id);
+
+        var overwrite = new OverwriteFiles(_resolver).DeleteFile(File("a"));
+        var first = await overwrite.ApplyAsync(table.Metadata);
+        var firstRewrite = Assert.Single(await ManifestsAsync(Current(first)));
+
+        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        var ops = new TestTableOps(_resolver);
+        var second = await ops.ApplyAsync(overwrite, table.Metadata);
+        var secondRewrite = Assert.Single(await ManifestsAsync(Current(second)));
+
+        Assert.NotEqual(firstRewrite.ManifestPath, secondRewrite.ManifestPath);
+        Assert.Equal((0, 10), (Current(second).FirstRowId, Current(second).AddedRows));
+        Assert.Equal(0, (await ops.ListDataFilesAsync(second)).Single().FirstRowId);
+        await catalog.CommitTableAsync(table, second);
+    }
+
     /// <summary>A catalog that lets a rival writer commit just before the first commit it is asked for.</summary>
     private sealed class RacingCatalog(ICatalog inner, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
     {

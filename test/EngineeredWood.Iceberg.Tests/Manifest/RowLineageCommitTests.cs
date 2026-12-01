@@ -186,6 +186,32 @@ public class RowLineageCommitTests : IDisposable
         Assert.Equal((30, 0), (Current(next).FirstRowId, Current(next).AddedRows));
     }
 
+    /// <summary>
+    /// A manifest written before the upgrade and rewritten by the first commit after it: its surviving entries have no
+    /// row id to keep, so they are written without one, and inherit from the rewritten manifest's new range. Iceberg
+    /// Java 1.12 does the same: <c>ManifestFilterManager</c> copies each entry through <c>ManifestWriter.existing</c>,
+    /// and <c>ManifestReader</c> gives an id to every live entry without one (Copilot on #1072).
+    /// </summary>
+    [Fact]
+    public async Task AManifestRewrittenByTheFirstCommitAfterAnUpgrade_GivesItsRowsIdsFromItsNewRange()
+    {
+        var v2 = await _ops.AppendFilesAsync(NewTable(2), [File("a"), File("b")]);
+        v2 = await _ops.AppendFilesAsync(v2, [File("c", 7)]);
+
+        var md = await _ops.OverwriteFilesAsync(v2 with { FormatVersion = 3, NextRowId = 0 }, [File("a")], []);
+
+        Assert.Equal((0, 17), (Current(md).FirstRowId, Current(md).AddedRows));
+        var manifests = await ManifestsAsync(Current(md));
+        Assert.Equal([0L, 7L], manifests.Select(m => m.FirstRowId!.Value));
+        var entries = await ManifestIO.ReadManifestAsync(TestResolvers.Io(_fs), manifests[1].ManifestPath);
+        Assert.Null(entries.Single(e => e.Status == ManifestEntryStatus.Existing).DataFile.FirstRowId);
+        Assert.Equal(new Dictionary<string, long?> { ["b"] = 7, ["c"] = 0 }, await RowIdsAsync(md));
+
+        // The ids hold from then on.
+        var next = await _ops.AppendFilesAsync(md, [File("d", 3)]);
+        Assert.Equal(new Dictionary<string, long?> { ["b"] = 7, ["c"] = 0, ["d"] = 17 }, await RowIdsAsync(next));
+    }
+
     [Fact]
     public async Task ARowlessCommitAfterAnUpgrade_StillAssignsIdsToCarriedRows()
     {

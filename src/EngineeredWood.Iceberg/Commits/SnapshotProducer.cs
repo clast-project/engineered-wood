@@ -420,7 +420,8 @@ public abstract class SnapshotProducer
     private async ValueTask<ManifestListEntry> WriteRewriteAsync(
         TableMetadata current, ManifestListEntry manifest, Rewrite rewrite, string metadataDir, CancellationToken ct)
     {
-        if (rewrite.Written is { } written)
+        // A table upgraded between attempts needs the rewrite in its new manifest format, as for new files.
+        if (rewrite.Written is { } written && rewrite.WrittenFormatVersion == current.FormatVersion)
             return written;
 
         string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
@@ -438,10 +439,13 @@ public abstract class SnapshotProducer
             AddedRowsCount = 0,
             ExistingRowsCount = live.Sum(e => e.DataFile.RecordCount),
             DeletedRowsCount = gone.Sum(e => e.DataFile.RecordCount),
-            // Every entry now carries its row id. The manifest's own first_row_id is cleared with every attempt, below,
-            // and a new one given when the list is written, as Iceberg Java gives one to every manifest it rewrites.
+            // Every entry that had a row id now carries it. One that had none (a manifest written before an upgrade to
+            // v3) still inherits one, as in Iceberg Java, from the new first_row_id: the manifest's own is cleared with
+            // every attempt, below, and a new one given when the list is written, as Java gives one to every manifest
+            // it rewrites.
             // The partition summaries still bound what is left, so they are kept.
         };
+        rewrite.WrittenFormatVersion = current.FormatVersion;
         return rewrite.Written;
     }
 
@@ -607,6 +611,9 @@ public abstract class SnapshotProducer
 
         /// <summary>The rewritten manifest's list entry, once written.</summary>
         public ManifestListEntry? Written { get; set; }
+
+        /// <summary>The format version <see cref="Written"/> was written in.</summary>
+        public int WrittenFormatVersion { get; set; }
     }
 
     /// <summary>A manifest of the new snapshot. <c>Written</c>: this change wrote it, so it takes this snapshot's
