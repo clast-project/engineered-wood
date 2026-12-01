@@ -1,0 +1,258 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Text.Json;
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.Iceberg.Tests.Lineage;
+using EngineeredWood.Iceberg.Values;
+
+namespace EngineeredWood.Iceberg.Tests.Values;
+
+/// <summary>
+/// <para>Field defaults (#1067) against Iceberg Java 1.12 itself. <c>TestData/defaults/DefaultsOracle.java</c> ran each
+/// case through Java's metadata parser ("load") or through <c>UpdateSchema</c> commits on an <c>InMemoryCatalog</c>
+/// table ("update"), and recorded the fields Java read back or the exception. This replays every case through
+/// <see cref="IcebergJsonSerializer"/>, or through <see cref="SchemaUpdate"/> committed via
+/// <see cref="TestCatalogs"/>, and requires Java's outcome: the same fields with the same defaults, or a refusal.</para>
+/// <para>Java's <c>IllegalArgumentException</c> maps to <see cref="ArgumentException"/>, its
+/// <c>IllegalStateException</c> (an invalid schema for the format version) to <see cref="InvalidOperationException"/>.
+/// Two divergences are intended: a struct default of <c>{}</c>, which the spec allows and Java cannot represent, loads;
+/// and an explicit <c>"initial-default": null</c>, on which Java's parser fails with a NullPointerException, reads as no
+/// default.</para>
+/// </summary>
+public class DefaultsTests
+{
+    private static readonly Lazy<JsonElement> Root = new(() =>
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "defaults", "defaults-vectors.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.Clone();
+    });
+
+    private static List<JsonElement> Cases(string op) =>
+        Root.Value.GetProperty("cases").EnumerateArray().Where(c => c.GetProperty("op").GetString() == op).ToList();
+
+    private static TheoryData<int, string> Data(string op, string key)
+    {
+        var data = new TheoryData<int, string>();
+        var cases = Cases(op);
+        for (int i = 0; i < cases.Count; i++)
+            data.Add(i, $"v{cases[i].GetProperty("format_version").GetInt32()} {cases[i].GetProperty(key).GetRawText()}");
+        return data;
+    }
+
+    public static TheoryData<int, string> LoadCases() => Data("load", "field");
+    public static TheoryData<int, string> UpdateCases() => Data("update", "commits");
+
+    [Fact]
+    public void TheVectorsCoverEveryType()
+    {
+        // Regenerate with DefaultsOracle.java if these change.
+        Assert.Equal(110, Cases("load").Count);
+        Assert.Equal(126, Cases("update").Count);
+        Assert.Contains(Cases("update"), c => c.TryGetProperty("error", out _));
+        Assert.Contains(Cases("update"), c => !c.TryGetProperty("error", out _));
+    }
+
+    private static IcebergType ParseType(string text) =>
+        IcebergJsonSerializer.Deserialize<IcebergType>(JsonSerializer.Serialize(text));
+
+    // ── Load ──
+
+    private static string Metadata(int formatVersion, string field) =>
+        "{\"format-version\":" + formatVersion + ",\"table-uuid\":\"f2421770-dd06-4eff-b004-b1a4f73a0468\",\"location\":\"file:/t\"," +
+        "\"last-sequence-number\":0,\"last-updated-ms\":1,\"last-column-id\":9,\"current-schema-id\":0," +
+        "\"schemas\":[{\"type\":\"struct\",\"schema-id\":0,\"fields\":[" + field + "]}],\"default-spec-id\":0," +
+        "\"partition-specs\":[{\"spec-id\":0,\"fields\":[]}],\"last-partition-id\":999,\"default-sort-order-id\":0," +
+        "\"sort-orders\":[{\"order-id\":0,\"fields\":[]}],\"properties\":{},\"current-snapshot-id\":null" +
+        (formatVersion >= 3 ? ",\"next-row-id\":0" : "") + ",\"refs\":{},\"snapshots\":[],\"snapshot-log\":[],\"metadata-log\":[]}";
+
+    [Theory]
+    [MemberData(nameof(LoadCases))]
+    public void Load_MatchesJava(int index, string label)
+    {
+        _ = label;
+        var java = Cases("load")[index];
+        var field = java.GetProperty("field");
+        string text = Metadata(java.GetProperty("format_version").GetInt32(), field.GetRawText());
+        TableMetadata Load() => IcebergJsonSerializer.Deserialize<TableMetadata>(text);
+
+        bool emptyStructDefault = field.GetProperty("type").ValueKind == JsonValueKind.Object
+            && field.GetProperty("type").GetProperty("type").GetString() == "struct"
+            && (Default(field, "initial-default") ?? Default(field, "write-default")) is { ValueKind: JsonValueKind.Object } d
+            && !d.EnumerateObject().Any();
+        bool explicitNull = Default(field, "initial-default") is { ValueKind: JsonValueKind.Null };
+
+        if (java.TryGetProperty("error", out var error) && !emptyStructDefault && !explicitNull)
+        {
+            var ex = Assert.ThrowsAny<Exception>(Load);
+            Assert.True(ex is InvalidDataException || ex.InnerException is InvalidDataException, $"{ex.GetType()}: {ex.Message} (Java: {error})");
+            return;
+        }
+
+        var schema = Load().Schemas.Single();
+        if (emptyStructDefault || explicitNull)
+        {
+            // The intended divergences: EW loads the field and keeps the default as it was written.
+            var loaded = schema.Fields.Single();
+            static string? Text(JsonElement? e) => e is { ValueKind: not JsonValueKind.Null } v ? v.GetRawText() : null;
+            Assert.Equal(Text(Default(field, "initial-default")), Text(loaded.InitialDefault));
+            Assert.Equal(Text(Default(field, "write-default")), Text(loaded.WriteDefault));
+            return;
+        }
+
+        AssertSameFields(java.GetProperty("fields"), schema.Fields);
+    }
+
+    private static JsonElement? Default(JsonElement field, string which) =>
+        field.TryGetProperty(which, out var value) ? value : null;
+
+    // ── Update ──
+
+    [Theory]
+    [MemberData(nameof(UpdateCases))]
+    public async Task Update_MatchesJava(int index, string label)
+    {
+        _ = label;
+        var java = Cases("update")[index];
+        int formatVersion = java.GetProperty("format_version").GetInt32();
+        var baseSchema = IcebergJsonSerializer.Deserialize<Schema>(Root.Value.GetProperty("base_schema").GetRawText());
+
+        var catalog = TestCatalogs.InMemory();
+        await catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        var id = new TableIdentifier(Namespace.Of("db"), "t");
+        var table = await catalog.CreateTableAsync(id, baseSchema, properties: TestCatalogs.FormatVersion(formatVersion));
+
+        async Task<Table> RunAsync()
+        {
+            foreach (var commit in java.GetProperty("commits").EnumerateArray())
+            {
+                var update = new SchemaUpdate(table.Metadata);
+                foreach (var op in commit.EnumerateArray())
+                    Apply(update, op, table.Metadata);
+                table = await catalog.CommitTableAsync(table, update.Apply());
+            }
+            return table;
+        }
+
+        if (java.TryGetProperty("error", out var errorElement))
+        {
+            string error = errorElement.GetString()!;
+            var ex = await Assert.ThrowsAnyAsync<Exception>(RunAsync);
+            if (error.StartsWith("IllegalStateException: "))
+            {
+                Assert.IsType<InvalidOperationException>(ex);
+                // Java prints its own form of the value; the first line, and which field and what, are the same.
+                string javaMessage = error.Substring("IllegalStateException: ".Length);
+                Assert.StartsWith(javaMessage.Split('\n')[0], ex.Message);
+                Assert.Equal(javaMessage.Split('\n')[1].Split('(')[0], ex.Message.Split('\n')[1].Split('(')[0]);
+            }
+            else
+            {
+                Assert.IsAssignableFrom<ArgumentException>(ex);
+                string javaMessage = error.Substring("IllegalArgumentException: ".Length);
+                if (javaMessage.StartsWith("Invalid default value for "))
+                    Assert.EndsWith("(must be null)", ex.Message.Split(" (Parameter")[0]);
+                else
+                    Assert.Equal(javaMessage, ex.Message.Split(" (Parameter")[0]);
+            }
+            return;
+        }
+
+        var result = await RunAsync();
+        var current = result.Metadata.Schemas.Single(s => s.SchemaId == result.Metadata.CurrentSchemaId);
+        AssertSameFields(java.GetProperty("fields"), current.Fields);
+    }
+
+    private static void Apply(SchemaUpdate update, JsonElement op, TableMetadata metadata)
+    {
+        string? name = op.TryGetProperty("name", out var n) ? n.GetString() : null;
+        switch (op.GetProperty("op").GetString())
+        {
+            case "add":
+            {
+                var type = ParseType(op.GetProperty("type").GetString()!);
+                LiteralValue? value = op.TryGetProperty("default", out var d) ? SingleValueJson.Parse(type, d) : (LiteralValue?)null;
+                if (op.GetProperty("required").GetBoolean())
+                    update.AddRequiredColumn(name!, type, defaultValue: value);
+                else
+                    update.AddColumn(name!, type, defaultValue: value);
+                break;
+            }
+            case "update_default":
+            {
+                var d = op.GetProperty("default");
+                // As the oracle does: the default of the column's type, an int for a column that does not exist, and
+                // a bare number for a nested column (which takes no default).
+                var type = metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields
+                    .FirstOrDefault(f => f.Name == name)?.Type ?? IcebergType.Int;
+                LiteralValue? value = d.ValueKind == JsonValueKind.Null ? (LiteralValue?)null
+                    : type is NestedType ? LiteralValue.Of(d.GetInt32())
+                    : SingleValueJson.Parse(type, d);
+                update.UpdateColumnDefault(name!, value);
+                break;
+            }
+            case "promote":
+                update.UpdateColumnType(name!, ParseType(op.GetProperty("type").GetString()!));
+                break;
+            case "rename":
+                update.RenameColumn(name!, op.GetProperty("to").GetString()!);
+                break;
+            case "optional":
+                update.MakeOptional(name!);
+                break;
+            case "delete":
+                update.DropColumn(name!);
+                break;
+            case "allow_incompatible":
+                update.AllowIncompatibleChanges();
+                break;
+            default:
+                throw new InvalidOperationException($"unknown op {op}");
+        }
+    }
+
+    /// <summary>
+    /// The fields Java read back, field by field: id, name, requiredness, type, and each default as the value it
+    /// means (Java writes binary as upper-case hex and EW keeps the text it was given, so the texts may differ).
+    /// </summary>
+    private static void AssertSameFields(JsonElement javaFields, IReadOnlyList<NestedField> fields)
+    {
+        var java = javaFields.EnumerateArray().ToList();
+        Assert.Equal(java.Count, fields.Count);
+        for (int i = 0; i < java.Count; i++)
+        {
+            var j = java[i];
+            var f = fields[i];
+            Assert.Equal(j.GetProperty("id").GetInt32(), f.Id);
+            Assert.Equal(j.GetProperty("name").GetString(), f.Name);
+            Assert.Equal(j.GetProperty("required").GetBoolean(), f.IsRequired);
+            var javaType = ParseTypeJson(j.GetProperty("type"));
+            if (javaType is NestedType)
+                Assert.Equal(javaType.GetType(), f.Type.GetType()); // a struct's fields are compared below
+            else
+                Assert.Equal(javaType, f.Type);
+            AssertSameDefault(f.Type, Default(j, "initial-default"), f.InitialDefault, $"{f.Name} initial-default");
+            AssertSameDefault(f.Type, Default(j, "write-default"), f.WriteDefault, $"{f.Name} write-default");
+            if (f.Type is StructType st)
+                AssertSameFields(j.GetProperty("type").GetProperty("fields"), st.Fields);
+        }
+    }
+
+    private static IcebergType ParseTypeJson(JsonElement type) => IcebergJsonSerializer.Deserialize<IcebergType>(type.GetRawText());
+
+    private static void AssertSameDefault(IcebergType type, JsonElement? java, JsonElement? ours, string what)
+    {
+        bool javaHas = java is { ValueKind: not JsonValueKind.Null };
+        bool oursHas = ours is { ValueKind: not JsonValueKind.Null };
+        Assert.True(javaHas == oursHas, $"{what}: Java {java?.GetRawText() ?? "none"}, EW {ours?.GetRawText() ?? "none"}");
+        if (!javaHas)
+            return;
+        Assert.True(
+            SingleValueJson.Parse(type, java!.Value).Equals(SingleValueJson.Parse(type, ours!.Value)),
+            $"{what}: Java {java.Value.GetRawText()}, EW {ours!.Value.GetRawText()}");
+        // EW writes what Java writes, but binary as lower-case hex (as the spec's example does).
+        Assert.Equal(java.Value.GetRawText().ToLowerInvariant(), ours.Value.GetRawText().ToLowerInvariant());
+    }
+}

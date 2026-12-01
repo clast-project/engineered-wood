@@ -1,35 +1,137 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Text.Json;
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Values;
+
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
-/// Builds a schema evolution transaction for an Iceberg table, supporting column additions, drops,
-/// renames, type promotions, and identifier field changes. Call <see cref="Apply"/> to produce updated metadata.
+/// <para>Builds a schema evolution transaction for an Iceberg table, supporting column additions, drops,
+/// renames, type promotions, defaults, and identifier field changes. Call <see cref="Apply"/> to produce updated
+/// metadata.</para>
+/// <para>Defaults follow Iceberg Java 1.12's <c>UpdateSchema</c>: a column added with a default gets it as both its
+/// <c>initial-default</c> (the value of rows written before the column existed) and its <c>write-default</c> (the
+/// value a writer gives a row that leaves the column out). <see cref="UpdateColumnDefault"/> changes only the
+/// <c>write-default</c>; the <c>initial-default</c> is fixed once set. A non-null <c>initial-default</c> needs format
+/// version 3, as do the types v3 introduced; a <c>write-default</c> is allowed in every version.</para>
+/// <para>Columns are named at the top level only: there is no nested add, and no default for a field inside a
+/// struct.</para>
 /// </summary>
 public sealed class SchemaUpdate
 {
     private readonly TableMetadata _metadata;
+    private readonly Schema _current;
     private int _nextColumnId;
     private readonly List<NestedField> _addedColumns = [];
     private readonly HashSet<string> _droppedColumns = [];
     private readonly Dictionary<string, string> _renamedColumns = []; // old -> new
     private readonly Dictionary<string, IcebergType> _typeUpdates = [];
     private readonly HashSet<string> _madeOptional = [];
+    private readonly Dictionary<string, JsonElement?> _writeDefaults = []; // existing column -> new write-default
     private string[]? _identifierFieldNames;
+    private bool _allowIncompatibleChanges;
 
     public SchemaUpdate(TableMetadata metadata)
     {
-        _metadata = metadata;
+        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
+        _current = metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId);
         _nextColumnId = metadata.LastColumnId;
     }
 
-    /// <summary>Adds a new column to the schema.</summary>
-    public SchemaUpdate AddColumn(string name, IcebergType type, bool required = false, string? doc = null)
+    /// <summary>
+    /// Allows changes that existing data may not satisfy: adding a required column without a default, which rows
+    /// written before it have no value for.
+    /// </summary>
+    public SchemaUpdate AllowIncompatibleChanges()
     {
-        _nextColumnId++;
-        _addedColumns.Add(new NestedField(_nextColumnId, name, type, required, doc));
+        _allowIncompatibleChanges = true;
         return this;
+    }
+
+    /// <summary>Adds an optional column.</summary>
+    /// <param name="name">The column's name.</param>
+    /// <param name="type">The column's type.</param>
+    /// <param name="doc">Optional documentation.</param>
+    /// <param name="defaultValue">The column's <c>initial-default</c> and <c>write-default</c>, or
+    /// <see langword="null"/> (or <see cref="LiteralValue.Null"/>) for none. It must be a value of
+    /// <paramref name="type"/> (an <c>int</c> is taken for a <c>long</c>, a <c>float</c> for a <c>double</c>); a
+    /// nested type takes none.</param>
+    /// <exception cref="ArgumentException">The default is not a value of the type.</exception>
+    public SchemaUpdate AddColumn(string name, IcebergType type, string? doc = null, LiteralValue? defaultValue = null) =>
+        Add(name, type, required: false, doc, defaultValue);
+
+    /// <summary>
+    /// Adds a required column. Rows written before it existed read as its default, so it needs one unless
+    /// <see cref="AllowIncompatibleChanges"/> was called.
+    /// </summary>
+    /// <inheritdoc cref="AddColumn" path="/param"/>
+    /// <exception cref="ArgumentException">There is no default, and incompatible changes are not allowed; or the
+    /// default is not a value of the type.</exception>
+    public SchemaUpdate AddRequiredColumn(
+        string name, IcebergType type, string? doc = null, LiteralValue? defaultValue = null) =>
+        Add(name, type, required: true, doc, defaultValue);
+
+    private SchemaUpdate Add(string name, IcebergType type, bool required, string? doc, LiteralValue? defaultValue)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        if (type is null) throw new ArgumentNullException(nameof(type));
+        var json = DefaultJson(type, defaultValue);
+        if (required && json is null && !_allowIncompatibleChanges)
+            throw new ArgumentException(
+                $"Incompatible change: cannot add required column without a default value: {name}", nameof(defaultValue));
+
+        _nextColumnId++;
+        _addedColumns.Add(new NestedField(_nextColumnId, name, type, required, doc, json, json));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets a column's <c>write-default</c>, the value a writer gives a row that leaves the column out, or clears it
+    /// with <see langword="null"/>. Its <c>initial-default</c> does not change. A column added in this update may be
+    /// named too.
+    /// </summary>
+    /// <exception cref="ArgumentException">There is no such column, it is nested (a struct, list or map takes no
+    /// default), or the value is not one of its type's.</exception>
+    public SchemaUpdate UpdateColumnDefault(string name, LiteralValue? defaultValue)
+    {
+        if (name is null) throw new ArgumentNullException(nameof(name));
+        int added = _addedColumns.FindIndex(f => f.Name == name);
+        var type = added >= 0
+            ? _addedColumns[added].Type
+            : _current.Fields.FirstOrDefault(f => f.Name == name)?.Type
+              ?? throw new ArgumentException($"Cannot update missing column: {name}", nameof(name));
+        var json = DefaultJson(type, defaultValue);
+        if (added >= 0)
+            _addedColumns[added] = _addedColumns[added] with { WriteDefault = json };
+        else
+            _writeDefaults[name] = json;
+        return this;
+    }
+
+    /// <summary>
+    /// A default as its JSON single value, or <see langword="null"/> for none. As Iceberg Java's
+    /// <c>NestedField</c> requires, a nested type's default must be null.
+    /// </summary>
+    private static JsonElement? DefaultJson(IcebergType type, LiteralValue? value)
+    {
+        if (value is not { IsNull: false } literal)
+            return null;
+        if (type is NestedType)
+            throw new ArgumentException(
+                $"Invalid default value for {IcebergLiterals.TypeName(type)}: {literal} (must be null)", nameof(value));
+        if (type is UnknownType or VariantType or GeometryType or GeographyType)
+            throw new ArgumentException(
+                $"Cannot cast default value to {IcebergLiterals.TypeName(type)}: {literal}", nameof(value));
+        try
+        {
+            return SingleValueJson.ToJsonElement(type, IcebergLiterals.Coerce(type, literal));
+        }
+        catch (ArgumentException e)
+        {
+            throw new ArgumentException($"Cannot cast default value to {IcebergLiterals.TypeName(type)}: {literal}", nameof(value), e);
+        }
     }
 
     /// <summary>Removes a column from the schema by name.</summary>
@@ -46,7 +148,11 @@ public sealed class SchemaUpdate
         return this;
     }
 
-    /// <summary>Promotes a column to a wider type (e.g. int to long, float to double).</summary>
+    /// <summary>
+    /// Promotes a column to a wider type, as Iceberg Java's <c>UpdateSchema.updateColumn</c> allows: int to long,
+    /// float to double, or a decimal to a greater precision at the same scale. The same type is no change. The
+    /// column's defaults are converted to the new type.
+    /// </summary>
     public SchemaUpdate UpdateColumnType(string name, IcebergType newType)
     {
         _typeUpdates[name] = newType;
@@ -68,27 +174,35 @@ public sealed class SchemaUpdate
     }
 
     /// <summary>Applies all pending changes and returns updated table metadata with a new schema version.</summary>
+    /// <exception cref="ArgumentException">A type change is not a promotion Iceberg Java allows.</exception>
+    /// <exception cref="InvalidOperationException">The new schema has a type or a non-null <c>initial-default</c>
+    /// the table's format version does not allow.</exception>
     public TableMetadata Apply()
     {
-        var currentSchema = _metadata.Schemas.First(
-            s => s.SchemaId == _metadata.CurrentSchemaId);
-
         var fields = new List<NestedField>();
 
-        foreach (var field in currentSchema.Fields)
+        foreach (var field in _current.Fields)
         {
             if (_droppedColumns.Contains(field.Name))
                 continue;
 
             var updated = field;
 
+            if (_writeDefaults.TryGetValue(field.Name, out var writeDefault))
+                updated = updated with { WriteDefault = writeDefault };
+
             if (_renamedColumns.TryGetValue(field.Name, out var newName))
                 updated = updated with { Name = newName };
 
             if (_typeUpdates.TryGetValue(field.Name, out var newType))
             {
-                ValidateTypePromotion(field.Type, newType);
-                updated = updated with { Type = newType };
+                ValidateTypePromotion(field.Name, field.Type, newType);
+                updated = updated with
+                {
+                    Type = newType,
+                    InitialDefault = Promote(field.Type, newType, updated.InitialDefault),
+                    WriteDefault = Promote(field.Type, newType, updated.WriteDefault),
+                };
             }
 
             if (_madeOptional.Contains(field.Name) || _madeOptional.Contains(updated.Name))
@@ -112,6 +226,7 @@ public sealed class SchemaUpdate
 
         var newSchemaId = _metadata.Schemas.Max(s => s.SchemaId) + 1;
         var newSchema = new Schema(newSchemaId, fields, identifierFieldIds);
+        SchemaDefaults.CheckCompatibility(newSchema, _metadata.FormatVersion);
 
         var schemas = _metadata.Schemas.ToList();
         schemas.Add(newSchema);
@@ -125,24 +240,32 @@ public sealed class SchemaUpdate
         };
     }
 
-    internal static void ValidateTypePromotion(IcebergType from, IcebergType to)
+    /// <summary>A default of <paramref name="from"/> as the same value of the promoted type.</summary>
+    private static JsonElement? Promote(IcebergType from, IcebergType to, JsonElement? json)
     {
-        var valid = (from, to) switch
+        if (json is not { ValueKind: not JsonValueKind.Null } value || from is NestedType)
+            return json;
+        // A float default becomes the double the float holds, as Java converts it (0.1f is 0.10000000149011612).
+        return SingleValueJson.ToJsonElement(to, IcebergLiterals.Coerce(to, SingleValueJson.Parse(from, value)));
+    }
+
+    /// <summary>
+    /// The promotions Iceberg Java 1.12's <c>UpdateSchema</c> allows (<c>TypeUtil.isPromotionAllowed</c>): int to
+    /// long, float to double, and a decimal to a greater precision at the same scale. The v3 promotions the spec
+    /// lists for reading (date to timestamp, unknown to any type) are not among them.
+    /// </summary>
+    internal static void ValidateTypePromotion(string name, IcebergType from, IcebergType to)
+    {
+        var valid = from == to || (from, to) switch
         {
-            // v2 promotions
             (IntegerType, LongType) => true,
             (FloatType, DoubleType) => true,
-            (DecimalType d1, DecimalType d2) =>
-                d2.Precision > d1.Precision && d2.Scale == d1.Scale,
-            // v3 promotions
-            (UnknownType, _) => true, // unknown promotes to any type
-            (DateType, TimestampType) => true,
-            (DateType, TimestampNsType) => true,
+            (DecimalType d1, DecimalType d2) => d2.Precision > d1.Precision && d2.Scale == d1.Scale,
             _ => false,
         };
 
         if (!valid)
             throw new ArgumentException(
-                $"Cannot promote type {from.GetType().Name} to {to.GetType().Name}");
+                $"Cannot change column type: {name}: {IcebergLiterals.TypeName(from)} -> {IcebergLiterals.TypeName(to)}");
     }
 }

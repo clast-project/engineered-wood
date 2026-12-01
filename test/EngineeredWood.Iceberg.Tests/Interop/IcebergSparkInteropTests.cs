@@ -436,6 +436,43 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
+    /// <para>Spark reads a v3 table whose rows rely on field defaults (#1067): rows written before a column existed
+    /// read as its <c>initial-default</c>, rows the writer gave no value read as its <c>write-default</c>
+    /// (<see cref="IcebergDefaultsInteropTests"/> builds it). Its own pruning keeps every matching row, and it then
+    /// deletes on top.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsInitialAndWriteDefaultsOfATableEwWrote()
+    {
+        const string scenario = "ew_defaults";
+        IcebergSpark.Require();
+        string location = await IcebergDefaultsInteropTests.BuildAsync(_warehouse);
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var rows = Items(after, "rows");
+        Assert.Equal(IcebergDefaultsInteropTests.Expected.Keys.OrderBy(k => k), rows.Select(r => r.GetProperty("id").GetInt64()));
+        foreach (var row in rows)
+        {
+            var (cInt, cString, cLate) = IcebergDefaultsInteropTests.Expected[row.GetProperty("id").GetInt64()];
+            Assert.Equal(cInt, row.GetProperty("c_int").GetInt32());
+            Assert.Equal(cString, row.GetProperty("c_string").GetString());
+            // to_json leaves a null field out.
+            Assert.Equal(cLate, row.TryGetProperty("c_late", out var late) ? late.GetInt64() : null);
+            Assert.Equal("2017-11-16", row.GetProperty("c_date").GetString());
+            Assert.Equal("14.20", row.GetProperty("c_dec").GetString());
+            Assert.True(row.GetProperty("c_flag").GetBoolean());
+        }
+
+        AssertPrunesAsItScans(after);
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var table = await catalog.LoadTableAsync(IcebergDefaultsInteropTests.Target);
+        Assert.Equal(location, table.MetadataLocation);
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, new TestTableOps(catalog.Resolver),
+            table.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
+    }
+
+    /// <summary>
     /// <para>Spark commits the scenario's next change (inserts and deletes) on top of EW's commit, then rewrites every
     /// manifest, which reads each entry EW wrote.</para>
     ///

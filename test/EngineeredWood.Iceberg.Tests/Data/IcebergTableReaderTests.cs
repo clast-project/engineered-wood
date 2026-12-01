@@ -598,7 +598,7 @@ public sealed class IcebergTableReaderTests : IDisposable
             new NestedField(1, "ts", IcebergType.TimestampNs, false),
             new NestedField(2, "t", IcebergType.Time, false),
         ]);
-        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, formatVersion: 3), _resolver);
 
         foreach (var column in new[] { "ts", "t" })
         {
@@ -733,7 +733,7 @@ public sealed class IcebergTableReaderTests : IDisposable
             new NestedField(4, "st", new StructType([new NestedField(5, "a", IcebergType.Long, false)]), false),
             new NestedField(6, "g", IcebergType.Geometry("srid:4326"), false),
         ]);
-        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, formatVersion: 3), _resolver);
 
         async Task<string> RefusedAsync<T>(DataFile delete)
             where T : Exception
@@ -1358,7 +1358,8 @@ public sealed class IcebergTableReaderTests : IDisposable
         Schema schema, string file, PartitionSpec? spec = null, PartitionData? partition = null,
         IReadOnlyDictionary<string, string>? properties = null)
     {
-        var metadata = TableMetadata.Create(schema, spec, properties: properties);
+        // v3, so that a schema may hold the types and defaults v3 introduced.
+        var metadata = TableMetadata.Create(schema, spec, properties: properties, formatVersion: 3);
         var reader = new IcebergTableReader(metadata, _resolver);
         var task = Task(file) with { File = DataFile(file) with { Partition = partition } };
         var batches = await DrainAsync(reader.ReadAsync(task, schema));

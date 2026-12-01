@@ -342,8 +342,19 @@ class EwUpgraded:
             ("delete", None, "id = 3")]
 
 
+class EwDefaults:
+    """Not built by Spark: EW creates a v3 target whose rows rely on initial-default and write-default (#1067; see
+    IcebergDefaultsInteropTests.BuildAsync). Spark reads it, then deletes on top."""
+
+    name = "ew_defaults"
+    predicates = ["c_int = 34", "c_int = 35", "c_string = 'w'", "c_late IS NULL", "c_late = 9", "id >= 100"]
+    lineage = True
+    build = None
+    more = [("delete", None, "id = 3")]
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite, EwUpgraded)}
+                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults)}
 
 
 # ── What Spark reads ──
