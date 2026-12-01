@@ -28,9 +28,9 @@ public sealed record PartitionSpec(int SpecId, IReadOnlyList<PartitionField> Fie
 /// <param name="Name">The name of the partition field.</param>
 /// <param name="Transform">The transform applied to the source column to produce partition values.</param>
 /// <param name="SourceIds">
-/// The source field ids of a multi-argument transform (v3 <c>source-ids</c>), or <see langword="null"/> for a
-/// single-argument one. When set, <paramref name="SourceId"/> is its first element, and the field's
-/// transform is one this library cannot evaluate.
+/// The field's v3 <c>source-ids</c> when its metadata spells them so, or <see langword="null"/> when it has a
+/// <c>source-id</c>. When set, <paramref name="SourceId"/> is its first element. One element is a single-argument
+/// field spelled the v3 way; more than one is a multi-argument transform, which this library cannot evaluate.
 /// </param>
 [JsonConverter(typeof(PartitionFieldConverter))]
 public sealed record PartitionField(

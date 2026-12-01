@@ -191,7 +191,8 @@ internal sealed class ScanRows
 
     /// <summary>
     /// A value in one spelling whichever driver printed it: arrow-go's JSON drops a decimal's trailing zeros
-    /// (<c>-100</c> for <c>-100.00</c>) and a double's point (<c>-12</c>), and prints a struct as a JSON string.
+    /// (<c>-100</c> for <c>-100.00</c>) and a double's point (<c>-12</c>), and prints a struct as a JSON string. A
+    /// struct's fields are spelled by their own types, so the same holds for them at any depth.
     /// </summary>
     private static string Value(JsonElement v, string type)
     {
@@ -212,16 +213,23 @@ internal sealed class ScanRows
             return Value(doc.RootElement.Clone(), type);
         }
 
+        if (type.StartsWith("struct<", StringComparison.Ordinal) && v.ValueKind == JsonValueKind.Object)
+        {
+            // The logical type spells each field "name: type" (StructField).
+            var types = StructFields(type.Substring(7, type.Length - 8))
+                .Select(f => f.Split(new[] { ':' }, 2))
+                .ToDictionary(f => f[0].Trim(), f => f[1].Trim(), StringComparer.Ordinal);
+            return "{" + string.Join(", ", v.EnumerateObject()
+                .OrderBy(p => p.Name, StringComparer.Ordinal)
+                .Select(p => p.Name + "=" + Value(p.Value, types.TryGetValue(p.Name, out string? t) ? t : ""))) + "}";
+        }
+
         return Value(v);
     }
 
     private static string Value(JsonElement v) => v.ValueKind switch
     {
         JsonValueKind.String => JsonSerializer.Serialize(v.GetString()),
-        // A struct: its fields in name order, each value in one spelling.
-        JsonValueKind.Object => "{" + string.Join(", ", v.EnumerateObject()
-            .OrderBy(p => p.Name, StringComparer.Ordinal)
-            .Select(p => $"{p.Name}={Value(p.Value)}")) + "}",
         _ => v.GetRawText(),
     };
 }

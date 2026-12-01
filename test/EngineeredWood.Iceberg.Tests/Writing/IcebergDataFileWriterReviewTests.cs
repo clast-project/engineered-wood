@@ -6,6 +6,7 @@ using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
 using A = Apache.Arrow.Types;
 
 namespace EngineeredWood.Iceberg.Tests.Writing;
@@ -207,6 +208,91 @@ public sealed class IcebergDataFileWriterReviewTests : IDisposable
 
         Assert.Equal(5, files.Count);
         Assert.All(files, f => Assert.Equal(10, f.RecordCount));
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(7)]
+    public async Task EveryFileDescribesTheRowsItHolds(int maxOpenFiles)
+    {
+        // Rows of seven partitions in no order, small row groups and small files. With three files open, files are
+        // closed early to open others; with seven, they roll as they fill. Either way each must carry its own partition,
+        // count and bounds: the footer's for the long, the values' own for the string.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "p", IcebergType.Int, false),
+            new NestedField(3, "s", IcebergType.String, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "p", Transform.Identity)]);
+        var table = TableMetadata.Create(schema, spec, location: _location, properties: new Dictionary<string, string>
+        {
+            ["write.parquet.row-group-size-bytes"] = "1024",
+            ["write.target-file-size-bytes"] = "2048",
+        });
+
+        var random = new Random(1071);
+        const int Total = 4000;
+        IReadOnlyList<DataFile> files;
+        await using (var writer = new IcebergDataFileWriter(table, _resolver, maxOpenFiles))
+        {
+            for (int start = 0; start < Total; start += 37)
+            {
+                int count = Math.Min(37, Total - start);
+                var ids = new Int64Array.Builder();
+                var ps = new Int32Array.Builder();
+                var ss = new StringArray.Builder();
+                for (int i = start; i < start + count; i++)
+                {
+                    ids.Append(i);
+                    ps.Append(random.Next(7));
+                    ss.Append(i.ToString("D6"));
+                }
+
+                await writer.WriteAsync(new RecordBatch(new Apache.Arrow.Schema.Builder()
+                    .Field(new Field("id", A.Int64Type.Default, false)).Field(new Field("p", A.Int32Type.Default, true))
+                    .Field(new Field("s", A.StringType.Default, true)).Build(),
+                    [ids.Build(), ps.Build(), ss.Build()], count));
+            }
+
+            files = await writer.CompleteAsync();
+        }
+
+        Assert.True(files.Count > 7 * 2, $"{files.Count} files");
+        var seen = new List<long>();
+        var fs = new LocationFileSystem(_resolver);
+        foreach (var file in files)
+        {
+            int partition = (int)Assert.Single(file.Partition!.Values).Value!;
+            Assert.Contains("/p=" + partition + "/", file.FilePath);
+
+            var ids = new List<long>();
+            using (var reader = new ParquetFileReader(await fs.OpenReadAsync(file.FilePath), ownsFile: true))
+            {
+                await foreach (var batch in reader.ReadAllAsync())
+                {
+                    var idColumn = (Int64Array)batch.Column(0);
+                    var pColumn = (Int32Array)batch.Column(1);
+                    for (int i = 0; i < batch.Length; i++)
+                    {
+                        Assert.Equal(partition, pColumn.GetValue(i));
+                        ids.Add(idColumn.GetValue(i)!.Value);
+                    }
+                }
+            }
+
+            Assert.Equal(ids.Count, file.RecordCount);
+            Assert.Equal(ids.Count, file.ValueCounts![1]);
+            Assert.Equal(ids.Min(), BitConverter.ToInt64(file.LowerBounds![1], 0));
+            Assert.Equal(ids.Max(), BitConverter.ToInt64(file.UpperBounds![1], 0));
+            Assert.Equal(partition, BitConverter.ToInt32(file.LowerBounds[2], 0));
+            Assert.Equal(partition, BitConverter.ToInt32(file.UpperBounds[2], 0));
+            Assert.Equal(ids.Min().ToString("D6"), System.Text.Encoding.UTF8.GetString(file.LowerBounds[3]));
+            Assert.Equal(ids.Max().ToString("D6"), System.Text.Encoding.UTF8.GetString(file.UpperBounds[3]));
+            seen.AddRange(ids);
+        }
+
+        Assert.Equal(Enumerable.Range(0, Total).Select(i => (long)i), seen.OrderBy(i => i));
     }
 
     [Fact]
