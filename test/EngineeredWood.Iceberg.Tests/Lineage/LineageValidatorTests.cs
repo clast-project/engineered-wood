@@ -193,7 +193,8 @@ public class LineageValidatorTests : IDisposable
     public async Task ACommitStoringAReservedProperty_IsCaught()
     {
         var md = NewTable(2);
-        var stored = new Dictionary<string, string>(md.Properties) { ["format-version"] = "2" };
+        var stored = md.Properties.ToDictionary(p => p.Key, p => p.Value);
+        stored["format-version"] = "2";
         await AssertBrokenAsync(md, md with { Properties = stored }, "stores the reserved property 'format-version'");
         await AssertBrokenAsync(md, md with { Properties = new Dictionary<string, string> { ["uuid"] = "u" } },
             "stores the reserved property 'uuid'");

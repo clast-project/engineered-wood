@@ -363,8 +363,9 @@ public sealed class IcebergSparkInteropTests : IDisposable
             new NestedField(3, "part", IcebergType.Int, false),
         ]);
         await catalog.CreateTableAsync(Target, schema, new PartitionSpec(0, [new PartitionField(3, 1000, "part", Transform.Identity)]),
-            properties: new Dictionary<string, string>(TestCatalogs.FormatVersion(2))
+            properties: new Dictionary<string, string>
             {
+                [TableMetadata.FormatVersionProperty] = "2",
                 // Merge-on-read, as the other v3 scenarios: Spark's DELETE on top then writes a DV, and every row it
                 // keeps stays in its file.
                 ["write.delete.mode"] = "merge-on-read",
