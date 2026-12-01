@@ -738,6 +738,10 @@ manifest EW rewrote. Remaining gaps:
     - **No metrics-config check.** Java's `UpdateProperties` also checks the `write.metadata.metrics.*`
       properties against the schema, and refuses a column the schema does not have. `PropertiesUpdate` stores
       them as given, and the data writer ignores a value it cannot parse, as Java's writers do.
+- **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
+  Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
+  `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a
+  boolean column EW had written.
 - **Field defaults follow Iceberg Java 1.12 (#1067).**
   - **Load.** A field's `initial-default` or `write-default` that is not a value of its type refuses the table
     (`InvalidDataException`), in any schema, as Java's parser does. A list's or map's default, and one of
