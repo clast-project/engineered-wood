@@ -1,36 +1,62 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
-/// <para>Replaces data files in one snapshot (a copy-on-write rewrite): the files given to <see cref="DeleteFile"/>
-/// are removed and those given to <see cref="AddFile"/> are added. As in Iceberg Java, the snapshot's operation is
-/// <c>delete</c> when nothing is added, <c>append</c> when nothing is removed, and <c>overwrite</c> otherwise.</para>
+/// <para>Replaces data files in one snapshot, as Iceberg Java's <c>OverwriteFiles</c>: the files given to
+/// <see cref="DeleteFile"/>, and the files whose rows all match <see cref="OverwriteByRowFilter"/>, are removed, and
+/// those given to <see cref="AddFile"/> are added. The snapshot's operation is <c>delete</c> when nothing is added,
+/// <c>append</c> when nothing is removed, and <c>overwrite</c> otherwise.</para>
 ///
-/// <para>A manifest that holds a removed file is rewritten without it, and base manifests left with no live files
-/// are dropped. Every file to remove must still be in the table, or the commit fails with
-/// <see cref="CommitValidationException"/>. Checking for files that concurrent commits added or deleted
-/// (Iceberg Java's <c>validateFromSnapshot</c> and conflict filters) is not done yet (#1065).</para>
+/// <para>A manifest that holds a removed file is rewritten without it, and base manifests left with no live files are
+/// dropped. Delete files go too: those whose rows all match the filter, the deletion vectors of removed files, and
+/// those older than every data file left (Java's <c>MergingSnapshotProducer</c>). A data file the filter matches only
+/// in part is refused, and so is a file to remove that the table no longer holds; both throw
+/// <see cref="CommitValidationException"/>. (Java ignores a missing file unless one of the checks below is on.)</para>
+///
+/// <para><b>Conflicts.</b> By default nothing is checked against other writers' commits, as in Java: a retry applies
+/// the change to the newer table, where the filter is evaluated again. A change computed from rows it read should say
+/// which snapshot it read (<see cref="ValidateFromSnapshot"/>), which rows (<see cref="ConflictDetectionFilter"/>), and
+/// how strictly to check (<see cref="WithIsolation"/>, or <see cref="ValidateNoConflictingDeletes"/> and
+/// <see cref="ValidateNoConflictingData"/>). A failed check throws <see cref="CommitValidationException"/>, which is not
+/// retried. Losing a race to another commit throws <see cref="CommitFailedException"/>, which is.</para>
 /// </summary>
+/// <example>
+/// A copy-on-write rewrite of a file that a scan of snapshot <c>s</c> read with the filter <c>f</c>:
+/// <code>
+/// await new OverwriteFiles(resolver).BasedOn(table.Metadata)
+///     .DeleteFile(old).AddFile(rewritten)
+///     .ValidateFromSnapshot(s).ConflictDetectionFilter(f).WithIsolation(IsolationLevel.Serializable)
+///     .CommitAsync(catalog, identifier);
+/// </code>
+/// </example>
 public sealed class OverwriteFiles : SnapshotProducer
 {
     private readonly List<DataFile> _added = [];
     private readonly List<DataFile> _removed = [];
+    private readonly OverwriteValidation _validation = new();
+    private Predicate? _filter;
 
     /// <summary>Creates an overwrite that reads and writes manifests through <paramref name="resolver"/>.</summary>
     public OverwriteFiles(StorageResolver resolver) : base(resolver) { }
 
     private protected override string Operation =>
-        _added.Count == 0 ? "delete" : _removed.Count == 0 ? "append" : "overwrite";
+        _added.Count == 0 ? "delete" : _removed.Count == 0 && DeleteFilter is null ? "append" : "overwrite";
 
     private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
+    // A filter that folds to false deletes nothing and is no filter at all, as Java treats alwaysFalse(): the change
+    // is then an append, and the conflict checks read every row rather than none.
+    private protected override Predicate? DeleteFilter => _filter is FalsePredicate ? null : _filter;
+    private protected override OverwriteValidation? Validation =>
+        _validation.ChecksHistory || _validation.AddedFilesMatchOverwriteFilter ? _validation : null;
 
     /// <summary>Adds a data file. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
     /// the change is bound to (see <c>BasedOn</c>).</summary>
@@ -56,6 +82,87 @@ public sealed class OverwriteFiles : SnapshotProducer
                 $"Cannot delete '{file.FilePath}' in an overwrite: it is a {file.Content} file; remove delete files " +
                 $"with {nameof(RowDelta)}.", nameof(file));
         _removed.Add(file);
+        return this;
+    }
+
+    /// <summary>
+    /// Removes every data file whose rows all match <paramref name="filter"/>, as its partition and column metrics
+    /// prove, and every delete file whose rows all match. A data file the filter may match only in part fails the
+    /// commit with <see cref="CommitValidationException"/>: removing some of its rows would mean rewriting it. The
+    /// filter names columns of the table's current schema. Called again, the filters are ORed, as in Java.
+    /// </summary>
+    public OverwriteFiles OverwriteByRowFilter(Predicate filter)
+    {
+        ThrowIfApplied();
+        if (filter is null) throw new ArgumentNullException(nameof(filter));
+        _filter = _filter is null ? filter : EngineeredWood.Expressions.Expressions.Or(_filter, filter);
+        return this;
+    }
+
+    /// <summary>
+    /// Checks the change against the snapshots committed after <paramref name="snapshotId"/>, the one it read. Without
+    /// it, the checks turned on below read the branch's whole history. The history must reach the snapshot: a snapshot
+    /// in between that has expired, or a start that is not an ancestor of the branch, fails the commit.
+    /// </summary>
+    public OverwriteFiles ValidateFromSnapshot(long snapshotId)
+    {
+        ThrowIfApplied();
+        _validation.StartingSnapshotId = snapshotId;
+        return this;
+    }
+
+    /// <summary>
+    /// The rows the change read, for the conflict checks: another writer's data or delete file conflicts only if it may
+    /// hold or apply to a matching row. Without it: the overwrite filter for a change that only deletes by filter, and
+    /// every row for one that names files.
+    /// </summary>
+    public OverwriteFiles ConflictDetectionFilter(Predicate filter)
+    {
+        ThrowIfApplied();
+        _validation.ConflictDetectionFilter = filter ?? throw new ArgumentNullException(nameof(filter));
+        return this;
+    }
+
+    /// <summary>
+    /// Fails the commit if another writer added a data file that may hold a row the conflict filter matches (Java's
+    /// <c>validateNoConflictingData</c>): serializable isolation.
+    /// </summary>
+    public OverwriteFiles ValidateNoConflictingData()
+    {
+        ThrowIfApplied();
+        _validation.NoConflictingData = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Fails the commit if another writer removed a data file this change removes or deletes by filter, or added a
+    /// delete file that applies to one (Java's <c>validateNoConflictingDeletes</c>): snapshot isolation.
+    /// </summary>
+    public OverwriteFiles ValidateNoConflictingDeletes()
+    {
+        ThrowIfApplied();
+        _validation.NoConflictingDeletes = true;
+        return this;
+    }
+
+    /// <summary>Turns on the checks of <paramref name="level"/>, as Spark does for a copy-on-write DELETE, UPDATE or
+    /// MERGE: <see cref="ValidateNoConflictingDeletes"/>, and for <see cref="IsolationLevel.Serializable"/> also
+    /// <see cref="ValidateNoConflictingData"/>.</summary>
+    public OverwriteFiles WithIsolation(IsolationLevel level)
+    {
+        ThrowIfApplied();
+        _validation.SetIsolation(level);
+        return this;
+    }
+
+    /// <summary>
+    /// Fails the commit if an added file may hold a row the overwrite filter does not match, as its partition and
+    /// metrics show (Java's <c>validateAddedFilesMatchOverwriteFilter</c>). With no filter, every added file fails.
+    /// </summary>
+    public OverwriteFiles ValidateAddedFilesMatchOverwriteFilter()
+    {
+        ThrowIfApplied();
+        _validation.AddedFilesMatchOverwriteFilter = true;
         return this;
     }
 
@@ -91,7 +198,7 @@ public sealed class OverwriteFiles : SnapshotProducer
 
     private protected override void ValidateInputs()
     {
-        if (_added.Count == 0 && _removed.Count == 0)
-            throw new InvalidOperationException("Nothing to overwrite: add or delete at least one file.");
+        if (_added.Count == 0 && _removed.Count == 0 && DeleteFilter is null)
+            throw new InvalidOperationException("Nothing to overwrite: add or delete at least one file, or delete by a filter.");
     }
 }

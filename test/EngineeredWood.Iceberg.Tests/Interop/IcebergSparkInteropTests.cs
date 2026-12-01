@@ -264,6 +264,83 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
+    /// <para>EW overwrites and deletes by filter on Spark's v3 table (#1065). Spark wrote 60 rows over three identity
+    /// partitions and deleted every seventh with deletion vectors, so each partition holds DVs.</para>
+    /// <list type="number">
+    ///   <item>EW overwrites <c>part = 1</c> with the stage's rows (<see cref="OverwriteFiles.OverwriteByRowFilter"/>,
+    ///   serializable, from the snapshot it loaded): the partition's files and their DVs go, and the stage's rows take
+    ///   row ids from the table's <c>next-row-id</c>.</item>
+    ///   <item>EW deletes <c>part = 2</c> (<see cref="DeleteFiles.DeleteFromRowFilter"/>).</item>
+    /// </list>
+    /// <para>After each, Spark reads exactly the expected rows, and every row that survives with the <c>_row_id</c>,
+    /// <c>_last_updated_sequence_number</c> and <c>_file</c> it read before. Spark then commits on top and rewrites the
+    /// manifests.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsEwsOverwriteAndDeleteByFilter_WithRowLineage()
+    {
+        const string scenario = "v3_overwrite";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+        var beforeJson = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!;
+        long nextRowId = beforeJson["next-row-id"]!.GetValue<long>();
+        static int Part(JsonElement row) => row.GetProperty("part").GetInt32();
+        var lineageBefore = Items(before, "lineage").ToDictionary(r => r.GetProperty("id").GetInt64());
+        var rowsBefore = Items(before, "rows");
+        Assert.Contains(rowsBefore, r => Part(r) == 1);
+        Assert.Contains(rowsBefore, r => Part(r) == 2);
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        Assert.True((await ops.ListDeleteFilesAsync(target.Metadata)).Count >= 3);
+        var stage = await catalog.LoadTableAsync(Stage);
+        var stageFile = Assert.Single(await ops.ListDataFilesAsync(stage.Metadata));
+        var stageRows = Items(created.GetProperty("stage"), "rows");
+
+        // 1. Overwrite part = 1 with the stage's rows.
+        var overwrite = new OverwriteFiles(catalog.Resolver).BasedOn(target.Metadata)
+            .OverwriteByRowFilter(Iceberg.Expressions.Expressions.Equal("part", 1)).AddFile(stageFile)
+            .ValidateFromSnapshot(target.Metadata.CurrentSnapshotId!.Value).WithIsolation(IsolationLevel.Serializable);
+        var overwritten = await overwrite.CommitAsync(catalog, Target);
+        long overwriteSequence = overwritten.Metadata.LastSequenceNumber;
+        var summary = overwritten.Metadata.Snapshots.Single(s => s.SnapshotId == overwrite.SnapshotId).Summary;
+        Assert.Equal("overwrite", summary["operation"]);
+        Assert.Equal(rowsBefore.Count(r => Part(r) == 1) + (summary.TryGetValue("removed-position-deletes", out var removedPositions) ? int.Parse(removedPositions) : 0),
+            int.Parse(summary["deleted-records"]));
+
+        var afterOverwrite = IcebergSpark.Describe(_warehouse, scenario);
+        AssertSameRows(rowsBefore.Where(r => Part(r) != 1).Concat(stageRows), Items(afterOverwrite, "rows"));
+        var added = Items(afterOverwrite, "lineage").Where(r => !lineageBefore.ContainsKey(r.GetProperty("id").GetInt64())).ToList();
+        Assert.Equal(stageRows.Count, added.Count);
+        Assert.All(added, r => Assert.Equal(overwriteSequence, r.GetProperty("_last_updated_sequence_number").GetInt64()));
+        var addedIds = added.Select(r => r.GetProperty("_row_id").GetInt64()).ToList();
+        Assert.Equal(addedIds.Count, addedIds.Distinct().Count());
+        Assert.All(addedIds, r => Assert.True(r >= nextRowId));
+        AssertSameRows(
+            Items(afterOverwrite, "lineage").Where(r => lineageBefore.ContainsKey(r.GetProperty("id").GetInt64())),
+            lineageBefore.Values.Where(r => Items(afterOverwrite, "rows").Any(a => a.GetProperty("id").GetInt64() == r.GetProperty("id").GetInt64())));
+        AssertPrunesAsItScans(afterOverwrite);
+
+        // 2. Delete part = 2.
+        var delete = new DeleteFiles(catalog.Resolver).BasedOn(overwritten.Metadata)
+            .DeleteFromRowFilter(Iceberg.Expressions.Expressions.Equal("part", 2));
+        var deleted = await delete.CommitAsync(catalog, Target);
+        var deleteSummary = deleted.Metadata.Snapshots.Single(s => s.SnapshotId == delete.SnapshotId).Summary;
+        Assert.Equal("delete", deleteSummary["operation"]);
+        Assert.True(int.Parse(deleteSummary["removed-dvs"]) >= 1);
+
+        var afterDelete = IcebergSpark.Describe(_warehouse, scenario);
+        AssertSameRows(Items(afterOverwrite, "rows").Where(r => Part(r) != 2), Items(afterDelete, "rows"));
+        AssertSameRows(Items(afterOverwrite, "lineage").Where(r => Items(afterDelete, "rows").Any(a => a.GetProperty("id").GetInt64() == r.GetProperty("id").GetInt64())),
+            Items(afterDelete, "lineage"));
+        AssertPrunesAsItScans(afterDelete);
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, delete.SnapshotId, Items(afterDelete, "lineage"));
+    }
+
+    /// <summary>
     /// <para>Spark commits the scenario's next change (inserts and deletes) on top of EW's commit, then rewrites every
     /// manifest, which reads each entry EW wrote.</para>
     ///

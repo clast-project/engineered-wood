@@ -170,13 +170,9 @@ public sealed class ExpireSnapshots
             deletedFiles.RemoveAll(outsideSet.Contains);
         }
 
-        // Fix parent references in kept snapshots
+        // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
+        // validated from the expired snapshot still sees that the history since then is complete (#1065).
         var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
-        keptSnapshots = keptSnapshots.Select(s =>
-            s.ParentSnapshotId is not null && !keptIds.Contains(s.ParentSnapshotId.Value)
-                ? s with { ParentSnapshotId = null }
-                : s
-        ).ToList();
 
         var keptSnapshotLog = metadata.SnapshotLog
             .Where(e => keptIds.Contains(e.SnapshotId))
