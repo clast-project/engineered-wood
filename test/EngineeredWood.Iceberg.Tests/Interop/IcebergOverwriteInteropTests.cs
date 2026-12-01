@@ -23,7 +23,7 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 ///   <item><see cref="IcebergTable.OverwriteAsync(EngineeredWood.Expressions.Predicate, IEnumerable{RecordBatch}, IsolationLevel?, string?, CommitRetryOptions?, CancellationToken)"/>
 ///   replaces <c>id &lt; 50</c> with ids 1000-1019 (serializable): the first append's files go, and so does the DV of one
 ///   of them;</item>
-///   <item><see cref="IcebergTable.DeleteAsync"/> deletes <c>id &gt;= 90</c>: the third append's files.</item>
+///   <item><see cref="IcebergTable.DeleteAsync"/> deletes <c>90 &lt;= id &lt; 100</c>: the third append's files.</item>
 /// </list>
 /// <para>Every reader reads ids 50-89 (less the two the second DV deletes) and 1000-1019, as iceberg-go does. In v3 the
 /// readers that select lineage read every surviving row's <c>_row_id</c> as it was before, and new, unique ones for the
@@ -94,7 +94,8 @@ public sealed class IcebergOverwriteInteropTests : IDisposable
         Assert.Equal(("overwrite", first.AddedFiles.Count.ToString()), (overwriteSummary["operation"], overwriteSummary["deleted-data-files"]));
         if (formatVersion == 3)
             Assert.Equal("1", overwriteSummary["removed-dvs"]);
-        var delete = await table.DeleteAsync(IcebergExpressions.GreaterThanOrEqual("id", 90L));
+        var delete = await table.DeleteAsync(
+            IcebergExpressions.And(IcebergExpressions.GreaterThanOrEqual("id", 90L), IcebergExpressions.LessThan("id", 100L)));
         var deleteSummary = delete.Table.Metadata.Snapshots.Single(s => s.SnapshotId == delete.SnapshotId).Summary;
         Assert.Equal(("delete", last.AddedFiles.Count.ToString()), (deleteSummary["operation"], deleteSummary["deleted-data-files"]));
         foreach (var i in Enumerable.Range(1000, 20))
