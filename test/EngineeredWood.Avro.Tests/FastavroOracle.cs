@@ -13,7 +13,6 @@ namespace EngineeredWood.Avro.Tests;
 internal static class FastavroOracle
 {
     private const int ProbeTimeoutMs = 10_000;
-    private const int ReadTimeoutMs = 30_000;
 
     private static readonly Lazy<string?> Python = new(FindPython);
 
@@ -51,7 +50,7 @@ internal static class FastavroOracle
                     print(json.dumps({"error": type(e).__name__}))
                 """);
 
-            var (exitCode, stdout, stderr) = Run(Python.Value!, $"\"{script}\" \"{path}\"", ReadTimeoutMs);
+            var (exitCode, stdout, stderr) = Run(Python.Value!, $"\"{script}\" \"{path}\"", PythonProcess.ReadTimeoutMs);
             if (exitCode != 0)
                 throw new InvalidOperationException($"fastavro script failed (exit {exitCode}): {stderr}");
 

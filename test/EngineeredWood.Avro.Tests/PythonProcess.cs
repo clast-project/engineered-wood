@@ -18,6 +18,12 @@ internal static class PythonProcess
     private const int DrainGraceMs = 5_000;
 
     /// <summary>
+    /// How long a script that reads one small file with fastavro may take. It guards against a hang, not slowness:
+    /// such a read takes about a second, but a starved CI runner once took more than 30 s, failing the test.
+    /// </summary>
+    public const int ReadTimeoutMs = 120_000;
+
+    /// <summary>
     /// Runs <paramref name="python"/> with <paramref name="arguments"/> and waits up to
     /// <paramref name="timeoutMs"/> for it, killing it and throwing <see cref="TimeoutException"/> if it overruns.
     /// </summary>
