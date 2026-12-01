@@ -10,7 +10,7 @@ using EngineeredWood.IO.Local;
 namespace EngineeredWood.Iceberg.Tests.Interop;
 
 /// <summary>
-/// Data files <see cref="IcebergDataFileWriter"/> writes, committed to a v2 table through today's append, read
+/// Data files <see cref="IcebergDataFileWriter"/> writes, committed to a v2 table by a fast append, read
 /// row-identically by pyiceberg, DuckDB and iceberg-go: a partitioned table (a bucket and a day transform) over most
 /// column kinds, a struct among them, with nulls, NaNs and strings longer than the metrics keep.
 /// </summary>

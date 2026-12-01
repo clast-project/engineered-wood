@@ -18,9 +18,8 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 /// EW rewrites them. DuckDB checks row lineage there, which EW's rewrite must carry over. The second is v2 tables:
 /// pyiceberg's, as pyiceberg wrote them and after EW rewrites them, and tables EW creates from scratch.</para>
 ///
-/// <para>EW does not yet assign v3 row lineage when it appends, so it creates v2 tables only. "Every reader
-/// agrees on an EW-appended v3 table, <c>_row_id</c> included" is the exit test of Phase 1, which adds the v3
-/// writer.</para>
+/// <para>The tables EW creates here are v2. EW-appended v3 tables, <c>_row_id</c> included, are read by every reader in
+/// <see cref="IcebergAppendInteropTests"/> (#1064).</para>
 /// </summary>
 public sealed class IcebergReaderInteropTests : IDisposable
 {
