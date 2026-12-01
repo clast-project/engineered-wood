@@ -53,6 +53,7 @@ public abstract class SnapshotProducer
     private readonly Dictionary<(string Path, long? FirstRowId), Rewrite?> _rewrites = [];
     private long? _snapshotId;
     private int? _specId;
+    private string? _tableUuid;
     private int _attempt;
     private bool _applied;
 
@@ -82,10 +83,10 @@ public abstract class SnapshotProducer
     /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
     private protected abstract void ValidateInputs();
 
-    /// <summary>The data files this change adds, all under the table's default spec.</summary>
+    /// <summary>The data files this change adds, all under one spec: the base table's default (see <c>SetBase</c>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
 
-    /// <summary>The delete files this change adds, all under the table's default spec.</summary>
+    /// <summary>The delete files this change adds, all under one spec: the base table's default (see <c>SetBase</c>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDeleteFiles { get; }
 
     /// <summary>The files this change removes, data and delete files alike, which the table must hold.</summary>
@@ -108,6 +109,19 @@ public abstract class SnapshotProducer
         if (string.IsNullOrEmpty(branch))
             throw new ArgumentException("A branch name must not be empty.", nameof(branch));
         TargetBranch = branch;
+    }
+
+    /// <summary>
+    /// Binds the change to <paramref name="table"/>, as loaded before its files were written: new files take its
+    /// default partition spec even if the default changes before the commit, and the change is refused if the table
+    /// is dropped and re-created meanwhile. Without it, both come from the table as the first attempt finds it.
+    /// </summary>
+    private protected void SetBase(TableMetadata table)
+    {
+        ThrowIfApplied();
+        if (table is null) throw new ArgumentNullException(nameof(table));
+        _specId = table.DefaultSpecId;
+        _tableUuid = table.TableUuid;
     }
 
     private protected void SetProperty(string key, string value)
@@ -135,9 +149,16 @@ public abstract class SnapshotProducer
         // Refuse before writing anything.
         ValidateInputs();
         _applied = true;
+        // A change is for one table: a name that now holds another (dropped and re-created) does not get its files.
+        _tableUuid ??= current.TableUuid;
+        if (current.TableUuid != _tableUuid)
+            throw new CommitValidationException(
+                $"The change was made for table {_tableUuid}, but the table is now {current.TableUuid}: it was dropped " +
+                "and re-created, and the change was not applied to the new table.");
         current.ThrowIfNotWritable();
-        // New files belong to the spec that was the default when the change was first applied, as a file written
-        // for a spec carries its id in Iceberg Java; a retry keeps it even if the default has changed since.
+        // New files belong to the spec they were written for (the base table's default, or else the default when the
+        // change was first applied), as a file written for a spec carries its id in Iceberg Java; a retry keeps it
+        // even if the default has changed since.
         int specId = _specId ??= current.DefaultSpecId;
         if (AddedDataFiles.Count > 0 || AddedDeleteFiles.Count > 0)
             ThrowIfSpecNotWritable(current, specId);
