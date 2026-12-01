@@ -282,7 +282,31 @@ class V3DeletionVectors:
     more = [("insert", None, "SELECT id, concat('row', id) FROM range(300, 310)"), ("delete", None, "id = 2")]
 
 
-SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors)}
+class V3Evolved:
+    """v3, merge-on-read, partitioned by part and then also by bucket(2, id), so its first files are under spec 0 and
+    the rest under spec 1. EW commits, in one snapshot, the stage's rows (spec 1) and a deletion vector for a spec-0
+    file, which Iceberg Java lists under spec 0 (#1074). The stage is evolved the same way, so its spec 1 is the
+    target's."""
+
+    name = "v3_evolved"
+    predicates = ["id = 3", "id >= 20", "part = 1", "id >= 100"]
+    lineage = True
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING, part INT) USING iceberg PARTITIONED BY (part) "
+             f"TBLPROPERTIES ({_props(3, MOR)})")
+        if not staged:
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT) FROM range(0, 20)")
+        _sql(f"ALTER TABLE {t} ADD PARTITION FIELD bucket(2, id)")
+        start, end = (100, 110) if staged else (20, 30)
+        _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT) FROM range({start}, {end})")
+
+    more = [("insert", None, "SELECT id, concat('row', id), 2 FROM range(300, 304)"), ("delete", None, "id IN (4, 21)")]
+
+
+SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
+                                 V3Evolved)}
 
 
 # ── What Spark reads ──

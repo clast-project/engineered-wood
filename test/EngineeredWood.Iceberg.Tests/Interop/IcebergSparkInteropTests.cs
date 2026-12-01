@@ -5,8 +5,12 @@ using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Apache.Arrow;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Tests.Puffin;
+using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
 
 namespace EngineeredWood.Iceberg.Tests.Interop;
 
@@ -171,6 +175,92 @@ public sealed class IcebergSparkInteropTests : IDisposable
         var newRows = Items(top, "lineage").Where(r => r.GetProperty("id").GetInt64() is >= 300 and < 500).ToList();
         Assert.NotEmpty(newRows);
         Assert.All(newRows, r => Assert.True(r.GetProperty("_row_id").GetInt64() >= nextRowId));
+    }
+
+    /// <summary>
+    /// <para>Partition evolution meets row-level deletes (#1074). Spark wrote the target's first files under spec 0
+    /// (part) and the rest under spec 1 (part, bucket(2, id)). In one snapshot EW adds the stage's rows (spec 1) and a
+    /// deletion vector for one of Spark's spec-0 files, which goes under spec 0 as Iceberg Java lists it: one data
+    /// manifest under spec 1, one delete manifest under spec 0.</para>
+    ///
+    /// <para>Spark applies the DV on a merge-on-read scan (the two rows it names are gone, and no other), reads the
+    /// stage's rows with new row ids, keeps every other row's lineage, and lists the DV under spec 0. It then commits
+    /// on top and rewrites the manifests.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_AppliesEwsDvForAFileUnderAnOlderSpec()
+    {
+        const string scenario = "v3_evolved";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
+        var fs = new LocationFileSystem(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        Assert.Equal(1, target.Metadata.DefaultSpecId);
+        long nextRowId = target.Metadata.NextRowId!.Value;
+        var (data, deletes) = await ops.ScanFilesAsync(target.Metadata);
+        Assert.Empty(deletes);
+        Assert.Contains(data, f => f.SpecId == 1);
+        var victim = data.Where(f => f.SpecId == 0 && f.RecordCount >= 3).OrderBy(f => f.FilePath, StringComparer.Ordinal).First();
+
+        // The ids at the positions the DV deletes, from the file itself.
+        var ids = new List<long>();
+        using (var reader = new ParquetFileReader(await fs.OpenReadAsync(victim.FilePath), ownsFile: true))
+        {
+            await foreach (var batch in reader.ReadAllAsync())
+            {
+                var column = (Int64Array)batch.Column(0);
+                for (int i = 0; i < batch.Length; i++)
+                    ids.Add(column.GetValue(i)!.Value);
+            }
+        }
+        long[] positions = [0, 2];
+        var deletedIds = positions.Select(p => ids[(int)p]).ToHashSet();
+        string dvPath = victim.FilePath.Substring(0, victim.FilePath.LastIndexOf('/')) + $"/ew-{Guid.NewGuid():N}-deletes.puffin";
+        var dv = await TestDeletionVectors.WriteAsync(fs, dvPath, victim, positions);
+        Assert.Equal(0, dv.SpecId);
+
+        var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
+        Assert.All(stageFiles, f => Assert.Equal(1, f.SpecId));
+        var delta = new RowDelta(catalog.Resolver).BasedOn(target.Metadata).AddDeletes(dv);
+        foreach (var file in stageFiles)
+            delta.AddRows(file);
+        var committed = await delta.CommitAsync(catalog, Target);
+        long ewSnapshot = committed.Metadata.CurrentSnapshotId!.Value;
+
+        var manifests = await ManifestIO.ReadManifestListAsync(fs, committed.Metadata.Snapshots.Single(s => s.SnapshotId == ewSnapshot).ManifestList);
+        Assert.Equal(
+            [(ManifestContent.Data, 1), (ManifestContent.Deletes, 0)],
+            manifests.Where(m => m.AddedSnapshotId == ewSnapshot).Select(m => (m.Content, m.PartitionSpecId)));
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var expected = Items(before, "rows").Where(r => !deletedIds.Contains(r.GetProperty("id").GetInt64()))
+            .Concat(Items(created.GetProperty("stage"), "rows"));
+        AssertSameRows(expected, Items(after, "rows"));
+        AssertPrunesAsItScans(after);
+
+        // Spark lists the DV under spec 0, for the victim, and every data file as before.
+        var sparkDv = Assert.Single(Items(after, "files"), f => f.GetProperty("content").GetInt32() == 1);
+        Assert.Equal((0, victim.FilePath, 2L), (sparkDv.GetProperty("spec_id").GetInt32(),
+            sparkDv.GetProperty("referenced_data_file").GetString(), sparkDv.GetProperty("record_count").GetInt64()));
+
+        // Every surviving row keeps its lineage; the stage's rows take ids from the table's next-row-id on.
+        var earlier = Items(before, "lineage").ToDictionary(r => r.GetProperty("id").GetInt64());
+        var lineage = Items(after, "lineage");
+        AssertSameRows(
+            earlier.Values.Where(r => !deletedIds.Contains(r.GetProperty("id").GetInt64())),
+            lineage.Where(r => earlier.ContainsKey(r.GetProperty("id").GetInt64())));
+        var added = lineage.Where(r => !earlier.ContainsKey(r.GetProperty("id").GetInt64())).ToList();
+        long stageRows = stageFiles.Sum(f => f.RecordCount);
+        Assert.Equal(stageRows, added.Count);
+        Assert.Equal(Enumerable.Range(0, (int)stageRows).Select(i => nextRowId + i),
+            added.Select(r => r.GetProperty("_row_id").GetInt64()).OrderBy(x => x));
+        Assert.Equal(nextRowId + stageRows, committed.Metadata.NextRowId);
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, ewSnapshot, lineage);
     }
 
     /// <summary>

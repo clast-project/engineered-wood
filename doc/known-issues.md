@@ -724,8 +724,31 @@ manifest EW rewrote. Remaining gaps:
 - **No conflict validation yet (#1065).** `OverwriteFiles` and `RowDelta` only
   check that the files they remove are still in the table. Java's
   `validateFromSnapshot`, conflict filters and isolation levels are not done.
-- **New files go under one spec.** A producer lists its new data and delete
-  files under the table's default spec as of its first attempt.
+- **A file's partition spec is in memory only (#1074).** `DataFile.SpecId` is
+  the spec a file was written for, as Java's `ContentFile.specId()` is. A
+  manifest entry doesn't store it: a file read through a manifest list takes
+  that manifest's `partition_spec_id`, and `IcebergDataFileWriter` sets it.
+  A producer puts each new file in a manifest of its spec, one per spec and
+  content, so a deletion vector for a file under an older spec goes under that
+  spec, as Java lists it. A file with no `SpecId` (a record built by hand) goes
+  under the spec the change is bound to: `BasedOn`'s default spec, or else the
+  default at the first attempt. A new file's spec must still be in the table,
+  and its partition tuple must fit that spec. This is checked when the file is
+  added to a bound change, or else before the first attempt writes anything.
+- **Manifest order follows Java; manifests are never merged.** A fast append
+  (`AppendFiles`) lists its new manifests by ascending spec id, then the base
+  manifests. `OverwriteFiles` and `RowDelta` list data manifests before delete
+  manifests, new ones first. Each kind is grouped by descending spec id unless
+  `commit.manifest-merge.enabled` is `false`, as Java's `ManifestMergeManager`
+  groups them. In v3 the order decides which manifest gets which row ids.
+  Java's merge manager also combines small manifests into one, once a spec has
+  `commit.manifest.min-count-to-merge` (100) of them. EW never does, so a table
+  EW appends to often keeps one manifest per commit.
+- **`changed-partition-count` counts (spec, tuple) pairs.** Java's
+  `SnapshotSummary` counts distinct partition paths
+  (`PartitionSpec.partitionToPath`). The two differ only when two specs render
+  the same path, such as a field dropped and re-added under the same name, in
+  one commit.
 
 ### Missing features
 
