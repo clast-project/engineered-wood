@@ -408,6 +408,21 @@ def compacted():
     sql(f"INSERT INTO {t} SELECT id, concat('row', id) FROM range(30, 33)")
 
 
+def rewrite_lineage():
+    """v3, copy-on-write: one commit writes two files into one manifest; a DELETE then removes one whole file and
+    an UPDATE rewrites another, so the rewritten manifests keep EXISTING files. Iceberg Java gives a rewritten
+    manifest a new first_row_id, so its EXISTING rows use up row ids while each entry keeps its own (#1064)."""
+    t = fq("rewrite_lineage")
+    sql(f"CREATE TABLE {t} (id BIGINT, g INT) USING iceberg TBLPROPERTIES "
+        f"({tblprops(3, {**COW, 'write.distribution-mode': 'none'})})")
+    # One file per value of g, both in this commit's one manifest.
+    sql(f"INSERT INTO {t} SELECT /*+ REPARTITION(2, g) */ id, g FROM VALUES "
+        "(1L, 1), (2L, 1), (3L, 2), (4L, 2), (5L, 2) AS v(id, g)")
+    sql(f"INSERT INTO {t} VALUES (6, 3), (7, 3)")
+    sql(f"DELETE FROM {t} WHERE g = 1")
+    sql(f"UPDATE {t} SET g = 30 WHERE id = 6")
+
+
 def v1():
     """Format v1: identity and bucket partitions, then a DELETE, which v1 can only do as a copy-on-write
     rewrite."""
@@ -549,7 +564,7 @@ TABLES = [
     t_bucket, t_truncate, t_temporal, t_javatypes,
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
-    v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges,
+    v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges, rewrite_lineage,
 ]
 
 
@@ -613,6 +628,7 @@ FILTERS = {
     "variant_shred": [("gt", "id", 10)],
     "branches": [("ge", "id", 100)],
     "compacted": [("lt", "id", 10)],
+    "rewrite_lineage": [("lt", "id", 4)],
     # Filters naming a column a snapshot's schema lacks are refused by Java at that snapshot; the refusal
     # is recorded like any other answer.
     "v1": [("eq", "p", 1), ("lt", "id", 5)],

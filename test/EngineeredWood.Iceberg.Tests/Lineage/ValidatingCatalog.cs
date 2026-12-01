@@ -54,7 +54,7 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
     public Task<bool> TableExistsAsync(TableIdentifier identifier, CancellationToken ct = default) =>
         Inner.TableExistsAsync(identifier, ct);
 
-    public async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
+    public virtual async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
     {
         if (baseTable is not null && newMetadata is not null)
             await LineageValidator.ValidateAsync(resolver, baseTable.Metadata, newMetadata).ConfigureAwait(false);

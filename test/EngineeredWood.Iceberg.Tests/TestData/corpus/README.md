@@ -15,11 +15,11 @@ tables themselves (`SparkCorpusCaptureTests`):
 
 | Corpus | Writer | Tables |
 |---|---|---|
-| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 21: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the eight below |
+| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 23: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the ten below |
 | `iceberg-go/` | iceberg-go v0.8.0-rc0 | 5: the driver's scenarios (`v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow`, `v3_eqdel`), with timestamptz_ns columns |
 | `iceberg-rust/` | iceberg-rust 0.11.0 (crate `iceberg`), rustc 1.100.1 | 8: `v2_part` (identity, bucket and truncate; first snapshot expired), `v2_time` (year/month/day/hour on both sides of 1970), `v2_types` (every primitive type it writes, with extremes, NaN and nulls), `v2_evolve` (add a top-level and a nested column, drop one), `v1_v2` (v1 manifests, then upgraded), `v3_lineage` (timestamp_ns/timestamptz_ns, day(timestamptz_ns), row ids over three appends), `v3_defaults` (required, optional and nested initial defaults), `v2_v3` (upgraded to v3 after two appends). It only appends: 0.11.0 commits no overwrite, replace or delete files |
 
-The Spark tables added for Phase 1 (#954):
+The Spark tables added for Phase 1 (#954), and for Phase 2 (#1064):
 
 | Table | What it holds |
 |---|---|
@@ -32,6 +32,7 @@ The Spark tables added for Phase 1 (#954):
 | `hivepart` | a hive-layout directory (`hivepart/src/p=N/`) added with `add_files`: the identity-partition column `p` is in the paths, not the files |
 | `spec_evo` | unpartitioned → identity(part) → + bucket(2, id); position deletes under each file's own spec, and an equality delete under spec 0 that applies to files of all three |
 | `eqdel_ranges` | unpartitioned (global) equality deletes left off the data files whose key ranges they cannot overlap: ids 0-9, 100-109, null ids and 200-204 with truncated string bounds; deletes of ids 100 and 105, of the null id, and of one long string; delete files pruned by a filter through their own metrics |
+| `rewrite_lineage` | v3, copy-on-write: two files in one manifest, then a DELETE of one whole file and an UPDATE. Iceberg Java gives each rewritten manifest a new `first_row_id`, so its EXISTING rows use up row ids (the DELETE has `added-rows` 3) while each entry keeps its own. `SparkCommitReplayTests` replays it with EW's producers |
 
 ## Layout
 

@@ -590,8 +590,10 @@ public abstract class SnapshotProducer
 
         public void Add(DataFile file, bool added)
         {
-            if (added) AddedSize += file.FileSizeInBytes;
-            else RemovedSize += file.FileSizeInBytes;
+            // A DV is counted by its blob, not by the Puffin file it shares with others (Java's ScanTaskUtil.contentSizeInBytes).
+            long size = file.FileFormat == FileFormat.Puffin && file.ContentSizeInBytes is { } blob ? blob : file.FileSizeInBytes;
+            if (added) AddedSize += size;
+            else RemovedSize += size;
 
             switch (file.Content)
             {
