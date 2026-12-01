@@ -37,7 +37,7 @@ public sealed class RowDelta : SnapshotProducer
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => _addedDeletes;
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
 
-    /// <summary>Adds a data file. It must be written for the table's default partition spec.</summary>
+    /// <summary>Adds a data file. It must be written for the table's default partition spec (see <c>BasedOn</c>).</summary>
     public RowDelta AddRows(DataFile file)
     {
         ThrowIfApplied();
@@ -80,6 +80,18 @@ public sealed class RowDelta : SnapshotProducer
         if (file.Content == FileContent.Data)
             throw new ArgumentException($"Expected a delete file but got data content: {file.FilePath}", nameof(file));
         _removed.Add(file);
+        return this;
+    }
+
+    /// <summary>
+    /// Binds the change to <paramref name="table"/>, as loaded before the change's files were written for it. New
+    /// files take its default partition spec, even if another writer changes the default before the commit, and the
+    /// change is refused if the table is dropped and re-created meanwhile. Without it, both come from the table as the
+    /// first attempt finds it.
+    /// </summary>
+    public RowDelta BasedOn(TableMetadata table)
+    {
+        SetBase(table);
         return this;
     }
 

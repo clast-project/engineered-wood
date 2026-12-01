@@ -68,7 +68,9 @@ public sealed class IcebergTable
         if (files.Count == 0)
             throw new ArgumentException("The batches hold no rows: there is nothing to append.", nameof(batches));
 
-        var append = new AppendFiles(_resolver);
+        // Bound to the table the files were written for: their spec, even if another writer has changed the default
+        // since, and no commit if the table was dropped and re-created while the rows were written.
+        var append = new AppendFiles(_resolver).BasedOn(table.Metadata);
         foreach (var file in files)
             append.AppendFile(file);
         if (branch is not null)

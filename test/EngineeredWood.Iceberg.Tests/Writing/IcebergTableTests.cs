@@ -15,13 +15,15 @@ namespace EngineeredWood.Iceberg.Tests.Writing;
 public sealed class IcebergTableTests : IDisposable
 {
     private readonly string _warehouse = Path.Combine(Path.GetTempPath(), "ew_icetable_" + Guid.NewGuid().ToString("N"));
+    private readonly LocalTableFileSystem _fs;
     private readonly ValidatingFileSystemCatalog _catalog;
     private readonly TableIdentifier _id = new(Namespace.Of("db"), "t");
 
     public IcebergTableTests()
     {
         Directory.CreateDirectory(_warehouse);
-        _catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        _fs = new LocalTableFileSystem(_warehouse);
+        _catalog = TestCatalogs.FileSystem(_fs);
     }
 
     public void Dispose()
@@ -74,6 +76,55 @@ public sealed class IcebergTableTests : IDisposable
         Assert.Equal(audit.SnapshotId, audit.Table.Metadata.Refs["audit"].SnapshotId);
         Assert.Equal(14, audit.Table.Metadata.NextRowId);
     }
+
+    /// <summary>Yields <paramref name="first"/>, lets <paramref name="meanwhile"/> change the table, then yields
+    /// <paramref name="second"/>: another writer acting while the rows are being written.</summary>
+    private static async IAsyncEnumerable<RecordBatch> WithChangeBetween(RecordBatch first, Func<Task> meanwhile, RecordBatch second)
+    {
+        yield return first;
+        await meanwhile();
+        yield return second;
+    }
+
+    /// <summary>The files are written for the spec the table had when the append began; a partition field another
+    /// writer adds meanwhile does not apply to them (Copilot on #1073).</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task AppendAsync_KeepsTheSpecItsFilesWereWrittenFor(int formatVersion)
+    {
+        var table = await CreateAsync(formatVersion);
+
+        var result = await table.AppendAsync(WithChangeBetween(WriterRows.Batch(0, 10), async () =>
+        {
+            var loaded = await _catalog.LoadTableAsync(_id);
+            await _catalog.CommitTableAsync(loaded, new PartitionSpecUpdate(loaded.Metadata).AddField("id", Transform.Bucket(4)).Apply());
+        }, WriterRows.Batch(10, 5)));
+
+        var metadata = result.Table.Metadata;
+        Assert.NotEqual(0, metadata.DefaultSpecId);
+        var manifest = Assert.Single(await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), Current(metadata).ManifestList));
+        Assert.Equal(0, manifest.PartitionSpecId);
+        Assert.Equal("15", Current(metadata).Summary["total-records"]);
+    }
+
+    /// <summary>A table dropped and re-created while the rows are written is another table: it does not get them
+    /// (Copilot on #1073).</summary>
+    [Fact]
+    public async Task AppendAsync_ToATableReCreatedMeanwhile_IsRefused()
+    {
+        var table = await CreateAsync(2);
+
+        await Assert.ThrowsAsync<CommitValidationException>(() => table.AppendAsync(WithChangeBetween(WriterRows.Batch(0, 10), async () =>
+        {
+            await _catalog.DropTableAsync(_id);
+            await _catalog.CreateTableAsync(_id, WriterRows.Schema());
+        }, WriterRows.Batch(10, 5))));
+
+        Assert.Null((await table.LoadAsync()).Metadata.CurrentSnapshotId);
+    }
+
+    private static Snapshot Current(TableMetadata md) => md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
 
     [Fact]
     public async Task AppendAsync_OfNoRows_CommitsNothing()

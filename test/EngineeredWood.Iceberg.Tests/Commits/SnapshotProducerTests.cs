@@ -300,6 +300,32 @@ public class SnapshotProducerTests : IDisposable
         await catalog.CommitTableAsync(table, second);
     }
 
+    /// <summary>
+    /// <c>BasedOn</c> binds a change to the table its files were written for: they take that table's default spec,
+    /// although the first attempt finds another, and a table of another UUID (dropped and re-created) is refused
+    /// (Copilot on #1073).
+    /// </summary>
+    [Fact]
+    public async Task BasedOn_PinsTheSpecAndTheTable()
+    {
+        var (catalog, table) = await CreateAsync();
+        var append = new AppendFiles(_resolver).AppendFile(File("a")).BasedOn(table.Metadata);
+
+        var evolved = await catalog.CommitTableAsync(table, new PartitionSpecUpdate(table.Metadata).AddField("id", Transform.Bucket(4)).Apply());
+        var applied = await new TestTableOps(_resolver).ApplyAsync(append, evolved.Metadata);
+        Assert.Equal(0, (await ManifestsAsync(Current(applied)))[0].PartitionSpecId);
+
+        var other = table.Metadata with { TableUuid = Guid.NewGuid().ToString() };
+        var e = await Assert.ThrowsAsync<CommitValidationException>(
+            () => new AppendFiles(_resolver).AppendFile(File("b")).BasedOn(table.Metadata).ApplyAsync(other).AsTask());
+        Assert.Contains("dropped and re-created", e.Message);
+
+        // Without BasedOn, the table is the one the first attempt found.
+        var unbound = new AppendFiles(_resolver).AppendFile(File("c"));
+        await unbound.ApplyAsync(table.Metadata);
+        await Assert.ThrowsAsync<CommitValidationException>(() => unbound.ApplyAsync(other).AsTask());
+    }
+
     /// <summary>A catalog that lets a rival writer commit just before the first commit it is asked for.</summary>
     private sealed class RacingCatalog(ICatalog inner, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
     {
