@@ -721,9 +721,40 @@ manifest EW rewrote. Remaining gaps:
   a `first_row_id` a range when the manifest list is written. That includes a
   rewritten manifest, so its EXISTING rows use up row ids, as Java's do; each
   entry keeps the id it had, so `_row_id` doesn't change.
-- **No conflict validation yet (#1065).** `OverwriteFiles` and `RowDelta` only
-  check that the files they remove are still in the table. Java's
-  `validateFromSnapshot`, conflict filters and isolation levels are not done.
+- **Conflict validation follows Java's `OverwriteFiles` (#1065).**
+  - **Opt-in.** `OverwriteFiles` and `DeleteFiles` check other writers' commits only when asked:
+    `ValidateFromSnapshot`, `ConflictDetectionFilter`, and
+    `WithIsolation(Snapshot | Serializable)` (or `ValidateNoConflictingDeletes` /
+    `ValidateNoConflictingData`).
+  - **Java parity.** The rules are Java 1.12's, and `Commits/ConflictMatrixTests` checks them
+    against 468 scenarios that `TestData/conflicts/ConflictOracle.java` ran through Java.
+  - **Failures.** A failed check is a `CommitValidationException`, which is not retried. A lost
+    race is a `CommitFailedException`, which is.
+  - **Deviations from Java:**
+    - **A named file that is no longer in the table is refused at every level.** Java ignores
+      it unless some validation is on: it will commit a rewrite of a file that a concurrent
+      delete already removed.
+    - **`DeleteFiles` can opt in to the overwrite checks.** Java's `DeleteFiles` has no
+      isolation. The opt-in checks are the ones Java's `OverwriteFiles` runs when it adds
+      nothing, which is how Spark commits a copy-on-write DELETE.
+  - **Not done yet.** `RowDelta`'s own checks (conflicting DVs, referenced files still present)
+    come with #956.
+- **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
+  `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync`/`DeleteAsync` remove a data
+  file only when its partition, or its column metrics, prove that every row matches.
+  - **Partial matches.** A file the filter matches only in part is refused, as in Java. Rewriting
+    it is Phase 3's DELETE (#956).
+  - **Proofs are stricter than Java's.** The proof follows `StatisticsEvaluator.ProvesEveryRowTrue`.
+    It does not prove a literal whose type differs from the column's (a `long` against an
+    `int`), so such a filter can be refused where Java would match whole files.
+- **Merging commits drop delete files that apply to nothing, as Java does.** `OverwriteFiles`,
+  `DeleteFiles` and `RowDelta` remove the deletion vectors of the data files they remove.
+  They also remove every delete file whose data sequence number is below that of every data
+  manifest kept. These removals show up in the summary's `removed-*` fields.
+- **Expiring a snapshot keeps its children's `parent-snapshot-id`, as Java does.** A child's id
+  for an expired parent now dangles, as it does after Java's expiry. That lets a commit
+  validated from the expired snapshot see that the history since then is complete. EW
+  previously cleared the parent id.
 - **A file's partition spec is in memory only (#1074).** `DataFile.SpecId` is
   the spec a file was written for, as Java's `ContentFile.specId()` is. A
   manifest entry doesn't store it: a file read through a manifest list takes

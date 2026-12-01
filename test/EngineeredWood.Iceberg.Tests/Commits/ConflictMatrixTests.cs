@@ -24,11 +24,11 @@ namespace EngineeredWood.Iceberg.Tests.Commits;
 public class ConflictMatrixTests : IDisposable
 {
     private const string Data = "s3://bucket/db/t/data/";
-    private static readonly Schema TableSchema = new(0, [
+    internal static readonly Schema TableSchema = new(0, [
         new NestedField(1, "id", IcebergType.Int, true),
         new NestedField(2, "p", IcebergType.Int, true),
     ]);
-    private static readonly PartitionSpec Spec = new(0, [new PartitionField(2, 1000, "p", Transform.Identity)]);
+    internal static readonly PartitionSpec Spec = new(0, [new PartitionField(2, 1000, "p", Transform.Identity)]);
 
     private readonly string _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-conflicts-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
@@ -309,17 +309,17 @@ public class ConflictMatrixTests : IDisposable
 
     // ── Files, as ConflictOracle.java builds them ──
 
-    private static DataFile F1 => DataFile("f1", 1, 10, 1, 10);
-    private static DataFile F2 => DataFile("f2", 1, 5, 11, 15);
-    private static DataFile F3 => DataFile("f3", 2, 7, 21, 27);
-    private static DataFile R1 => DataFile("r1", 1, 9, 2, 10);
+    internal static DataFile F1 => DataFile("f1", 1, 10, 1, 10);
+    internal static DataFile F2 => DataFile("f2", 1, 5, 11, 15);
+    internal static DataFile F3 => DataFile("f3", 2, 7, 21, 27);
+    internal static DataFile R1 => DataFile("r1", 1, 9, 2, 10);
 
     private static PartitionData Partition(int p) => new([new PartitionValue(1000, "p", IcebergType.Int, p)]);
 
     private static byte[] Bound(int value) => BitConverter.GetBytes(value); // little-endian on every supported platform
 
     /// <summary>A data file with exact id bounds, in partition p. Its size is 1000 + its row count.</summary>
-    private static DataFile DataFile(string name, int p, long rows, int minId, int maxId) => new()
+    internal static DataFile DataFile(string name, int p, long rows, int minId, int maxId) => new()
     {
         FilePath = Data + name + ".parquet",
         FileFormat = FileFormat.Parquet,
@@ -333,7 +333,7 @@ public class ConflictMatrixTests : IDisposable
     };
 
     /// <summary>Two deleted positions of the named data file: a deletion vector in v3, a Parquet position delete in v2.</summary>
-    private static DataFile PositionDelete(int version, string dataFile, int p) => version >= 3
+    internal static DataFile PositionDelete(int version, string dataFile, int p) => version >= 3
         ? new()
         {
             Content = FileContent.PositionDeletes,

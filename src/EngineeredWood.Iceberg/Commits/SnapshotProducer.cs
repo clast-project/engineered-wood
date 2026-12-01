@@ -10,7 +10,7 @@ using EngineeredWood.IO;
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
-/// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>,
+/// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>, <see cref="DeleteFiles"/>,
 /// <see cref="OverwriteFiles"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
 ///
 /// <para><see cref="ApplyAsync"/> computes the new table metadata from the current one, and can run more than

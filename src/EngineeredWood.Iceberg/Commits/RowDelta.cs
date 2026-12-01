@@ -14,8 +14,10 @@ namespace EngineeredWood.Iceberg;
 /// delete files and no data files, and <c>overwrite</c> otherwise.</para>
 ///
 /// <para>Every file to remove must still be in the table, or the commit fails with
-/// <see cref="CommitValidationException"/>. Iceberg Java's conflict checks (new deletes against the data files this
-/// change relies on, and a DV replaced by a concurrent writer) are not done yet (#1065).</para>
+/// <see cref="CommitValidationException"/>. As in Java, the commit also drops the deletion vectors of the data files it
+/// removes, and delete files older than every data file it keeps. Iceberg Java's row-delta conflict checks (new
+/// deletes against the data files this change relies on, and a DV replaced by a concurrent writer) come with
+/// row-level DML (#956), on the model <see cref="OverwriteFiles"/> uses.</para>
 /// </summary>
 public sealed class RowDelta : SnapshotProducer
 {

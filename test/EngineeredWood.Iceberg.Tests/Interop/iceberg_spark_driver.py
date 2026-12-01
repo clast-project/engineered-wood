@@ -305,8 +305,31 @@ class V3Evolved:
     more = [("insert", None, "SELECT id, concat('row', id), 2 FROM range(300, 304)"), ("delete", None, "id IN (4, 21)")]
 
 
+class V3Overwrite:
+    """v3, merge-on-read, partitioned by part, with deletion vectors in every partition. EW overwrites part = 1 by
+    filter with the stage's rows (OverwriteFiles, #1065), which removes that partition's files and their DVs, then
+    deletes part = 2 by filter (DeleteFiles). Every surviving row keeps its _row_id and sequence number."""
+
+    name = "v3_overwrite"
+    predicates = ["part = 1", "part = 2", "id >= 500", "id = 3"]
+    lineage = True
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING, part INT) USING iceberg PARTITIONED BY (part) "
+             f"TBLPROPERTIES ({_props(3, MOR)})")
+        if staged:
+            _sql(f"INSERT INTO {t} SELECT id, concat('new', id), 1 FROM range(500, 510)")
+            return
+        for start in (0, 30):
+            _sql(f"INSERT INTO {t} SELECT id, concat('row', id), CAST(id % 3 AS INT) FROM range({start}, {start + 30})")
+        _sql(f"DELETE FROM {t} WHERE id % 7 = 0")
+
+    more = [("insert", None, "SELECT id, concat('row', id), 0 FROM range(300, 310)"), ("delete", None, "id = 3")]
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved)}
+                                 V3Evolved, V3Overwrite)}
 
 
 # ── What Spark reads ──

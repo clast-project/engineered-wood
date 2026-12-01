@@ -327,7 +327,7 @@ public class SnapshotProducerTests : IDisposable
     }
 
     /// <summary>A catalog that lets a rival writer commit just before the first commit it is asked for.</summary>
-    private sealed class RacingCatalog(ICatalog inner, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
+    internal sealed class RacingCatalog(ICatalog inner, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
     {
         private bool _raced;
 
