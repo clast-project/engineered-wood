@@ -29,10 +29,12 @@ internal sealed class PartitionKeys
         for (int i = 0; i < spec.Fields.Count; i++)
         {
             var field = spec.Fields[i];
-            if (field.SourceIds is not null || field.Transform is UnknownTransform)
+            // v3 may spell a single source as "source-ids": [id], which SourceId already holds.
+            bool multiArgument = field.SourceIds is { Count: > 1 };
+            if (multiArgument || field.Transform is UnknownTransform)
                 throw new NotSupportedException(
                     $"Partition field {field.FieldId} ({field.Name}) has transform {Serialization.TransformConverter.Format(field.Transform)}" +
-                    (field.SourceIds is not null ? " over several source columns" : "") + ", which this writer cannot evaluate.");
+                    (multiArgument ? " over several source columns" : "") + ", which this writer cannot evaluate.");
             if (field.Transform is VoidTransform)
             {
                 // Always null, so its source is not read: it may since have been dropped, and its type is the one the

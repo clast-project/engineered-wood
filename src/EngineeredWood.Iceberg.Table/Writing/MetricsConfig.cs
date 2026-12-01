@@ -140,7 +140,7 @@ internal sealed class MetricsConfig
         {
             foreach (var field in sortOrder.Fields)
             {
-                if (field.SourceIds is null && PreservesOrder(field.Transform) && names.TryGetValue(field.SourceId, out string? name))
+                if (field.SourceIds is not { Count: > 1 } && PreservesOrder(field.Transform) && names.TryGetValue(field.SourceId, out string? name))
                     columns[name] = MetricsMode.Default;
             }
         }

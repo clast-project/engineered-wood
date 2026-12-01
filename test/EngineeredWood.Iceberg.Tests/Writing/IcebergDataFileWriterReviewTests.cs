@@ -262,4 +262,35 @@ public sealed class IcebergDataFileWriterReviewTests : IDisposable
         Assert.Equal(IcebergType.String, value.Type);
         Assert.Equal(_location + "/data/" + Path.GetFileName(file.FilePath), file.FilePath);
     }
+
+    [Fact]
+    public async Task ASingleSourceIdsPartitionFieldIsEvaluated()
+    {
+        // v3 may spell one source as "source-ids": [2]; only a field over several sources cannot be evaluated.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "p", IcebergType.String, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "p", Transform.Identity, SourceIds: [2])]);
+        var table = TableMetadata.Create(schema, spec, location: _location, formatVersion: 3);
+
+        var ids = new Int64Array.Builder().Append(1).Append(2).Build();
+        var ps = new StringArray.Builder().Append("a").Append("a").Build();
+        var file = await WriteOneAsync(table, new RecordBatch(
+            new Apache.Arrow.Schema.Builder()
+                .Field(new Field("id", A.Int64Type.Default, false))
+                .Field(new Field("p", A.StringType.Default, true))
+                .Build(),
+            [ids, ps], 2));
+
+        Assert.Equal("a", Assert.Single(file.Partition!.Values).Value);
+        Assert.Equal(_location + "/data/p=a/" + Path.GetFileName(file.FilePath), file.FilePath);
+
+        var multi = table with
+        {
+            PartitionSpecs = [new PartitionSpec(0, [new PartitionField(1, 1000, "p", Transform.Identity, SourceIds: [1, 2])])],
+        };
+        Assert.Throws<NotSupportedException>(() => new IcebergDataFileWriter(multi, _resolver));
+    }
 }

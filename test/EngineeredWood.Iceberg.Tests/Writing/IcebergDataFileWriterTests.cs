@@ -353,10 +353,14 @@ public sealed class IcebergDataFileWriterTests : IDisposable
         Assert.Equal(-0.75, BitConverter.ToDouble(file.UpperBounds[6], 0));
     }
 
-    [Fact]
-    public async Task PastTheInferredColumnLimitOnlyTheFirstColumnsAndSortedOnesGetMetrics()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PastTheInferredColumnLimitOnlyTheFirstColumnsAndSortedOnesGetMetrics(bool sourceIds)
     {
-        var order = new SortOrder(1, [new SortField(6, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)]);
+        // v3 may spell the one source as "source-ids": [6].
+        var order = new SortOrder(1,
+            [new SortField(6, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst, sourceIds ? [6] : null)]);
         var table = Table(
             properties: new() { ["write.metadata.metrics.max-inferred-column-defaults"] = "2" },
             sortOrder: order);
