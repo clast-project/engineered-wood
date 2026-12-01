@@ -17,6 +17,8 @@
 //     properties, or the exception.
 //   - "update": a table created at "from", then UpdateProperties with "set" and "remove"; records the same.
 //   - "upgrade": TableMetadata.buildFrom(v"from").upgradeFormatVersion("to").
+//   - "upgrade_loaded": metadata JSON of a v"from" table that carries a "next-row-id" (meaningless below v3), read with
+//     TableMetadataParser and upgraded to "to"; records the version and next-row-id Java gives it.
 //   - "lineage": a table created at "from" gets an append of 5 rows, is upgraded by setting format-version to "to",
 //     then gets an append of 3 rows; records each snapshot's first-row-id and added-rows, and next-row-id.
 
@@ -34,6 +36,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.SortOrder;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.UpdateProperties;
 import org.apache.iceberg.catalog.Namespace;
@@ -77,6 +80,8 @@ public class FormatVersionOracle {
     // -- Upgrade --
     for (int from = 1; from <= 3; from++)
       for (int to = 0; to <= 4; to++) upgrade(from, to);
+    for (int from = 1; from <= 2; from++)
+      for (int to = from; to <= 3; to++) upgradeLoaded(from, to);
 
     // -- Lineage across an upgrade --
     lineage("1", "3");
@@ -124,6 +129,20 @@ public class FormatVersionOracle {
           SCHEMA, PartitionSpec.unpartitioned(), SortOrder.unsorted(), "file:/t", Map.of("format-version", "" + from));
       return TableMetadata.buildFrom(base).upgradeFormatVersion(to).build();
     });
+  }
+
+  static final String STALE_METADATA = "{\"format-version\":%d,\"table-uuid\":\"f2421770-dd06-4eff-b004-b1a4f73a0468\","
+      + "\"location\":\"file:/t\",\"last-sequence-number\":0,\"last-updated-ms\":1,\"last-column-id\":1,\"current-schema-id\":0,"
+      + "\"schemas\":[{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":true,\"type\":\"int\"}]}],"
+      + "\"default-spec-id\":0,\"partition-specs\":[{\"spec-id\":0,\"fields\":[]}],\"last-partition-id\":999,"
+      + "\"default-sort-order-id\":0,\"sort-orders\":[{\"order-id\":0,\"fields\":[]}],\"properties\":{},"
+      + "\"current-snapshot-id\":null,\"next-row-id\":7,\"refs\":{},\"snapshots\":[],\"snapshot-log\":[],\"metadata-log\":[]}";
+
+  static void upgradeLoaded(int from, int to) {
+    String json = String.format(STALE_METADATA, from);
+    out.add("{\"op\": \"upgrade_loaded\", \"from\": " + from + ", \"to\": " + to + ", \"metadata\": " + quote(json)
+        + ", \"format_version\": " + TableMetadata.buildFrom(TableMetadataParser.fromJson(json)).upgradeFormatVersion(to).build().formatVersion()
+        + ", \"next_row_id\": " + (to >= 3 ? TableMetadata.buildFrom(TableMetadataParser.fromJson(json)).upgradeFormatVersion(to).build().nextRowId() : null) + "}");
   }
 
   static void lineage(String from, String to) {

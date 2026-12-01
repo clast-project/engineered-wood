@@ -74,6 +74,7 @@ public class FormatVersionTests : IDisposable
     public static TheoryData<int, string> UpdateCases() => Data("update");
     public static TheoryData<int, string> UpgradeCases() => Data("upgrade");
     public static TheoryData<int, string> LineageCases() => Data("lineage");
+    public static TheoryData<int, string> UpgradeLoadedCases() => Data("upgrade_loaded");
 
     private static Dictionary<string, string> Strings(JsonElement obj) =>
         obj.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!);
@@ -89,6 +90,7 @@ public class FormatVersionTests : IDisposable
         Assert.Equal(36, Cases("update").Count);
         Assert.Equal(15, Cases("upgrade").Count);
         Assert.Equal(3, Cases("lineage").Count);
+        Assert.Equal(5, Cases("upgrade_loaded").Count);
     }
 
     /// <summary>
@@ -246,6 +248,34 @@ public class FormatVersionTests : IDisposable
 
         await AssertMatchesJavaAsync(java, () =>
             Task.FromResult(TableMetadata.Create(IdSchema, formatVersion: from).UpgradeFormatVersion(to)));
+    }
+
+    /// <summary>
+    /// A v1 or v2 table that carries a <c>next-row-id</c> (meaningless below v3; Java's parser does not read it) starts
+    /// row lineage at 0 when upgraded to v3, as Java's does. Carrying the stale value would give the first v3
+    /// commit's rows ids from it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UpgradeLoadedCases))]
+    public async Task UpgradeOfLoadedMetadata_MatchesJava(int index, string label)
+    {
+        _ = label;
+        var java = Cases("upgrade_loaded")[index];
+        var loaded = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(java.GetProperty("metadata").GetString()!);
+        int to = java.GetProperty("to").GetInt32();
+        var upgraded = loaded.UpgradeFormatVersion(to);
+        Assert.Equal(java.GetProperty("format_version").GetInt32(), upgraded.FormatVersion);
+        if (to < 3)
+            return;
+
+        Assert.Equal(java.GetProperty("next_row_id").GetInt64(), upgraded.NextRowId);
+        // The upgrade itself is a valid commit: the old table's next-row-id is no lineage to go back from.
+        await LineageValidator.ValidateAsync(_resolver, loaded, upgraded);
+        var md = (await new TestTableOps(_resolver).AppendFilesAsync(
+            upgraded with { Location = StorageLocation.Parse(_warehouse).Combine("t").ToString() }, [File("a", 5)]));
+        await LineageValidator.ValidateAsync(_resolver, upgraded, md);
+        var snapshot = md.Snapshots.Single();
+        Assert.Equal((0L, 5L, 5L), (snapshot.FirstRowId!.Value, snapshot.AddedRows!.Value, md.NextRowId!.Value));
     }
 
     [Fact]

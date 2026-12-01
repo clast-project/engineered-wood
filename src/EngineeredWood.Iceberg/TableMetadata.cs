@@ -106,7 +106,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <summary>
     /// <para>Upgrades the table to <paramref name="formatVersion"/>, as Iceberg Java's
     /// <c>TableMetadata.Builder.upgradeFormatVersion</c> does: only the version changes (and, for v3, row lineage
-    /// starts at <c>next-row-id</c> 0). The same version returns this metadata unchanged. Setting the
+    /// starts at <c>next-row-id</c> 0, whatever <c>next-row-id</c> the older table carried). The same version returns this metadata unchanged. Setting the
     /// <c>format-version</c> property through <see cref="PropertiesUpdate"/> takes this path too.</para>
     /// <para>No file is rewritten. The first commit to a v3 table gives row ids to the data manifests it carries over,
     /// as Java's does.</para>
@@ -128,7 +128,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         {
             FormatVersion = formatVersion,
             LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            NextRowId = formatVersion >= 3 ? NextRowId ?? 0 : NextRowId,
+            // Row lineage starts at 0. A next-row-id a v1 or v2 table carries means nothing (Java's parser does not
+            // even read it below v3), so it is not carried into the v3 table.
+            NextRowId = formatVersion >= 3 ? 0 : NextRowId,
         };
     }
 
