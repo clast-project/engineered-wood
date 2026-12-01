@@ -48,11 +48,18 @@ internal static class SchemaDefaults
         {
             problem = "a struct's default may only be null or {}, and a list's or map's only null";
         }
+        else if (field.Type is GeometryType or GeographyType)
+        {
+            // Java refuses any non-null default of these types when it loads the table.
+            problem = "a geometry's or geography's default may only be null";
+        }
         else
         {
             try
             {
-                SingleValueJson.Parse(field.Type, json);
+                // Validate, not Parse: a well-formed date or timestamp outside the years .NET's types hold is a
+                // value Java reads (a date of +10000-01-01, say); refusing it would make the whole table unloadable.
+                SingleValueJson.Validate(field.Type, json);
             }
             catch (Exception e) when (e is FormatException or NotSupportedException or ArgumentException)
             {

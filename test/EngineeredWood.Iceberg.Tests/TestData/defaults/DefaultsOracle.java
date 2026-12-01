@@ -20,7 +20,8 @@
 //
 // Operations: {"op": "add", "name", "type", "required", "default"?}, {"op": "update_default", "name", "default"}
 // (null clears it), {"op": "promote", "name", "type"}, {"op": "rename", "name", "to"}, {"op": "optional", "name"},
-// {"op": "delete", "name"}, {"op": "allow_incompatible"}.
+// {"op": "delete", "name"}, {"op": "allow_incompatible"}. An "update_default" may name "as", the type its literal is
+// a value of; without it the literal is of the column's type in the pending schema.
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
@@ -105,6 +106,12 @@ public class DefaultsOracle {
       load(3, field(type, false, "initial-default", "\"00\""));
       load(3, field(type, false, "write-default", "\"00\""));
     }
+    // Dates and timestamps outside the years 1 to 9999 (.NET's DateTime range) are still values.
+    load(3, field("date", false, "write-default", "\"+10000-01-01\""));
+    load(3, field("date", false, "initial-default", "\"-0001-01-01\""));
+    load(3, field("timestamp", false, "write-default", "\"+10000-01-01T00:00:00\""));
+    load(3, field("timestamptz", false, "write-default", "\"+10000-01-01T00:00:00+00:00\""));
+    load(3, field("timestamp_ns", false, "write-default", "\"+10000-01-01T00:00:00\""));
 
     // -- UpdateSchema: one default of each type --
     for (String[] t : TYPES) {
@@ -136,6 +143,16 @@ public class DefaultsOracle {
     update(3, List.of(List.of(y5), List.of("{\"op\":\"delete\",\"name\":\"y\"}"), List.of(add("y", "int", false, "6"))));
     update(2, List.of(List.of(add("y", "timestamp_ns", false, null))));
     update(2, List.of(List.of(add("y", "unknown", false, null))));
+
+    // -- UpdateSchema: a promotion and a default in one update; the default is cast to the type at its call --
+    update(3, List.of(List.of(promote("x", "long"), updateDefaultAs("x", "3000000000", "long"))));
+    update(3, List.of(List.of(updateDefaultAs("x", "3000000000", "long"), promote("x", "long"))));
+    update(3, List.of(List.of(updateDefaultAs("x", "5", "int"), promote("x", "long"))));
+    update(3, List.of(List.of(promote("x", "long"), updateDefaultAs("x", "5", "int"))));
+    update(3, List.of(List.of(add("d", "decimal(9, 2)", false, null)),
+        List.of(promote("d", "decimal(18, 2)"), updateDefaultAs("d", "\"12345678901.25\"", "decimal(18, 2)"))));
+    update(3, List.of(List.of(add("f", "float", false, null)), List.of(promote("f", "double"), updateDefaultAs("f", "0.1", "double"))));
+    update(3, List.of(List.of(add("f", "float", false, null)), List.of(updateDefaultAs("f", "0.1", "float"), promote("f", "double"))));
 
     // -- UpdateSchema: promotions, with and without a default --
     String[][] promotions = {
@@ -169,6 +186,10 @@ public class DefaultsOracle {
 
   static String updateDefault(String name, String deflt) {
     return "{\"op\":\"update_default\",\"name\":\"" + name + "\",\"default\":" + (deflt == null ? "null" : deflt) + "}";
+  }
+
+  static String updateDefaultAs(String name, String deflt, String as) {
+    return "{\"op\":\"update_default\",\"name\":\"" + name + "\",\"default\":" + deflt + ",\"as\":\"" + as + "\"}";
   }
 
   static String promote(String name, String type) {
@@ -222,7 +243,7 @@ public class DefaultsOracle {
         break;
       }
       case "update_default": {
-        Type type = typeOf(update, name);
+        Type type = op.has("as") ? Types.fromPrimitiveString(op.get("as").asText()) : typeOf(update, name);
         update.updateColumnDefault(name, op.get("default").isNull() ? null : literal(type, op.get("default")));
         break;
       }

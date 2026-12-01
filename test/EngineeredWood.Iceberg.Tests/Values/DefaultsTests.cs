@@ -49,8 +49,8 @@ public class DefaultsTests
     public void TheVectorsCoverEveryType()
     {
         // Regenerate with DefaultsOracle.java if these change.
-        Assert.Equal(110, Cases("load").Count);
-        Assert.Equal(126, Cases("update").Count);
+        Assert.Equal(115, Cases("load").Count);
+        Assert.Equal(133, Cases("update").Count);
         Assert.Contains(Cases("update"), c => c.TryGetProperty("error", out _));
         Assert.Contains(Cases("update"), c => !c.TryGetProperty("error", out _));
     }
@@ -137,6 +137,26 @@ public class DefaultsTests
         Assert.Throws<InvalidDataException>(() => TableMetadata.Create(invalid, formatVersion: 3));
     }
 
+    /// <summary>
+    /// A column added with a type whose fields carry defaults of their own: a default that is not a value of its
+    /// field's type is refused when the update is applied, so it never reaches a committed table (which would then not
+    /// load). Java cannot even build such a field.
+    /// </summary>
+    [Fact]
+    public void AnAddedStructWithAnInvalidNestedDefault_IsRefused()
+    {
+        using var text = JsonDocument.Parse("\"x\"");
+        using var five = JsonDocument.Parse("5");
+        var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Int, true)]), formatVersion: 3);
+        StructType Struct(JsonElement d) => new([new NestedField(3, "a", IcebergType.Int, false, WriteDefault: d)]);
+
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new SchemaUpdate(md).AddColumn("s", Struct(text.RootElement.Clone())).Apply());
+        Assert.Contains("write-default", ex.Message);
+        var applied = new SchemaUpdate(md).AddColumn("s", Struct(five.RootElement.Clone())).Apply();
+        Assert.Equal("5", ((StructType)applied.Schemas[^1].Fields[1].Type).Fields[0].WriteDefault!.Value.GetRawText());
+    }
+
     // ── Update ──
 
     [Theory]
@@ -176,6 +196,11 @@ public class DefaultsTests
                 string javaMessage = error.Substring("IllegalStateException: ".Length);
                 Assert.StartsWith(javaMessage.Split('\n')[0], ex.Message);
                 Assert.Equal(javaMessage.Split('\n')[1].Split('(')[0], ex.Message.Split('\n')[1].Split('(')[0]);
+            }
+            else if (!error.StartsWith("IllegalArgumentException: "))
+            {
+                // Java fails some casts from inside its literals ("AboveMax has no value"); EW refuses the argument.
+                Assert.IsAssignableFrom<ArgumentException>(ex);
             }
             else
             {
@@ -222,10 +247,11 @@ public class DefaultsTests
             case "update_default":
             {
                 var d = op.GetProperty("default");
-                // As the oracle does: the default of the column's type, an int for a column that does not exist, and
-                // a bare number for a nested column (which takes no default).
-                var type = metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields
-                    .FirstOrDefault(f => f.Name == name)?.Type ?? IcebergType.Int;
+                // As the oracle does: a literal of the type "as" names, else of the column's type, an int for a column
+                // that does not exist, and a bare number for a nested column (which takes no default).
+                var type = op.TryGetProperty("as", out var asType) ? ParseType(asType.GetString()!)
+                    : metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields
+                        .FirstOrDefault(f => f.Name == name)?.Type ?? IcebergType.Int;
                 LiteralValue? value = d.ValueKind == JsonValueKind.Null ? (LiteralValue?)null
                     : type is NestedType ? LiteralValue.Of(d.GetInt32())
                     : SingleValueJson.Parse(type, d);
@@ -281,6 +307,19 @@ public class DefaultsTests
 
     private static IcebergType ParseTypeJson(JsonElement type) => IcebergJsonSerializer.Deserialize<IcebergType>(type.GetRawText());
 
+    private static bool IsInDotNetRange(IcebergType type, JsonElement value)
+    {
+        try
+        {
+            SingleValueJson.Parse(type, value);
+            return true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     private static void AssertSameDefault(IcebergType type, JsonElement? java, JsonElement? ours, string what)
     {
         bool javaHas = java is { ValueKind: not JsonValueKind.Null };
@@ -288,9 +327,11 @@ public class DefaultsTests
         Assert.True(javaHas == oursHas, $"{what}: Java {java?.GetRawText() ?? "none"}, EW {ours?.GetRawText() ?? "none"}");
         if (!javaHas)
             return;
-        Assert.True(
-            SingleValueJson.Parse(type, java!.Value).Equals(SingleValueJson.Parse(type, ours!.Value)),
-            $"{what}: Java {java.Value.GetRawText()}, EW {ours!.Value.GetRawText()}");
+        // A date or timestamp outside .NET's years has no LiteralValue; its text is compared below.
+        if (type is not (DateType or TimestampType or TimestamptzType) || IsInDotNetRange(type, java!.Value))
+            Assert.True(
+                SingleValueJson.Parse(type, java!.Value).Equals(SingleValueJson.Parse(type, ours!.Value)),
+                $"{what}: Java {java.Value.GetRawText()}, EW {ours!.Value.GetRawText()}");
         // EW writes what Java writes, but binary as lower-case hex (as the spec's example does).
         Assert.Equal(java.Value.GetRawText().ToLowerInvariant(), ours.Value.GetRawText().ToLowerInvariant());
     }

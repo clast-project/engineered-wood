@@ -29,7 +29,9 @@ public sealed class SchemaUpdate
     private readonly Dictionary<string, string> _renamedColumns = []; // old -> new
     private readonly Dictionary<string, IcebergType> _typeUpdates = [];
     private readonly HashSet<string> _madeOptional = [];
-    private readonly Dictionary<string, JsonElement?> _writeDefaults = []; // existing column -> new write-default
+    // Existing column -> new write-default, and the type it is a value of: the column's type when it was set, so a
+    // promotion in the same update converts a default set before it and leaves one set after it as it is.
+    private readonly Dictionary<string, (JsonElement? Json, IcebergType Type)> _writeDefaults = [];
     private string[]? _identifierFieldNames;
     private bool _allowIncompatibleChanges;
 
@@ -90,7 +92,9 @@ public sealed class SchemaUpdate
     /// <summary>
     /// Sets a column's <c>write-default</c>, the value a writer gives a row that leaves the column out, or clears it
     /// with <see langword="null"/>. Its <c>initial-default</c> does not change. A column added in this update may be
-    /// named too.
+    /// named too. As in Iceberg Java, the value must be one of the column's type as it stands at this call: after an
+    /// <see cref="UpdateColumnType"/> in the same update, the promoted type; before one, the original type, and the
+    /// promotion then converts it.
     /// </summary>
     /// <exception cref="ArgumentException">There is no such column, it is nested (a struct, list or map takes no
     /// default), or the value is not one of its type's.</exception>
@@ -100,13 +104,14 @@ public sealed class SchemaUpdate
         int added = _addedColumns.FindIndex(f => f.Name == name);
         var type = added >= 0
             ? _addedColumns[added].Type
+            : _typeUpdates.TryGetValue(name, out var pending) ? pending
             : _current.Fields.FirstOrDefault(f => f.Name == name)?.Type
               ?? throw new ArgumentException($"Cannot update missing column: {name}", nameof(name));
         var json = DefaultJson(type, defaultValue);
         if (added >= 0)
             _addedColumns[added] = _addedColumns[added] with { WriteDefault = json };
         else
-            _writeDefaults[name] = json;
+            _writeDefaults[name] = (json, type);
         return this;
     }
 
@@ -174,7 +179,8 @@ public sealed class SchemaUpdate
     }
 
     /// <summary>Applies all pending changes and returns updated table metadata with a new schema version.</summary>
-    /// <exception cref="ArgumentException">A type change is not a promotion Iceberg Java allows.</exception>
+    /// <exception cref="ArgumentException">A type change is not a promotion Iceberg Java allows, or a field of an added
+    /// column has a default that is not a value of its type.</exception>
     /// <exception cref="InvalidOperationException">The new schema has a type or a non-null <c>initial-default</c>
     /// the table's format version does not allow.</exception>
     public TableMetadata Apply()
@@ -188,8 +194,10 @@ public sealed class SchemaUpdate
 
             var updated = field;
 
+            // The write-default's own type: the column's, or the type it had when a default was set in this update.
+            var writeDefaultType = field.Type;
             if (_writeDefaults.TryGetValue(field.Name, out var writeDefault))
-                updated = updated with { WriteDefault = writeDefault };
+                (updated, writeDefaultType) = (updated with { WriteDefault = writeDefault.Json }, writeDefault.Type);
 
             if (_renamedColumns.TryGetValue(field.Name, out var newName))
                 updated = updated with { Name = newName };
@@ -201,7 +209,7 @@ public sealed class SchemaUpdate
                 {
                     Type = newType,
                     InitialDefault = Promote(field.Type, newType, updated.InitialDefault),
-                    WriteDefault = Promote(field.Type, newType, updated.WriteDefault),
+                    WriteDefault = Promote(writeDefaultType, newType, updated.WriteDefault),
                 };
             }
 
@@ -226,6 +234,17 @@ public sealed class SchemaUpdate
 
         var newSchemaId = _metadata.Schemas.Max(s => s.SchemaId) + 1;
         var newSchema = new Schema(newSchemaId, fields, identifierFieldIds);
+        try
+        {
+            // An added column's type may carry defaults of its own (a struct's fields); one that is not a value of its
+            // type would make the committed table unloadable. Java cannot even build such a field.
+            SchemaDefaults.Validate(newSchema);
+        }
+        catch (InvalidDataException e)
+        {
+            throw new ArgumentException(e.Message, e);
+        }
+
         SchemaDefaults.CheckCompatibility(newSchema, _metadata.FormatVersion);
 
         var schemas = _metadata.Schemas.ToList();
