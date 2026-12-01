@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO.Local;
 
 namespace EngineeredWood.Iceberg.Tests.Catalog;
@@ -8,7 +9,7 @@ namespace EngineeredWood.Iceberg.Tests.Catalog;
 public class FileSystemCatalogTests : IDisposable
 {
     private readonly string _warehouse;
-    private readonly FileSystemCatalog _catalog;
+    private readonly ValidatingFileSystemCatalog _catalog;
     private readonly Namespace _ns = Namespace.Of("db");
     private readonly Schema _schema = new(0, [
         new NestedField(1, "id", IcebergType.Long, true),
@@ -19,7 +20,7 @@ public class FileSystemCatalogTests : IDisposable
     {
         _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-warehouse-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_warehouse);
-        _catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        _catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
     }
 
     public void Dispose()
@@ -190,7 +191,7 @@ public class FileSystemCatalogTests : IDisposable
         await _catalog.CreateTableAsync(id, _schema);
 
         // Create a fresh catalog pointing to same warehouse
-        var catalog2 = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var catalog2 = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
 
         Assert.True(await catalog2.NamespaceExistsAsync(_ns));
         var table = await catalog2.LoadTableAsync(id);

@@ -55,7 +55,7 @@ public static class CatalogCommitExtensions
     /// another writer commits first (<see cref="CommitFailedException"/>), waits, reloads and applies
     /// <paramref name="update"/> again to the newer metadata, up to the retry limit.</para>
     /// <para><paramref name="update"/> must therefore derive everything from the metadata it is given (as
-    /// <see cref="Manifest.TableOperations"/>'s methods do: parent snapshot, sequence number and carried-forward
+    /// <see cref="SnapshotProducer.ApplyAsync"/> does: parent snapshot, sequence number, row ids and carried-forward
     /// manifests all come from it), and may run more than once. It should throw
     /// <see cref="CommitValidationException"/> when the change no longer applies, which is not retried.
     /// Files an abandoned attempt wrote are left in place, for orphan-file cleanup.</para>

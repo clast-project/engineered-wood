@@ -1,0 +1,66 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
+
+namespace EngineeredWood.Iceberg;
+
+/// <summary>
+/// <para>Appends data files to a table as a new <c>append</c> snapshot: Iceberg Java's fast append. The new files
+/// go into one new manifest, and every manifest of the base snapshot is carried over as it is.</para>
+/// <para>An append conflicts with nothing, so a retry after a concurrent commit always succeeds. See
+/// <see cref="SnapshotProducer"/> for what a retry recomputes and for row lineage.</para>
+/// </summary>
+/// <example>
+/// <code>
+/// var table = await new AppendFiles(resolver).AppendFile(file).CommitAsync(catalog, identifier);
+/// </code>
+/// </example>
+public sealed class AppendFiles : SnapshotProducer
+{
+    private readonly List<DataFile> _files = [];
+
+    /// <summary>Creates an append that reads and writes manifests through <paramref name="resolver"/>.</summary>
+    public AppendFiles(StorageResolver resolver) : base(resolver) { }
+
+    private protected override string Operation => "append";
+    private protected override bool DropsManifestsWithoutLiveFiles => false;
+    private protected override IReadOnlyList<DataFile> AddedDataFiles => _files;
+    private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
+    private protected override IReadOnlyList<DataFile> RemovedFiles => [];
+
+    /// <summary>Adds a data file to append. It must be written for the table's default partition spec.</summary>
+    public AppendFiles AppendFile(DataFile file)
+    {
+        ThrowIfApplied();
+        ValidateNewFile(file, nameof(file));
+        if (file.Content != FileContent.Data)
+            throw new ArgumentException(
+                $"Cannot append '{file.FilePath}': it is a {file.Content} file; add delete files with {nameof(RowDelta)}.",
+                nameof(file));
+        _files.Add(file);
+        return this;
+    }
+
+    /// <summary>Commits to <paramref name="branch"/> instead of <c>main</c>. A branch that does not exist is created
+    /// from the current snapshot.</summary>
+    public AppendFiles ToBranch(string branch)
+    {
+        SetTargetBranch(branch);
+        return this;
+    }
+
+    /// <summary>Sets a property in the snapshot's summary.</summary>
+    public AppendFiles Set(string property, string value)
+    {
+        SetProperty(property, value);
+        return this;
+    }
+
+    private protected override void ValidateInputs()
+    {
+        if (_files.Count == 0)
+            throw new InvalidOperationException("Nothing to append: add at least one data file.");
+    }
+}

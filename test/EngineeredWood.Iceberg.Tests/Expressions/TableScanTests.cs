@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.Iceberg.Expressions;
@@ -14,7 +15,7 @@ public class TableScanTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
     private readonly Schema _schema = new(0, [
         new NestedField(1, "id", IcebergType.Long, true),
         new NestedField(2, "region", IcebergType.String, true),
@@ -26,7 +27,7 @@ public class TableScanTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"iceberg-scan-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _fs = new LocalTableFileSystem(_tempDir);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()

@@ -1,0 +1,694 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Globalization;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
+
+namespace EngineeredWood.Iceberg;
+
+/// <summary>
+/// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>,
+/// <see cref="OverwriteFiles"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
+///
+/// <para><see cref="ApplyAsync"/> computes the new table metadata from the current one, and can run more than
+/// once: <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> calls it again after losing a race. Some
+/// work is done once and reused by every attempt:</para>
+/// <list type="bullet">
+///   <item>the snapshot id;</item>
+///   <item>the manifests of new files, whose ADDED entries inherit their sequence number and row ids;</item>
+///   <item>each rewritten manifest, for as long as the manifest it replaces is still in the table.</item>
+/// </list>
+/// <para>Each attempt recomputes the sequence number and the row lineage, and writes a new manifest list.</para>
+///
+/// <para><b>Row lineage (format version 3).</b> The snapshot's <c>first-row-id</c> is the table's <c>next-row-id</c>.
+/// Every data manifest with no <c>first_row_id</c> gets one when the manifest list is written, in list order,
+/// taking as many ids as it has ADDED and EXISTING rows. That covers new manifests, rewritten ones, and ones
+/// written before the table was upgraded to v3. The snapshot's <c>added-rows</c> is the ids taken, and the
+/// table's <c>next-row-id</c> moves past them, whichever branch is committed to. A rewritten manifest's entries
+/// keep the row ids they had, written out explicitly, so a row's <c>_row_id</c> does not change. Iceberg Java
+/// does the same, so a rewrite uses up ids for its EXISTING rows. Tables before v3 get no lineage.</para>
+///
+/// <para>An instance is not thread-safe, and applies one change: build a new one for the next.</para>
+/// </summary>
+public abstract class SnapshotProducer
+{
+    // The summary keys this class computes; Set may not override them (Iceberg Java refuses a duplicate too).
+    private static readonly HashSet<string> ComputedSummaryKeys = new(StringComparer.Ordinal)
+    {
+        "operation", "manifests-created", "manifests-kept", "manifests-replaced",
+        "added-data-files", "deleted-data-files", "added-equality-delete-files", "removed-equality-delete-files",
+        "added-position-delete-files", "removed-position-delete-files", "added-delete-files",
+        "removed-delete-files", "added-dvs", "removed-dvs", "added-records", "deleted-records",
+        "added-files-size", "removed-files-size", "added-position-deletes", "removed-position-deletes",
+        "added-equality-deletes", "removed-equality-deletes", "changed-partition-count",
+        "total-records", "total-files-size", "total-data-files", "total-delete-files",
+        "total-position-deletes", "total-equality-deletes",
+    };
+
+    private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
+    private readonly Dictionary<ManifestContent, NewManifest> _newManifests = [];
+    // Keyed by the source manifest's path and first_row_id: a concurrent commit to a table upgraded to v3 can give a
+    // carried manifest row ids without changing its path, and a rewrite planned before that holds no ids to keep.
+    private readonly Dictionary<(string Path, long? FirstRowId), Rewrite?> _rewrites = [];
+    private long? _snapshotId;
+    private int? _specId;
+    private int _attempt;
+    private bool _applied;
+
+    private protected SnapshotProducer(StorageResolver resolver)
+    {
+        if (resolver is null) throw new ArgumentNullException(nameof(resolver));
+        FileSystem = new LocationFileSystem(resolver);
+    }
+
+    private protected ITableFileSystem FileSystem { get; }
+
+    /// <summary>The branch the snapshot is committed to; <c>main</c> unless set.</summary>
+    public string TargetBranch { get; private set; } = SnapshotRefs.MainBranch;
+
+    /// <summary>The id of the snapshot this change commits. It is chosen once, and kept by every attempt.</summary>
+    public long SnapshotId => _snapshotId ??= SnapshotIdFactory.Generate();
+
+    /// <summary>The snapshot's <c>operation</c>, which depends on what the change adds and removes.</summary>
+    private protected abstract string Operation { get; }
+
+    /// <summary>
+    /// Whether base manifests left with no ADDED or EXISTING files are dropped from the new snapshot. Iceberg Java's
+    /// merging operations drop them; its fast append carries every manifest.
+    /// </summary>
+    private protected abstract bool DropsManifestsWithoutLiveFiles { get; }
+
+    /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
+    private protected abstract void ValidateInputs();
+
+    /// <summary>The data files this change adds, all under the table's default spec.</summary>
+    private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
+
+    /// <summary>The delete files this change adds, all under the table's default spec.</summary>
+    private protected abstract IReadOnlyList<DataFile> AddedDeleteFiles { get; }
+
+    /// <summary>The files this change removes, data and delete files alike, which the table must hold.</summary>
+    private protected abstract IReadOnlyList<DataFile> RemovedFiles { get; }
+
+    /// <summary>
+    /// Refuses to change what the change holds once it has been applied: an attempt's manifests are reused by the
+    /// next, so a file added afterwards would be counted in the summary but missing from the snapshot.
+    /// </summary>
+    private protected void ThrowIfApplied()
+    {
+        if (_applied)
+            throw new InvalidOperationException(
+                "This change has already been applied, and a retry reuses what it wrote; build a new one to change it.");
+    }
+
+    private protected void SetTargetBranch(string branch)
+    {
+        ThrowIfApplied();
+        if (string.IsNullOrEmpty(branch))
+            throw new ArgumentException("A branch name must not be empty.", nameof(branch));
+        TargetBranch = branch;
+    }
+
+    private protected void SetProperty(string key, string value)
+    {
+        ThrowIfApplied();
+        if (key is null) throw new ArgumentNullException(nameof(key));
+        if (value is null) throw new ArgumentNullException(nameof(value));
+        if (ComputedSummaryKeys.Contains(key))
+            throw new ArgumentException($"Summary property '{key}' is computed by the commit and cannot be set.", nameof(key));
+        _properties[key] = value;
+    }
+
+    /// <summary>
+    /// Computes the table's new metadata: <paramref name="current"/> with this change committed as a new snapshot
+    /// on <see cref="TargetBranch"/>. Writes the snapshot's manifests and manifest list, but does not commit them:
+    /// pass this method to <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/>, or use
+    /// <c>CommitAsync</c>.
+    /// </summary>
+    /// <exception cref="CommitValidationException">The change no longer applies to <paramref name="current"/>: a
+    /// file to remove is not in the table. Retrying cannot help.</exception>
+    public async ValueTask<TableMetadata> ApplyAsync(TableMetadata current, CancellationToken ct = default)
+    {
+        if (current is null) throw new ArgumentNullException(nameof(current));
+
+        // Refuse before writing anything.
+        ValidateInputs();
+        _applied = true;
+        current.ThrowIfNotWritable();
+        // New files belong to the spec that was the default when the change was first applied, as a file written
+        // for a spec carries its id in Iceberg Java; a retry keeps it even if the default has changed since.
+        int specId = _specId ??= current.DefaultSpecId;
+        if (AddedDataFiles.Count > 0 || AddedDeleteFiles.Count > 0)
+            ThrowIfSpecNotWritable(current, specId);
+        long? nextRowId = null;
+        if (current.FormatVersion >= 3)
+        {
+            nextRowId = current.NextRowId ?? throw new InvalidDataException(
+                $"Table {current.TableUuid} is a format-version 3 table without a next-row-id, which v3 requires.");
+        }
+
+        var parent = BranchHead(current);
+        long sequenceNumber = current.FormatVersion > 1 ? current.LastSequenceNumber + 1 : 0;
+        long snapshotId = SnapshotId;
+        string metadataDir = MetadataDirectory(current);
+
+        var baseManifests = parent is null
+            ? []
+            : await ManifestIO.ReadSnapshotManifestListForRewriteAsync(FileSystem, current, parent, ct).ConfigureAwait(false);
+
+        // Carry the base manifests forward, rewriting those that hold a file to remove.
+        var removedKeys = new HashSet<string>(RemovedFiles.Select(FileKey), StringComparer.Ordinal);
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        var removed = new List<(DataFile File, int SpecId)>();
+        var kept = new List<(ManifestListEntry Manifest, Rewrite? Rewrite)>(baseManifests.Count);
+        foreach (var manifest in baseManifests)
+        {
+            var rewrite = removedKeys.Count == 0
+                ? null
+                : await PlanRewriteAsync(current, parent!, manifest, removedKeys, ct).ConfigureAwait(false);
+            if (rewrite is not null)
+            {
+                found.UnionWith(rewrite.Found);
+                removed.AddRange(rewrite.Removed.Select(f => (f, manifest.PartitionSpecId)));
+                kept.Add((manifest, rewrite));
+            }
+            else if (!DropsManifestsWithoutLiveFiles || HasLiveFiles(manifest))
+            {
+                kept.Add((manifest, null));
+            }
+        }
+
+        // A file to remove that the table no longer holds means the change was planned against a state that has
+        // since changed (another writer removed or rewrote it). Committing anyway would record a replacement for
+        // rows that are already gone; retrying cannot help.
+        var missing = RemovedFiles.Select(FileKey).Where(k => !found.Contains(k)).Distinct()
+            .Select(k => k.Replace(DvKeySeparator, " @ offset ")).ToList();
+        if (missing.Count > 0)
+            throw new CommitValidationException(
+                $"Cannot remove files the table does not contain: {string.Join(", ", missing.Take(5))}" +
+                (missing.Count > 5 ? $" and {missing.Count - 5} more" : "") + ".");
+
+        // Only now that the change is known to apply is anything written.
+        var carried = new List<Planned>(kept.Count);
+        int replaced = 0;
+        foreach (var (manifest, rewrite) in kept)
+        {
+            if (rewrite is null)
+            {
+                carried.Add(new Planned(await WithCountsAsync(current, parent!, manifest, ct).ConfigureAwait(false), Written: false, null));
+                continue;
+            }
+            replaced++;
+            carried.Add(new Planned(
+                await WriteRewriteAsync(current, manifest, rewrite, metadataDir, ct).ConfigureAwait(false),
+                Written: true, rewrite.MinLiveSequenceNumber));
+        }
+
+        // New manifests come first, as Iceberg Java lists them.
+        var planned = new List<Planned>();
+        if (AddedDataFiles.Count > 0)
+            planned.Add(new Planned(await NewManifestAsync(current, specId, ManifestContent.Data, AddedDataFiles, metadataDir, ct).ConfigureAwait(false), Written: true, null));
+        if (AddedDeleteFiles.Count > 0)
+            planned.Add(new Planned(await NewManifestAsync(current, specId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir, ct).ConfigureAwait(false), Written: true, null));
+        int created = planned.Count + replaced;
+        planned.AddRange(carried);
+
+        // Per attempt: the sequence number of what this snapshot writes, and row ids for every data manifest without.
+        var manifests = new List<ManifestListEntry>(planned.Count);
+        long? firstRowId = nextRowId;
+        foreach (var p in planned)
+        {
+            var entry = p.Entry;
+            if (p.Written)
+            {
+                entry = entry with
+                {
+                    SequenceNumber = sequenceNumber,
+                    MinSequenceNumber = p.MinLiveSequenceNumber ?? sequenceNumber,
+                    AddedSnapshotId = snapshotId,
+                    // A manifest this change wrote takes a new range, a rewritten one included (as in Java).
+                    FirstRowId = null,
+                };
+            }
+            if (nextRowId is { } next && entry.Content == ManifestContent.Data && entry.FirstRowId is null)
+            {
+                entry = entry with { FirstRowId = next };
+                nextRowId = next + entry.AddedRowsCount!.Value + entry.ExistingRowsCount!.Value;
+            }
+            manifests.Add(entry);
+        }
+
+        int attempt = _attempt++;
+        string manifestListPath = $"{metadataDir}/snap-{snapshotId}-{attempt}-{Guid.NewGuid():N}.avro";
+        await ManifestIO.WriteManifestListAsync(FileSystem, manifestListPath, manifests, new ManifestListWriteOptions
+        {
+            FormatVersion = current.FormatVersion,
+            SnapshotId = snapshotId,
+            ParentSnapshotId = parent?.SnapshotId,
+            SequenceNumber = sequenceNumber,
+            FirstRowId = firstRowId,
+        }, ct).ConfigureAwait(false);
+
+        var summary = Summary(specId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var snapshot = new Snapshot(
+            SnapshotId: snapshotId,
+            ParentSnapshotId: parent?.SnapshotId,
+            SequenceNumber: sequenceNumber,
+            TimestampMs: now,
+            ManifestList: manifestListPath,
+            Summary: summary,
+            SchemaId: current.CurrentSchemaId,
+            FirstRowId: firstRowId,
+            AddedRows: firstRowId is { } first ? nextRowId - first : null);
+
+        var updated = current with
+        {
+            LastSequenceNumber = current.FormatVersion > 1 ? sequenceNumber : current.LastSequenceNumber,
+            LastUpdatedMs = now,
+            Snapshots = [.. current.Snapshots, snapshot],
+            NextRowId = current.FormatVersion >= 3 ? nextRowId : current.NextRowId,
+        };
+        if (TargetBranch == SnapshotRefs.MainBranch)
+        {
+            // "There is always a main branch reference pointing to the current-snapshot-id": moving one without the
+            // other leaves metadata other readers reject. The snapshot log records main's history only.
+            return SnapshotRefs.SyncMainBranch(updated with
+            {
+                CurrentSnapshotId = snapshotId,
+                SnapshotLog = [.. current.SnapshotLog, new SnapshotLogEntry(now, snapshotId)],
+            });
+        }
+
+        var refs = current.Refs.ToDictionary(r => r.Key, r => r.Value, StringComparer.Ordinal);
+        refs[TargetBranch] = refs.TryGetValue(TargetBranch, out var existing)
+            ? existing with { SnapshotId = snapshotId }
+            : SnapshotRef.Branch(snapshotId);
+        return updated with { Refs = refs };
+    }
+
+    /// <summary>
+    /// Commits this change to <paramref name="identifier"/> in <paramref name="catalog"/>, retrying after a
+    /// concurrent commit as <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> does.
+    /// </summary>
+    /// <returns>The committed table.</returns>
+    public Task<Table> CommitAsync(
+        ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? options = null, CancellationToken ct = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        return catalog.CommitWithRetryAsync(identifier, ApplyAsync, options, ct);
+    }
+
+    /// <summary>
+    /// The snapshot the change builds on: the head of <see cref="TargetBranch"/>, or, for a branch that does not exist
+    /// yet, the current snapshot, which the new branch then starts from (as Iceberg Java's
+    /// <c>SnapshotUtil.latestSnapshot</c> does).
+    /// </summary>
+    private Snapshot? BranchHead(TableMetadata current)
+    {
+        if (TargetBranch != SnapshotRefs.MainBranch && current.Refs.TryGetValue(TargetBranch, out var branch))
+        {
+            if (branch.Type != SnapshotRefType.Branch)
+                throw new ArgumentException($"Cannot commit to '{TargetBranch}': it is a tag, not a branch.");
+            return current.Snapshots.FirstOrDefault(s => s.SnapshotId == branch.SnapshotId)
+                ?? throw new InvalidDataException(
+                    $"Table {current.TableUuid}'s branch '{TargetBranch}' names snapshot {branch.SnapshotId}, which its metadata does not hold.");
+        }
+        return current.CurrentSnapshotOrNull();
+    }
+
+    /// <summary>
+    /// Writes the manifest of the new files of one content type, once: later attempts reuse it, since its ADDED
+    /// entries inherit their sequence number and row ids from the manifest list. It is written again only if the
+    /// table's format version changed under it.
+    /// </summary>
+    private async ValueTask<ManifestListEntry> NewManifestAsync(
+        TableMetadata current, int specId, ManifestContent content, IReadOnlyList<DataFile> files, string metadataDir,
+        CancellationToken ct)
+    {
+        if (_newManifests.TryGetValue(content, out var cached) && cached.FormatVersion == current.FormatVersion)
+            return cached.Entry;
+
+        var entries = files.Select(f => new ManifestEntry
+        {
+            Status = ManifestEntryStatus.Added,
+            SnapshotId = SnapshotId,
+            // A new file takes its row ids from this manifest. One it carries from elsewhere (a record read from
+            // another table, say) would collide with the ids this table has already handed out.
+            DataFile = f.FirstRowId is null ? f : f with { FirstRowId = null },
+        }).ToList();
+        var options = ManifestWriteOptions.For(current, specId, content);
+        string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
+        long length = await ManifestIO.WriteManifestAsync(FileSystem, path, entries, options, ct).ConfigureAwait(false);
+
+        var entry = new ManifestListEntry
+        {
+            ManifestPath = path,
+            ManifestLength = length,
+            PartitionSpecId = specId,
+            Content = content,
+            AddedSnapshotId = SnapshotId,
+            AddedDataFilesCount = files.Count,
+            ExistingDataFilesCount = 0,
+            DeletedDataFilesCount = 0,
+            AddedRowsCount = files.Sum(f => f.RecordCount),
+            ExistingRowsCount = 0,
+            DeletedRowsCount = 0,
+            Partitions = PartitionSummaries.Build(options.ResolvePartitionType(entries), files, ManifestValues.EncodeBound),
+        };
+        _newManifests[content] = new NewManifest(entry, current.FormatVersion);
+        return entry;
+    }
+
+    /// <summary>
+    /// What a rewrite of <paramref name="manifest"/> without the files to remove holds, or <see langword="null"/> when
+    /// it holds none of them. Nothing is written yet. Manifests are immutable, so the answer (and the rewritten
+    /// manifest, once written) is cached by path for later attempts.
+    /// </summary>
+    private async ValueTask<Rewrite?> PlanRewriteAsync(
+        TableMetadata current, Snapshot parent, ManifestListEntry manifest, HashSet<string> removedKeys, CancellationToken ct)
+    {
+        if (_rewrites.TryGetValue((manifest.ManifestPath, manifest.FirstRowId), out var cached))
+            return cached;
+
+        var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent, manifest, ct)
+            .ConfigureAwait(false);
+        if (!decoded.Entries.Any(e => e.Status != ManifestEntryStatus.Deleted && removedKeys.Contains(FileKey(e.DataFile))))
+        {
+            _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = null;
+            return null;
+        }
+
+        // Rewrite only if every field the manifest holds survives: a field the codec does not model would be
+        // silently dropped from another engine's metadata.
+        if (decoded.UnmodelledFields.Count > 0)
+            throw new NotSupportedException(
+                $"Cannot rewrite manifest '{manifest.ManifestPath}': it holds fields this library does not " +
+                $"model ({string.Join(", ", decoded.UnmodelledFields)}), and rewriting it would drop them.");
+
+        // Entries move to a manifest of a new snapshot, so they can no longer inherit: every inherited value is
+        // written out (row ids included, so a row's _row_id does not change), ADDED entries become EXISTING, and
+        // entries the manifest already marked DELETED (informational only, for their own snapshot) are not carried.
+        var entries = new List<ManifestEntry>(decoded.Entries.Count);
+        var found = new List<string>();
+        var removed = new List<DataFile>();
+        foreach (var entry in ManifestCodec.Inherit(decoded, manifest))
+        {
+            if (entry.Status == ManifestEntryStatus.Deleted)
+                continue;
+            var key = FileKey(entry.DataFile);
+            if (removedKeys.Contains(key))
+            {
+                found.Add(key);
+                removed.Add(entry.DataFile);
+                entries.Add(entry with { Status = ManifestEntryStatus.Deleted, SnapshotId = SnapshotId });
+            }
+            else
+            {
+                entries.Add(entry with { Status = ManifestEntryStatus.Existing });
+            }
+        }
+
+        var live = entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
+        var result = new Rewrite(entries, live.Count > 0 ? live.Min(e => e.SequenceNumber) : null, found, removed);
+        _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = result;
+        return result;
+    }
+
+    /// <summary>Writes a planned rewrite, once, and returns its manifest-list entry.</summary>
+    private async ValueTask<ManifestListEntry> WriteRewriteAsync(
+        TableMetadata current, ManifestListEntry manifest, Rewrite rewrite, string metadataDir, CancellationToken ct)
+    {
+        // A table upgraded between attempts needs the rewrite in its new manifest format, as for new files.
+        if (rewrite.Written is { } written && rewrite.WrittenFormatVersion == current.FormatVersion)
+            return written;
+
+        string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
+        var options = ManifestWriteOptions.For(current, manifest.PartitionSpecId, manifest.Content) with { RewritesExistingManifest = true };
+        long length = await ManifestIO.WriteManifestAsync(FileSystem, path, rewrite.Entries, options, ct).ConfigureAwait(false);
+        var live = rewrite.Entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
+        var gone = rewrite.Entries.Where(e => e.Status == ManifestEntryStatus.Deleted).ToList();
+        rewrite.Written = manifest with
+        {
+            ManifestPath = path,
+            ManifestLength = length,
+            AddedDataFilesCount = 0,
+            ExistingDataFilesCount = live.Count,
+            DeletedDataFilesCount = gone.Count,
+            AddedRowsCount = 0,
+            ExistingRowsCount = live.Sum(e => e.DataFile.RecordCount),
+            DeletedRowsCount = gone.Sum(e => e.DataFile.RecordCount),
+            // Every entry that had a row id now carries it. One that had none (a manifest written before an upgrade to
+            // v3) still inherits one, as in Iceberg Java, from the new first_row_id: the manifest's own is cleared with
+            // every attempt, below, and a new one given when the list is written, as Java gives one to every manifest
+            // it rewrites.
+            // The partition summaries still bound what is left, so they are kept.
+        };
+        rewrite.WrittenFormatVersion = current.FormatVersion;
+        return rewrite.Written;
+    }
+
+    /// <summary>
+    /// A carried manifest with all six file and row counts. A v1 manifest list may leave them out, but a v2 or v3 list
+    /// requires them, and a v3 commit sizes a manifest's row-id range by them: the manifest's own entries are counted
+    /// then, as Iceberg Java's <c>SnapshotProducer.addMetadata</c> counts them.
+    /// </summary>
+    private async ValueTask<ManifestListEntry> WithCountsAsync(
+        TableMetadata current, Snapshot parent, ManifestListEntry manifest, CancellationToken ct)
+    {
+        if (manifest is { AddedDataFilesCount: not null, ExistingDataFilesCount: not null, DeletedDataFilesCount: not null,
+                AddedRowsCount: not null, ExistingRowsCount: not null, DeletedRowsCount: not null })
+            return manifest;
+
+        var entries = (await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent, manifest, ct)
+            .ConfigureAwait(false)).Entries;
+        List<ManifestEntry> With(ManifestEntryStatus status) => entries.Where(e => e.Status == status).ToList();
+        var (added, existing, deleted) = (With(ManifestEntryStatus.Added), With(ManifestEntryStatus.Existing), With(ManifestEntryStatus.Deleted));
+        return manifest with
+        {
+            AddedDataFilesCount = added.Count,
+            ExistingDataFilesCount = existing.Count,
+            DeletedDataFilesCount = deleted.Count,
+            AddedRowsCount = added.Sum(e => e.DataFile.RecordCount),
+            ExistingRowsCount = existing.Sum(e => e.DataFile.RecordCount),
+            DeletedRowsCount = deleted.Sum(e => e.DataFile.RecordCount),
+        };
+    }
+
+    /// <summary>Whether a manifest may hold ADDED or EXISTING files: an unknown (v1) count may.</summary>
+    private static bool HasLiveFiles(ManifestListEntry manifest) =>
+        manifest.AddedDataFilesCount is not 0 || manifest.ExistingDataFilesCount is not 0;
+
+    /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
+    private Dictionary<string, string> Summary(
+        int specId, Snapshot? parent, IReadOnlyList<(DataFile File, int SpecId)> removed,
+        int created, int kept, int replaced)
+    {
+        var m = new SummaryMetrics();
+        var partitions = new HashSet<(int, PartitionData)>();
+        foreach (var file in AddedDataFiles.Concat(AddedDeleteFiles))
+        {
+            m.Add(file, added: true);
+            partitions.Add((specId, file.Partition ?? PartitionData.Empty));
+        }
+        foreach (var (file, removedSpecId) in removed)
+        {
+            m.Add(file, added: false);
+            partitions.Add((removedSpecId, file.Partition ?? PartitionData.Empty));
+        }
+
+        var summary = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["operation"] = Operation,
+            ["manifests-created"] = Format(created),
+            ["manifests-kept"] = Format(kept),
+            ["manifests-replaced"] = Format(replaced),
+        };
+        m.AddTo(summary);
+        summary["changed-partition-count"] = Format(partitions.Count);
+
+        // Totals carry forward from the parent's summary; one it leaves out stays out, as a total built on an
+        // unknown one would be wrong. A table with no snapshot starts from zero.
+        var previous = parent?.Summary;
+        void Total(string key, long added, long removedCount)
+        {
+            string? text = null;
+            if (previous is null)
+                text = "0";
+            else
+                previous.TryGetValue(key, out text);
+            if (text is not null && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var total)
+                && total + added - removedCount is var value and >= 0)
+                summary[key] = Format(value);
+        }
+        Total("total-records", m.AddedRecords, m.DeletedRecords);
+        Total("total-files-size", m.AddedSize, m.RemovedSize);
+        Total("total-data-files", m.AddedDataFiles, m.DeletedDataFiles);
+        Total("total-delete-files", m.AddedDeleteFiles, m.RemovedDeleteFiles);
+        Total("total-position-deletes", m.AddedPositionDeletes, m.RemovedPositionDeletes);
+        Total("total-equality-deletes", m.AddedEqualityDeletes, m.RemovedEqualityDeletes);
+
+        foreach (var property in _properties)
+            summary[property.Key] = property.Value;
+        return summary;
+    }
+
+    private static string Format(long value) => value.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Where a commit writes its manifests and manifest list: <c>&lt;location&gt;/metadata</c>, as an absolute location
+    /// in the table location's own spelling (a bare local path becomes a <c>file:</c> URI), so other engines can read it.
+    /// </summary>
+    private static string MetadataDirectory(TableMetadata metadata) =>
+        StorageLocation.Parse(metadata.Location).Combine("metadata").ToString();
+
+    private const string DvKeySeparator = "\u0000";
+
+    /// <summary>
+    /// How a change names a file to remove. Several deletion vectors can share one Puffin file, each at its own
+    /// offset, so a DV is its path and content offset; any other file is its path.
+    /// </summary>
+    private protected static string FileKey(DataFile file) =>
+        file.ContentOffset is { } offset
+            ? file.FilePath + DvKeySeparator + offset.ToString(CultureInfo.InvariantCulture)
+            : file.FilePath;
+
+    /// <summary>
+    /// A reader must accept a partition spec with a transform it does not know, but the spec forbids committing new
+    /// files under one: their partition values cannot be derived or checked.
+    /// </summary>
+    private static void ThrowIfSpecNotWritable(TableMetadata table, int specId)
+    {
+        var spec = table.PartitionSpecs.FirstOrDefault(s => s.SpecId == specId)
+            ?? throw new CommitValidationException(
+                $"Cannot add files to table {table.TableUuid}: they were written for partition spec {specId}, which the " +
+                "table no longer has.");
+        var unknown = spec.Fields.FirstOrDefault(f => f.Transform is UnknownTransform || f.SourceIds is { Count: > 1 });
+        if (unknown is not null)
+            throw new UnsupportedTableFeatureException(
+                $"Cannot add files to table {table.TableUuid}: partition spec {specId} has " +
+                $"field '{unknown.Name}' with transform '{(unknown.Transform is UnknownTransform u ? u.Name : unknown.Transform.GetType().Name)}', " +
+                "which this library does not know.");
+    }
+
+    /// <summary>
+    /// Refuses a file to add that is encrypted, or whose location (or the data file a delete file references) is not
+    /// an absolute file location.
+    /// </summary>
+    private protected static void ValidateNewFile(DataFile file, string parameterName)
+    {
+        if (file is null) throw new ArgumentNullException(parameterName);
+
+        // A file with key metadata is encrypted. Listing it in a plaintext manifest would publish an encrypted file
+        // the table cannot describe, and the next scan would refuse the table.
+        if (file.KeyMetadata is not null)
+            throw new UnsupportedTableFeatureException(
+                $"Cannot add '{file.FilePath}': it is encrypted (it has key metadata), and table encryption " +
+                "is not supported.");
+
+        // The spec (v1 to v3) makes every file location absolute: a relative one would be read against whatever
+        // base each engine chose, or not at all. A trailing '/' names a directory or prefix (#984).
+        if (!LocationFileSystem.IsFileLocation(file.FilePath))
+            throw new ArgumentException(
+                $"Cannot add '{file.FilePath}': a file's location must be absolute (s3://..., file:/...) and " +
+                "cannot end with a separator.", parameterName);
+        if (file.ReferencedDataFile is { } referenced && !LocationFileSystem.IsFileLocation(referenced))
+            throw new ArgumentException(
+                $"Cannot add '{file.FilePath}': the data file it references, '{referenced}', must be an absolute " +
+                "location that does not end with a separator.", parameterName);
+    }
+
+    private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);
+
+    private sealed class Rewrite(
+        IReadOnlyList<ManifestEntry> entries, long? minLiveSequenceNumber, IReadOnlyList<string> found, IReadOnlyList<DataFile> removed)
+    {
+        public IReadOnlyList<ManifestEntry> Entries { get; } = entries;
+        public long? MinLiveSequenceNumber { get; } = minLiveSequenceNumber;
+        public IReadOnlyList<string> Found { get; } = found;
+        public IReadOnlyList<DataFile> Removed { get; } = removed;
+
+        /// <summary>The rewritten manifest's list entry, once written.</summary>
+        public ManifestListEntry? Written { get; set; }
+
+        /// <summary>The format version <see cref="Written"/> was written in.</summary>
+        public int WrittenFormatVersion { get; set; }
+    }
+
+    /// <summary>A manifest of the new snapshot. <c>Written</c>: this change wrote it, so it takes this snapshot's
+    /// sequence number and id.</summary>
+    private readonly record struct Planned(ManifestListEntry Entry, bool Written, long? MinLiveSequenceNumber);
+
+    /// <summary>Iceberg Java's <c>SnapshotSummary.UpdateMetrics</c>: each written only when it is not zero.</summary>
+    private sealed class SummaryMetrics
+    {
+        public long AddedDataFiles, DeletedDataFiles, AddedEqualityDeleteFiles, RemovedEqualityDeleteFiles;
+        public long AddedPositionDeleteFiles, RemovedPositionDeleteFiles, AddedDeleteFiles, RemovedDeleteFiles;
+        public long AddedDvs, RemovedDvs, AddedRecords, DeletedRecords, AddedSize, RemovedSize;
+        public long AddedPositionDeletes, RemovedPositionDeletes, AddedEqualityDeletes, RemovedEqualityDeletes;
+
+        public void Add(DataFile file, bool added)
+        {
+            // A DV is counted by its blob, not by the Puffin file it shares with others (Java's ScanTaskUtil.contentSizeInBytes).
+            long size = file.FileFormat == FileFormat.Puffin && file.ContentSizeInBytes is { } blob ? blob : file.FileSizeInBytes;
+            if (added) AddedSize += size;
+            else RemovedSize += size;
+
+            switch (file.Content)
+            {
+                case FileContent.Data:
+                    if (added) { AddedDataFiles++; AddedRecords += file.RecordCount; }
+                    else { DeletedDataFiles++; DeletedRecords += file.RecordCount; }
+                    break;
+                case FileContent.PositionDeletes:
+                    // A DV counts as a delete file and its rows as position deletes, but not as a position-delete file.
+                    bool dv = file.FileFormat == FileFormat.Puffin;
+                    if (added)
+                    {
+                        AddedDeleteFiles++;
+                        if (dv) AddedDvs++; else AddedPositionDeleteFiles++;
+                        AddedPositionDeletes += file.RecordCount;
+                    }
+                    else
+                    {
+                        RemovedDeleteFiles++;
+                        if (dv) RemovedDvs++; else RemovedPositionDeleteFiles++;
+                        RemovedPositionDeletes += file.RecordCount;
+                    }
+                    break;
+                case FileContent.EqualityDeletes:
+                    if (added) { AddedDeleteFiles++; AddedEqualityDeleteFiles++; AddedEqualityDeletes += file.RecordCount; }
+                    else { RemovedDeleteFiles++; RemovedEqualityDeleteFiles++; RemovedEqualityDeletes += file.RecordCount; }
+                    break;
+            }
+        }
+
+        public void AddTo(Dictionary<string, string> summary)
+        {
+            void Put(string key, long value)
+            {
+                if (value > 0)
+                    summary[key] = Format(value);
+            }
+            Put("added-data-files", AddedDataFiles);
+            Put("deleted-data-files", DeletedDataFiles);
+            Put("added-equality-delete-files", AddedEqualityDeleteFiles);
+            Put("removed-equality-delete-files", RemovedEqualityDeleteFiles);
+            Put("added-position-delete-files", AddedPositionDeleteFiles);
+            Put("removed-position-delete-files", RemovedPositionDeleteFiles);
+            Put("added-delete-files", AddedDeleteFiles);
+            Put("removed-delete-files", RemovedDeleteFiles);
+            Put("added-dvs", AddedDvs);
+            Put("removed-dvs", RemovedDvs);
+            Put("added-records", AddedRecords);
+            Put("deleted-records", DeletedRecords);
+            Put("added-files-size", AddedSize);
+            Put("removed-files-size", RemovedSize);
+            Put("added-position-deletes", AddedPositionDeletes);
+            Put("removed-position-deletes", RemovedPositionDeletes);
+            Put("added-equality-deletes", AddedEqualityDeletes);
+            Put("removed-equality-deletes", RemovedEqualityDeletes);
+        }
+    }
+}

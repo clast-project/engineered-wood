@@ -716,20 +716,27 @@ manifest EW rewrote. Remaining gaps:
   Java's form only if that fails. It refuses to write a non-null bare `fixed` partition value,
   because either encoding would be misread by one group of readers. UUID and decimal values,
   also stored as `fixed`, aren't affected.
-- **No row-lineage assignment.** Commits to v3 tables don't assign
-  `first_row_id` or advance `next-row-id` (Phase 2 of
-  `doc/iceberg-v3-plan.md`). Rewritten entries carry the row ids they
-  inherited.
+- **Row lineage follows Iceberg Java 1.12.** The snapshot producers
+  (`AppendFiles`, `OverwriteFiles`, `RowDelta`) give every data manifest without
+  a `first_row_id` a range when the manifest list is written. That includes a
+  rewritten manifest, so its EXISTING rows use up row ids, as Java's do; each
+  entry keeps the id it had, so `_row_id` doesn't change.
+- **No conflict validation yet (#1065).** `OverwriteFiles` and `RowDelta` only
+  check that the files they remove are still in the table. Java's
+  `validateFromSnapshot`, conflict filters and isolation levels are not done.
+- **New files go under one spec.** A producer lists its new data and delete
+  files under the table's default spec as of its first attempt.
 
 ### Missing features
 
-**No data-file writer.** `TableOperations.AppendFilesAsync` takes pre-built
-`DataFile` records; callers write Parquet and compute column stats
-themselves. EngineeredWood.Iceberg is a metadata library.
+**Commits take pre-built files.** `AppendFiles`, `OverwriteFiles` and
+`RowDelta` commit `DataFile` records; EngineeredWood.Iceberg is a metadata
+library. `IcebergDataFileWriter` (EngineeredWood.Iceberg.Table) writes the
+Parquet data files and their records.
 
-**Row-level operations.** No MERGE / UPDATE / DELETE.
-`AppendDeleteFilesAsync` takes pre-built delete-file records; it does not
-produce position or equality deletes.
+**Row-level operations.** No MERGE / UPDATE / DELETE. `RowDelta` takes
+pre-built delete-file records; it does not produce position or equality
+deletes.
 
 **Partition transforms.** `Transform.cs` declares `Identity`, `Void`,
 `Bucket`, `Truncate`, `Year`, `Month`, `Day` and `Hour`, but none can be

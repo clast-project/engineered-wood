@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Writing;
@@ -34,7 +35,7 @@ public sealed class IcebergWriterInteropTests : IDisposable
         Directory.CreateDirectory(_warehouse);
         var local = new LocalTableFileSystem(_warehouse);
         var resolver = TestResolvers.For(local);
-        var catalog = new FileSystemCatalog(local);
+        var catalog = TestCatalogs.FileSystem(local);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var schema = WriterRows.Schema();
         var spec = new PartitionSpec(0,
@@ -44,7 +45,7 @@ public sealed class IcebergWriterInteropTests : IDisposable
         ]);
         var table = await catalog.CreateTableAsync(new TableIdentifier(Namespace.Of("db"), "t"), schema, spec,
             properties: new Dictionary<string, string> { ["format-version"] = "2" });
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
 
         // Two appends, the first of two batches.
         foreach (var batches in new[] { new[] { (0, 50), (50, 30) }, new[] { (80, 20) } })

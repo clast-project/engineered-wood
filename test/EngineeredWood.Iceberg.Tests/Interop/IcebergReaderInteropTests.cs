@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Text;
 using System.Text.Json;
 
@@ -115,7 +116,7 @@ public sealed class IcebergReaderInteropTests : IDisposable
             Assert.Equal(ps.GetProperty("operation").GetString(), s.Summary["operation"]);
         }
 
-        var (data, deletes) = await new TableOperations(fs.Resolver).ScanFilesAsync(md);
+        var (data, deletes) = await new TestTableOps(fs.Resolver).ScanFilesAsync(md);
         var tasks = PyIceberg.Plan(metadataLocation).GetProperty("tasks").EnumerateArray().ToList();
         Assert.Equal(
             tasks.Select(t => t.GetProperty("file").GetString()!).OrderBy(p => p, StringComparer.Ordinal),
@@ -178,16 +179,16 @@ public sealed class IcebergReaderInteropTests : IDisposable
         string source = PyIceberg.Scenario(Path.Combine(_warehouse, "py"), "v2_cow");
         var fs = FileSystem();
         var sourceMetadata = await ReadMetadataAsync(fs, source);
-        var (files, _) = await new TableOperations(fs.Resolver).ScanFilesAsync(sourceMetadata);
+        var (files, _) = await new TestTableOps(fs.Resolver).ScanFilesAsync(sourceMetadata);
 
         string ewWarehouse = Path.Combine(_warehouse, "ew");
         Directory.CreateDirectory(ewWarehouse);
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(ewWarehouse));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(ewWarehouse));
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var table = await catalog.CreateTableAsync(
             new TableIdentifier(Namespace.Of("db"), "t"),
             sourceMetadata.Schemas.Single(s => s.SchemaId == sourceMetadata.CurrentSchemaId));
-        var ops = new TableOperations(fs.Resolver);
+        var ops = new TestTableOps(fs.Resolver);
         foreach (var file in files.OrderBy(f => f.FilePath, StringComparer.Ordinal))
             table = await catalog.CommitTableAsync(table, await ops.AppendFilesAsync(table.Metadata, [file]));
 
@@ -225,7 +226,7 @@ public sealed class IcebergReaderInteropTests : IDisposable
     {
         var fs = FileSystem();
         var md = await ReadMetadataAsync(fs, metadataLocation);
-        var (data, _) = await new TableOperations(fs.Resolver).ScanFilesAsync(md);
+        var (data, _) = await new TestTableOps(fs.Resolver).ScanFilesAsync(md);
         var victim = data.OrderBy(f => f.FilePath, StringComparer.Ordinal).Last();
         return (await RemoveDataFilesAsync(metadataLocation, f => f.FilePath == victim.FilePath), victim);
     }
@@ -237,7 +238,7 @@ public sealed class IcebergReaderInteropTests : IDisposable
     {
         var fs = FileSystem();
         var md = await ReadMetadataAsync(fs, metadataLocation);
-        var ops = new TableOperations(fs.Resolver);
+        var ops = new TestTableOps(fs.Resolver);
         var (data, deletes) = await ops.ScanFilesAsync(md);
         var removed = data.Where(remove).ToList();
         var paths = new HashSet<string>(removed.Select(f => f.FilePath), StringComparer.Ordinal);

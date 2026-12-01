@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Expressions;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
@@ -29,7 +30,7 @@ internal static class ScanTestTables
     {
         var metadata = TableMetadata.Create(schema, location: location);
         if (files.Count > 0)
-            metadata = await new TableOperations(TestResolvers.For(fs)).AppendFilesAsync(
+            metadata = await new TestTableOps(TestResolvers.For(fs)).AppendFilesAsync(
                 metadata, files.Select(f => WithRawBounds(f, schema)).ToList());
         var scan = new TableScan(metadata, TestResolvers.For(fs));
         return await (configure?.Invoke(scan) ?? scan).PlanFilesAsync();

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Manifest;
@@ -39,7 +40,7 @@ public class TableFilesTests : IDisposable
     {
         var counting = new CountingFileSystem(_fs);
         var resolver = TestResolvers.For(counting, _dir);
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
         var md = TableMetadata.Create(_schema, location: Path.Combine(_dir, "t"));
         for (var i = 0; i < 20; i++)
             md = await ops.AppendFilesAsync(md, [Data($"f{i}")]); // a manifest per append
@@ -78,9 +79,9 @@ public class TableFilesTests : IDisposable
     public async Task AFileAManifestListsTwice_IsVisitedOnceForIt()
     {
         var resolver = TestResolvers.For(_fs);
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
         var md = TableMetadata.Create(_schema, location: Path.Combine(_dir, "dv"), formatVersion: 3);
-        md = await V3TestWriter.AppendAsync(resolver, md, [Data("a"), Data("b")]);
+        md = await new TestTableOps(resolver).AppendFilesAsync(md, [Data("a"), Data("b")]);
         DataFile Dv(string target, long offset) => new()
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,
@@ -112,7 +113,7 @@ public class TableFilesTests : IDisposable
     {
         var failing = new CountingFileSystem(_fs) { VanishOnRead = true };
         var resolver = TestResolvers.For(failing, _dir);
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
         var md = TableMetadata.Create(_schema, location: Path.Combine(_dir, "t"));
         md = await ops.AppendFilesAsync(md, [Data("a")]);
         md = await ops.AppendFilesAsync(md, [Data("b")]);

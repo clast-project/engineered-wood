@@ -16,6 +16,7 @@
   "namemap",
   "nested",
   "promote",
+  "rewrite_lineage",
   "spec_evo",
   "t_bucket",
   "t_javatypes",

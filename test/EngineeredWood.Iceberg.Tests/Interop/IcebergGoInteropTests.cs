@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Text.Json;
 
 using EngineeredWood.Iceberg.Manifest;
@@ -232,7 +233,7 @@ public sealed class IcebergGoInteropTests : IDisposable
         var md = IcebergJsonSerializer.Deserialize<TableMetadata>(
             System.Text.Encoding.UTF8.GetString(await fs.ReadAllBytesAsync(metadataLocation)));
 
-        var (dataFiles, deleteFiles) = await new TableOperations(fs.Resolver).ScanFilesAsync(md);
+        var (dataFiles, deleteFiles) = await new TestTableOps(fs.Resolver).ScanFilesAsync(md);
 
         var tasks = go.GetProperty("tasks").EnumerateArray().ToList();
         Assert.Equal(
@@ -263,7 +264,7 @@ public sealed class IcebergGoInteropTests : IDisposable
         var fs = new LocationFileSystem(TestResolvers.For(new LocalTableFileSystem(_warehouse)));
         var md = IcebergJsonSerializer.Deserialize<TableMetadata>(
             System.Text.Encoding.UTF8.GetString(await fs.ReadAllBytesAsync(metadataLocation)));
-        var ops = new TableOperations(fs.Resolver);
+        var ops = new TestTableOps(fs.Resolver);
 
         var (before, deletes) = await ops.ScanFilesAsync(md);
         // The victim goes with the delete files that name it (its DV), as the spec requires, so that the

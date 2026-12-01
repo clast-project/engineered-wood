@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Text;
 using EngineeredWood.Avro;
 using EngineeredWood.Avro.Container;
@@ -21,13 +22,13 @@ public class ManifestSafetyTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"iceberg-safety-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
 
     public ManifestSafetyTests()
     {
         Directory.CreateDirectory(_dir);
         _fs = new LocalTableFileSystem(_dir);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()
@@ -113,7 +114,7 @@ public class ManifestSafetyTests : IDisposable
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]),
             location: Path.Combine(_dir, "dv"), formatVersion: 3);
-        md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);
+        md = await new TestTableOps(TestResolvers.For(_fs)).AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);
         DataFile Dv(string target, long offset) => new()
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,
@@ -137,7 +138,7 @@ public class ManifestSafetyTests : IDisposable
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]),
             location: Path.Combine(_dir, "sum"), formatVersion: 3);
-        md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);   // 20 rows
+        md = await new TestTableOps(TestResolvers.For(_fs)).AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet"), File("s3://bucket/t/data/b.parquet")]);   // 20 rows
         var dv = new DataFile
         {
             Content = FileContent.PositionDeletes, FilePath = "s3://bucket/t/data/dvs.puffin", FileFormat = FileFormat.Puffin,
@@ -163,11 +164,11 @@ public class ManifestSafetyTests : IDisposable
         Assert.Equal("5", summary["removed-position-deletes"]);
         Assert.Equal("1", summary["removed-equality-deletes"]);
 
-        // A data-only overwrite writes none of the delete-file keys.
+        // A data-only overwrite writes none of the delete-file keys (removed-files-size counts data files too, as in Java).
         md = await _ops.OverwriteFilesAsync(md, [File("s3://bucket/t/data/b.parquet")], []);
         var plain = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId).Summary;
         Assert.Equal("0", plain["total-records"]);
-        Assert.DoesNotContain(plain.Keys, k => k.StartsWith("removed-", StringComparison.Ordinal));
+        Assert.DoesNotContain(plain.Keys, k => k.StartsWith("removed-", StringComparison.Ordinal) && k != "removed-files-size");
     }
 
     [Fact]
@@ -331,7 +332,7 @@ public class ManifestSafetyTests : IDisposable
         var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "g_void", Transform.Void)]);
         var md = TableMetadata.Create(schema, spec, location: Path.Combine(_dir, "geo"), formatVersion: 3);
         var tuple = new PartitionData([new PartitionValue(1000, "g_void", IcebergType.Int, null)]);
-        md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), md, [File("s3://bucket/t/data/a.parquet", tuple)]);
+        md = await new TestTableOps(TestResolvers.For(_fs)).AppendFilesAsync(md, [File("s3://bucket/t/data/a.parquet", tuple)]);
         Assert.Equal(tuple, Assert.Single(await _ops.ListDataFilesAsync(md)).Partition);
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Numerics;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Manifest;
@@ -16,13 +17,13 @@ public class PartitionSummaryTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"iceberg-summary-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
 
     public PartitionSummaryTests()
     {
         Directory.CreateDirectory(_dir);
         _fs = new LocalTableFileSystem(_dir);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()

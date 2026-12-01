@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Corpus;
@@ -38,7 +39,7 @@ public class AbsoluteLocationTests : IDisposable
         FileSizeInBytes = 100,
     };
 
-    private async Task<(FileSystemCatalog Catalog, Table Table)> CreateAsync(FileSystemCatalog catalog)
+    private async Task<(ValidatingFileSystemCatalog Catalog, Table Table)> CreateAsync(ValidatingFileSystemCatalog catalog)
     {
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var table = await catalog.CreateTableAsync(new TableIdentifier(Namespace.Of("db"), "t"), _schema);
@@ -48,14 +49,14 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ACatalogWritesFileUrisUnderItsWarehouse()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
         var warehouse = StorageLocation.Parse(_root);
 
         Assert.StartsWith("file:///", table.Location, StringComparison.Ordinal);
         Assert.Equal(warehouse.Combine("db/t"), StorageLocation.Parse(table.Location));
         Assert.StartsWith(table.Location + "/metadata/v1.metadata.json", table.MetadataLocation!, StringComparison.Ordinal);
 
-        var ops = new TableOperations(catalog.Resolver);
+        var ops = new TestTableOps(catalog.Resolver);
         var appended = await ops.AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
         var committed = await catalog.CommitTableAsync(table, appended);
 
@@ -66,7 +67,7 @@ public class AbsoluteLocationTests : IDisposable
         Assert.True(System.IO.File.Exists(StorageLocation.Parse(snapshot.ManifestList).LocalPath));
         Assert.StartsWith(table.Location + "/metadata/", committed.Metadata.MetadataLog.Single().MetadataFile, StringComparison.Ordinal);
 
-        var reloaded = await new FileSystemCatalog(new LocalTableFileSystem(_root)).LoadTableAsync(table.Identifier);
+        var reloaded = await TestCatalogs.FileSystem(new LocalTableFileSystem(_root)).LoadTableAsync(table.Identifier);
         var scan = await new TableScan(reloaded.Metadata, catalog.Resolver).PlanFilesAsync();
         Assert.Equal(table.Location + "/data/a.parquet", scan.Tasks.Single().File.FilePath);
     }
@@ -77,7 +78,7 @@ public class AbsoluteLocationTests : IDisposable
     {
         string warehouse = Path.Combine(_root, "lake", "wh");
         var resolver = new StorageResolver().Register(new LocalTableFileSystem(_root));
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(resolver, StorageLocation.Parse(warehouse)));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(resolver, StorageLocation.Parse(warehouse)));
 
         Assert.True(System.IO.File.Exists(Path.Combine(warehouse, "db", "t", "metadata", "v1.metadata.json")));
         Assert.Equal(StorageLocation.Parse(warehouse).Combine("db/t"), StorageLocation.Parse(table.Location));
@@ -88,11 +89,11 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ATableLocationOutsideEveryRegistrationIsRefused()
     {
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_root));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_root));
         var elsewhere = TableMetadata.Create(_schema, location: "s3://bucket/elsewhere/t");
 
         await Assert.ThrowsAsync<UnregisteredStorageLocationException>(async () =>
-            await new TableOperations(catalog.Resolver).AppendFilesAsync(elsewhere, [File("s3://bucket/elsewhere/t/data/a.parquet")]));
+            await new TestTableOps(catalog.Resolver).AppendFilesAsync(elsewhere, [File("s3://bucket/elsewhere/t/data/a.parquet")]));
     }
 
     /// <summary>
@@ -106,8 +107,8 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task AFileLocationWithATrailingSeparatorIsRefused()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
-        var ops = new TableOperations(catalog.Resolver);
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
+        var ops = new TestTableOps(catalog.Resolver);
 
         await Assert.ThrowsAsync<ArgumentException>(async () =>
             await ops.AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet/")]));
@@ -120,7 +121,7 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ATableIsCreatedOnlyAtItsPathUnderTheWarehouse()
     {
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_root));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_root));
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
 
         await Assert.ThrowsAsync<ArgumentException>(async () =>
@@ -146,7 +147,7 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ACommitCannotMoveTheTableOrLogARelativeLocation()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
 
         foreach (string location in new[] { "db/t", "s3://bucket/elsewhere/t", StorageLocation.Parse(_root).Combine("db/other").ToString() })
         {
@@ -168,7 +169,7 @@ public class AbsoluteLocationTests : IDisposable
                 table.Metadata with { MetadataLog = [new MetadataLogEntry(0, logged!)] }));
         }
 
-        var appended = await new TableOperations(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
+        var appended = await new TestTableOps(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
         var snapshot = appended.Snapshots.Single();
         await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CommitTableAsync(table,
             appended with { Snapshots = [snapshot with { ManifestList = "db/t/metadata/snap.avro" }] }));
@@ -208,7 +209,7 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ATableWrittenWithARelativeLocationIsRefusedOnLoad()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
         string v1 = StorageLocation.Parse(table.MetadataLocation!).LocalPath!;
         string json = System.IO.File.ReadAllText(v1).Replace(table.Location, "db/t");
         System.IO.File.WriteAllText(v1, json);
@@ -224,8 +225,8 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ATableThatLivesElsewhereOrNamesARelativeFileIsRefusedOnLoad()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
-        var appended = await new TableOperations(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
+        var appended = await new TestTableOps(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
         table = await catalog.CommitTableAsync(table, appended);
         string current = StorageLocation.Parse(table.MetadataLocation!).LocalPath!;
         string original = System.IO.File.ReadAllText(current);
@@ -254,7 +255,7 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task AMetadataLogEntryACommitWouldRefuseIsRefusedOnLoad()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
         table = await catalog.CommitTableAsync(table, table.Metadata);
         string logged = table.Metadata.MetadataLog.Single().MetadataFile;
         string current = StorageLocation.Parse(table.MetadataLocation!).LocalPath!;
@@ -288,8 +289,8 @@ public class AbsoluteLocationTests : IDisposable
     [InlineData("statistics-path")]
     public async Task ANullFileLocationIsRefusedOnLoad(string field)
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
-        var appended = await new TableOperations(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
+        var appended = await new TestTableOps(catalog.Resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
         var snapshot = appended.Snapshots.Single();
         table = await catalog.CommitTableAsync(table, appended with
         {
@@ -315,14 +316,14 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ARelativeTableLocationIsRefused()
     {
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_root));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_root));
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         await Assert.ThrowsAsync<FormatException>(async () =>
             await catalog.CreateTableAsync(new TableIdentifier(Namespace.Of("db"), "t"), _schema, location: "db/t"));
 
         var relative = TableMetadata.Create(_schema, location: "db/t");
         await Assert.ThrowsAsync<FormatException>(async () =>
-            await new TableOperations(catalog.Resolver).AppendFilesAsync(relative, [File("s3://bucket/db/t/data/a.parquet")]));
+            await new TestTableOps(catalog.Resolver).AppendFilesAsync(relative, [File("s3://bucket/db/t/data/a.parquet")]));
     }
 
     /// <summary>The spec (v1 to v3) makes every file location absolute; a relative one would be read against
@@ -330,8 +331,8 @@ public class AbsoluteLocationTests : IDisposable
     [Fact]
     public async Task ARelativeFileLocationIsRefused()
     {
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(new LocalTableFileSystem(_root)));
-        var ops = new TableOperations(catalog.Resolver);
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(new LocalTableFileSystem(_root)));
+        var ops = new TestTableOps(catalog.Resolver);
         string metadataDir = Path.Combine(_root, "db", "t", "metadata");
 
         await Assert.ThrowsAsync<ArgumentException>(async () =>
@@ -357,7 +358,7 @@ public class AbsoluteLocationTests : IDisposable
     [InlineData("a?b")]
     public async Task ATableWhoseLocationWouldNotReadBackIsRefused(string name)
     {
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_root));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_root));
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), name);
 
@@ -377,7 +378,7 @@ public class AbsoluteLocationTests : IDisposable
     {
         string warehouse = Path.Combine(_root, "lake", "wh");
         var resolver = new StorageResolver().Register(new LocalTableFileSystem(_root));
-        var catalog = new FileSystemCatalog(resolver, StorageLocation.Parse(warehouse));
+        var catalog = TestCatalogs.FileSystem(resolver, StorageLocation.Parse(warehouse));
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
 
         await Assert.ThrowsAsync<ArgumentException>(async () => await catalog.CreateNamespaceAsync(Namespace.Of(name)));
@@ -397,12 +398,12 @@ public class AbsoluteLocationTests : IDisposable
     {
         var resolver = new StorageResolver().Register(new LocalTableFileSystem(_root));
         var warehouse = StorageLocation.Parse(_root);
-        var (catalog, table) = await CreateAsync(new FileSystemCatalog(resolver, warehouse));
+        var (catalog, table) = await CreateAsync(TestCatalogs.FileSystem(resolver, warehouse));
         string other = "file:/" + warehouse.ToString().Substring("file:///".Length);
         Assert.NotEqual(warehouse.ToString(), other);
-        var otherCatalog = new FileSystemCatalog(resolver, StorageLocation.Parse(other));
+        var otherCatalog = TestCatalogs.FileSystem(resolver, StorageLocation.Parse(other));
 
-        var appended = await new TableOperations(resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
+        var appended = await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, [File(table.Location + "/data/a.parquet")]);
         var committed = await otherCatalog.CommitTableAsync(table, appended);
 
         Assert.Single(committed.Metadata.Snapshots);
@@ -429,7 +430,7 @@ public class AbsoluteLocationTests : IDisposable
     {
         var fs = new LocalTableFileSystem(_root);
         var resolver = TestResolvers.For(fs);
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
         var other = TableMetadata.Create(_schema, location: Path.Combine(_root, "other"));
         other = await ops.AppendFilesAsync(other, [File(StorageLocation.Parse(_root).Combine("other/data/a.parquet").ToString())]);
         var foreignList = other.Snapshots.Single().ManifestList;
@@ -460,7 +461,7 @@ public class AbsoluteLocationTests : IDisposable
     {
         var fs = new LocalTableFileSystem(_root);
         var resolver = TestResolvers.For(fs);
-        var ops = new TableOperations(resolver);
+        var ops = new TestTableOps(resolver);
         var md = TableMetadata.Create(_schema, location: Path.Combine(_root, "t"));
         md = await ops.AppendFilesAsync(md, [File(StorageLocation.Parse(_root).Combine("t/data/a.parquet").ToString())]);
         var first = md.Snapshots.Single();
@@ -500,7 +501,7 @@ public class AbsoluteLocationTests : IDisposable
             var md = corpus.Metadata(table);
             foreach (var snapshot in md.Snapshots)
             {
-                var (data, deletes) = await new TableOperations(corpus.Resolver).ScanFilesAsync(md with { CurrentSnapshotId = snapshot.SnapshotId });
+                var (data, deletes) = await new TestTableOps(corpus.Resolver).ScanFilesAsync(md with { CurrentSnapshotId = snapshot.SnapshotId });
                 foreach (var file in data.Concat(deletes))
                 {
                     var resolved = corpus.Resolver.Resolve(file.FilePath);
