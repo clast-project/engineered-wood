@@ -46,13 +46,15 @@ public sealed class OverwriteFiles : SnapshotProducer
     public OverwriteFiles(StorageResolver resolver) : base(resolver) { }
 
     private protected override string Operation =>
-        _added.Count == 0 ? "delete" : _removed.Count == 0 && _filter is null ? "append" : "overwrite";
+        _added.Count == 0 ? "delete" : _removed.Count == 0 && DeleteFilter is null ? "append" : "overwrite";
 
     private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
-    private protected override Predicate? DeleteFilter => _filter;
+    // A filter that folds to false deletes nothing and is no filter at all, as Java treats alwaysFalse(): the change
+    // is then an append, and the conflict checks read every row rather than none.
+    private protected override Predicate? DeleteFilter => _filter is FalsePredicate ? null : _filter;
     private protected override OverwriteValidation? Validation =>
         _validation.ChecksHistory || _validation.AddedFilesMatchOverwriteFilter ? _validation : null;
 
@@ -196,7 +198,7 @@ public sealed class OverwriteFiles : SnapshotProducer
 
     private protected override void ValidateInputs()
     {
-        if (_added.Count == 0 && _removed.Count == 0 && _filter is null)
+        if (_added.Count == 0 && _removed.Count == 0 && DeleteFilter is null)
             throw new InvalidOperationException("Nothing to overwrite: add or delete at least one file, or delete by a filter.");
     }
 }

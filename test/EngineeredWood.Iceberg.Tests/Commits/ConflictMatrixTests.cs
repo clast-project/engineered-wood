@@ -76,9 +76,9 @@ public class ConflictMatrixTests : IDisposable
     [Fact]
     public void TheVectorsCoverEveryPairAndLevel()
     {
-        // 12 concurrent commits x (3 overwrites x 3 levels + 2 deletes x 4 levels) x 2 versions, and 16 special cases
+        // 12 concurrent commits x (3 overwrites x 3 levels + 2 deletes x 4 levels) x 2 versions, and 17 special cases
         // x 3 levels x 2 versions: regenerate with ConflictOracle.java if this changes.
-        Assert.Equal(12 * (3 * 3 + 2 * 4) * 2 + 16 * 3 * 2, Vectors.Value.Count);
+        Assert.Equal(12 * (3 * 3 + 2 * 4) * 2 + 17 * 3 * 2, Vectors.Value.Count);
         Assert.Contains(Vectors.Value, v => v.GetProperty("outcome").GetString() == "refused");
         Assert.Contains(Vectors.Value, v => v.GetProperty("outcome").GetString() == "committed");
     }
@@ -223,6 +223,10 @@ public class ConflictMatrixTests : IDisposable
                 await Overwrite(new OverwriteFiles(_resolver).DeleteFile(F1).OverwriteByRowFilter(IcebergExpressions.Equal("p", 2)).AddFile(R1),
                     isolation, start).CommitAsync(catalog, _id);
                 break;
+            case "overwrite-filter-false":
+                await Overwrite(new OverwriteFiles(_resolver).OverwriteByRowFilter(IcebergExpressions.AlwaysFalse()).AddFile(R1), isolation, start)
+                    .CommitAsync(catalog, _id);
+                break;
             case "overwrite-files-cdf-p2":
                 await Overwrite(new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1).ConflictDetectionFilter(IcebergExpressions.Equal("p", 2)),
                     isolation, start).CommitAsync(catalog, _id);
@@ -322,6 +326,9 @@ public class ConflictMatrixTests : IDisposable
             case "named-file-outside-conflict-filter":
                 await new RowDelta(_resolver).AddDeletes(PositionDelete(version, "f1", 1)).CommitAsync(catalog, _id);
                 return s0;
+            case "overwrite-filter-always-false":
+                await new AppendFiles(_resolver).AppendFile(DataFile("n2", 2, 3, 200, 202)).CommitAsync(catalog, _id);
+                return s0;
             default:
                 return s0;
         }
@@ -348,6 +355,7 @@ public class ConflictMatrixTests : IDisposable
         "append-mixed-partitions" => "overwrite-filter",
         "overwrite-filter-and-file" => "overwrite-filter-p2-and-f1",
         "named-file-outside-conflict-filter" => "overwrite-files-cdf-p2",
+        "overwrite-filter-always-false" => "overwrite-filter-false",
         _ => throw new ArgumentException(name),
     };
 

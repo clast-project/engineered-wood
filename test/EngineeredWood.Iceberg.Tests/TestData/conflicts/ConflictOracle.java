@@ -97,7 +97,7 @@ public class ConflictOracle {
           "overwrite-partial-match", "delete-partial-match", "delete-by-metrics", "overwrite-by-metrics",
           "dangling-delete", "aged-out-deletes", "concurrent-replace", "rewritten-delete-manifest",
           "eqdel-outside-filter", "append-mixed-partitions", "overwrite-filter-and-file",
-          "named-file-outside-conflict-filter"}) {
+          "named-file-outside-conflict-filter", "overwrite-filter-always-false"}) {
         for (String isolation : new String[] {"none", "snapshot", "serializable"}) {
           out.add(run(version, "special", special, isolation, special));
         }
@@ -198,6 +198,8 @@ public class ConflictOracle {
       case "delete-filter-id-le-15" -> delete(table.newDelete().deleteFromRowFilter(Expressions.lessThanOrEqual("id", 15)), isolation);
       case "overwrite-filter-p2-and-f1" -> overwrite(
           table.newOverwrite().deleteFile(f1()).overwriteByRowFilter(Expressions.equal("p", 2)).addFile(r1()), isolation, start, null);
+      case "overwrite-filter-false" ->
+          overwrite(table.newOverwrite().overwriteByRowFilter(Expressions.alwaysFalse()).addFile(r1()), isolation, start, null);
       case "overwrite-files-cdf-p2" ->
           overwrite(table.newOverwrite().deleteFile(f1()).addFile(r1()), isolation, start, Expressions.equal("p", 2));
       case "delete-f1-f2-f3" -> delete(table.newDelete().deleteFile(f1()).deleteFile(f2()).deleteFile(f3()), isolation);
@@ -300,6 +302,12 @@ public class ConflictOracle {
         table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
         return s0;
       }
+      case "overwrite-filter-always-false" -> {
+        // An always-false row filter deletes nothing and counts as no filter: the change is an append, and its
+        // serializable check reads every row (BaseOverwriteFiles compares rowFilter() with alwaysFalse()).
+        table.newFastAppend().appendFile(data("n2", 2, 3, 200, 202)).commit();
+        return s0;
+      }
       default -> {
         return s0;
       }
@@ -320,6 +328,7 @@ public class ConflictOracle {
       case "append-mixed-partitions" -> "overwrite-filter";
       case "overwrite-filter-and-file" -> "overwrite-filter-p2-and-f1";
       case "named-file-outside-conflict-filter" -> "overwrite-files-cdf-p2";
+      case "overwrite-filter-always-false" -> "overwrite-filter-false";
       default -> throw new IllegalArgumentException(name);
     };
   }

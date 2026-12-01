@@ -45,7 +45,9 @@ public sealed class DeleteFiles : SnapshotProducer
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
     private protected override IReadOnlyList<string> RemovedDataPaths => _removedPaths;
-    private protected override Predicate? DeleteFilter => _filter;
+    // A filter that folds to false deletes nothing and is no filter at all, as Java treats alwaysFalse(): the change
+    // is then an append, and the conflict checks read every row rather than none.
+    private protected override Predicate? DeleteFilter => _filter is FalsePredicate ? null : _filter;
     private protected override OverwriteValidation? Validation => _validation.ChecksHistory ? _validation : null;
 
     /// <summary>Removes a data file the table holds, matched by its location.</summary>
@@ -146,7 +148,7 @@ public sealed class DeleteFiles : SnapshotProducer
 
     private protected override void ValidateInputs()
     {
-        if (_removed.Count == 0 && _removedPaths.Count == 0 && _filter is null)
+        if (_removed.Count == 0 && _removedPaths.Count == 0 && DeleteFilter is null)
             throw new InvalidOperationException("Nothing to delete: name at least one file, or delete by a filter.");
     }
 }
