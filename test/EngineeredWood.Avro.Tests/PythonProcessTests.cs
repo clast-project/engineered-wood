@@ -32,17 +32,41 @@ public class PythonProcessTests
     /// the interpreter as a child, and killing the launcher alone leaves the child running.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The test opens a handle on the interpreter while it is still sleeping and keeps it until the end. Once
     /// every handle on a process is closed Windows may give its id to a new process, and on a busy CI runner it
     /// did: looking the id up only after the kill found an unrelated process and reported Python as still running.
+    /// </para>
+    /// <para>
+    /// A handle is trusted only if <see cref="PythonProcess.Run"/> was still running after it was opened. Run
+    /// holds its own handle on the process until it returns, so up to then the id cannot have been reused. If the
+    /// test could not open Python in that window (its thread starved past the timeout, or the kill came between
+    /// reading the id and opening it), the attempt proves nothing either way and is repeated.
+    /// </para>
     /// </remarks>
     [SkippableFact]
     public void AProcessThatOverruns_IsKilledAndReported()
     {
         Skip.If(Python.Value == null, "Python is not on the PATH.");
+        const int attempts = 3;
+        for (int attempt = 1; attempt <= attempts; attempt++)
+        {
+            if (TryOverrun())
+                return;
+        }
+        Assert.Fail($"In {attempts} attempts the test never opened Python before the run timed out.");
+    }
+
+    /// <summary>
+    /// One overrun: false when the test could not open the interpreter while the run was still going, so there
+    /// is nothing to check; otherwise asserts that the interpreter is gone and returns true.
+    /// </summary>
+    private static bool TryOverrun()
+    {
         // An apostrophe in the path: spliced into the script's source, it ended the string literal.
         string pidFile = Path.Combine(Path.GetTempPath(), $"ew_python_pid_o'brien_{Guid.NewGuid():N}.txt");
         System.Diagnostics.Process? interpreter = null;
+        bool openedInTime = false;
         try
         {
             var started = DateTime.UtcNow;
@@ -52,34 +76,37 @@ public class PythonProcessTests
                 $"-c \"import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)\" \"{pidFile}\"",
                 10_000));
 
-            bool notOpened = false;
-            while (interpreter == null && !notOpened && !run.IsCompleted)
+            while (!run.IsCompleted)
             {
                 if (TryReadPid(pidFile) is int id)
                 {
                     interpreter = TryOpen(id);
-                    notOpened = interpreter == null;
+                    break;
                 }
-                else
-                {
-                    Thread.Sleep(20);
-                }
+                Thread.Sleep(20);
             }
+            // Checked after the open: while Run has not returned, its handle keeps the id from being reused.
+            openedInTime = interpreter != null && !run.IsCompleted;
 
             Assert.Throws<TimeoutException>(() => run.GetAwaiter().GetResult());
             Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(60));
 
-            Assert.False(notOpened, "Python had exited, or its id was taken, before the test could open it.");
-            Assert.True(interpreter != null, "The script did not start within the timeout.");
+            if (!openedInTime)
+                return false;
             Assert.True(
                 interpreter!.WaitForExit(10_000),
                 $"Python (pid {interpreter.Id}, {Describe(interpreter)}) is still running.");
+            return true;
         }
         finally
         {
             if (interpreter != null)
             {
-                try { if (!interpreter.HasExited) interpreter.Kill(); } catch { /* raced to exit */ }
+                // Only a handle opened in time is known to be Python; any other may be an unrelated process.
+                if (openedInTime)
+                {
+                    try { if (!interpreter.HasExited) interpreter.Kill(); } catch { /* raced to exit */ }
+                }
                 interpreter.Dispose();
             }
             File.Delete(pidFile);
