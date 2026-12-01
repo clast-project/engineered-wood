@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -131,9 +132,48 @@ internal sealed class ScanRows
             return $"fixed[{f.Groups[1].Value}]";
         if (Time.Match(t) is { Success: true } tm)
             return $"time[{tm.Groups[1].Value}]";
+        if (t.StartsWith("struct<", StringComparison.Ordinal) && t.EndsWith(">", StringComparison.Ordinal))
+            return "struct<" + string.Join(", ", StructFields(t.Substring(7, t.Length - 8)).Select(StructField)) + ">";
 
         throw new Xunit.Sdk.XunitException(
             $"A reader reported the column type '{arrowType}', which {nameof(LogicalType)} does not map; add it.");
+    }
+
+    /// <summary>A struct's fields as the readers print them, split at the commas between them.</summary>
+    private static IEnumerable<string> StructFields(string fields)
+    {
+        int depth = 0, start = 0;
+        for (int i = 0; i < fields.Length; i++)
+        {
+            switch (fields[i])
+            {
+                case '<': depth++; break;
+                case '>': depth--; break;
+                case ',' when depth == 0:
+                    yield return fields.Substring(start, i - start);
+                    start = i + 1;
+                    break;
+            }
+        }
+
+        if (fields.Length > start)
+            yield return fields.Substring(start);
+    }
+
+    /// <summary>A struct field as <c>name: type</c>, without the nullability arrow-go (<c> nullable</c>) and pyarrow
+    /// (<c> not null</c>) print.</summary>
+    private static string StructField(string field)
+    {
+        int colon = field.IndexOf(':');
+        string name = field.Substring(0, colon).Trim();
+        string type = field.Substring(colon + 1).Trim();
+        foreach (string suffix in new[] { " nullable", " not null" })
+        {
+            if (type.EndsWith(suffix, StringComparison.Ordinal))
+                type = type.Substring(0, type.Length - suffix.Length);
+        }
+
+        return name + ": " + LogicalType(type);
     }
 
     public IEnumerable<long> Ids => Rows.Select(r => r["id"].GetInt64()).OrderBy(x => x);
@@ -144,14 +184,44 @@ internal sealed class ScanRows
     {
         var names = (columns ?? Columns).OrderBy(n => n, StringComparer.Ordinal).ToList();
         return Rows
-            .Select(r => string.Join(", ", names.Select(n => $"{n}={Value(r[n])}")))
+            .Select(r => string.Join(", ", names.Select(n => $"{n}={Value(r[n], Types[n])}")))
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    /// A value in one spelling whichever driver printed it: arrow-go's JSON drops a decimal's trailing zeros
+    /// (<c>-100</c> for <c>-100.00</c>) and a double's point (<c>-12</c>), and prints a struct as a JSON string.
+    /// </summary>
+    private static string Value(JsonElement v, string type)
+    {
+        if (v.ValueKind == JsonValueKind.Null)
+            return "null";
+        if (type.StartsWith("decimal(", StringComparison.Ordinal))
+        {
+            string text = v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText();
+            // G29 drops the trailing zeros a decimal's scale keeps.
+            return decimal.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture).ToString("G29", CultureInfo.InvariantCulture);
+        }
+
+        if (type is "float32" or "float64" && v.ValueKind == JsonValueKind.Number)
+            return v.GetDouble().ToString("R", CultureInfo.InvariantCulture);
+        if (type.StartsWith("struct<", StringComparison.Ordinal) && v.ValueKind == JsonValueKind.String)
+        {
+            using var doc = JsonDocument.Parse(v.GetString()!);
+            return Value(doc.RootElement.Clone(), type);
+        }
+
+        return Value(v);
     }
 
     private static string Value(JsonElement v) => v.ValueKind switch
     {
         JsonValueKind.String => JsonSerializer.Serialize(v.GetString()),
+        // A struct: its fields in name order, each value in one spelling.
+        JsonValueKind.Object => "{" + string.Join(", ", v.EnumerateObject()
+            .OrderBy(p => p.Name, StringComparer.Ordinal)
+            .Select(p => $"{p.Name}={Value(p.Value)}")) + "}",
         _ => v.GetRawText(),
     };
 }
