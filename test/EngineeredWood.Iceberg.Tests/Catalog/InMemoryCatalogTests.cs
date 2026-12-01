@@ -1,11 +1,13 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
+
 namespace EngineeredWood.Iceberg.Tests.Catalog;
 
 public class InMemoryCatalogTests
 {
-    private readonly InMemoryCatalog _catalog = new();
+    private readonly ValidatingCatalog _catalog = TestCatalogs.InMemory();
     private readonly Namespace _ns = Namespace.Of("db");
     private readonly Schema _schema = new(0, [
         new NestedField(1, "id", IcebergType.Long, true),
@@ -185,7 +187,7 @@ public class InMemoryCatalogTests
     [Fact]
     public async Task CreateTable_SetsLocationFromWarehouse()
     {
-        var catalog = new InMemoryCatalog("s3://bucket/warehouse");
+        var catalog = TestCatalogs.InMemory("s3://bucket/warehouse");
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "events");
 

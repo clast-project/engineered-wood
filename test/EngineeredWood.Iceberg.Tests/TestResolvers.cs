@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 
@@ -45,6 +46,6 @@ internal static class TestResolvers
     }
 
     /// <summary>A catalog over the warehouse at <paramref name="root"/>, reached through <paramref name="fs"/>.</summary>
-    public static FileSystemCatalog Catalog(ITableFileSystem fs, string root) =>
-        new(For(fs, root), StorageLocation.Parse(Path.GetFullPath(root)));
+    public static Lineage.ValidatingFileSystemCatalog Catalog(ITableFileSystem fs, string root) =>
+        Lineage.TestCatalogs.FileSystem(For(fs, root), StorageLocation.Parse(Path.GetFullPath(root)));
 }

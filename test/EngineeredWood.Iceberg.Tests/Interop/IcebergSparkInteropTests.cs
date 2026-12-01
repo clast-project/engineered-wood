@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -57,8 +58,8 @@ public sealed class IcebergSparkInteropTests : IDisposable
         if (scenario == "v2_typed")
             Assert.NotEmpty(beforeJson["statistics"]?.AsArray() ?? []);
 
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
-        var ops = new TableOperations(catalog.Resolver);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
         var target = await catalog.LoadTableAsync(Target);
         var (stageFiles, stageDeletes) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
         Assert.Empty(stageDeletes);
@@ -119,8 +120,8 @@ public sealed class IcebergSparkInteropTests : IDisposable
         var beforeJson = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!;
         long nextRowId = beforeJson["next-row-id"]!.GetValue<long>();
 
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
-        var ops = new TableOperations(catalog.Resolver);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
         var target = await catalog.LoadTableAsync(Target);
         var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
         var refused = await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
@@ -168,7 +169,7 @@ public sealed class IcebergSparkInteropTests : IDisposable
     /// EW reads the files Spark lists. Returns what Spark reads after the rewrite.</para>
     /// </summary>
     private async Task<JsonElement> AssertSparkCommitsOnTopAsync(
-        string scenario, FileSystemCatalog catalog, TableOperations ops, long ewSnapshot, List<JsonElement>? lineageBefore)
+        string scenario, ValidatingFileSystemCatalog catalog, TestTableOps ops, long ewSnapshot, List<JsonElement>? lineageBefore)
     {
         var top = IcebergSpark.CommitOnTop(_warehouse, scenario);
         var afterCommit = top.GetProperty("after_commit");

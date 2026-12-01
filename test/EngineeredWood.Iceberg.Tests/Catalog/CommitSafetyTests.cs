@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO.Local;
@@ -53,9 +54,9 @@ public class CommitSafetyTests : IDisposable
         return m with { Properties = props };
     }
 
-    private async Task<(FileSystemCatalog Catalog, TableIdentifier Id, Table Table)> CreateTableAsync()
+    private async Task<(ValidatingFileSystemCatalog Catalog, TableIdentifier Id, Table Table)> CreateTableAsync()
     {
-        var catalog = new FileSystemCatalog(_fs);
+        var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
         var table = await catalog.CreateTableAsync(id, _schema);
@@ -70,7 +71,7 @@ public class CommitSafetyTests : IDisposable
     public async Task StaleCommit_FailsAndLeavesTheWinnersVersion()
     {
         var (writerA, id, _) = await CreateTableAsync();
-        var writerB = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var writerB = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
 
         var baseA = await writerA.LoadTableAsync(id);
         var baseB = await writerB.LoadTableAsync(id);
@@ -93,7 +94,7 @@ public class CommitSafetyTests : IDisposable
         const int writers = 8;
         var bases = new List<Table>();
         for (var i = 0; i < writers; i++)
-            bases.Add(await new FileSystemCatalog(new LocalTableFileSystem(_warehouse)).LoadTableAsync(id));
+            bases.Add(await TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse)).LoadTableAsync(id));
 
         using var start = new ManualResetEventSlim(false);
         var attempts = bases.Select((b, i) => Task.Run(async () =>
@@ -127,7 +128,7 @@ public class CommitSafetyTests : IDisposable
         var appends = Enumerable.Range(0, writers).Select(i => Task.Run(async () =>
         {
             var fs = new LocalTableFileSystem(_warehouse);
-            var ops = new TableOperations(TestResolvers.For(fs));
+            var ops = new TestTableOps(TestResolvers.For(fs));
             await TestResolvers.Catalog(fs, _warehouse).CommitWithRetryAsync(
                 id,
                 (metadata, ct) => ops.AppendFilesAsync(metadata, [File($"f{i}")], ct),
@@ -146,7 +147,7 @@ public class CommitSafetyTests : IDisposable
             Assert.Equal(bySequence[i - 1].SnapshotId, bySequence[i].ParentSnapshotId);
         Assert.Equal(bySequence[^1].SnapshotId, table.Metadata.CurrentSnapshotId);
 
-        var files = await new TableOperations(TestResolvers.For(_fs)).ListDataFilesAsync(table.Metadata);
+        var files = await new TestTableOps(TestResolvers.For(_fs)).ListDataFilesAsync(table.Metadata);
         Assert.Equal(
             Enumerable.Range(0, writers).Select(i => $"s3://bucket/db/t/data/f{i}.parquet").OrderBy(p => p),
             files.Select(f => f.FilePath).OrderBy(p => p));
@@ -157,7 +158,7 @@ public class CommitSafetyTests : IDisposable
     public async Task CommitWithRetry_GivesUpAfterTheRetryLimit()
     {
         var (catalog, id, _) = await CreateTableAsync();
-        var interloper = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var interloper = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         var calls = 0;
 
         // Every attempt loses: another writer commits between our load and our commit.
@@ -180,7 +181,7 @@ public class CommitSafetyTests : IDisposable
     public async Task CommitWithRetry_DoesNotRetryAValidationFailure()
     {
         var (catalog, id, _) = await CreateTableAsync();
-        var ops = new TableOperations(TestResolvers.For(_fs));
+        var ops = new TestTableOps(TestResolvers.For(_fs));
         var calls = 0;
 
         await Assert.ThrowsAsync<CommitValidationException>(() => catalog.CommitWithRetryAsync(
@@ -228,7 +229,7 @@ public class CommitSafetyTests : IDisposable
         else
             System.IO.File.WriteAllText(hintPath, hint);
 
-        var fresh = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var fresh = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         Assert.True(await fresh.TableExistsAsync(id));
         Assert.Contains(id, await fresh.ListTablesAsync(_ns));
 
@@ -283,7 +284,7 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task SimultaneousCreates_ExactlyOneWins()
     {
-        var catalog = new FileSystemCatalog(_fs);
+        var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
 
@@ -293,7 +294,7 @@ public class CommitSafetyTests : IDisposable
             start.Wait();
             try
             {
-                await new FileSystemCatalog(new LocalTableFileSystem(_warehouse)).CreateTableAsync(
+                await TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse)).CreateTableAsync(
                     id, _schema, properties: new Dictionary<string, string> { ["creator"] = i.ToString() });
                 return true;
             }
@@ -359,7 +360,7 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task InMemory_StaleCommitFails()
     {
-        var catalog = new InMemoryCatalog();
+        var catalog = TestCatalogs.InMemory();
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
         var created = await catalog.CreateTableAsync(id, _schema);
@@ -379,7 +380,7 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task InMemory_RecreatedTableRejectsACommitBasedOnTheOldOne()
     {
-        var catalog = new InMemoryCatalog();
+        var catalog = TestCatalogs.InMemory();
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
         var old = await catalog.CreateTableAsync(id, _schema);
@@ -408,7 +409,7 @@ public class CommitSafetyTests : IDisposable
     public async Task MissingManifestList_IsAnErrorNotAnEmptyTable()
     {
         var (catalog, id, table) = await CreateTableAsync();
-        var ops = new TableOperations(TestResolvers.For(_fs));
+        var ops = new TestTableOps(TestResolvers.For(_fs));
         var committed = await catalog.CommitTableAsync(table, await ops.AppendFilesAsync(table.Metadata, [File("a")]));
 
         var snapshot = committed.Metadata.Snapshots.Single();
@@ -428,7 +429,7 @@ public class CommitSafetyTests : IDisposable
     public async Task MissingManifest_IsAnErrorNotAnEmptyTable()
     {
         var (catalog, id, table) = await CreateTableAsync();
-        var ops = new TableOperations(TestResolvers.For(_fs));
+        var ops = new TestTableOps(TestResolvers.For(_fs));
         var committed = await catalog.CommitTableAsync(table, await ops.AppendFilesAsync(table.Metadata, [File("a")]));
 
         var manifest = (await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), committed.Metadata.Snapshots.Single().ManifestList)).Single();
@@ -448,7 +449,7 @@ public class CommitSafetyTests : IDisposable
     public async Task Overwrite_OfAFileTheTableDoesNotHold_WritesNothing()
     {
         var (catalog, id, table) = await CreateTableAsync();
-        var ops = new TableOperations(TestResolvers.For(_fs));
+        var ops = new TestTableOps(TestResolvers.For(_fs));
         var committed = await catalog.CommitTableAsync(table, await ops.AppendFilesAsync(table.Metadata, [File("a")]));
         var before = Directory.GetFiles(MetadataDir).Length;
 
@@ -481,8 +482,8 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task InMemory_RejectsABaseFromAnotherCatalog()
     {
-        var a = new InMemoryCatalog();
-        var b = new InMemoryCatalog();
+        var a = TestCatalogs.InMemory();
+        var b = TestCatalogs.InMemory();
         await a.CreateNamespaceAsync(_ns);
         await b.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
@@ -497,7 +498,7 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task InMemory_RejectsABaseWithoutAMetadataLocation()
     {
-        var catalog = new InMemoryCatalog();
+        var catalog = TestCatalogs.InMemory();
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
         var table = await catalog.CreateTableAsync(id, _schema);
@@ -512,7 +513,7 @@ public class CommitSafetyTests : IDisposable
     public async Task CommitWithRetry_DoesNotApplyTheChangeToARecreatedTable()
     {
         var (catalog, id, _) = await CreateTableAsync();
-        var other = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var other = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         var calls = 0;
 
         await Assert.ThrowsAsync<CommitValidationException>(() => catalog.CommitWithRetryAsync(
@@ -537,7 +538,7 @@ public class CommitSafetyTests : IDisposable
     public async Task CommitWithRetry_StartsNoAttemptAfterTheTimeout()
     {
         var (catalog, id, _) = await CreateTableAsync();
-        var interloper = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var interloper = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         var calls = 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
@@ -568,7 +569,7 @@ public class CommitSafetyTests : IDisposable
     /// <summary>Commits a property to the table through a separate catalog over the same files.</summary>
     private async Task CommitElsewhereAsync(TableIdentifier id, string key, string value)
     {
-        var other = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var other = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         var current = await other.LoadTableAsync(id);
         await other.CommitTableAsync(current, WithProperty(current.Metadata, key, value));
     }
@@ -595,7 +596,7 @@ public class CommitSafetyTests : IDisposable
     [Fact]
     public async Task InMemory_RenameMovesTheLocation()
     {
-        var catalog = new InMemoryCatalog("memory://wh");
+        var catalog = TestCatalogs.InMemory("memory://wh");
         await catalog.CreateNamespaceAsync(_ns);
         var id = new TableIdentifier(_ns, "t");
         await catalog.CreateTableAsync(id, _schema);

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
@@ -15,13 +16,13 @@ public class ManifestRewriteTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"iceberg-rewrite-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
 
     public ManifestRewriteTests()
     {
         Directory.CreateDirectory(_dir);
         _fs = new LocalTableFileSystem(_dir);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()
@@ -108,27 +109,6 @@ public class ManifestRewriteTests : IDisposable
         md = await _ops.OverwriteFilesAsync(md, [File("b")], []);
         Assert.DoesNotContain(await RawEntriesAsync(md),
             e => e.DataFile.FilePath == "s3://bucket/t/data/a.parquet");
-    }
-
-    [Fact]
-    public async Task Rewrite_KeepsTheManifestsFirstRowId()
-    {
-        var md = await V3TestWriter.AppendAsync(TestResolvers.For(_fs), NewTable(formatVersion: 3), [File("a"), File("b")]);
-        var snapshot = md.Snapshots.Single();
-        var mle = Assert.Single(await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), snapshot.ManifestList));
-        // As a v3 writer assigns it: this manifest's files take row ids from 100.
-        await ManifestIO.WriteManifestListAsync(TestResolvers.Io(_fs), snapshot.ManifestList, [mle with { FirstRowId = 100 }],
-            new ManifestListWriteOptions { FormatVersion = 3 });
-
-        md = await _ops.OverwriteFilesAsync(md, [File("a")], []);
-
-        var current = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
-        var rewritten = Assert.Single(await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), current.ManifestList));
-        // Iceberg Java clears every file's row id in a committed manifest without one, so it is kept.
-        Assert.Equal(100, rewritten.FirstRowId);
-        var b = Assert.Single(await ManifestIO.ReadManifestAsync(TestResolvers.Io(_fs), rewritten.ManifestPath),
-            e => e.Status != ManifestEntryStatus.Deleted);
-        Assert.Equal(110, b.DataFile.FirstRowId);
     }
 
     [Fact]

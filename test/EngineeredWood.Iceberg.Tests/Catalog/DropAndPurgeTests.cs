@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
@@ -15,8 +16,8 @@ public class DropAndPurgeTests : IDisposable
 {
     private readonly string _warehouse;
     private readonly LocalTableFileSystem _fs;
-    private readonly FileSystemCatalog _catalog;
-    private readonly TableOperations _ops;
+    private readonly ValidatingFileSystemCatalog _catalog;
+    private readonly TestTableOps _ops;
     private readonly Namespace _ns = Namespace.Of("db");
     private readonly TableIdentifier _t;
     private readonly Schema _schema = new(0, [new NestedField(1, "id", IcebergType.Long, true)]);
@@ -26,8 +27,8 @@ public class DropAndPurgeTests : IDisposable
         _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-purge-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_warehouse);
         _fs = new LocalTableFileSystem(_warehouse);
-        _catalog = new FileSystemCatalog(_fs);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _catalog = TestCatalogs.FileSystem(_fs);
+        _ops = new TestTableOps(TestResolvers.For(_fs));
         _t = new TableIdentifier(_ns, "t");
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Manifest;
 
@@ -10,7 +11,7 @@ public class TableOperationsTests : IDisposable
 {
     private readonly string _warehouse;
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
     private readonly Schema _schema = new(0, [
         new NestedField(1, "id", IcebergType.Long, true),
         new NestedField(2, "data", IcebergType.String, false),
@@ -21,7 +22,7 @@ public class TableOperationsTests : IDisposable
         _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-ops-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_warehouse);
         _fs = new LocalTableFileSystem(_warehouse);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()
@@ -163,13 +164,13 @@ public class TableOperationsTests : IDisposable
     public async Task AppendFiles_Empty_Throws()
     {
         var metadata = CreateTable();
-        await Assert.ThrowsAsync<ArgumentException>(() => _ops.AppendFilesAsync(metadata, []).AsTask());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _ops.AppendFilesAsync(metadata, []).AsTask());
     }
 
     [Fact]
     public async Task EndToEnd_WithFileSystemCatalog()
     {
-        var catalog = new FileSystemCatalog(new LocalTableFileSystem(_warehouse));
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         var ns = Namespace.Of("db");
         await catalog.CreateNamespaceAsync(ns);
 

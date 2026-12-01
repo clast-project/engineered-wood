@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Manifest;
 
@@ -10,7 +11,7 @@ public class PartitionSpecUpdateTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly LocalTableFileSystem _fs;
-    private readonly TableOperations _ops;
+    private readonly TestTableOps _ops;
 
     private readonly Schema _schema = new(0, [
         new NestedField(1, "id", IcebergType.Long, true),
@@ -24,7 +25,7 @@ public class PartitionSpecUpdateTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), $"iceberg-psu-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _fs = new LocalTableFileSystem(_tempDir);
-        _ops = new TableOperations(TestResolvers.For(_fs));
+        _ops = new TestTableOps(TestResolvers.For(_fs));
     }
 
     public void Dispose()
@@ -306,19 +307,19 @@ public class PartitionSpecUpdateTests : IDisposable
         var snapshot = v3.Snapshots.Last();
         var manifestList = await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), snapshot.ManifestList);
 
-        // The newest manifest should use the new spec
-        var newestManifest = manifestList.Last();
+        // The new manifest comes first, as Iceberg Java lists it, under the new spec
+        var newestManifest = manifestList.First();
         Assert.Equal(v2.DefaultSpecId, newestManifest.PartitionSpecId);
 
         // The carried-forward manifest should have the old spec
-        var oldManifest = manifestList.First();
+        var oldManifest = manifestList.Last();
         Assert.Equal(0, oldManifest.PartitionSpecId);
     }
 
     [Fact]
     public async Task EndToEnd_WithFileSystemCatalog()
     {
-        var catalog = new FileSystemCatalog(_fs);
+        var catalog = TestCatalogs.FileSystem(_fs);
         var ns = Namespace.Of("db");
         await catalog.CreateNamespaceAsync(ns);
 

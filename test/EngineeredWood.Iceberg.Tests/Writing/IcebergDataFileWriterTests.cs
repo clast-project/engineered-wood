@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.Iceberg.Expressions;
 using System.Text.Json;
 using Apache.Arrow;
@@ -103,7 +104,7 @@ public sealed class IcebergDataFileWriterTests : IDisposable
         Assert.EndsWith("-00001.parquet", file.FilePath, StringComparison.Ordinal);
         Assert.Equal(new FileInfo(TestResolvers.LocalPath(file.FilePath)).Length, file.FileSizeInBytes);
 
-        var committed = await new TableOperations(_resolver).AppendFilesAsync(table, files);
+        var committed = await new TestTableOps(_resolver).AppendFilesAsync(table, files);
         var rows = await ReadTableAsync(committed);
         var ids = rows.SelectMany(b => ((Int64Array)b.Column(0)).Values.ToArray()).ToList();
         Assert.Equal(Enumerable.Range(0, 65).Select(i => (long)i), ids);
@@ -175,7 +176,7 @@ public sealed class IcebergDataFileWriterTests : IDisposable
             (Named("renamed", A.StringType.Default, id: 2), Strings("a", "b")),
             (Named("id", A.Int64Type.Default, false), Longs(10, 20)))));
 
-        var committed = await new TableOperations(_resolver).AppendFilesAsync(Table(schema), [file]);
+        var committed = await new TestTableOps(_resolver).AppendFilesAsync(Table(schema), [file]);
         var batch = Assert.Single(await ReadTableAsync(committed));
         Assert.Equal(new[] { 10L, 20L }, ((Int64Array)batch.Column(0)).Values.ToArray());
         Assert.Equal("b", ((StringArray)batch.Column(1)).GetString(1));
@@ -193,7 +194,7 @@ public sealed class IcebergDataFileWriterTests : IDisposable
         ]);
         var file = Assert.Single(await WriteAsync(Table(schema), Batch((Named("id", A.Int64Type.Default, false), Longs(1, 2)))));
 
-        var committed = await new TableOperations(_resolver).AppendFilesAsync(Table(schema), [file]);
+        var committed = await new TestTableOps(_resolver).AppendFilesAsync(Table(schema), [file]);
         var batch = Assert.Single(await ReadTableAsync(committed));
         Assert.Equal(2, batch.Column(1).NullCount);
         Assert.Equal("fallback", ((StringArray)batch.Column(2)).GetString(1));
@@ -290,7 +291,7 @@ public sealed class IcebergDataFileWriterTests : IDisposable
         // Every seventh row is all nulls: their partition is (null, null).
         Assert.Contains(files, f => f.Partition!.Values.All(v => v.Value is null));
 
-        var committed = await new TableOperations(_resolver).AppendFilesAsync(table, files);
+        var committed = await new TestTableOps(_resolver).AppendFilesAsync(table, files);
         var ids = (await ReadTableAsync(committed)).SelectMany(b => ((Int64Array)b.Column(0)).Values.ToArray()).OrderBy(i => i);
         Assert.Equal(Enumerable.Range(0, 30).Select(i => (long)i), ids);
     }
