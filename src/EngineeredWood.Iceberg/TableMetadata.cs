@@ -161,11 +161,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// </summary>
     private static int ParseFormatVersion(string text)
     {
-        int start = text.Length > 0 && (text[0] == '+' || text[0] == '-') ? 1 : 0;
-        bool digits = text.Length > start;
-        for (int i = start; i < text.Length; i++)
-            digits &= text[i] is >= '0' and <= '9';
-        if (!digits || !int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+        if (!int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
                 System.Globalization.CultureInfo.InvariantCulture, out var version))
             throw new ArgumentException(
                 $"The {FormatVersionProperty} property must be an integer, not '{text}'.", "properties");

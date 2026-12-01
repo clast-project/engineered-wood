@@ -182,6 +182,24 @@ public class LineageValidatorTests : IDisposable
     }
 
     [Fact]
+    public async Task AFormatVersionGoingDown_IsCaught()
+    {
+        var v2 = NewTable(2);
+        await AssertBrokenAsync(v2.UpgradeFormatVersion(3), v2, "format-version went down from 3 to 2");
+        await LineageValidator.ValidateAsync(_resolver, v2, v2.UpgradeFormatVersion(3));
+    }
+
+    [Fact]
+    public async Task ACommitStoringAReservedProperty_IsCaught()
+    {
+        var md = NewTable(2);
+        var stored = new Dictionary<string, string>(md.Properties) { ["format-version"] = "2" };
+        await AssertBrokenAsync(md, md with { Properties = stored }, "stores the reserved property 'format-version'");
+        await AssertBrokenAsync(md, md with { Properties = new Dictionary<string, string> { ["uuid"] = "u" } },
+            "stores the reserved property 'uuid'");
+    }
+
+    [Fact]
     public async Task AManifestOfTheWrongFormatVersion_IsCaught()
     {
         // A v3 manifest committed into a v2 table: iceberg-rust #3399's mistake, the other way round.

@@ -328,8 +328,22 @@ class V3Overwrite:
     more = [("insert", None, "SELECT id, concat('row', id), 0 FROM range(300, 310)"), ("delete", None, "id = 3")]
 
 
+class EwUpgraded:
+    """Not built by Spark: EW creates the target itself, a v2 table (id BIGINT, s STRING, part INT) partitioned by
+    part, appends to it twice, upgrades it to v3 by setting format-version, and appends again (#1067). Spark reads the
+    row lineage EW's first v3 commit assigned, then commits on top. There is no `create` for it, only `describe` and
+    `commit_on_top`."""
+
+    name = "ew_upgraded"
+    predicates = ["id = 3", "part = 1", "id >= 100"]
+    lineage = True
+    build = None
+    more = [("insert", None, "SELECT id, concat('row', id), CAST(id % 3 AS INT) FROM range(300, 305)"),
+            ("delete", None, "id = 3")]
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite)}
+                                 V3Evolved, V3Overwrite, EwUpgraded)}
 
 
 # ── What Spark reads ──

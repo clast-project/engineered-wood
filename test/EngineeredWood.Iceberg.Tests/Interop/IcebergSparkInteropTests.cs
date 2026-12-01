@@ -341,6 +341,100 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
+    /// <para>A table EW creates as v2, appends to twice, upgrades to v3 by setting <c>format-version</c> (as
+    /// <c>ALTER TABLE ... SET TBLPROPERTIES</c> does), and appends to again (#1067). The first v3 commit gives row ids
+    /// to the manifests it carries over as well as its own.</para>
+    /// <para>Spark reads every row with the <c>_row_id</c> and <c>_last_updated_sequence_number</c> EW's reader gives
+    /// it; the row ids are exactly 0 to the row count, each once, and <c>next-row-id</c> is the row count. Spark then
+    /// commits on top and rewrites the manifests, and every surviving row keeps its lineage.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsTheLineageOfATableEwUpgradedToV3()
+    {
+        const string scenario = "ew_upgraded";
+        IcebergSpark.Require();
+        Directory.CreateDirectory(_warehouse);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
+        await catalog.CreateNamespaceAsync(Target.Namespace);
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "s", IcebergType.String, false),
+            new NestedField(3, "part", IcebergType.Int, false),
+        ]);
+        await catalog.CreateTableAsync(Target, schema, new PartitionSpec(0, [new PartitionField(3, 1000, "part", Transform.Identity)]),
+            properties: new Dictionary<string, string>(TestCatalogs.FormatVersion(2))
+            {
+                // Merge-on-read, as the other v3 scenarios: Spark's DELETE on top then writes a DV, and every row it
+                // keeps stays in its file.
+                ["write.delete.mode"] = "merge-on-read",
+                ["write.update.mode"] = "merge-on-read",
+                ["write.merge.mode"] = "merge-on-read",
+            });
+
+        var table = new Iceberg.Data.IcebergTable(catalog, Target, catalog.Resolver);
+        await table.AppendAsync([Rows(0, 20)]);
+        var beforeUpgrade = await table.AppendAsync([Rows(20, 10)]);
+        Assert.Equal(2, beforeUpgrade.Table.Metadata.FormatVersion);
+        await catalog.CommitTableAsync(beforeUpgrade.Table, TestCatalogs.UpgradedTo(beforeUpgrade.Table.Metadata, 3));
+        var upgraded = await table.AppendAsync([Rows(100, 7)]);
+        var md = upgraded.Table.Metadata;
+        Assert.Equal(3, md.FormatVersion);
+        Assert.False(md.Properties.ContainsKey(TableMetadata.FormatVersionProperty));
+        Assert.Equal(37, md.NextRowId);
+        var snapshot = md.Snapshots.Single(s => s.SnapshotId == upgraded.SnapshotId);
+        Assert.Equal((0L, 37L), (snapshot.FirstRowId, snapshot.AddedRows));
+
+        // What EW's reader says each row's lineage is.
+        var plan = await new Iceberg.Expressions.TableScan(md, catalog.Resolver).PlanFilesAsync();
+        var readSchema = new Schema(plan.Schema.SchemaId, [plan.Schema.Fields[0], MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber]);
+        var ours = new List<(long Id, long RowId, long Sequence)>();
+        await foreach (var batch in new Iceberg.Data.IcebergTableReader(md, catalog.Resolver).ReadAsync(plan, readSchema))
+        {
+            using (batch)
+            {
+                for (int i = 0; i < batch.Length; i++)
+                    ours.Add((((Int64Array)batch.Column(0)).GetValue(i)!.Value, ((Int64Array)batch.Column(1)).GetValue(i)!.Value,
+                        ((Int64Array)batch.Column(2)).GetValue(i)!.Value));
+            }
+        }
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var lineage = Items(after, "lineage");
+        Assert.Equal(
+            ours.OrderBy(r => r.Id),
+            lineage.Select(r => (r.GetProperty("id").GetInt64(), r.GetProperty("_row_id").GetInt64(),
+                r.GetProperty("_last_updated_sequence_number").GetInt64())).OrderBy(r => r.Item1));
+        Assert.Equal(Enumerable.Range(0, 37).Select(i => (long)i), ours.Select(r => r.RowId).OrderBy(x => x));
+        Assert.Equal(Enumerable.Range(0, 30).Concat(Enumerable.Range(100, 7)).Select(i => (long)i),
+            Items(after, "rows").Select(r => r.GetProperty("id").GetInt64()).OrderBy(x => x));
+        AssertPrunesAsItScans(after);
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, upgraded.SnapshotId, lineage);
+
+        static RecordBatch Rows(int start, int count)
+        {
+            var id = new Int64Array.Builder();
+            var s = new StringArray.Builder();
+            var part = new Int32Array.Builder();
+            for (int k = start; k < start + count; k++)
+            {
+                id.Append(k);
+                s.Append("row" + k);
+                part.Append(k % 3);
+            }
+
+            var arrowSchema = new Apache.Arrow.Schema(
+            [
+                new Field("id", Apache.Arrow.Types.Int64Type.Default, false),
+                new Field("s", Apache.Arrow.Types.StringType.Default, true),
+                new Field("part", Apache.Arrow.Types.Int32Type.Default, true),
+            ], null);
+            return new RecordBatch(arrowSchema, [id.Build(), s.Build(), part.Build()], count);
+        }
+    }
+
+    /// <summary>
     /// <para>Spark commits the scenario's next change (inserts and deletes) on top of EW's commit, then rewrites every
     /// manifest, which reads each entry EW wrote.</para>
     ///
