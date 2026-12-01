@@ -128,9 +128,8 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         {
             FormatVersion = formatVersion,
             LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            // Row lineage starts at 0. A next-row-id a v1 or v2 table carries means nothing (Java's parser does not
-            // even read it below v3), so it is not carried into the v3 table.
-            NextRowId = formatVersion >= 3 ? 0 : NextRowId,
+            // Row lineage starts at 0. Below v3 there is none (NextRowId reads null there whatever was set).
+            NextRowId = formatVersion >= 3 ? 0 : null,
         };
     }
 
@@ -281,8 +280,15 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// </summary>
     public IReadOnlyDictionary<string, SnapshotRef> Refs { get => _refs; init => _refs = value ?? new Dictionary<string, SnapshotRef>(); }
 
-    /// <summary>The next row ID to assign for row-level lineage tracking (v3 only).</summary>
-    public long? NextRowId { get; init; }
+    private readonly long? _nextRowId;
+
+    /// <summary>
+    /// The next row ID to assign for row-level lineage tracking. It exists from v3 on: below v3 it is always
+    /// <see langword="null"/>, whatever the metadata JSON holds or the initializer gave, as Iceberg Java's parser reads
+    /// <c>next-row-id</c> only from v3 on. So a stale value in a v1 or v2 table is neither written back nor carried into
+    /// an upgrade.
+    /// </summary>
+    public long? NextRowId { get => FormatVersion >= 3 ? _nextRowId : null; init => _nextRowId = value; }
 
     /// <summary>Table-statistics (Puffin) files, or <see langword="null"/> when the metadata lists none.</summary>
     public IReadOnlyList<StatisticsFile>? Statistics { get; init; }

@@ -265,10 +265,14 @@ public class FormatVersionTests : IDisposable
         int to = java.GetProperty("to").GetInt32();
         var upgraded = loaded.UpgradeFormatVersion(to);
         Assert.Equal(java.GetProperty("format_version").GetInt32(), upgraded.FormatVersion);
+        // Java's next-row-id below v3 is no field at all: its parser does not read one, and its writer writes none.
+        long? javaNext = java.GetProperty("next_row_id").ValueKind == JsonValueKind.Null ? null : java.GetProperty("next_row_id").GetInt64();
+        Assert.Equal(javaNext, upgraded.NextRowId);
+        Assert.Null(loaded.NextRowId);
+        Assert.DoesNotContain("next-row-id", EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Serialize(loaded));
         if (to < 3)
             return;
 
-        Assert.Equal(java.GetProperty("next_row_id").GetInt64(), upgraded.NextRowId);
         // The upgrade itself is a valid commit: the old table's next-row-id is no lineage to go back from.
         await LineageValidator.ValidateAsync(_resolver, loaded, upgraded);
         var md = (await new TestTableOps(_resolver).AppendFilesAsync(

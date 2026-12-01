@@ -31,10 +31,8 @@ internal static class LineageValidator
     public static async Task ValidateAsync(StorageResolver? resolver, TableMetadata? before, TableMetadata after)
     {
         var problems = new List<string>();
-        // A next-row-id on a v1 or v2 table means nothing: Java's parser reads it only from v3 on.
-        long? beforeNext = before is { FormatVersion: >= 3 } ? before.NextRowId : null;
-        if (after.FormatVersion < 3 && after.NextRowId is not null)
-            problems.Add($"format-version {after.FormatVersion} table has next-row-id {after.NextRowId}");
+        // Null below v3 (TableMetadata reads no next-row-id there, as Java's parser reads none).
+        long? beforeNext = before?.NextRowId;
         if (after.FormatVersion >= 3 && after.NextRowId is null)
             problems.Add("format-version 3 table has no next-row-id");
         if (beforeNext is { } b && after.NextRowId is { } a && a < b)

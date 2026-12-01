@@ -103,7 +103,8 @@ public class LineageValidatorTests : IDisposable
         var before = NewTable(2);
         var after = await new AppendFiles(_resolver).AppendFile(File("a")).ApplyAsync(before);
         await AssertBrokenAsync(before, WithCurrent(after, s => s with { FirstRowId = 0, AddedRows = 10 }), "has first-row-id/added-rows");
-        await AssertBrokenAsync(before, after with { NextRowId = 10 }, "format-version 2 table has next-row-id");
+        // A v2 table cannot hold a next-row-id at all: TableMetadata reads it as null below v3, as Java's parser does.
+        Assert.Null((after with { NextRowId = 10 }).NextRowId);
     }
 
     [Fact]
