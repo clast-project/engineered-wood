@@ -364,8 +364,18 @@ class EwBooleans:
     more = []
 
 
+class EwEvolved:
+    """Not built by Spark: EW rebuilds one of the corpus tables whose partition spec evolved, writing its rows under
+    each of its specs (IcebergPartitionEvolutionInteropTests). Spark only reads it."""
+
+    name = "ew_evolved"
+    predicates = ["id >= 0"]
+    build = None
+    more = []
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans)}
+                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans, EwEvolved)}
 
 
 # ── What Spark reads ──

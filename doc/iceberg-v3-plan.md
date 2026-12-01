@@ -276,6 +276,10 @@ columns and time travel. Pruning counts are reported and tested.
       `PropertiesUpdate` upgrades a table when `format-version` is set, through `TableMetadata.UpgradeFormatVersion`,
       as Java's `replaceProperties` does. Spark reads the row lineage of a table EW upgraded (#1067).
     - Partition evolution exists already. Check it against the corpus.
+      *Done:* `PartitionSpecUpdate` now follows Java's `UpdatePartitionSpec` (names, v1 void vs removal, field and
+      spec id reuse, renames, refusals), checked against a Java oracle; every evolved Spark corpus table replays to
+      Spark's specs, and the rows EW writes under each spec read back in Spark, pyiceberg, DuckDB and iceberg-go.
+      v1 metadata is now written as Java writes it (#1067).
 15. **REST catalog client** (`ICatalog`): config, load, create, commit with requirements and updates, and
     OAuth2/token auth. Test against the Iceberg REST fixture container or `iceberg-rest-fixture`. This is an
     independent track that can start as soon as Phase 0 item 2 lands.

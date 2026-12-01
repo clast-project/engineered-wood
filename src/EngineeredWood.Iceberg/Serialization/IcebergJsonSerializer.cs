@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace EngineeredWood.Iceberg.Serialization;
@@ -41,8 +42,47 @@ public static class IcebergJsonSerializer
         // serializes correctly without registering each one in the source-generated context.
         IcebergType icebergType => JsonSerializer.Serialize(icebergType, Options.TypeInfo<IcebergType>()),
         Transform transform => JsonSerializer.Serialize(transform, Options.TypeInfo<Transform>()),
+        TableMetadata { FormatVersion: 1 } v1 => SerializeV1(v1),
         _ => JsonSerializer.Serialize(value, Options.TypeInfo<T>()),
     };
+
+    /// <summary>
+    /// v1 table metadata as Iceberg Java's <c>TableMetadataParser</c> writes it: the current schema as
+    /// <c>schema</c> and the default spec's fields as <c>partition-spec</c> (both required in v1, and all a v1 reader
+    /// such as pyiceberg reads), and no <c>last-sequence-number</c> or snapshot <c>sequence-number</c>, which v1 does
+    /// not have (iceberg-go refuses metadata that carries them).
+    /// </summary>
+    private static string SerializeV1(TableMetadata metadata)
+    {
+        var written = JsonNode.Parse(JsonSerializer.Serialize(metadata, Options.TypeInfo<TableMetadata>()))!.AsObject();
+        var schema = JsonNode.Parse(Serialize(metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId)));
+        var spec = JsonNode.Parse(Serialize(metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId)))!["fields"]!;
+
+        var v1 = new JsonObject();
+        foreach (var property in written.ToList())
+        {
+            written.Remove(property.Key);
+            switch (property.Key)
+            {
+                case "last-sequence-number" or "schema" or "partition-spec":
+                    continue; // v1 has no sequence numbers; schema and partition-spec are written from the metadata
+                case "current-schema-id":
+                    v1["schema"] = schema;
+                    break;
+                case "default-spec-id":
+                    v1["partition-spec"] = spec.DeepClone();
+                    break;
+                case "snapshots" when property.Value is JsonArray snapshots:
+                    foreach (var snapshot in snapshots.OfType<JsonObject>())
+                        snapshot.Remove("sequence-number");
+                    break;
+            }
+
+            v1[property.Key] = property.Value;
+        }
+
+        return v1.ToJsonString();
+    }
 
     /// <summary>Deserializes an Iceberg JSON string into the specified type.</summary>
     public static T Deserialize<T>(string json) =>

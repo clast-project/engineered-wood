@@ -20,7 +20,7 @@ public class SparkPartitionEvolutionReplayTests
 {
     private static readonly IcebergCorpus Corpus = IcebergCorpus.Spark;
 
-    private static readonly Dictionary<string, Func<TableMetadata, TableMetadata>[]> Histories = new()
+    internal static readonly Dictionary<string, Func<TableMetadata, TableMetadata>[]> Histories = new()
     {
         ["promote"] = [ShortNames],
         ["spec_evo"] =
