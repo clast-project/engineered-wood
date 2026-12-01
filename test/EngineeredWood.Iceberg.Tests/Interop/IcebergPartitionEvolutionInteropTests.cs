@@ -41,7 +41,7 @@ public sealed class IcebergPartitionEvolutionInteropTests : IDisposable
     private static readonly TableIdentifier Target = new(Namespace.Of("db"), "target");
 
     /// <summary>Every evolved table EW can write: t_javatypes has an identity partition on a <c>fixed</c> column,
-    /// whose values EW refuses to write (apache/iceberg#17501; see known-issues).</summary>
+    /// whose values EW refuses to write (apache/iceberg#17501; see known-issues, and #1081 for the review).</summary>
     public static TheoryData<string> WritableTables() =>
         [.. SparkPartitionEvolutionReplayTests.Histories.Keys.Where(t => t != "t_javatypes")];
 
