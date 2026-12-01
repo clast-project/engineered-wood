@@ -34,9 +34,7 @@ public sealed class IcebergTableTests : IDisposable
     private async Task<IcebergTable> CreateAsync(int formatVersion)
     {
         await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
-        var created = await _catalog.CreateTableAsync(_id, WriterRows.Schema());
-        if (formatVersion == 3)
-            await _catalog.CommitTableAsync(created, created.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        await _catalog.CreateTableAsync(_id, WriterRows.Schema(), properties: TestCatalogs.FormatVersion(formatVersion));
         return new IcebergTable(_catalog, _id, _catalog.Resolver);
     }
 

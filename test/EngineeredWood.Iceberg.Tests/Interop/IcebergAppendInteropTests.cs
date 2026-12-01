@@ -61,9 +61,7 @@ public sealed class IcebergAppendInteropTests : IDisposable
             new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4)),
             new PartitionField(4, 1001, "ts_day", Transform.Day),
         ]);
-        var created = await catalog.CreateTableAsync(id, WriterRows.Schema(), spec);
-        if (kind == "v3")
-            await catalog.CommitTableAsync(created, created.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        await catalog.CreateTableAsync(id, WriterRows.Schema(), spec, properties: TestCatalogs.FormatVersion(kind == "v3" ? 3 : 2));
 
         var table = new IcebergTable(catalog, id, catalog.Resolver);
         var sequenceOfId = new Dictionary<long, long>();
@@ -71,7 +69,7 @@ public sealed class IcebergAppendInteropTests : IDisposable
         foreach (var batches in Appends)
         {
             if (kind == "v2-upgraded-to-v3" && last is not null)
-                await catalog.CommitTableAsync(last.Table, last.Table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+                await catalog.CommitTableAsync(last.Table, TestCatalogs.UpgradedTo(last.Table.Metadata, 3));
 
             last = await table.AppendAsync(batches.Select(b => WriterRows.Batch(b.Start, b.Count)));
             var snapshot = last.Table.Metadata.Snapshots.Single(s => s.SnapshotId == last.SnapshotId);

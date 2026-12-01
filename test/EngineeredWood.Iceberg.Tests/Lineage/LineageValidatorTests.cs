@@ -174,9 +174,8 @@ public class LineageValidatorTests : IDisposable
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
-        var table = await catalog.CreateTableAsync(id, IdSchema);
-        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
-        table = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, id);
+        await catalog.CreateTableAsync(id, IdSchema, properties: TestCatalogs.FormatVersion(3));
+        var table = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, id);
 
         await Assert.ThrowsAsync<XunitException>(() => catalog.CommitTableAsync(table, table.Metadata with { NextRowId = 3 }));
         Assert.Equal(10, (await catalog.LoadTableAsync(id)).Metadata.NextRowId);

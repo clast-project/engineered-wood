@@ -78,9 +78,7 @@ public class MultiSpecCommitTests : IDisposable
     {
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
-        var table = await catalog.CreateTableAsync(_id, _schema);
-        if (formatVersion == 3)
-            table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        var table = await catalog.CreateTableAsync(_id, _schema, properties: TestCatalogs.FormatVersion(formatVersion));
         if (appendFirst)
             table = await new AppendFiles(_resolver).AppendFile(File("old")).BasedOn(table.Metadata).CommitAsync(catalog, _id);
         table = await catalog.CommitTableAsync(table, new PartitionSpecUpdate(table.Metadata).AddField("id", Transform.Bucket(4)).Apply());
@@ -287,8 +285,7 @@ public class MultiSpecCommitTests : IDisposable
     {
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
-        var table = await catalog.CreateTableAsync(_id, WriterRows.Schema());
-        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        var table = await catalog.CreateTableAsync(_id, WriterRows.Schema(), properties: TestCatalogs.FormatVersion(3));
 
         IReadOnlyList<DataFile> written;
         await using (var writer = new IcebergDataFileWriter(table.Metadata, _resolver))

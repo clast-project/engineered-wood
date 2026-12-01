@@ -62,10 +62,9 @@ public sealed class IcebergOverwriteInteropTests : IDisposable
         var fs = new LocationFileSystem(catalog.Resolver);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
-        var created = await catalog.CreateTableAsync(id, WriterRows.Schema(),
-            new PartitionSpec(0, [new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4))]));
-        if (formatVersion == 3)
-            await catalog.CommitTableAsync(created, created.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        await catalog.CreateTableAsync(id, WriterRows.Schema(),
+            new PartitionSpec(0, [new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4))]),
+            properties: TestCatalogs.FormatVersion(formatVersion));
 
         var table = new IcebergTable(catalog, id, catalog.Resolver);
         var first = await table.AppendAsync([WriterRows.Batch(0, 50)]);

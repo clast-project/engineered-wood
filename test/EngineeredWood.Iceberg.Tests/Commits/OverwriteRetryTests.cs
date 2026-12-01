@@ -46,10 +46,8 @@ public class OverwriteRetryTests : IDisposable
     {
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
-        var table = await catalog.CreateTableAsync(_id, TableSchema, Spec);
-        if (formatVersion == 3)
-            table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
-        table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
+        await catalog.CreateTableAsync(_id, TableSchema, Spec, properties: TestCatalogs.FormatVersion(formatVersion));
+        var table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
         return (catalog, table.Metadata.CurrentSnapshotId!.Value);
     }
 

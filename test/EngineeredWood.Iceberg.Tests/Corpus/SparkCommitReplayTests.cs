@@ -73,7 +73,7 @@ public class SparkCommitReplayTests : IDisposable
             if (operation == "replace")
                 break;
             if (upgraded && snapshot.FirstRowId is not null && md.FormatVersion < 3)
-                md = md with { FormatVersion = 3, NextRowId = 0 };
+                md = md.UpgradeFormatVersion(3);
 
             var (added, removed) = await ChangesAsync(spark, snapshot);
             SnapshotProducer producer;

@@ -48,9 +48,8 @@ public sealed class IcebergMultiSpecInteropTests : IDisposable
         var fs = new LocationFileSystem(catalog.Resolver);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
-        var created = await catalog.CreateTableAsync(id, WriterRows.Schema(),
-            new PartitionSpec(0, [new PartitionField(4, 1000, "ts_day", Transform.Day)]));
-        await catalog.CommitTableAsync(created, created.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        await catalog.CreateTableAsync(id, WriterRows.Schema(),
+            new PartitionSpec(0, [new PartitionField(4, 1000, "ts_day", Transform.Day)]), properties: TestCatalogs.FormatVersion(3));
 
         // 1. An append under spec 0.
         var first = await new IcebergTable(catalog, id, catalog.Resolver).AppendAsync([WriterRows.Batch(0, 40)]);

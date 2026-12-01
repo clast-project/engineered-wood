@@ -15,31 +15,74 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <summary>The newest table format version this library reads and writes.</summary>
     public const int MaxSupportedFormatVersion = 3;
 
-    /// <summary>Creates a new <see cref="TableMetadata"/> for an initial table with the given schema and optional configuration.</summary>
+    /// <summary>The format version of a table created without a <c>format-version</c> property, as in Iceberg Java.</summary>
+    public const int DefaultFormatVersion = 2;
+
+    /// <summary>The table property that names the format version at create, and upgrades the table when set.</summary>
+    public const string FormatVersionProperty = "format-version";
+
+    /// <summary>
+    /// Table properties that describe the metadata itself (Iceberg Java's <c>TableProperties.RESERVED_PROPERTIES</c>).
+    /// They are never stored: creating a table, or updating its properties, drops them.
+    /// </summary>
+    public static IReadOnlyCollection<string> ReservedProperties { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        FormatVersionProperty, "uuid", "snapshot-count", "current-snapshot-id", "current-snapshot-summary",
+        "current-snapshot-timestamp-ms", "current-schema", "default-partition-spec", "default-sort-order",
+    };
+
+    // Iceberg Java stores this on every table it creates (unless the caller names a codec): its writers' default
+    // without the property is gzip, so the property is what keeps new tables on zstd for every writer.
+    private const string ParquetCompressionCodecProperty = "write.parquet.compression-codec";
+
+    /// <summary>
+    /// <para>Creates a new <see cref="TableMetadata"/> for an initial table with the given schema and optional
+    /// configuration.</para>
+    /// <para>As in Iceberg Java's <c>TableMetadata.newTableMetadata</c>, the format version comes from the
+    /// <c>format-version</c> property (default 2), the <see cref="ReservedProperties"/> are not stored, and
+    /// <c>write.parquet.compression-codec</c> is stored as <c>zstd</c> unless the properties name a codec.</para>
+    /// </summary>
     /// <param name="schema">The initial table schema.</param>
     /// <param name="partitionSpec">The partition spec, or <see langword="null"/> for unpartitioned.</param>
     /// <param name="sortOrder">The sort order, or <see langword="null"/> for unsorted.</param>
     /// <param name="location">The table root location URI.</param>
     /// <param name="properties">Optional table properties.</param>
-    /// <param name="formatVersion">The Iceberg format version (1, 2, or 3).</param>
+    /// <param name="formatVersion">The Iceberg format version (1, 2, or 3), or <see langword="null"/> to take it from
+    /// the <c>format-version</c> property. When both are given they must agree.</param>
     /// <returns>A new <see cref="TableMetadata"/> instance.</returns>
+    /// <exception cref="ArgumentException">The <c>format-version</c> property is not an integer, the version is not
+    /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree.</exception>
     public static TableMetadata Create(
         Schema schema,
         PartitionSpec? partitionSpec = null,
         SortOrder? sortOrder = null,
         string? location = null,
         IReadOnlyDictionary<string, string>? properties = null,
-        int formatVersion = 2)
+        int? formatVersion = null)
     {
-        if (formatVersion is < 1 or > MaxSupportedFormatVersion)
-            throw new ArgumentOutOfRangeException(nameof(formatVersion), "Format version must be 1, 2, or 3");
+        int? fromProperty = properties is not null && properties.TryGetValue(FormatVersionProperty, out var text)
+            ? ParseFormatVersion(text)
+            : null;
+        if (formatVersion is { } given && fromProperty is { } named && given != named)
+            throw new ArgumentException(
+                $"The format version {given} disagrees with the table's {FormatVersionProperty} property '{named}'.",
+                nameof(formatVersion));
+        var version = formatVersion ?? fromProperty ?? DefaultFormatVersion;
+        ThrowIfUnsupportedTarget(version, nameof(formatVersion));
+
+        var stored = new Dictionary<string, string>(StringComparer.Ordinal) { [ParquetCompressionCodecProperty] = "zstd" };
+        foreach (var pair in properties ?? new Dictionary<string, string>())
+        {
+            if (!ReservedProperties.Contains(pair.Key))
+                stored[pair.Key] = pair.Value;
+        }
 
         var spec = partitionSpec ?? PartitionSpec.Unpartitioned;
         var order = sortOrder ?? SortOrder.Unsorted;
 
         return new TableMetadata
         {
-            FormatVersion = formatVersion,
+            FormatVersion = version,
             TableUuid = Guid.NewGuid().ToString(),
             Location = location ?? "",
             LastSequenceNumber = 0,
@@ -54,10 +97,89 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
                 : 0,
             DefaultSortOrderId = order.OrderId,
             SortOrders = [order],
-            Properties = properties ?? new Dictionary<string, string>(),
+            Properties = stored,
             // v3 row lineage: start assigning row IDs from 0
-            NextRowId = formatVersion >= 3 ? 0 : null,
+            NextRowId = version >= 3 ? 0 : null,
         };
+    }
+
+    /// <summary>
+    /// <para>Upgrades the table to <paramref name="formatVersion"/>, as Iceberg Java's
+    /// <c>TableMetadata.Builder.upgradeFormatVersion</c> does: only the version changes (and, for v3, row lineage
+    /// starts at <c>next-row-id</c> 0). The same version returns this metadata unchanged. Setting the
+    /// <c>format-version</c> property through <see cref="PropertiesUpdate"/> takes this path too.</para>
+    /// <para>No file is rewritten. The first commit to a v3 table gives row ids to the data manifests it carries over,
+    /// as Java's does.</para>
+    /// </summary>
+    /// <param name="formatVersion">The format version to upgrade to: 1, 2 or 3, and not below the current one.</param>
+    /// <returns>The upgraded metadata.</returns>
+    /// <exception cref="ArgumentException"><paramref name="formatVersion"/> is lower than the table's (Java: "Cannot
+    /// downgrade"), or is not 1, 2 or 3.</exception>
+    public TableMetadata UpgradeFormatVersion(int formatVersion)
+    {
+        ThrowIfUnsupportedTarget(formatVersion, nameof(formatVersion));
+        if (formatVersion < FormatVersion)
+            throw new ArgumentException(
+                $"Cannot downgrade v{FormatVersion} table to v{formatVersion}.", nameof(formatVersion));
+        if (formatVersion == FormatVersion)
+            return this;
+
+        return this with
+        {
+            FormatVersion = formatVersion,
+            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            NextRowId = formatVersion >= 3 ? NextRowId ?? 0 : NextRowId,
+        };
+    }
+
+    /// <summary>
+    /// Replaces the table's properties, as Iceberg Java's <c>TableMetadata.replaceProperties</c> does: the
+    /// <see cref="ReservedProperties"/> are dropped, and a <c>format-version</c> among them upgrades the table.
+    /// </summary>
+    internal TableMetadata ReplaceProperties(IReadOnlyDictionary<string, string> properties)
+    {
+        var upgraded = properties.TryGetValue(FormatVersionProperty, out var text)
+            ? UpgradeFormatVersion(ParseFormatVersion(text))
+            : this;
+        var stored = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in properties)
+        {
+            if (!ReservedProperties.Contains(pair.Key))
+                stored[pair.Key] = pair.Value;
+        }
+
+        return upgraded with
+        {
+            Properties = stored,
+            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+    }
+
+    /// <summary>
+    /// Parses a <c>format-version</c> property as Java's <c>Integer.parseInt</c> does: an optional sign, then digits,
+    /// with nothing around them. Java parses non-ASCII digits too; this accepts ASCII digits only.
+    /// </summary>
+    private static int ParseFormatVersion(string text)
+    {
+        int start = text.Length > 0 && (text[0] == '+' || text[0] == '-') ? 1 : 0;
+        bool digits = text.Length > start;
+        for (int i = start; i < text.Length; i++)
+            digits &= text[i] is >= '0' and <= '9';
+        if (!digits || !int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out var version))
+            throw new ArgumentException(
+                $"The {FormatVersionProperty} property must be an integer, not '{text}'.", "properties");
+        return version;
+    }
+
+    // Iceberg Java accepts any version up to 4 here, including 0 and negative ones. This library writes 1 to 3 only,
+    // and refuses anything else on read and write, so it refuses to create or upgrade to anything else as well.
+    private static void ThrowIfUnsupportedTarget(int formatVersion, string paramName)
+    {
+        if (formatVersion is < 1 or > MaxSupportedFormatVersion)
+            throw new ArgumentOutOfRangeException(paramName, formatVersion,
+                $"Format version {formatVersion} is not supported; this library writes format versions 1 to " +
+                $"{MaxSupportedFormatVersion}.");
     }
 
     private static int ComputeMaxFieldId(Schema schema)

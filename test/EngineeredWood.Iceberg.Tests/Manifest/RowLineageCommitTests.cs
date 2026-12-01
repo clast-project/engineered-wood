@@ -170,7 +170,7 @@ public class RowLineageCommitTests : IDisposable
     {
         var v2 = await _ops.AppendFilesAsync(NewTable(2), [File("a"), File("b")]);
         v2 = await _ops.AppendFilesAsync(v2, [File("c", 7)]);
-        var upgraded = v2 with { FormatVersion = 3, NextRowId = 0 };
+        var upgraded = v2.UpgradeFormatVersion(3);
 
         var md = await _ops.AppendFilesAsync(upgraded, [File("d", 3)]);
 
@@ -198,7 +198,7 @@ public class RowLineageCommitTests : IDisposable
         var v2 = await _ops.AppendFilesAsync(NewTable(2), [File("a"), File("b")]);
         v2 = await _ops.AppendFilesAsync(v2, [File("c", 7)]);
 
-        var md = await _ops.OverwriteFilesAsync(v2 with { FormatVersion = 3, NextRowId = 0 }, [File("a")], []);
+        var md = await _ops.OverwriteFilesAsync(v2.UpgradeFormatVersion(3), [File("a")], []);
 
         Assert.Equal((0, 17), (Current(md).FirstRowId, Current(md).AddedRows));
         var manifests = await ManifestsAsync(Current(md));
@@ -216,7 +216,7 @@ public class RowLineageCommitTests : IDisposable
     public async Task ARowlessCommitAfterAnUpgrade_StillAssignsIdsToCarriedRows()
     {
         var v2 = await _ops.AppendFilesAsync(NewTable(2), [File("a"), File("b")]);
-        var md = await _ops.AppendDeleteFilesAsync(v2 with { FormatVersion = 3, NextRowId = 0 }, [Dv("a", 4)]);
+        var md = await _ops.AppendDeleteFilesAsync(v2.UpgradeFormatVersion(3), [Dv("a", 4)]);
 
         Assert.Equal((0, 20), (Current(md).FirstRowId, Current(md).AddedRows));
         Assert.Equal(20, md.NextRowId);
