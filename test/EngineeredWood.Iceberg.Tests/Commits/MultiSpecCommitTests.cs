@@ -220,7 +220,7 @@ public class MultiSpecCommitTests : IDisposable
         foreach (var file in data.Concat(deletes))
             Assert.Equal(expected[Path.GetFileName(file.FilePath)], file.SpecId);
         var listed = await _ops.ListDataFilesAsync(table.Metadata);
-        Assert.Equal([0, 1], listed.Select(f => f.SpecId!.Value).Order());
+        Assert.Equal([0, 1], listed.Select(f => f.SpecId!.Value).OrderBy(x => x));
 
         // Each manifest holds the files of its own spec, and nothing in an entry records it.
         foreach (var manifest in await ManifestsAsync(table.Metadata))
