@@ -144,6 +144,12 @@ public class DefaultsOracle {
     update(2, List.of(List.of(add("y", "timestamp_ns", false, null))));
     update(2, List.of(List.of(add("y", "unknown", false, null))));
 
+    // -- UpdateSchema: a nested column gets fresh ids; the caller's (which collide here) are ignored --
+    update(3, List.of(List.of(addNested("s", "S1", false), add("after", "long", false, null))));
+    update(3, List.of(List.of(add("first", "long", false, null)), List.of(addNested("l2", "L1", false))));
+    update(2, List.of(List.of(addNested("s", "S1", false))));
+    update(3, List.of(List.of(addNested("s", "S1", true))));
+
     // -- UpdateSchema: a promotion and a default in one update; the default is cast to the type at its call --
     update(3, List.of(List.of(promote("x", "long"), updateDefaultAs("x", "3000000000", "long"))));
     update(3, List.of(List.of(updateDefaultAs("x", "3000000000", "long"), promote("x", "long"))));
@@ -226,7 +232,8 @@ public class DefaultsOracle {
         update.commit();
       }
       t.refresh();
-      out.add(head + ", \"fields\": " + JSON.readTree(SchemaParser.toJson(t.schema())).get("fields") + "}");
+      out.add(head + ", \"last_column_id\": " + ((org.apache.iceberg.HasTableOperations) t).operations().current().lastColumnId()
+          + ", \"fields\": " + JSON.readTree(SchemaParser.toJson(t.schema())).get("fields") + "}");
     } catch (Exception e) {
       out.add(head + ", \"error\": " + quote(e.getClass().getSimpleName() + ": " + e.getMessage()) + "}");
     }
@@ -236,7 +243,7 @@ public class DefaultsOracle {
     String name = op.has("name") ? op.get("name").asText() : null;
     switch (op.get("op").asText()) {
       case "add": {
-        Type type = Types.fromPrimitiveString(op.get("type").asText());
+        Type type = op.has("type_ref") ? NESTED.get(op.get("type_ref").asText()) : Types.fromPrimitiveString(op.get("type").asText());
         Literal<?> deflt = op.has("default") ? literal(type, op.get("default")) : null;
         if (op.get("required").asBoolean()) update.addRequiredColumn(name, type, deflt);
         else update.addColumn(name, type, deflt);
@@ -295,5 +302,45 @@ public class DefaultsOracle {
 
   static String quote(String s) {
     return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+  }
+
+  // Nested types for "add", built here (SchemaParser's type parsing is not public) and written into the case as JSON
+  // by typeJson. Their ids collide with the table's and with each other on purpose: UpdateSchema replaces them all.
+  static final Map<String, Type> NESTED = new java.util.LinkedHashMap<>();
+  static {
+    NESTED.put("S1", Types.StructType.of(
+        Types.NestedField.optional("a").withId(2).ofType(Types.IntegerType.get()).withDoc("doc a")
+            .withInitialDefault(Literal.of(7)).withWriteDefault(Literal.of(8)).build(),
+        Types.NestedField.required(1, "b", Types.StructType.of(Types.NestedField.optional(1, "c", Types.IntegerType.get()))),
+        Types.NestedField.optional(5, "l", Types.ListType.ofRequired(1, Types.IntegerType.get())),
+        Types.NestedField.optional(6, "m", Types.MapType.ofOptional(1, 2, Types.StringType.get(), Types.LongType.get()))));
+    NESTED.put("L1", Types.ListType.ofOptional(99, Types.StructType.of(Types.NestedField.optional(98, "z", Types.IntegerType.get()))));
+  }
+
+  static String addNested(String name, String ref, boolean required) {
+    return "{\"op\":\"add\",\"name\":\"" + name + "\",\"type_ref\":\"" + ref + "\",\"type\":" + typeJson(NESTED.get(ref))
+        + ",\"required\":" + required + "}";
+  }
+
+  static String typeJson(Type t) {
+    if (t.isPrimitiveType()) return quote(t.toString());
+    if (t.isStructType()) {
+      List<String> fields = new ArrayList<>();
+      for (Types.NestedField f : t.asStructType().fields()) {
+        fields.add("{\"id\":" + f.fieldId() + ",\"name\":" + quote(f.name()) + ",\"required\":" + f.isRequired()
+            + ",\"type\":" + typeJson(f.type()) + (f.doc() == null ? "" : ",\"doc\":" + quote(f.doc()))
+            + (f.initialDefault() == null ? "" : ",\"initial-default\":" + SingleValueParser.toJson(f.type(), f.initialDefault()))
+            + (f.writeDefault() == null ? "" : ",\"write-default\":" + SingleValueParser.toJson(f.type(), f.writeDefault())) + "}");
+      }
+      return "{\"type\":\"struct\",\"fields\":[" + String.join(",", fields) + "]}";
+    }
+    if (t.isListType()) {
+      Types.ListType l = t.asListType();
+      return "{\"type\":\"list\",\"element-id\":" + l.elementId() + ",\"element\":" + typeJson(l.elementType())
+          + ",\"element-required\":" + l.isElementRequired() + "}";
+    }
+    Types.MapType m = t.asMapType();
+    return "{\"type\":\"map\",\"key-id\":" + m.keyId() + ",\"key\":" + typeJson(m.keyType()) + ",\"value-id\":" + m.valueId()
+        + ",\"value\":" + typeJson(m.valueType()) + ",\"value-required\":" + m.isValueRequired() + "}";
   }
 }

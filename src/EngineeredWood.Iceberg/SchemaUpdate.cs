@@ -54,7 +54,8 @@ public sealed class SchemaUpdate
 
     /// <summary>Adds an optional column.</summary>
     /// <param name="name">The column's name.</param>
-    /// <param name="type">The column's type.</param>
+    /// <param name="type">The column's type. Ids inside a nested type are ignored: every field, element, key and value
+    /// gets a new id after the column's, as in Iceberg Java, so they cannot collide with the table's.</param>
     /// <param name="doc">Optional documentation.</param>
     /// <param name="defaultValue">The column's <c>initial-default</c> and <c>write-default</c>, or
     /// <see langword="null"/> (or <see cref="LiteralValue.Null"/>) for none. It must be a value of
@@ -84,9 +85,46 @@ public sealed class SchemaUpdate
             throw new ArgumentException(
                 $"Incompatible change: cannot add required column without a default value: {name}", nameof(defaultValue));
 
-        _nextColumnId++;
-        _addedColumns.Add(new NestedField(_nextColumnId, name, type, required, doc, json, json));
+        int id = ++_nextColumnId;
+        type = AssignFreshIds(type);
+        _addedColumns.Add(new NestedField(id, name, type, required, doc, json, json));
         return this;
+    }
+
+    /// <summary>
+    /// <paramref name="type"/> with every nested field, element, key and value id replaced by a new one, as Iceberg
+    /// Java's <c>TypeUtil.assignFreshIds</c> does when a column is added: the ids a caller gave are ignored (they would
+    /// collide with the table's), and the table's <c>last-column-id</c> covers the new ones. Ids go breadth first:
+    /// a struct's fields before anything inside them, a list's element and a map's key and value before their
+    /// contents. Names, docs, requiredness and defaults are kept.
+    /// </summary>
+    private IcebergType AssignFreshIds(IcebergType type)
+    {
+        switch (type)
+        {
+            case StructType st:
+            {
+                var ids = st.Fields.Select(_ => ++_nextColumnId).ToList();
+                var fields = new List<NestedField>(st.Fields.Count);
+                for (int i = 0; i < st.Fields.Count; i++)
+                    fields.Add(st.Fields[i] with { Id = ids[i], Type = AssignFreshIds(st.Fields[i].Type) });
+                return new StructType(fields);
+            }
+            case ListType lt:
+            {
+                int elementId = ++_nextColumnId;
+                return lt with { ElementId = elementId, ElementType = AssignFreshIds(lt.ElementType) };
+            }
+            case MapType mt:
+            {
+                int keyId = ++_nextColumnId;
+                int valueId = ++_nextColumnId;
+                var keyType = AssignFreshIds(mt.KeyType);
+                return mt with { KeyId = keyId, ValueId = valueId, KeyType = keyType, ValueType = AssignFreshIds(mt.ValueType) };
+            }
+            default:
+                return type;
+        }
     }
 
     /// <summary>

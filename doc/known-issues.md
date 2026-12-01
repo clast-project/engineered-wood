@@ -755,7 +755,9 @@ manifest EW rewrote. Remaining gaps:
     `UpdateColumnDefault` changes the `write-default` only, so the `initial-default` is fixed once set. Its value
     is cast to the column's type as it stands at the call, as in Java: after `UpdateColumnType` in the same
     update, the promoted type. A promotion converts the defaults set before it (a float's becomes the double the
-    float holds). A field of an added column whose default is not a value of its type is refused. The promotions are Java's
+    float holds). A field of an added column whose default is not a value of its type is refused. A nested type's
+    field, element, key and value ids are replaced with new ones after the column's, breadth first, as Java's
+    `TypeUtil.assignFreshIds` does; the ids a caller gave are ignored. The promotions are Java's
     `UpdateSchema` ones: int to long, float to double, and decimal precision. Java refuses date to timestamp and
     unknown to any type there, though the spec lets a reader widen them. `TestData/defaults/DefaultsOracle.java`
     pins all of this (`Values/DefaultsTests`).

@@ -50,7 +50,7 @@ public class DefaultsTests
     {
         // Regenerate with DefaultsOracle.java if these change.
         Assert.Equal(115, Cases("load").Count);
-        Assert.Equal(133, Cases("update").Count);
+        Assert.Equal(137, Cases("update").Count);
         Assert.Contains(Cases("update"), c => c.TryGetProperty("error", out _));
         Assert.Contains(Cases("update"), c => !c.TryGetProperty("error", out _));
     }
@@ -215,6 +215,7 @@ public class DefaultsTests
         }
 
         var result = await RunAsync();
+        Assert.Equal(java.GetProperty("last_column_id").GetInt32(), result.Metadata.LastColumnId);
         var current = result.Metadata.Schemas.Single(s => s.SchemaId == result.Metadata.CurrentSchemaId);
         AssertSameFields(java.GetProperty("fields"), current.Fields);
     }
@@ -236,7 +237,9 @@ public class DefaultsTests
         {
             case "add":
             {
-                var type = ParseType(op.GetProperty("type").GetString()!);
+                // A nested type is given as its JSON, with ids SchemaUpdate must replace (they collide on purpose).
+                var typeJson = op.GetProperty("type");
+                var type = typeJson.ValueKind == JsonValueKind.String ? ParseType(typeJson.GetString()!) : ParseTypeJson(typeJson);
                 LiteralValue? value = op.TryGetProperty("default", out var d) ? SingleValueJson.Parse(type, d) : (LiteralValue?)null;
                 if (op.GetProperty("required").GetBoolean())
                     update.AddRequiredColumn(name!, type, defaultValue: value);
@@ -293,15 +296,41 @@ public class DefaultsTests
             Assert.Equal(j.GetProperty("id").GetInt32(), f.Id);
             Assert.Equal(j.GetProperty("name").GetString(), f.Name);
             Assert.Equal(j.GetProperty("required").GetBoolean(), f.IsRequired);
-            var javaType = ParseTypeJson(j.GetProperty("type"));
-            if (javaType is NestedType)
-                Assert.Equal(javaType.GetType(), f.Type.GetType()); // a struct's fields are compared below
-            else
-                Assert.Equal(javaType, f.Type);
+            Assert.Equal(j.TryGetProperty("doc", out var doc) ? doc.GetString() : null, f.Doc);
+            AssertSameType(j.GetProperty("type"), f.Type);
             AssertSameDefault(f.Type, Default(j, "initial-default"), f.InitialDefault, $"{f.Name} initial-default");
             AssertSameDefault(f.Type, Default(j, "write-default"), f.WriteDefault, $"{f.Name} write-default");
-            if (f.Type is StructType st)
-                AssertSameFields(j.GetProperty("type").GetProperty("fields"), st.Fields);
+        }
+    }
+
+    /// <summary>A type as Java wrote it, ids included at any depth: a struct's fields, a list's element, a map's key and
+    /// value.</summary>
+    private static void AssertSameType(JsonElement java, IcebergType ours)
+    {
+        if (java.ValueKind == JsonValueKind.String)
+        {
+            Assert.Equal(ParseTypeJson(java), ours);
+            return;
+        }
+
+        switch (java.GetProperty("type").GetString())
+        {
+            case "struct":
+                AssertSameFields(java.GetProperty("fields"), Assert.IsType<StructType>(ours).Fields);
+                break;
+            case "list":
+                var list = Assert.IsType<ListType>(ours);
+                Assert.Equal((java.GetProperty("element-id").GetInt32(), java.GetProperty("element-required").GetBoolean()),
+                    (list.ElementId, list.ElementRequired));
+                AssertSameType(java.GetProperty("element"), list.ElementType);
+                break;
+            default:
+                var map = Assert.IsType<MapType>(ours);
+                Assert.Equal((java.GetProperty("key-id").GetInt32(), java.GetProperty("value-id").GetInt32(),
+                    java.GetProperty("value-required").GetBoolean()), (map.KeyId, map.ValueId, map.ValueRequired));
+                AssertSameType(java.GetProperty("key"), map.KeyType);
+                AssertSameType(java.GetProperty("value"), map.ValueType);
+                break;
         }
     }
 
