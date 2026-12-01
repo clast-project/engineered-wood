@@ -171,8 +171,13 @@ public class ExpireSnapshotsTests : IDisposable
             Assert.True(await TestResolvers.Io(_fs).ExistsAsync(m.ManifestPath));
     }
 
+    /// <summary>
+    /// A kept snapshot keeps the id of an expired parent, as Iceberg Java keeps it (ConflictOracle.java's
+    /// "start-expired" commits only because it does): a commit validated from the expired snapshot can still tell that
+    /// no snapshot since then is missing.
+    /// </summary>
     [Fact]
-    public async Task ExpireSnapshots_FixesDanglingParentReferences()
+    public async Task ExpireSnapshots_KeepsParentReferencesAsJavaDoes()
     {
         var metadata = await CreateTableWithSnapshotsAsync(3);
         var firstId = metadata.Snapshots[0].SnapshotId;
@@ -184,10 +189,10 @@ public class ExpireSnapshotsTests : IDisposable
             .ExpireSnapshotId(firstId)
             .ApplyAsync(metadata, TestResolvers.For(_fs));
 
-        // Second snapshot's parent should be cleared
         var updatedSecond = result.Metadata.Snapshots
             .First(s => s.SnapshotId == secondSnap.SnapshotId);
-        Assert.Null(updatedSecond.ParentSnapshotId);
+        Assert.DoesNotContain(result.Metadata.Snapshots, s => s.SnapshotId == firstId);
+        Assert.Equal(firstId, updatedSecond.ParentSnapshotId);
     }
 
     [Fact]

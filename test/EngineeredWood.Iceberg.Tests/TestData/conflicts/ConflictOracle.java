@@ -141,7 +141,9 @@ public class ConflictOracle {
       sb.append(", \"exception\": ").append(q(exception)).append(", \"message\": ").append(q(message));
     } else {
       Snapshot snap = table.currentSnapshot();
-      sb.append(", \"summary\": ").append(map(new TreeMap<>(snap.summary())));
+      var summary = new TreeMap<>(snap.summary());
+      summary.put("operation", snap.operation());
+      sb.append(", \"summary\": ").append(map(summary));
       sb.append(", \"liveDataFiles\": ").append(list(liveData(table)));
       sb.append(", \"liveDeleteFiles\": ").append(list(liveDeletes(table)));
     }

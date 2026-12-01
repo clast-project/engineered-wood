@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Globalization;
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Planning;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 
@@ -57,8 +59,11 @@ public abstract class SnapshotProducer
     private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
     private readonly Dictionary<(ManifestContent Content, int SpecId), NewManifest> _newManifests = [];
     // Keyed by the source manifest's path and first_row_id: a concurrent commit to a table upgraded to v3 can give a
-    // carried manifest row ids without changing its path, and a rewrite planned before that holds no ids to keep.
-    private readonly Dictionary<(string Path, long? FirstRowId), Rewrite?> _rewrites = [];
+    // carried manifest row ids without changing its path, and a rewrite planned before that holds no ids to keep. A
+    // rewrite is also keyed by the entries it drops, which can differ between attempts (a concurrent commit can add a
+    // file the row filter matches, or leave a deletion vector dangling).
+    private readonly Dictionary<(string Path, long? FirstRowId), ManifestRead> _reads = [];
+    private readonly Dictionary<(string Path, long? FirstRowId, string Dropped), Rewrite> _rewrites = [];
     private long? _snapshotId;
     private int? _specId;
     private string? _tableUuid;
@@ -109,6 +114,19 @@ public abstract class SnapshotProducer
 
     /// <summary>The files this change removes, data and delete files alike, which the table must hold.</summary>
     private protected abstract IReadOnlyList<DataFile> RemovedFiles { get; }
+
+    /// <summary>The locations of data files this change removes, which the table must hold (<c>DeleteFiles</c>).</summary>
+    private protected virtual IReadOnlyList<string> RemovedDataPaths => [];
+
+    /// <summary>
+    /// The rows this change deletes by filter, or null: a data file goes when every one of its rows matches, and one
+    /// that matches only in part is refused. Delete files whose rows all match go too. It is evaluated again by every
+    /// attempt, so a matching file another writer added in the meantime goes too.
+    /// </summary>
+    private protected virtual Predicate? DeleteFilter => null;
+
+    /// <summary>The conflict checks the change asked for, or null for none.</summary>
+    private protected virtual OverwriteValidation? Validation => null;
 
     /// <summary>
     /// Refuses to change what the change holds once it has been applied: an attempt's manifests are reused by the
@@ -199,19 +217,20 @@ public abstract class SnapshotProducer
             ? []
             : await ManifestIO.ReadSnapshotManifestListForRewriteAsync(FileSystem, current, parent, ct).ConfigureAwait(false);
 
-        // Carry the base manifests forward, rewriting those that hold a file to remove.
-        var removedKeys = new HashSet<string>(RemovedFiles.Select(FileKey), StringComparer.Ordinal);
-        var found = new HashSet<string>(StringComparer.Ordinal);
+        // What leaves the table, decided as Iceberg Java's ManifestFilterManager decides it: the files the change names,
+        // the files the row filter matches in full, then delete files left with nothing to apply to.
+        var drops = await PlanDropsAsync(current, parent, pinnedSpecId, baseManifests, ct).ConfigureAwait(false);
+
+        // Carry the base manifests forward, rewriting those that lose a file. A merging commit drops a base manifest
+        // left with no live files, as Java does; a manifest it rewrites is kept even when every entry is now DELETED.
         var removed = new List<DataFile>();
         var kept = new List<(ManifestListEntry Manifest, Rewrite? Rewrite)>(baseManifests.Count);
-        foreach (var manifest in baseManifests)
+        for (int i = 0; i < baseManifests.Count; i++)
         {
-            var rewrite = removedKeys.Count == 0
-                ? null
-                : await PlanRewriteAsync(current, parent!, manifest, removedKeys, ct).ConfigureAwait(false);
-            if (rewrite is not null)
+            var manifest = baseManifests[i];
+            if (drops.ByManifest.TryGetValue(i, out var dropped))
             {
-                found.UnionWith(rewrite.Found);
+                var rewrite = PlanRewrite(drops.Reads[i], dropped);
                 removed.AddRange(rewrite.Removed);
                 kept.Add((manifest, rewrite));
             }
@@ -220,16 +239,6 @@ public abstract class SnapshotProducer
                 kept.Add((manifest, null));
             }
         }
-
-        // A file to remove that the table no longer holds means the change was planned against a state that has
-        // since changed (another writer removed or rewrote it). Committing anyway would record a replacement for
-        // rows that are already gone; retrying cannot help.
-        var missing = RemovedFiles.Select(FileKey).Where(k => !found.Contains(k)).Distinct()
-            .Select(k => k.Replace(DvKeySeparator, " @ offset ")).ToList();
-        if (missing.Count > 0)
-            throw new CommitValidationException(
-                $"Cannot remove files the table does not contain: {string.Join(", ", missing.Take(5))}" +
-                (missing.Count > 5 ? $" and {missing.Count - 5} more" : "") + ".");
 
         // Only now that the change is known to apply is anything written.
         var carried = new List<Planned>(kept.Count);
@@ -433,45 +442,236 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// What a rewrite of <paramref name="manifest"/> without the files to remove holds, or <see langword="null"/> when
-    /// it holds none of them. Nothing is written yet. Manifests are immutable, so the answer (and the rewritten
-    /// manifest, once written) is cached by path for later attempts.
+    /// <para>Decides which files of the base manifests leave the table, without writing anything, and runs the change's
+    /// conflict checks (see <see cref="Validation"/>) once it knows which files it removes. As in Iceberg Java's
+    /// <c>MergingSnapshotProducer.apply</c> and <c>ManifestFilterManager</c>:</para>
+    /// <list type="number">
+    ///   <item>A data file goes when the change names it, or when the row filter matches every one of its rows. A data
+    ///   file the filter matches only in part is refused: it would have to be rewritten.</item>
+    ///   <item>The conflict checks run, before either refusal, as Java validates before it filters.</item>
+    ///   <item>A delete file goes when the change names it, when the filter matches all of its rows, when it is a
+    ///   deletion vector of a data file this commit removes, or (in a merging commit) when its data sequence number is
+    ///   below every remaining data manifest's, so that it applies to nothing.</item>
+    ///   <item>A named file the table does not hold is refused: the change was planned against a state another
+    ///   writer has since changed, and retrying cannot help.</item>
+    /// </list>
     /// </summary>
-    private async ValueTask<Rewrite?> PlanRewriteAsync(
-        TableMetadata current, Snapshot parent, ManifestListEntry manifest, HashSet<string> removedKeys, CancellationToken ct)
+    private async ValueTask<Drops> PlanDropsAsync(
+        TableMetadata current, Snapshot? parent, int pinnedSpecId, List<ManifestListEntry> manifests, CancellationToken ct)
     {
-        if (_rewrites.TryGetValue((manifest.ManifestPath, manifest.FirstRowId), out var cached))
-            return cached;
+        var drops = new Drops();
+        var namedData = new HashSet<string>(
+            RemovedFiles.Where(f => f.Content == FileContent.Data).Select(FileKey).Concat(RemovedDataPaths), StringComparer.Ordinal);
+        var namedDeletes = new HashSet<string>(
+            RemovedFiles.Where(f => f.Content != FileContent.Data).Select(FileKey), StringComparer.Ordinal);
+        var filter = DeleteFilter is { } f ? new RowFilter(current, f) : null;
+        var found = new Dictionary<string, TrackedFile>(StringComparer.Ordinal);
+        var partial = new List<string>();
+        var removedDataPaths = new HashSet<string>(StringComparer.Ordinal);
 
+        // Data manifests.
+        for (int i = 0; i < manifests.Count; i++)
+        {
+            var manifest = manifests[i];
+            if (manifest.Content != ManifestContent.Data)
+                continue;
+            bool byFilter = filter is not null && HasLiveFiles(manifest) && filter.MayMatch(manifest);
+            if (namedData.Count == 0 && !byFilter)
+                continue;
+
+            var read = await ReadForRewriteAsync(current, parent!, manifest, ct).ConfigureAwait(false);
+            drops.Reads[i] = read;
+            for (int j = 0; j < read.Entries.Count; j++)
+            {
+                var entry = read.Entries[j];
+                if (entry.Status == ManifestEntryStatus.Deleted)
+                    continue;
+                var key = FileKey(entry.DataFile);
+                bool drop = false;
+                if (namedData.Contains(key))
+                {
+                    found[key] = Tracked(entry, manifest, filter, current);
+                    drop = true;
+                }
+                else if (byFilter)
+                {
+                    var tracked = Tracked(entry, manifest, filter, current);
+                    if (filter!.MayMatch(tracked))
+                    {
+                        if (filter.AllRowsMatch(tracked))
+                            drop = true;
+                        else
+                            partial.Add(entry.DataFile.FilePath);
+                    }
+                }
+                if (drop)
+                {
+                    drops.Drop(i, j);
+                    removedDataPaths.Add(entry.DataFile.FilePath);
+                }
+            }
+        }
+
+        // The conflict checks, before refusing a partly matched or missing file, in Java's order.
+        if (Validation is { } validation)
+        {
+            var named = RemovedFiles.Where(r => r.Content == FileContent.Data)
+                .Select(r => found.TryGetValue(FileKey(r), out var t) ? t : new TrackedFile(
+                    ManifestValues.WithDecodedBounds(r, BoundColumnTypes(current)), r.SpecId ?? pinnedSpecId, 0))
+                .Concat(RemovedDataPaths.Where(found.ContainsKey).Select(p => found[p]))
+                .ToList();
+            var added = AddedDataFiles.Select(a => new TrackedFile(a, a.SpecId ?? pinnedSpecId, 0)).ToList();
+            var validator = new ConflictValidator(FileSystem, current, parent, validation.StartingSnapshotId);
+            await validation.ValidateAsync(validator, filter, named, added, ct).ConfigureAwait(false);
+        }
+
+        if (partial.Count > 0)
+            throw new CommitValidationException(
+                $"Cannot delete file where some, but not all, rows match filter {filter!.Filter}: {partial[0]}" +
+                (partial.Count > 1 ? $" (and {partial.Count - 1} more)" : ""));
+
+        // A delete file older than every data file the commit keeps applies to nothing (Java drops them in v2 and up).
+        long? minDataSequenceNumber = null;
+        if (IsMerging && current.FormatVersion >= 2)
+        {
+            long min = current.LastSequenceNumber;
+            for (int i = 0; i < manifests.Count; i++)
+            {
+                var manifest = manifests[i];
+                if (manifest.Content != ManifestContent.Data)
+                    continue;
+                // A rewritten manifest counts its live entries' least; one with none has no sequence number to count.
+                long? seq = drops.ByManifest.TryGetValue(i, out var dropped)
+                    ? MinLiveSequenceNumber(drops.Reads[i], dropped)
+                    : manifest.MinSequenceNumber;
+                if (seq is { } value && value < min)
+                    min = value;
+            }
+            minDataSequenceNumber = min;
+        }
+
+        // Delete manifests.
+        for (int i = 0; i < manifests.Count; i++)
+        {
+            var manifest = manifests[i];
+            if (manifest.Content != ManifestContent.Deletes || !HasLiveFiles(manifest))
+                continue;
+            bool byFilter = filter is not null && filter.MayMatch(manifest);
+            bool aged = minDataSequenceNumber is { } m && manifest.MinSequenceNumber < m;
+            bool dangling = IsMerging && removedDataPaths.Count > 0;
+            if (namedDeletes.Count == 0 && !byFilter && !aged && !dangling)
+                continue;
+
+            var read = await ReadForRewriteAsync(current, parent!, manifest, ct).ConfigureAwait(false);
+            drops.Reads[i] = read;
+            for (int j = 0; j < read.Entries.Count; j++)
+            {
+                var entry = read.Entries[j];
+                if (entry.Status == ManifestEntryStatus.Deleted)
+                    continue;
+                var file = entry.DataFile;
+                var key = FileKey(file);
+                long seq = entry.SequenceNumber ?? 0;
+                bool drop;
+                if (namedDeletes.Contains(key))
+                {
+                    found[key] = new TrackedFile(file, manifest.PartitionSpecId, seq);
+                    drop = true;
+                }
+                else
+                {
+                    drop = (aged && seq > 0 && seq < minDataSequenceNumber!.Value)
+                        || (dangling && file.FileFormat == FileFormat.Puffin && file.ReferencedDataFile is { } target
+                            && removedDataPaths.Contains(target))
+                        || (byFilter && Tracked(entry, manifest, filter, current) is var t
+                            && filter!.MayMatch(t) && filter.AllRowsMatch(t));
+                }
+                if (drop)
+                    drops.Drop(i, j);
+            }
+        }
+
+        // A file to remove that the table no longer holds means the change was planned against a state that has
+        // since changed (another writer removed or rewrote it). Committing anyway would record a replacement for
+        // rows that are already gone; retrying cannot help.
+        var missing = namedData.Concat(namedDeletes).Where(k => !found.ContainsKey(k)).Distinct()
+            .Select(k => k.Replace(DvKeySeparator, " @ offset ")).ToList();
+        if (missing.Count > 0)
+            throw new CommitValidationException(
+                $"Cannot remove files the table does not contain: {string.Join(", ", missing.Take(5))}" +
+                (missing.Count > 5 ? $" and {missing.Count - 5} more" : "") + ".");
+        return drops;
+    }
+
+    /// <summary>An entry as a filter reads it: with its bounds decoded, and its spec and data sequence number.</summary>
+    private static TrackedFile Tracked(ManifestEntry entry, ManifestListEntry manifest, RowFilter? filter, TableMetadata current) =>
+        new(filter is null ? ManifestValues.WithDecodedBounds(entry.DataFile, BoundColumnTypes(current)) : filter.Decode(entry.DataFile),
+            manifest.PartitionSpecId, entry.SequenceNumber ?? 0);
+
+    private static IReadOnlyDictionary<int, PrimitiveType> BoundColumnTypes(TableMetadata table) =>
+        ManifestValues.BoundColumnTypes(table.Schemas.First(s => s.SchemaId == table.CurrentSchemaId));
+
+    /// <summary>The least data sequence number of the entries a rewrite keeps live, or null when it keeps none.</summary>
+    private static long? MinLiveSequenceNumber(ManifestRead read, HashSet<int> dropped)
+    {
+        long? min = null;
+        for (int j = 0; j < read.Entries.Count; j++)
+        {
+            if (read.Entries[j].Status == ManifestEntryStatus.Deleted || dropped.Contains(j))
+                continue;
+            if (read.Entries[j].SequenceNumber is { } seq && (min is null || seq < min))
+                min = seq;
+        }
+        return min;
+    }
+
+    /// <summary>
+    /// A base manifest's entries, with every inherited value filled in, for a rewrite. Manifests are immutable, so the
+    /// read is cached by path and <c>first_row_id</c> for later attempts.
+    /// </summary>
+    private async ValueTask<ManifestRead> ReadForRewriteAsync(
+        TableMetadata current, Snapshot parent, ManifestListEntry manifest, CancellationToken ct)
+    {
+        if (_reads.TryGetValue((manifest.ManifestPath, manifest.FirstRowId), out var cached))
+            return cached;
         var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent, manifest, ct)
             .ConfigureAwait(false);
-        if (!decoded.Entries.Any(e => e.Status != ManifestEntryStatus.Deleted && removedKeys.Contains(FileKey(e.DataFile))))
-        {
-            _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = null;
-            return null;
-        }
+        var read = new ManifestRead(manifest, ManifestCodec.Inherit(decoded, manifest), decoded.UnmodelledFields);
+        _reads[(manifest.ManifestPath, manifest.FirstRowId)] = read;
+        return read;
+    }
+
+    /// <summary>
+    /// What a rewrite of a manifest without the <paramref name="dropped"/> entries holds. Nothing is written yet.
+    /// </summary>
+    private Rewrite PlanRewrite(ManifestRead read, HashSet<int> dropped)
+    {
+        // The rewrite of the same manifest without the same entries is planned (and written) once, and reused by later
+        // attempts.
+        string signature = string.Join(",", dropped.OrderBy(j => j).Select(j => j.ToString(CultureInfo.InvariantCulture)));
+        var key = (read.Manifest.ManifestPath, read.Manifest.FirstRowId, signature);
+        if (_rewrites.TryGetValue(key, out var cached))
+            return cached;
 
         // Rewrite only if every field the manifest holds survives: a field the codec does not model would be
         // silently dropped from another engine's metadata.
-        if (decoded.UnmodelledFields.Count > 0)
+        if (read.UnmodelledFields.Count > 0)
             throw new NotSupportedException(
-                $"Cannot rewrite manifest '{manifest.ManifestPath}': it holds fields this library does not " +
-                $"model ({string.Join(", ", decoded.UnmodelledFields)}), and rewriting it would drop them.");
+                $"Cannot rewrite manifest '{read.Manifest.ManifestPath}': it holds fields this library does not " +
+                $"model ({string.Join(", ", read.UnmodelledFields)}), and rewriting it would drop them.");
 
         // Entries move to a manifest of a new snapshot, so they can no longer inherit: every inherited value is
         // written out (row ids included, so a row's _row_id does not change), ADDED entries become EXISTING, and
         // entries the manifest already marked DELETED (informational only, for their own snapshot) are not carried.
-        var entries = new List<ManifestEntry>(decoded.Entries.Count);
-        var found = new List<string>();
+        var entries = new List<ManifestEntry>(read.Entries.Count);
         var removed = new List<DataFile>();
-        foreach (var entry in ManifestCodec.Inherit(decoded, manifest))
+        for (int j = 0; j < read.Entries.Count; j++)
         {
+            var entry = read.Entries[j];
             if (entry.Status == ManifestEntryStatus.Deleted)
                 continue;
-            var key = FileKey(entry.DataFile);
-            if (removedKeys.Contains(key))
+            if (dropped.Contains(j))
             {
-                found.Add(key);
                 removed.Add(entry.DataFile);
                 entries.Add(entry with { Status = ManifestEntryStatus.Deleted, SnapshotId = SnapshotId });
             }
@@ -481,10 +681,9 @@ public abstract class SnapshotProducer
             }
         }
 
-        var live = entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
-        var result = new Rewrite(entries, live.Count > 0 ? live.Min(e => e.SequenceNumber) : null, found, removed);
-        _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = result;
-        return result;
+        var rewrite = new Rewrite(entries, MinLiveSequenceNumber(read, dropped), removed);
+        _rewrites[key] = rewrite;
+        return rewrite;
     }
 
     /// <summary>Writes a planned rewrite, once, and returns its manifest-list entry.</summary>
@@ -699,12 +898,10 @@ public abstract class SnapshotProducer
 
     private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);
 
-    private sealed class Rewrite(
-        IReadOnlyList<ManifestEntry> entries, long? minLiveSequenceNumber, IReadOnlyList<string> found, IReadOnlyList<DataFile> removed)
+    private sealed class Rewrite(IReadOnlyList<ManifestEntry> entries, long? minLiveSequenceNumber, IReadOnlyList<DataFile> removed)
     {
         public IReadOnlyList<ManifestEntry> Entries { get; } = entries;
         public long? MinLiveSequenceNumber { get; } = minLiveSequenceNumber;
-        public IReadOnlyList<string> Found { get; } = found;
         public IReadOnlyList<DataFile> Removed { get; } = removed;
 
         /// <summary>The rewritten manifest's list entry, once written.</summary>
@@ -712,6 +909,23 @@ public abstract class SnapshotProducer
 
         /// <summary>The format version <see cref="Written"/> was written in.</summary>
         public int WrittenFormatVersion { get; set; }
+    }
+
+    /// <summary>A base manifest's entries, after inheritance (DELETED ones included).</summary>
+    private sealed record ManifestRead(ManifestListEntry Manifest, List<ManifestEntry> Entries, IReadOnlyList<string> UnmodelledFields);
+
+    /// <summary>Which entries of which base manifests (by index in the list) an attempt drops, and the reads behind them.</summary>
+    private sealed class Drops
+    {
+        public Dictionary<int, ManifestRead> Reads { get; } = [];
+        public Dictionary<int, HashSet<int>> ByManifest { get; } = [];
+
+        public void Drop(int manifest, int entry)
+        {
+            if (!ByManifest.TryGetValue(manifest, out var entries))
+                ByManifest[manifest] = entries = [];
+            entries.Add(entry);
+        }
     }
 
     /// <summary>A manifest of the new snapshot. <c>Written</c>: this change wrote it, so it takes this snapshot's
