@@ -202,6 +202,18 @@ public class FormatVersionTests : IDisposable
     }
 
     [Fact]
+    public void Update_RefusesSetAndRemoveOfOneKey_InEitherOrder()
+    {
+        // Java's set and remove both check the other ("Cannot remove and update the same key"); the oracle runs every
+        // set before every remove, so it records only the second.
+        var md = TableMetadata.Create(IdSchema);
+        var ex = Assert.Throws<ArgumentException>(() => new PropertiesUpdate(md).Remove("a").Set("a", "b"));
+        Assert.Contains("Cannot remove and update the same key: a", ex.Message);
+        ex = Assert.Throws<ArgumentException>(() => new PropertiesUpdate(md).Set("a", "b").Remove("a"));
+        Assert.Contains("Cannot remove and update the same key: a", ex.Message);
+    }
+
+    [Fact]
     public async Task Update_ReappliesToNewerMetadataOnRetry()
     {
         var catalog = await CatalogAsync("fs");
