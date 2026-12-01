@@ -324,6 +324,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             DictionaryPageSizeLimit = checked((int)PositiveLong(properties, "write.parquet.dict-size-bytes", 2 * 1024 * 1024)),
             // Readers of an Iceberg table read its schema from the metadata and the field ids, not from an Arrow schema.
             WriteArrowSchema = false,
+            // Iceberg Java's vectorized reader (Spark's default for Iceberg tables) refuses RLE booleans: "Cannot
+            // support vectorized reads for column ... boolean ... with encoding RLE". Java's writer writes them PLAIN.
+            BooleanEncoding = BooleanEncoding.Plain,
         };
     }
 

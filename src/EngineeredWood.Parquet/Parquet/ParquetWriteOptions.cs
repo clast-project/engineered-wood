@@ -71,6 +71,27 @@ public enum FloatingPointEncoding
 }
 
 /// <summary>
+/// Controls the encoding of BOOLEAN values, on both data page versions. Booleans are never
+/// dictionary-encoded.
+/// </summary>
+public enum BooleanEncoding
+{
+    /// <summary>
+    /// RLE: runs of equal values run-length encoded, the rest bit-packed. Read by parquet-mr, arrow-rs,
+    /// pyarrow, DuckDB and Spark's own vectorized reader, and much smaller on long runs. This is the
+    /// default.
+    /// </summary>
+    Rle,
+
+    /// <summary>
+    /// PLAIN: one bit per value. Read by every Parquet reader, including Iceberg Java's vectorized
+    /// (Arrow) reader, which Spark uses for Iceberg tables and which refuses RLE booleans. Iceberg
+    /// Java's own writer writes booleans PLAIN.
+    /// </summary>
+    Plain,
+}
+
+/// <summary>
 /// Controls the non-dictionary fallback encoding for INT32 and INT64 columns, on both data page
 /// versions.
 /// </summary>
@@ -330,6 +351,13 @@ public sealed record ParquetWriteOptions
     /// <see cref="IntegerEncoding.Pfor"/> for clustered integers with occasional outliers.
     /// </summary>
     public IntegerEncoding IntegerEncoding { get; init; } = IntegerEncoding.DeltaBinaryPacked;
+
+    /// <summary>
+    /// Encoding for BOOLEAN values. Default is <see cref="BooleanEncoding.Rle"/>; set to
+    /// <see cref="BooleanEncoding.Plain"/> for readers that refuse RLE booleans (Iceberg Java's
+    /// vectorized reader).
+    /// </summary>
+    public BooleanEncoding BooleanEncoding { get; init; } = BooleanEncoding.Rle;
 
     /// <summary>
     /// Per-column compression codec overrides, keyed by dotted column path (e.g. "col1" or "struct1.field1").

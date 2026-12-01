@@ -353,8 +353,19 @@ class EwDefaults:
     more = [("delete", None, "id = 3")]
 
 
+class EwBooleans:
+    """Not built by Spark: EW writes the target's data files itself, with a required and an optional boolean column
+    (IcebergSparkInteropTests.Spark_ReadsBooleansEwWrote). Spark reads them through Iceberg's vectorized reader, which
+    refuses RLE booleans. There is no `create` for it, only `describe`."""
+
+    name = "ew_booleans"
+    predicates = ["flag", "NOT flag", "opt IS NULL", "opt", "id >= 50"]
+    build = None
+    more = []
+
+
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults)}
+                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans)}
 
 
 # ── What Spark reads ──

@@ -26,10 +26,11 @@ internal static class EncodingStrategyResolver
         PhysicalType physicalType,
         ByteArrayEncoding byteArrayEncoding,
         FloatingPointEncoding floatingPointEncoding,
-        IntegerEncoding integerEncoding) =>
+        IntegerEncoding integerEncoding,
+        BooleanEncoding booleanEncoding = BooleanEncoding.Rle) =>
         physicalType switch
         {
-            PhysicalType.Boolean => Encoding.Rle,
+            PhysicalType.Boolean => booleanEncoding == BooleanEncoding.Plain ? Encoding.Plain : Encoding.Rle,
             PhysicalType.Int32 or PhysicalType.Int64 => integerEncoding switch
             {
 #pragma warning disable EWPARQUET0005 // PFOR is intentionally selectable; the experimental signal lives on the enum value, not internal dispatch.
@@ -69,5 +70,5 @@ internal static class EncodingStrategyResolver
     /// </summary>
     public static Encoding GetFallbackEncoding(PhysicalType physicalType, ParquetWriteOptions options) =>
         GetValueEncoding(physicalType, options.ByteArrayEncoding, options.FloatingPointEncoding,
-            options.IntegerEncoding);
+            options.IntegerEncoding, options.BooleanEncoding);
 }
