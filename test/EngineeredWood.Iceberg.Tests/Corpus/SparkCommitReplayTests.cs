@@ -41,7 +41,7 @@ public class SparkCommitReplayTests : IDisposable
         && !key.StartsWith("spark.", StringComparison.Ordinal);
 
     public static TheoryData<string> Tables() =>
-        ["rewrite_lineage", "compacted", "dv_multi", "v2_posdel", "v2_eqdel", "v2_to_v3", "t_bucket", "t_truncate", "defaults", "variant"];
+        ["rewrite_lineage", "compacted", "dv_multi", "v2_posdel", "v2_eqdel", "v2_to_v3", "t_bucket", "t_truncate", "defaults", "variant", "evolve", "spec_evo"];
 
     [Theory]
     [MemberData(nameof(Tables))]
