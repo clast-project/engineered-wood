@@ -71,7 +71,6 @@ internal sealed class RowFilter
         return residual switch
         {
             TruePredicate => true,
-            FalsePredicate => false,
             // The proof reads unbound references (column paths), which the accessor resolves against the schema.
             _ => StatisticsEvaluator.ProvesEveryRowTrue(residual, Metrics(file.File), _schema.Accessor),
         };
