@@ -230,6 +230,26 @@ public class PartitionSpecUpdateTests : IDisposable
         Assert.Equal(1002, v4.LastPartitionId);
     }
 
+    // --- A spec the schema no longer fits (only metadata can give one) ---
+
+    [Fact]
+    public void Apply_RefusesASpecWhoseSourceIsGone_OrWhoseTransformNoLongerFits()
+    {
+        // Java refuses to update (and to load) a table whose default spec partitions by a column the schema lacks,
+        // or by a transform its source type does not take: its spec builder checks every field.
+        var missing = CreateTable(new PartitionSpec(0, [new PartitionField(99, 1000, "gone", Transform.Identity)]));
+        var ex = Assert.Throws<ArgumentException>(() => new PartitionSpecUpdate(missing).AddField("id", Transform.Bucket(2)).Apply());
+        Assert.Equal("Cannot find source column for partition field: 1000: gone: identity(99)", ex.Message);
+
+        var misfit = CreateTable(new PartitionSpec(0, [new PartitionField(4, 1000, "amount_bucket", Transform.Bucket(4))]));
+        ex = Assert.Throws<ArgumentException>(() => new PartitionSpecUpdate(misfit).AddField("id", Transform.Bucket(2)).Apply());
+        Assert.Equal("Invalid source type double for transform: bucket[4]", ex.Message);
+
+        // A void field may outlive its source, as a v1 table's removed field does.
+        var voided = CreateTable(new PartitionSpec(0, [new PartitionField(99, 1000, "gone", Transform.Void)]));
+        Assert.NotSame(voided, new PartitionSpecUpdate(voided).AddField("id", Transform.Bucket(2)).Apply());
+    }
+
     // --- JSON round-trip ---
 
     [Fact]

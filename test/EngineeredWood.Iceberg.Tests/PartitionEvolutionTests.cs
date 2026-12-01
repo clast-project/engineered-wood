@@ -42,7 +42,7 @@ public class PartitionEvolutionTests
     public void TheVectorsCoverEveryVersion()
     {
         // Regenerate with PartitionEvolutionOracle.java if this changes.
-        Assert.Equal(187, Cases().Count);
+        Assert.Equal(193, Cases().Count);
         Assert.Equal([1, 2, 3], Cases().Select(c => c.GetProperty("format_version").GetInt32()).Distinct().OrderBy(v => v));
     }
 

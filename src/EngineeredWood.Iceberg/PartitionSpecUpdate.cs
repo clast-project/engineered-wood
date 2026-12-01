@@ -218,6 +218,7 @@ public sealed class PartitionSpecUpdate
 
         fields.AddRange(_adds);
         ValidateNames(fields);
+        ThrowIfIncompatible(fields, _schema);
 
         // Java's TableMetadata.Builder reuses the first spec this one is compatible with (same source, transform and
         // name per field; field ids aside), and keeps last-partition-id when it does.
@@ -257,6 +258,44 @@ public sealed class PartitionSpecUpdate
                     $"Cannot create identity partition sourced from different field in schema: {field.Name}");
             if (!names.Add(field.Name))
                 throw new ArgumentException($"Cannot use partition name more than once: {field.Name}");
+        }
+    }
+
+    /// <summary>
+    /// Java's <c>PartitionSpec.checkCompatibility</c>, which every spec it builds and every schema it adds goes
+    /// through: each field's source must be in the schema (a <c>void</c> field's may be gone, as a v1 table's dropped
+    /// one is), primitive, and of a type the field's transform takes.
+    /// </summary>
+    /// <exception cref="ArgumentException">A field fails one of those, with Java's message.</exception>
+    internal static void ThrowIfIncompatible(IEnumerable<PartitionField> fields, Schema schema)
+    {
+        foreach (var field in fields)
+        {
+            var source = FindById(schema.Fields, field.SourceId);
+            if (field.Transform is VoidTransform && source is null)
+                continue;
+            if (source is null)
+                throw new ArgumentException($"Cannot find source column for partition field: {JavaField(field)}");
+            if (field.Transform is VoidTransform or UnknownTransform)
+                continue;
+            if (source.Type is NestedType)
+                throw new ArgumentException(
+                    $"Cannot partition by non-primitive source field: {IcebergLiterals.TypeName(source.Type)}");
+            if (!field.Transform.CanTransform(source.Type))
+                throw new ArgumentException(
+                    $"Invalid source type {IcebergLiterals.TypeName(source.Type)} for transform: {TransformText(field.Transform)}");
+        }
+
+        static NestedField? FindById(IReadOnlyList<NestedField> fields, int id)
+        {
+            foreach (var field in fields)
+            {
+                if (field.Id == id)
+                    return field;
+                if (field.Type is StructType st && FindById(st.Fields, id) is { } inner)
+                    return inner;
+            }
+            return null;
         }
     }
 

@@ -146,6 +146,9 @@ public class PartitionEvolutionOracle {
       run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("id", "bucket[2]", null)));
       run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("p", "identity", null)));
       run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("id", "bucket[2]", "p")));
+      // A column the current spec partitions by cannot be dropped: Java checks the default spec against the schema.
+      run(fv, "p", c(dropP));
+      run(fv, "p_b4", c(remove("id_bucket")), c(dropP));
     }
 
     // A spec is reused when its fields match by source, transform and name, whatever their field ids: v1 does not
