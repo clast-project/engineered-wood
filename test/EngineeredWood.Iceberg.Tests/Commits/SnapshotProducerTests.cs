@@ -47,10 +47,7 @@ public class SnapshotProducerTests : IDisposable
     {
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
-        var table = await catalog.CreateTableAsync(_id, _schema);
-        // The catalogs create v2 tables; a v3 one is upgraded right away, before it has any rows.
-        if (formatVersion == 3)
-            table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        var table = await catalog.CreateTableAsync(_id, _schema, properties: TestCatalogs.FormatVersion(formatVersion));
         return (catalog, table);
     }
 
@@ -238,7 +235,7 @@ public class SnapshotProducerTests : IDisposable
     {
         var (catalog, table) = await CreateAsync(formatVersion: 2);
         table = await new AppendFiles(_resolver).AppendFile(File("a")).AppendFile(File("b")).CommitAsync(catalog, _id);
-        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        table = await catalog.CommitTableAsync(table, TestCatalogs.UpgradedTo(table.Metadata, 3));
 
         var overwrite = new OverwriteFiles(_resolver).DeleteFile(File("a"));
         await overwrite.ApplyAsync(table.Metadata);
@@ -266,7 +263,7 @@ public class SnapshotProducerTests : IDisposable
         // Before the retry, the default spec changes and the table is upgraded to v3, so the new-files manifest must
         // be written again (in the v3 schema): still under the spec its files were written for.
         var evolved = new PartitionSpecUpdate(table.Metadata).AddField("id", Transform.Bucket(4)).Apply();
-        table = await catalog.CommitTableAsync(table, evolved with { FormatVersion = 3, NextRowId = 0 });
+        table = await catalog.CommitTableAsync(table, TestCatalogs.UpgradedTo(evolved, 3));
         var second = await append.ApplyAsync(table.Metadata);
         Assert.NotEqual(0, table.Metadata.DefaultSpecId);
         var secondManifest = (await ManifestsAsync(Current(second)))[0];
@@ -289,7 +286,7 @@ public class SnapshotProducerTests : IDisposable
         var first = await overwrite.ApplyAsync(table.Metadata);
         var firstRewrite = Assert.Single(await ManifestsAsync(Current(first)));
 
-        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+        table = await catalog.CommitTableAsync(table, TestCatalogs.UpgradedTo(table.Metadata, 3));
         var ops = new TestTableOps(_resolver);
         var second = await ops.ApplyAsync(overwrite, table.Metadata);
         var secondRewrite = Assert.Single(await ManifestsAsync(Current(second)));

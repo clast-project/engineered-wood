@@ -721,6 +721,23 @@ manifest EW rewrote. Remaining gaps:
   a `first_row_id` a range when the manifest list is written. That includes a
   rewritten manifest, so its EXISTING rows use up row ids, as Java's do; each
   entry keeps the id it had, so `_row_id` doesn't change.
+- **Format version and table properties follow Iceberg Java 1.12 (#1067).**
+  - **Create.** `TableMetadata.Create` and both catalogs take the format version from the `format-version`
+    property (default 2). They store none of Java's reserved properties (`format-version`, `uuid`,
+    `snapshot-count`, `current-snapshot-*`, `current-schema`, `default-partition-spec`, `default-sort-order`), and
+    they store `write.parquet.compression-codec=zstd` unless a codec is given, as Java's `newTableMetadata` does.
+  - **Upgrades.** `PropertiesUpdate` follows Java's `UpdateProperties`: reserved properties are dropped, and setting
+    `format-version` upgrades the table through `TableMetadata.UpgradeFormatVersion` (a lower version is refused;
+    the same version changes nothing). The first commit after an upgrade to v3 gives row ids to the manifests it
+    carries over, as Java's does. `Catalog/FormatVersionTests` checks all of this against
+    `TestData/format-version/FormatVersionOracle.java`.
+  - **Deviations from Java:**
+    - **Only versions 1 to 3.** Java creates and upgrades to any version up to 4, including 0 and negative ones.
+      EW refuses anything outside 1 to 3, as it does on read and write.
+    - **ASCII digits only.** Java parses `format-version` with `Integer.parseInt`, which also takes non-ASCII digits.
+    - **No metrics-config check.** Java's `UpdateProperties` also checks the `write.metadata.metrics.*`
+      properties against the schema, and refuses a column the schema does not have. `PropertiesUpdate` stores
+      them as given, and the data writer ignores a value it cannot parse, as Java's writers do.
 - **Conflict validation follows Java's `OverwriteFiles` (#1065).**
   - **Opt-in.** `OverwriteFiles` and `DeleteFiles` check other writers' commits only when asked:
     `ValidateFromSnapshot`, `ConflictDetectionFilter`, and
@@ -847,7 +864,7 @@ residual: the row evaluator has no time values and reads timestamps to
 to the per-task overload must keep every column the residual names.
 
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
-reorder, nested add, or `FIRST`/`AFTER`. No format-version upgrade.
+reorder, nested add, or `FIRST`/`AFTER`.
 
 **Views, materialized views, manifest compaction.** Not implemented.
 

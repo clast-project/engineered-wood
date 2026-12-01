@@ -269,6 +269,9 @@ columns and time travel. Pruning counts are reported and tested.
 14. **Schema and spec evolution.**
     - Typed defaults: validate `initial-default` is fixed once set, apply `write-default` on write.
     - `UpgradeFormatVersion(3)`.
+      *Done:* the catalogs create a table at its `format-version` property and store no reserved property;
+      `PropertiesUpdate` upgrades a table when `format-version` is set, through `TableMetadata.UpgradeFormatVersion`,
+      as Java's `replaceProperties` does. Spark reads the row lineage of a table EW upgraded (#1067).
     - Partition evolution exists already. Check it against the corpus.
 15. **REST catalog client** (`ICatalog`): config, load, create, commit with requirements and updates, and
     OAuth2/token auth. Test against the Iceberg REST fixture container or `iceberg-rest-fixture`. This is an

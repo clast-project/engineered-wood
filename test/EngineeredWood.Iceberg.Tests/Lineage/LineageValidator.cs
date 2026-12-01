@@ -21,6 +21,7 @@ namespace EngineeredWood.Iceberg.Tests.Lineage;
 ///   <item>Every live data file of a new v3 snapshot resolves a row id, and no two files' id ranges overlap.</item>
 ///   <item>A file live in both the parent and the new snapshot keeps its row id, so its rows keep their <c>_row_id</c>.</item>
 ///   <item>Manifests written by the commit have the table's format version in their header.</item>
+///   <item>The format version never goes down, and no commit adds a reserved property (such as <c>format-version</c>).</item>
 /// </list>
 /// </summary>
 internal static class LineageValidator
@@ -30,13 +31,19 @@ internal static class LineageValidator
     public static async Task ValidateAsync(StorageResolver? resolver, TableMetadata? before, TableMetadata after)
     {
         var problems = new List<string>();
+        // Null below v3 (TableMetadata reads no next-row-id there, as Java's parser reads none).
         long? beforeNext = before?.NextRowId;
-        if (after.FormatVersion < 3 && after.NextRowId is not null)
-            problems.Add($"format-version {after.FormatVersion} table has next-row-id {after.NextRowId}");
         if (after.FormatVersion >= 3 && after.NextRowId is null)
             problems.Add("format-version 3 table has no next-row-id");
         if (beforeNext is { } b && after.NextRowId is { } a && a < b)
             problems.Add($"next-row-id decreased from {b} to {a}");
+        if (before is not null && after.FormatVersion < before.FormatVersion)
+            problems.Add($"format-version went down from {before.FormatVersion} to {after.FormatVersion}");
+        foreach (var key in TableMetadata.ReservedProperties)
+        {
+            if (after.Properties.ContainsKey(key) && before?.Properties.ContainsKey(key) != true)
+                problems.Add($"the commit stores the reserved property '{key}'");
+        }
 
         var known = new HashSet<long>(before?.Snapshots.Select(s => s.SnapshotId) ?? []);
         var added = after.Snapshots.Where(s => !known.Contains(s.SnapshotId)).OrderBy(s => s.SequenceNumber).ToList();

@@ -103,7 +103,8 @@ public class LineageValidatorTests : IDisposable
         var before = NewTable(2);
         var after = await new AppendFiles(_resolver).AppendFile(File("a")).ApplyAsync(before);
         await AssertBrokenAsync(before, WithCurrent(after, s => s with { FirstRowId = 0, AddedRows = 10 }), "has first-row-id/added-rows");
-        await AssertBrokenAsync(before, after with { NextRowId = 10 }, "format-version 2 table has next-row-id");
+        // A v2 table cannot hold a next-row-id at all: TableMetadata reads it as null below v3, as Java's parser does.
+        Assert.Null((after with { NextRowId = 10 }).NextRowId);
     }
 
     [Fact]
@@ -174,12 +175,30 @@ public class LineageValidatorTests : IDisposable
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
-        var table = await catalog.CreateTableAsync(id, IdSchema);
-        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
-        table = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, id);
+        await catalog.CreateTableAsync(id, IdSchema, properties: TestCatalogs.FormatVersion(3));
+        var table = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, id);
 
         await Assert.ThrowsAsync<XunitException>(() => catalog.CommitTableAsync(table, table.Metadata with { NextRowId = 3 }));
         Assert.Equal(10, (await catalog.LoadTableAsync(id)).Metadata.NextRowId);
+    }
+
+    [Fact]
+    public async Task AFormatVersionGoingDown_IsCaught()
+    {
+        var v2 = NewTable(2);
+        await AssertBrokenAsync(v2.UpgradeFormatVersion(3), v2, "format-version went down from 3 to 2");
+        await LineageValidator.ValidateAsync(_resolver, v2, v2.UpgradeFormatVersion(3));
+    }
+
+    [Fact]
+    public async Task ACommitStoringAReservedProperty_IsCaught()
+    {
+        var md = NewTable(2);
+        var stored = md.Properties.ToDictionary(p => p.Key, p => p.Value);
+        stored["format-version"] = "2";
+        await AssertBrokenAsync(md, md with { Properties = stored }, "stores the reserved property 'format-version'");
+        await AssertBrokenAsync(md, md with { Properties = new Dictionary<string, string> { ["uuid"] = "u" } },
+            "stores the reserved property 'uuid'");
     }
 
     [Fact]

@@ -96,10 +96,8 @@ public class ConflictMatrixTests : IDisposable
 
         var catalog = TestCatalogs.FileSystem(_fs);
         await catalog.CreateNamespaceAsync(_ns);
-        var table = await catalog.CreateTableAsync(_id, TableSchema, Spec);
-        if (version == 3)
-            table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
-        table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
+        await catalog.CreateTableAsync(_id, TableSchema, Spec, properties: TestCatalogs.FormatVersion(version));
+        var table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
         long s0 = table.Metadata.CurrentSnapshotId!.Value;
 
         long? start = s0;

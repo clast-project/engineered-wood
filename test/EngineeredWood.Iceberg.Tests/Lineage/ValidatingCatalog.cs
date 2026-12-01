@@ -89,6 +89,17 @@ internal static class TestCatalogs
     public static ValidatingCatalog InMemory(string warehouseLocation = "memory://warehouse", StorageResolver? resolver = null) =>
         new(new InMemoryCatalog(warehouseLocation), resolver);
 
+    /// <summary>Table properties that create a table of <paramref name="formatVersion"/>, as Iceberg Java reads them.</summary>
+    public static IReadOnlyDictionary<string, string> FormatVersion(int formatVersion) =>
+        new Dictionary<string, string> { [TableMetadata.FormatVersionProperty] = formatVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+
+    /// <summary>Upgrades <paramref name="metadata"/> by setting its <c>format-version</c> property, as
+    /// <c>ALTER TABLE ... SET TBLPROPERTIES ('format-version' = ...)</c> does.</summary>
+    public static TableMetadata UpgradedTo(TableMetadata metadata, int formatVersion) =>
+        new PropertiesUpdate(metadata)
+            .Set(TableMetadata.FormatVersionProperty, formatVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Apply();
+
     /// <summary>A catalog whose commits are not checked, for a test that commits invalid lineage on purpose.</summary>
     public static ICatalog Unvalidated(ICatalog catalog) => catalog;
 }
