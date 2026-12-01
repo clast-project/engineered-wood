@@ -37,6 +37,12 @@ namespace EngineeredWood.Iceberg.Data;
 /// <c>write.metadata.metrics.default</c> (<c>truncate(16)</c>), <c>write.metadata.metrics.column.&lt;name&gt;</c> and
 /// <c>write.metadata.metrics.max-inferred-column-defaults</c>, as Iceberg Java's <c>ParquetMetrics</c> computes them. A
 /// column in a list or a map gets only its size.</para>
+/// <para><b>Open files.</b> A partition's open file holds a stream and its open row group. At most
+/// <c>maxOpenFiles</c> (<see cref="DefaultMaxOpenFiles"/>) are open at once: writing to one more closes the least
+/// recently written, and that partition's next rows start a new file. So rows that interleave many partitions make
+/// more, smaller files rather than holding a file per partition; rows clustered by partition make one file each. What
+/// the open row groups hold together is capped at one row group's worth (<c>write.parquet.row-group-size-bytes</c>):
+/// past it, the largest is written out early.</para>
 /// <para>A failed write leaves the writer unusable: dispose it. Disposing without <see cref="CompleteAsync"/> leaves the
 /// files already closed where they are, uncommitted; the caller deletes them or leaves them for orphan-file removal.
 /// Not thread-safe.</para>
@@ -45,6 +51,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 {
     /// <summary>Iceberg Java's default <c>write.target-file-size-bytes</c>: 512 MiB.</summary>
     public const long DefaultTargetFileSize = 512L * 1024 * 1024;
+
+    /// <summary>How many files a writer holds open at once unless told otherwise.</summary>
+    public const int DefaultMaxOpenFiles = 16;
 
     private readonly TableMetadata _metadata;
     private readonly PartitionSpec _spec;
@@ -58,7 +67,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     private readonly string _operationId = Guid.NewGuid().ToString();
     private readonly Dictionary<PartitionData, PartitionFiles> _open = new();
     private readonly List<DataFile> _files = new();
+    private readonly int _maxOpenFiles;
     private int _fileCount;
+    private long _clock;
     private Exception? _fault;
     private bool _completed;
     private bool _disposed;
@@ -66,16 +77,21 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     /// <summary>Creates a writer of new data files for <paramref name="metadata"/>'s table.</summary>
     /// <param name="metadata">The table: its current schema, default partition spec, location and properties.</param>
     /// <param name="resolver">Resolves the absolute locations the files are written at.</param>
+    /// <param name="maxOpenFiles">How many files may be open at once, one per partition being written.</param>
     /// <exception cref="NotSupportedException">The table is encrypted, its default spec has a transform this writer
     /// cannot evaluate, its schema has a type it does not write yet, or a write property asks for what it does not
     /// do.</exception>
     /// <exception cref="ArgumentException">A partition field's source column is missing, nested in a list or a map, or
     /// does not take the field's transform, or a write property has a value that does not parse.</exception>
-    public IcebergDataFileWriter(TableMetadata metadata, StorageResolver resolver)
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxOpenFiles"/> is not positive.</exception>
+    public IcebergDataFileWriter(TableMetadata metadata, StorageResolver resolver, int maxOpenFiles = DefaultMaxOpenFiles)
     {
         _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
         if (resolver is null)
             throw new ArgumentNullException(nameof(resolver));
+        if (maxOpenFiles <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxOpenFiles), maxOpenFiles, "At least one file must be open to write.");
+        _maxOpenFiles = maxOpenFiles;
         if (metadata.IsEncrypted)
             throw new NotSupportedException("The table is encrypted; this writer does not write encrypted data files.");
 
@@ -198,6 +214,42 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         await files.Writer.WriteAsync(rows, (offset, count) => files.Bounds.Add(rows, offset, count), cancellationToken)
             .ConfigureAwait(false);
+        files.LastWritten = ++_clock;
+        await BoundOpenFilesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Writes out the largest open row group while those open hold more than one row group's worth, and closes the
+    /// least recently written file while more than the most allowed are open. <see cref="_open"/> holds at most one
+    /// more than that, so each pass is short.
+    /// </summary>
+    private async ValueTask BoundOpenFilesAsync(CancellationToken cancellationToken)
+    {
+        long limit = Math.Max(1, _options.RowGroupMaxBytes);
+        while (true)
+        {
+            long held = 0;
+            PartitionFiles? largest = null;
+            foreach (var files in _open.Values)
+            {
+                long bytes = files.Writer.OpenRowGroupBytes;
+                held += bytes;
+                if (largest is null || bytes > largest.Writer.OpenRowGroupBytes)
+                    largest = files;
+            }
+
+            if (held <= limit || largest is null || largest.Writer.OpenRowGroupBytes == 0)
+                break;
+            await largest.Writer.FlushRowGroupAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        while (_open.Count > _maxOpenFiles)
+        {
+            var oldest = _open.Values.OrderBy(f => f.LastWritten).First();
+            await oldest.Writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            await oldest.Writer.DisposeAsync().ConfigureAwait(false);
+            _open.Remove(oldest.Partition);
+        }
     }
 
     private string NextFileName() =>
@@ -288,6 +340,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     {
         public PartitionFiles(IcebergDataFileWriter owner, PartitionData partition, string directory)
         {
+            Partition = partition;
             Bounds = new ValueBounds(owner._metrics.BoundedValueColumns);
             Writer = new RollingParquetWriter(
                 owner._fs,
@@ -304,6 +357,11 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         }
 
         public RollingParquetWriter Writer { get; }
+
+        public PartitionData Partition { get; }
+
+        /// <summary>When rows were last written to the partition, by the writer's clock.</summary>
+        public long LastWritten { get; set; }
 
         public ValueBounds Bounds { get; private set; }
     }

@@ -122,6 +122,121 @@ public sealed class IcebergDataFileWriterReviewTests : IDisposable
             writer.WriteAsync(Batch("st", new StructArray(type, 2, [a], Bits(false, true), 1))).AsTask());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARequiredFieldOfASlicedStructInAListIsCheckedAtItsOwnRows(bool nullInRange)
+    {
+        // ls list<struct<x int required>>, its struct values sliced: their first row (x=7) is cut off, so the list's
+        // offsets count from the null, at logical value 0 and physical slot 1. It is in the first list's range, or in
+        // none: an off-by-the-slice mask would read the lists' values as x=7, x=null or x=null, x=1 and decide wrongly
+        // both ways (#1071 review).
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "ls", new ListType(2, new StructType([new NestedField(3, "x", IcebergType.Int, true)]), false), false),
+        ]);
+        var structType = new A.StructType([new Field("x", A.Int32Type.Default, true)]);
+        var xs = new Int32Array.Builder().Append(7).AppendNull().Append(1).Append(2).Build();
+        var structs = (StructArray)new StructArray(structType, 4, [xs], Bits(true, true, true, true), 0).Slice(1, 3);
+        int[] offsets = nullInRange ? [0, 1, 3] : [1, 2, 3];
+        var listType = new A.ListType(new Field("element", structType, true));
+        var list = (ListArray)ArrowArrayFactory.BuildArray(new ArrayData(listType, 2, 0, 0,
+            [Bits(true, true), new ArrowBuffer.Builder<int>().AppendRange(offsets).Build()], [structs.Data]));
+
+        var table = TableMetadata.Create(schema, location: _location);
+        if (nullInRange)
+        {
+            await using var writer = new IcebergDataFileWriter(table, _resolver);
+            var e = await Assert.ThrowsAsync<ArgumentException>(() => writer.WriteAsync(Batch("ls", list)).AsTask());
+            Assert.Contains("ls.element.x", e.Message, StringComparison.Ordinal);
+            // Refused before anything was written (not by the Parquet writer, which would fault the writer).
+            await writer.WriteAsync(Batch("ls", (ListArray)list.Slice(1, 1)));
+            Assert.Equal(1, Assert.Single(await writer.CompleteAsync()).RecordCount);
+        }
+        else
+        {
+            Assert.Equal(2, (await WriteOneAsync(table, Batch("ls", list))).RecordCount);
+        }
+    }
+
+    [Fact]
+    public async Task InterleavedPartitionsKeepAtMostTheAllowedFilesOpen()
+    {
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "p", IcebergType.Int, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "p", Transform.Identity)]);
+        var table = TableMetadata.Create(schema, spec, location: _location);
+        RecordBatch Rows(int start, Func<int, int> partition)
+        {
+            var ids = new Int64Array.Builder();
+            var ps = new Int32Array.Builder();
+            for (int i = start; i < start + 10; i++)
+            {
+                ids.Append(i);
+                ps.Append(partition(i));
+            }
+
+            return new RecordBatch(new Apache.Arrow.Schema.Builder()
+                .Field(new Field("id", A.Int64Type.Default, false)).Field(new Field("p", A.Int32Type.Default, true)).Build(),
+                [ids.Build(), ps.Build()], 10);
+        }
+
+        // Five partitions in every batch, two files open at once: each batch reopens partitions, so more files.
+        IReadOnlyList<DataFile> files;
+        await using (var writer = new IcebergDataFileWriter(table, _resolver, maxOpenFiles: 2))
+        {
+            for (int start = 0; start < 30; start += 10)
+                await writer.WriteAsync(Rows(start, i => i % 5));
+            files = await writer.CompleteAsync();
+        }
+
+        Assert.Equal(30, files.Sum(f => f.RecordCount));
+        Assert.True(files.Count > 5, $"{files.Count} files");
+        Assert.Equal(files.Count, files.Select(f => f.FilePath).Distinct().Count());
+
+        // Clustered by partition, one file each.
+        await using (var writer = new IcebergDataFileWriter(table, _resolver, maxOpenFiles: 2))
+        {
+            for (int p = 0; p < 5; p++)
+                await writer.WriteAsync(Rows(p * 10, _ => p));
+            files = await writer.CompleteAsync();
+        }
+
+        Assert.Equal(5, files.Count);
+        Assert.All(files, f => Assert.Equal(10, f.RecordCount));
+    }
+
+    [Fact]
+    public async Task OpenRowGroupsTogetherHoldAtMostOneRowGroup()
+    {
+        // Sixteen partitions, each of whose rows stay well under a row group's 8 KiB; together they pass it, so the
+        // largest open row group is written out early and files end up with several.
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "id_b", Transform.Bucket(16))]);
+        var table = TableMetadata.Create(WriterRows.Schema(), spec, location: _location,
+            properties: new Dictionary<string, string> { ["write.parquet.row-group-size-bytes"] = "8192" });
+
+        IReadOnlyList<DataFile> files;
+        await using (var writer = new IcebergDataFileWriter(table, _resolver, maxOpenFiles: 16))
+        {
+            for (int start = 0; start < 320; start += 32)
+                await writer.WriteAsync(WriterRows.Batch(start, 32));
+            files = await writer.CompleteAsync();
+        }
+
+        Assert.Equal(16, files.Count);
+        Assert.Equal(320, files.Sum(f => f.RecordCount));
+        int rowGroups = files.Sum(f => f.SplitOffsets!.Count);
+        Assert.True(rowGroups > files.Count, $"{rowGroups} row groups in {files.Count} files");
+    }
+
+    [Fact]
+    public void AtLeastOneFileMustBeOpen() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new IcebergDataFileWriter(TableMetadata.Create(WriterRows.Schema(), location: _location), _resolver, maxOpenFiles: 0));
+
     [Fact]
     public async Task AVoidFieldNeedsNoSourceColumn()
     {
