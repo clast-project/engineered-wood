@@ -756,7 +756,9 @@ manifest EW rewrote. Remaining gaps:
     is cast to the column's type as it stands at the call, as in Java: after `UpdateColumnType` in the same
     update, the promoted type. A promotion converts the defaults set before it (a float's becomes the double the
     float holds); a promotion to the same type changes nothing. A column this update drops cannot also be given a
-    default, promoted or renamed, in either order, as in Java. A field of an added column whose default is not a
+    default, promoted or renamed, in either order, as in Java. Names resolve in the table's schema, as in Java: a
+    column added in the same update can be given a default, promoted or made optional, but not renamed or dropped,
+    and a name the table does not have is refused. A field of an added column whose default is not a
     value of its type is refused. A nested type's
     field, element, key and value ids are replaced with new ones after the column's, breadth first, as Java's
     `TypeUtil.assignFreshIds` does; the ids a caller gave are ignored. The promotions are Java's
