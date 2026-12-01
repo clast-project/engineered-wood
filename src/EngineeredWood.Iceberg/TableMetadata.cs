@@ -161,7 +161,13 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// </summary>
     private static int ParseFormatVersion(string text)
     {
-        if (!int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+        // The grammar is checked here, not left to int.TryParse: .NET ignores trailing NUL characters whatever the
+        // NumberStyles, so "3\0" would parse as 3, where Java refuses it.
+        int start = text.Length > 0 && text[0] is '+' or '-' ? 1 : 0;
+        bool digits = text.Length > start;
+        for (int i = start; i < text.Length && digits; i++)
+            digits = text[i] is >= '0' and <= '9';
+        if (!digits || !int.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
                 System.Globalization.CultureInfo.InvariantCulture, out var version))
             throw new ArgumentException(
                 $"The {FormatVersionProperty} property must be an integer, not '{text}'.", "properties");

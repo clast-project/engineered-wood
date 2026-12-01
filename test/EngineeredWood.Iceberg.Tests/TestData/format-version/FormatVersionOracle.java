@@ -56,7 +56,9 @@ public class FormatVersionOracle {
 
     // -- Create --
     create(Map.of());
-    for (String v : new String[] {"1", "2", "3", "4", "0", "-1", "+3", "03", "x", " 3", "3 ", "3.0", "", "99999999999"})
+    // "3\u0000": .NET's int.TryParse ignores trailing NULs; Java's parseInt does not.
+    for (String v : new String[] {"1", "2", "3", "4", "0", "-1", "+3", "03", "x", " 3", "3 ", "3.0", "", "99999999999",
+        "3\u0000", "3\u0000\u0000", "\u00003", "-", "+"})
       create(Map.of("format-version", v, "k", "v"));
     for (String reserved : new TreeMap<String, String>(toMap(TableProperties.RESERVED_PROPERTIES)).keySet())
       if (!reserved.equals("format-version")) create(Map.of(reserved, "7", "k", "v"));
@@ -65,7 +67,7 @@ public class FormatVersionOracle {
 
     // -- Update --
     for (String from : new String[] {"1", "2", "3"}) {
-      for (String to : new String[] {"1", "2", "3", "4", "0", "x", ""}) update(from, Map.of("format-version", to, "a", "b"), List.of());
+      for (String to : new String[] {"1", "2", "3", "4", "0", "x", "", "3\u0000"}) update(from, Map.of("format-version", to, "a", "b"), List.of());
       update(from, Map.of("uuid", "u", "snapshot-count", "9", "a", "b"), List.of());
       update(from, Map.of(), List.of("format-version"));
       update(from, Map.of(), List.of("write.parquet.compression-codec", "absent"));
@@ -165,6 +167,12 @@ public class FormatVersionOracle {
   }
 
   static String quote(String s) {
-    return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+    StringBuilder out = new StringBuilder("\"");
+    for (char c : s.toCharArray()) {
+      if (c == '"' || c == '\\') out.append('\\').append(c);
+      else if (c < 0x20) out.append(String.format("\\u%04x", (int) c));
+      else out.append(c);
+    }
+    return out.append('"').toString();
   }
 }

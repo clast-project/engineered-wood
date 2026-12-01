@@ -85,8 +85,8 @@ public class FormatVersionTests : IDisposable
         Assert.Equal(java.OrderBy(k => k, StringComparer.Ordinal),
             TableMetadata.ReservedProperties.OrderBy(k => k, StringComparer.Ordinal));
         // Regenerate with FormatVersionOracle.java if these change.
-        Assert.Equal(25, Cases("create").Count);
-        Assert.Equal(33, Cases("update").Count);
+        Assert.Equal(30, Cases("create").Count);
+        Assert.Equal(36, Cases("update").Count);
         Assert.Equal(15, Cases("upgrade").Count);
         Assert.Equal(3, Cases("lineage").Count);
     }
