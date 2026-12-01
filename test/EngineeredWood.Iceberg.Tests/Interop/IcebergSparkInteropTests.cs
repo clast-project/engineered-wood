@@ -102,16 +102,17 @@ public sealed class IcebergSparkInteropTests : IDisposable
     }
 
     /// <summary>
-    /// <para>EW refuses to add rows to Spark's v3 table (#1034). It removes one data file, with the deletion vector
-    /// that names it, from a table whose three DVs share a Puffin file. Spark then reads every other row with the
-    /// <c>_row_id</c> and <c>_last_updated_sequence_number</c> it read before, and EW's snapshot records the
-    /// <c>first-row-id</c> and <c>added-rows</c> every v3 snapshot carries, without consuming row ids.</para>
+    /// <para>EW appends the stage table's files to Spark's v3 table (#1064): Spark reads the new rows with
+    /// <c>_row_id</c>s from the table's <c>next-row-id</c> on, and every earlier row as before. Then EW removes one data
+    /// file, with the deletion vector that names it, from a table whose three DVs share a Puffin file. Spark reads every
+    /// other row with the <c>_row_id</c> and <c>_last_updated_sequence_number</c> it read before, and EW's snapshot
+    /// takes the row ids Iceberg Java would: its <c>first-row-id + added-rows</c> is the new <c>next-row-id</c>.</para>
     ///
     /// <para>Then Spark commits on top (new rows and a DELETE) and rewrites every manifest. Row ids stay unique, the
     /// new rows' start at the <c>next-row-id</c> EW left, and the rewrite moves none of them.</para>
     /// </summary>
     [SkippableFact]
-    public async Task Spark_ReadsEwsRemovalFromItsV3Table_WithRowLineage()
+    public async Task Spark_ReadsEwsAppendAndRemovalOnItsV3Table_WithRowLineage()
     {
         const string scenario = "v3_dv";
         IcebergSpark.Require();
@@ -124,9 +125,22 @@ public sealed class IcebergSparkInteropTests : IDisposable
         var ops = new TestTableOps(catalog.Resolver);
         var target = await catalog.LoadTableAsync(Target);
         var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
-        var refused = await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await ops.AppendFilesAsync(target.Metadata, stageFiles));
-        Assert.Contains("#955", refused.Message);
+        long stageRows = stageFiles.Sum(f => f.RecordCount);
+        target = await new AppendFiles(catalog.Resolver).AppendFile(Assert.Single(stageFiles)).CommitAsync(catalog, Target);
+        long appendSequence = target.Metadata.LastSequenceNumber;
+
+        // Spark reads the appended rows with new row ids, and every earlier row's lineage as it was.
+        var appended = IcebergSpark.Describe(_warehouse, scenario);
+        var earlier = Items(before, "lineage").ToDictionary(r => r.GetProperty("id").GetInt64());
+        var added = Items(appended, "lineage").Where(r => !earlier.ContainsKey(r.GetProperty("id").GetInt64())).ToList();
+        Assert.Equal(stageRows, added.Count);
+        Assert.Equal(
+            Enumerable.Range(0, (int)stageRows).Select(i => nextRowId + i),
+            added.Select(r => r.GetProperty("_row_id").GetInt64()).OrderBy(x => x));
+        Assert.All(added, r => Assert.Equal(appendSequence, r.GetProperty("_last_updated_sequence_number").GetInt64()));
+        AssertSameRows(Items(before, "lineage"), Items(appended, "lineage").Where(r => earlier.ContainsKey(r.GetProperty("id").GetInt64())).ToList());
+        nextRowId += stageRows;
+        Assert.Equal(nextRowId, target.Metadata.NextRowId);
 
         var (data, deletes) = await ops.ScanFilesAsync(target.Metadata);
         var victim = data.Where(f => deletes.Any(d => d.ReferencedDataFile == f.FilePath))
@@ -138,22 +152,23 @@ public sealed class IcebergSparkInteropTests : IDisposable
 
         var after = IcebergSpark.Describe(_warehouse, scenario);
         static bool Survives(JsonElement row, string path) => row.GetProperty("_file").GetString() != path;
-        var survivors = Items(before, "lineage").Where(r => Survives(r, victim.FilePath)).ToList();
-        Assert.True(survivors.Count < Items(before, "lineage").Count);
+        var survivors = Items(appended, "lineage").Where(r => Survives(r, victim.FilePath)).ToList();
+        Assert.True(survivors.Count < Items(appended, "lineage").Count);
         AssertSameRows(survivors, Items(after, "lineage"));
         AssertPrunesAsItScans(after);
 
         var afterJson = JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!;
-        Assert.Equal(nextRowId, afterJson["next-row-id"]!.GetValue<long>());
         var snapshot = afterJson["snapshots"]!.AsArray().Single(s => s!["snapshot-id"]!.GetValue<long>() == committed.Metadata.CurrentSnapshotId);
         Assert.Equal(nextRowId, snapshot!["first-row-id"]!.GetValue<long>());
-        Assert.Equal(0, snapshot["added-rows"]!.GetValue<long>());
-        AssertOtherRefsUnchanged(before, after, committed.Metadata.CurrentSnapshotId!.Value);
+        // A rewritten manifest's EXISTING rows take new ids, as in Iceberg Java (their own row ids do not change).
+        nextRowId += snapshot["added-rows"]!.GetValue<long>();
+        Assert.Equal(nextRowId, afterJson["next-row-id"]!.GetValue<long>());
+        AssertOtherRefsUnchanged(appended, after, committed.Metadata.CurrentSnapshotId!.Value);
 
         var top = await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
         var rowIds = Items(top, "lineage").Select(r => r.GetProperty("_row_id").GetInt64()).ToList();
         Assert.Equal(rowIds.Count, rowIds.Distinct().Count());
-        var newRows = Items(top, "lineage").Where(r => r.GetProperty("id").GetInt64() >= 300).ToList();
+        var newRows = Items(top, "lineage").Where(r => r.GetProperty("id").GetInt64() is >= 300 and < 500).ToList();
         Assert.NotEmpty(newRows);
         Assert.All(newRows, r => Assert.True(r.GetProperty("_row_id").GetInt64() >= nextRowId));
     }

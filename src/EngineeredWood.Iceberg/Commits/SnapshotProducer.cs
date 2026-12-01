@@ -317,7 +317,9 @@ public abstract class SnapshotProducer
         {
             Status = ManifestEntryStatus.Added,
             SnapshotId = SnapshotId,
-            DataFile = f,
+            // A new file takes its row ids from this manifest. One it carries from elsewhere (a record read from
+            // another table, say) would collide with the ids this table has already handed out.
+            DataFile = f.FirstRowId is null ? f : f with { FirstRowId = null },
         }).ToList();
         var options = ManifestWriteOptions.For(current, specId, content);
         string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";

@@ -260,9 +260,9 @@ class V2Branches:
 
 
 class V3DeletionVectors:
-    """v3 with deletion vectors, three of them in one Puffin file. EW cannot add rows to a v3 table yet (#1034), so
-    the stage only proves that refusal; what EW commits here is a removal (one data file and its DV), which assigns
-    no row ids and must leave every other row's _row_id where it was."""
+    """v3 with deletion vectors, three of them in one Puffin file. EW appends the stage's file (new rows take row ids
+    from the table's next-row-id), then removes one data file and its DV, which must leave every other row's _row_id
+    where it was."""
 
     name = "v3_dv"
     predicates = ["id = 3", "id >= 100", "s = 'updated'"]

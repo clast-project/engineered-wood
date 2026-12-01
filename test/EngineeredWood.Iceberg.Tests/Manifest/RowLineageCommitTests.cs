@@ -97,6 +97,17 @@ public class RowLineageCommitTests : IDisposable
         Assert.Equal(new Dictionary<string, long?> { ["a"] = 37, ["b"] = 47, ["c"] = 57 }, await RowIdsAsync(md));
     }
 
+    /// <summary>A file record read from another table carries that table's row ids; appended here, it takes new ones.
+    /// (Spark interop: appending Spark's stage-table files to its target collided before this.)</summary>
+    [Fact]
+    public async Task AnAppendedFile_TakesNewRowIds_WhateverItCarries()
+    {
+        var md = await _ops.AppendFilesAsync(await V3TableWithFilesAsync(), [File("c") with { FirstRowId = 0 }]);
+
+        Assert.Equal((57, 10), (Current(md).FirstRowId, Current(md).AddedRows));
+        Assert.Equal(57, (await RowIdsAsync(md))["c"]);
+    }
+
     [Fact]
     public async Task AddingDeleteFiles_TakesNoRowIds()
     {
