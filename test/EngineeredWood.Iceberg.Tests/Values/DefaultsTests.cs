@@ -49,8 +49,8 @@ public class DefaultsTests
     public void TheVectorsCoverEveryType()
     {
         // Regenerate with DefaultsOracle.java if these change.
-        Assert.Equal(115, Cases("load").Count);
-        Assert.Equal(137, Cases("update").Count);
+        Assert.Equal(116, Cases("load").Count);
+        Assert.Equal(145, Cases("update").Count);
         Assert.Contains(Cases("update"), c => c.TryGetProperty("error", out _));
         Assert.Contains(Cases("update"), c => !c.TryGetProperty("error", out _));
     }
@@ -80,6 +80,7 @@ public class DefaultsTests
 
         bool emptyStructDefault = field.GetProperty("type").ValueKind == JsonValueKind.Object
             && field.GetProperty("type").GetProperty("type").GetString() == "struct"
+            && field.GetProperty("type").GetProperty("fields").GetArrayLength() > 0
             && (Default(field, "initial-default") ?? Default(field, "write-default")) is { ValueKind: JsonValueKind.Object } d
             && !d.EnumerateObject().Any();
         bool explicitNull = Default(field, "initial-default") is { ValueKind: JsonValueKind.Null };
@@ -155,6 +156,20 @@ public class DefaultsTests
         Assert.Contains("write-default", ex.Message);
         var applied = new SchemaUpdate(md).AddColumn("s", Struct(five.RootElement.Clone())).Apply();
         Assert.Equal("5", ((StructType)applied.Schemas[^1].Fields[1].Type).Fields[0].WriteDefault!.Value.GetRawText());
+    }
+
+    /// <summary>
+    /// Promoting a column to its own type changes nothing, so its defaults are kept as written: a date default
+    /// outside .NET's years, which a table may carry (Java writes them), must not be reparsed.
+    /// </summary>
+    [Fact]
+    public void ASameTypePromotion_KeepsADefaultOutsideDotNetsYears()
+    {
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(Metadata(3,
+            "{\"id\":1,\"name\":\"d\",\"required\":false,\"type\":\"date\",\"initial-default\":\"+10000-01-01\",\"write-default\":\"-0001-01-01\"}"));
+        var applied = new SchemaUpdate(md).UpdateColumnType("d", IcebergType.Date).Apply();
+        var field = applied.Schemas.Single(s => s.SchemaId == applied.CurrentSchemaId).Fields.Single();
+        Assert.Equal(("\"+10000-01-01\"", "\"-0001-01-01\""), (field.InitialDefault!.Value.GetRawText(), field.WriteDefault!.Value.GetRawText()));
     }
 
     // ── Update ──

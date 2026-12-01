@@ -95,6 +95,7 @@ public class DefaultsOracle {
     String map = "{\"type\":\"map\",\"key-id\":2,\"key\":\"string\",\"value-id\":3,\"value\":\"int\",\"value-required\":false}";
     load(3, field(struct, true, "initial-default", "{}"));
     load(3, field(struct, true, "write-default", "{}"));
+    load(3, field("{\"type\":\"struct\",\"fields\":[]}", true, "initial-default", "{}"));
     load(3, field(struct, true, "initial-default", "{\"2\":1}"));
     load(3, field(list, true, "initial-default", "[]"));
     load(3, field(map, true, "initial-default", "{\"keys\":[],\"values\":[]}"));
@@ -143,6 +144,19 @@ public class DefaultsOracle {
     update(3, List.of(List.of(y5), List.of("{\"op\":\"delete\",\"name\":\"y\"}"), List.of(add("y", "int", false, "6"))));
     update(2, List.of(List.of(add("y", "timestamp_ns", false, null))));
     update(2, List.of(List.of(add("y", "unknown", false, null))));
+
+    // -- UpdateSchema: a column dropped and changed in one update is refused, in either order --
+    String dropX = "{\"op\":\"delete\",\"name\":\"x\"}";
+    String renameX = "{\"op\":\"rename\",\"name\":\"x\",\"to\":\"y\"}";
+    String optionalX = "{\"op\":\"optional\",\"name\":\"x\"}";
+    update(3, List.of(List.of(dropX, updateDefault("x", "5"))));
+    update(3, List.of(List.of(updateDefault("x", "5"), dropX)));
+    update(3, List.of(List.of(dropX, promote("x", "long"))));
+    update(3, List.of(List.of(promote("x", "long"), dropX)));
+    update(3, List.of(List.of(dropX, renameX)));
+    update(3, List.of(List.of(renameX, dropX)));
+    update(3, List.of(List.of(dropX, optionalX)));
+    update(3, List.of(List.of(optionalX, dropX)));
 
     // -- UpdateSchema: a nested column gets fresh ids; the caller's (which collide here) are ignored --
     update(3, List.of(List.of(addNested("s", "S1", false), add("after", "long", false, null))));

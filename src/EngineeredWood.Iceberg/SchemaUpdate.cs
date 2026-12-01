@@ -139,6 +139,7 @@ public sealed class SchemaUpdate
     public SchemaUpdate UpdateColumnDefault(string name, LiteralValue? defaultValue)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
+        ThrowIfDropped(name, "update");
         int added = _addedColumns.FindIndex(f => f.Name == name);
         var type = added >= 0
             ? _addedColumns[added].Type
@@ -178,15 +179,30 @@ public sealed class SchemaUpdate
     }
 
     /// <summary>Removes a column from the schema by name.</summary>
+    /// <exception cref="ArgumentException">This update also changes the column's default, type or name: Iceberg
+    /// Java refuses to drop a column that has updates.</exception>
     public SchemaUpdate DropColumn(string name)
     {
+        if (_writeDefaults.ContainsKey(name) || _typeUpdates.ContainsKey(name) || _renamedColumns.ContainsKey(name))
+            throw new ArgumentException($"Cannot delete a column that has updates: {name}", nameof(name));
         _droppedColumns.Add(name);
         return this;
+    }
+
+    /// <summary>
+    /// Refuses a change to a column this update drops, as Iceberg Java does, rather than applying it to a column that
+    /// is then gone.
+    /// </summary>
+    private void ThrowIfDropped(string name, string verb)
+    {
+        if (_droppedColumns.Contains(name))
+            throw new ArgumentException($"Cannot {verb} a column that will be deleted: {name}", nameof(name));
     }
 
     /// <summary>Renames an existing column.</summary>
     public SchemaUpdate RenameColumn(string oldName, string newName)
     {
+        ThrowIfDropped(oldName, "rename");
         _renamedColumns[oldName] = newName;
         return this;
     }
@@ -198,6 +214,7 @@ public sealed class SchemaUpdate
     /// </summary>
     public SchemaUpdate UpdateColumnType(string name, IcebergType newType)
     {
+        ThrowIfDropped(name, "update");
         _typeUpdates[name] = newType;
         return this;
     }
@@ -300,7 +317,8 @@ public sealed class SchemaUpdate
     /// <summary>A default of <paramref name="from"/> as the same value of the promoted type.</summary>
     private static JsonElement? Promote(IcebergType from, IcebergType to, JsonElement? json)
     {
-        if (json is not { ValueKind: not JsonValueKind.Null } value || from is NestedType)
+        // The same type is no change: the default is kept as written (a date outside .NET's years would not reparse).
+        if (json is not { ValueKind: not JsonValueKind.Null } value || from is NestedType || from == to)
             return json;
         // A float default becomes the double the float holds, as Java converts it (0.1f is 0.10000000149011612).
         return SingleValueJson.ToJsonElement(to, IcebergLiterals.Coerce(to, SingleValueJson.Parse(from, value)));

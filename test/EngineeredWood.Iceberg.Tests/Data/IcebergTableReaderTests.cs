@@ -1344,12 +1344,13 @@ public sealed class IcebergTableReaderTests : IDisposable
 
         await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, values));
 
-        // A missing one reads as null, and as a non-null {} default it is refused, not read as null.
+        // A missing one reads as null. A non-null {} default has no value to read: the table is refused (when its
+        // metadata is built, as when it is loaded), not read as null.
         var missing = new Schema(0, [schema.Fields[0], new NestedField(4, "other", new StructType([]), false)]);
         Assert.Equal(2, (await ReadOneAsync(missing, nulls)).Column(1).NullCount);
         var defaulted = new Schema(0,
             [schema.Fields[0], new NestedField(4, "other", new StructType([]), false, InitialDefault: Json("{}"))]);
-        await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(defaulted, nulls));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(defaulted, nulls));
     }
 
     // ── Helpers ──

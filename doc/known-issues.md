@@ -755,7 +755,9 @@ manifest EW rewrote. Remaining gaps:
     `UpdateColumnDefault` changes the `write-default` only, so the `initial-default` is fixed once set. Its value
     is cast to the column's type as it stands at the call, as in Java: after `UpdateColumnType` in the same
     update, the promoted type. A promotion converts the defaults set before it (a float's becomes the double the
-    float holds). A field of an added column whose default is not a value of its type is refused. A nested type's
+    float holds); a promotion to the same type changes nothing. A column this update drops cannot also be given a
+    default, promoted or renamed, in either order, as in Java. A field of an added column whose default is not a
+    value of its type is refused. A nested type's
     field, element, key and value ids are replaced with new ones after the column's, breadth first, as Java's
     `TypeUtil.assignFreshIds` does; the ids a caller gave are ignored. The promotions are Java's
     `UpdateSchema` ones: int to long, float to double, and decimal precision. Java refuses date to timestamp and
@@ -764,8 +766,8 @@ manifest EW rewrote. Remaining gaps:
   - **Writing.** `IcebergDataFileWriter` fills a column the batch leaves out with its `write-default`, as Spark
     does.
   - **Deviations from Java:**
-    - **A struct default of `{}` loads**, as the spec allows: the struct is non-null and each field takes its own
-      default. Java can represent only a null struct default, and refuses to load `{}`. `SchemaUpdate` never sets
+    - **A struct default of `{}` loads**, as the spec allows, for a struct with fields: the struct is non-null and
+      each field takes its own default. A struct with no fields has no non-null value, so its `{}` is refused. Java can represent only a null struct default, and refuses to load `{}`. `SchemaUpdate` never sets
       one.
     - **An explicit `"initial-default": null` reads as no default.** Java's parser fails on it.
     - **A default is a value of the column's type.** `SchemaUpdate` takes a `LiteralValue` of the type, except

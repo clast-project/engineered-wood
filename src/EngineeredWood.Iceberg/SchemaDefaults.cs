@@ -19,7 +19,7 @@ internal static class SchemaDefaults
     /// default of a list or map, or of <c>unknown</c>, <c>variant</c>, <c>geometry</c> or <c>geography</c>, must be
     /// null. A JSON null is read as no default.</para>
     /// <para>One deliberate departure: a struct's default may be <c>{}</c> (non-null, every field at its own default),
-    /// as the spec allows. Java can only represent null, and refuses to load <c>{}</c>.</para>
+    /// as the spec allows, if the struct has fields; one with none has no non-null value. Java can only represent null, and refuses to load <c>{}</c>.</para>
     /// </summary>
     public static void Validate(Schema schema)
     {
@@ -40,7 +40,8 @@ internal static class SchemaDefaults
         if (value is not { } json || json.ValueKind == JsonValueKind.Null)
             return;
 
-        if (field.Type is StructType && json.ValueKind == JsonValueKind.Object && !json.EnumerateObject().Any())
+        // A struct with no fields has no non-null value to read or write, so its {} is refused like any other.
+        if (field.Type is StructType { Fields.Count: > 0 } && json.ValueKind == JsonValueKind.Object && !json.EnumerateObject().Any())
             return;
 
         string? problem = null;
