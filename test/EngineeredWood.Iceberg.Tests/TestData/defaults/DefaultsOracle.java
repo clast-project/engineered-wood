@@ -158,6 +158,24 @@ public class DefaultsOracle {
     update(3, List.of(List.of(dropX, optionalX)));
     update(3, List.of(List.of(optionalX, dropX)));
 
+    // -- UpdateSchema: a column added in the same update, and names that resolve to no column of the table --
+    String renameY = "{\"op\":\"rename\",\"name\":\"y\",\"to\":\"z\"}";
+    String dropY = "{\"op\":\"delete\",\"name\":\"y\"}";
+    String optionalY = "{\"op\":\"optional\",\"name\":\"y\"}";
+    update(3, List.of(List.of(add("y", "int", false, null), promote("y", "long"))));
+    update(3, List.of(List.of(add("y", "int", false, "5"), promote("y", "long"))));
+    update(3, List.of(List.of(add("y", "float", false, "0.1"), promote("y", "double"))));
+    update(3, List.of(List.of(add("y", "int", false, null), promote("y", "string"))));
+    update(3, List.of(List.of(add("y", "int", false, null), renameY)));
+    update(3, List.of(List.of(add("y", "int", false, null), dropY)));
+    update(3, List.of(List.of(add("y", "int", true, "5"), optionalY)));
+    update(3, List.of(List.of(promote("nope", "long"))));
+    update(3, List.of(List.of("{\"op\":\"optional\",\"name\":\"nope\"}")));
+    update(3, List.of(List.of("{\"op\":\"rename\",\"name\":\"nope\",\"to\":\"z\"}")));
+    update(3, List.of(List.of("{\"op\":\"delete\",\"name\":\"nope\"}")));
+    update(3, List.of(List.of("{\"op\":\"rename\",\"name\":\"x\",\"to\":\"z\"}", "{\"op\":\"optional\",\"name\":\"z\"}")));
+    update(3, List.of(List.of("{\"op\":\"rename\",\"name\":\"x\",\"to\":\"z\"}", "{\"op\":\"optional\",\"name\":\"x\"}")));
+
     // -- UpdateSchema: a nested column gets fresh ids; the caller's (which collide here) are ignored --
     update(3, List.of(List.of(addNested("s", "S1", false), add("after", "long", false, null))));
     update(3, List.of(List.of(add("first", "long", false, null)), List.of(addNested("l2", "L1", false))));

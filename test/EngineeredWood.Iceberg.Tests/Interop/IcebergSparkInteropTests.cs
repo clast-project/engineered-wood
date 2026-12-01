@@ -460,6 +460,8 @@ public sealed class IcebergSparkInteropTests : IDisposable
             Assert.Equal(cLate, row.TryGetProperty("c_late", out var late) ? late.GetInt64() : null);
             Assert.Equal("2017-11-16", row.GetProperty("c_date").GetString());
             Assert.Equal("14.20", row.GetProperty("c_dec").GetString());
+            // The driver writes a timestamptz in UTC (spark.sql.session.timeZone), with its offset.
+            Assert.Equal("2017-11-16T22:31:08.123456Z", row.GetProperty("c_tstz").GetString());
             Assert.True(row.GetProperty("c_flag").GetBoolean());
         }
 

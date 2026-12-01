@@ -191,7 +191,8 @@ public class SchemaUpdateTests
             .AddColumn("email", IcebergType.String)
             .DropColumn("score")
             .RenameColumn("name", "full_name")
-            .MakeOptional("full_name")
+            // Names resolve in the table's schema, as in Iceberg Java: the column is still "name" to this update.
+            .MakeOptional("name")
             .Apply();
 
         var schema = updated.Schemas.First(s => s.SchemaId == updated.CurrentSchemaId);
@@ -201,6 +202,10 @@ public class SchemaUpdateTests
         Assert.Contains(schema.Fields, f => f.Name == "full_name" && !f.IsRequired);
         Assert.Contains(schema.Fields, f => f.Name == "email");
         Assert.DoesNotContain(schema.Fields, f => f.Name == "score");
+
+        var ex = Assert.Throws<ArgumentException>(() =>
+            new SchemaUpdate(_metadata).RenameColumn("name", "full_name").MakeOptional("full_name"));
+        Assert.StartsWith("Cannot update missing column: full_name", ex.Message);
     }
 
     [Fact]

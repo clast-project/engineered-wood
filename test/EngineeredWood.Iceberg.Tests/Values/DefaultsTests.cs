@@ -50,7 +50,7 @@ public class DefaultsTests
     {
         // Regenerate with DefaultsOracle.java if these change.
         Assert.Equal(116, Cases("load").Count);
-        Assert.Equal(145, Cases("update").Count);
+        Assert.Equal(158, Cases("update").Count);
         Assert.Contains(Cases("update"), c => c.TryGetProperty("error", out _));
         Assert.Contains(Cases("update"), c => !c.TryGetProperty("error", out _));
     }

@@ -183,6 +183,9 @@ public sealed class SchemaUpdate
     /// Java refuses to drop a column that has updates.</exception>
     public SchemaUpdate DropColumn(string name)
     {
+        // Java resolves the name in the table's schema: a column added in this update is as missing as one never added.
+        if (!InTable(name))
+            throw new ArgumentException($"Cannot delete missing column: {name}", nameof(name));
         if (_writeDefaults.ContainsKey(name) || _typeUpdates.ContainsKey(name) || _renamedColumns.ContainsKey(name))
             throw new ArgumentException($"Cannot delete a column that has updates: {name}", nameof(name));
         _droppedColumns.Add(name);
@@ -202,6 +205,8 @@ public sealed class SchemaUpdate
     /// <summary>Renames an existing column.</summary>
     public SchemaUpdate RenameColumn(string oldName, string newName)
     {
+        if (!InTable(oldName))
+            throw new ArgumentException($"Cannot rename missing column: {oldName}", nameof(oldName));
         ThrowIfDropped(oldName, "rename");
         _renamedColumns[oldName] = newName;
         return this;
@@ -215,16 +220,45 @@ public sealed class SchemaUpdate
     public SchemaUpdate UpdateColumnType(string name, IcebergType newType)
     {
         ThrowIfDropped(name, "update");
+        int added = _addedColumns.FindIndex(f => f.Name == name);
+        if (added >= 0)
+        {
+            // A column added in this update takes the promotion now, with its defaults, as Java's does.
+            var field = _addedColumns[added];
+            ValidateTypePromotion(name, field.Type, newType);
+            _addedColumns[added] = field with
+            {
+                Type = newType,
+                InitialDefault = Promote(field.Type, newType, field.InitialDefault),
+                WriteDefault = Promote(field.Type, newType, field.WriteDefault),
+            };
+            return this;
+        }
+
+        if (!InTable(name))
+            throw new ArgumentException($"Cannot update missing column: {name}", nameof(name));
         _typeUpdates[name] = newType;
         return this;
     }
 
-    /// <summary>Makes a required column optional.</summary>
+    /// <summary>Makes a required column optional, one added in this update included.</summary>
     public SchemaUpdate MakeOptional(string name)
     {
+        int added = _addedColumns.FindIndex(f => f.Name == name);
+        if (added >= 0)
+        {
+            _addedColumns[added] = _addedColumns[added] with { IsRequired = false };
+            return this;
+        }
+
+        if (!InTable(name))
+            throw new ArgumentException($"Cannot update missing column: {name}", nameof(name));
         _madeOptional.Add(name);
         return this;
     }
+
+    /// <summary>Whether the table's current schema has a top-level column of this name.</summary>
+    private bool InTable(string name) => _current.Fields.Any(f => f.Name == name);
 
     /// <summary>Sets the identifier (primary key) fields for the new schema by column name.</summary>
     public SchemaUpdate SetIdentifierFields(params string[] fieldNames)
@@ -268,7 +302,7 @@ public sealed class SchemaUpdate
                 };
             }
 
-            if (_madeOptional.Contains(field.Name) || _madeOptional.Contains(updated.Name))
+            if (_madeOptional.Contains(field.Name))
                 updated = updated with { IsRequired = false };
 
             fields.Add(updated);

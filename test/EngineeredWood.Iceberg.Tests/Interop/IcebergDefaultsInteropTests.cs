@@ -140,9 +140,9 @@ public sealed class IcebergDefaultsInteropTests : IDisposable
     [MemberData(nameof(Readers))]
     public async Task Reader_ReadsInitialAndWriteDefaults(string readerName)
     {
+        // Each reader is held to the expected values themselves, so it runs whether or not the other is installed.
         var reader = IcebergReader.Named(readerName);
         reader.Require();
-        IcebergReader.DuckDb.Require();
         string location = await BuildAsync(_warehouse);
 
         var rows = reader.Scan(location, rowLineage: false);
@@ -154,13 +154,22 @@ public sealed class IcebergDefaultsInteropTests : IDisposable
             Assert.Equal(cString, row["c_string"].GetString());
             Assert.Equal(cLate, row["c_late"].ValueKind == JsonValueKind.Null ? null : row["c_late"].GetInt64());
             Assert.True(row["c_flag"].GetBoolean());
+            // The drivers write a date as its days and a timestamp as its microseconds since the epoch (UTC).
+            Assert.Equal(DateDays, row["c_date"].GetInt64());
+            Assert.Equal(TimestamptzMicros, row["c_tstz"].GetInt64());
+            var dec = row["c_dec"];
+            Assert.Equal(14.20m, decimal.Parse(dec.ValueKind == JsonValueKind.String ? dec.GetString()! : dec.GetRawText(),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture));
         }
-
-        // Every column of every row as DuckDB reads it (dates, decimals and timestamps included).
-        var reference = IcebergReader.DuckDb.Scan(location, rowLineage: false);
-        Assert.Equal(reference.Canonical(), rows.Canonical());
-        Assert.All(reference.Rows, r => Assert.Equal("14.2", r["c_dec"].GetRawText().Trim('"').TrimEnd('0')));
     }
+
+    /// <summary><c>c_date</c>'s default, 2017-11-16, as days since 1970-01-01.</summary>
+    internal static readonly long DateDays = (long)(new DateTime(2017, 11, 16) - new DateTime(1970, 1, 1)).TotalDays;
+
+    /// <summary><c>c_tstz</c>'s default, 2017-11-16T22:31:08.123456+00:00, as microseconds since the epoch.</summary>
+    internal static readonly long TimestamptzMicros =
+        (new DateTimeOffset(2017, 11, 16, 22, 31, 8, TimeSpan.Zero) - new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).Ticks / 10
+        + 123456;
 
     /// <summary>
     /// iceberg-go v0.8.0-rc0 cannot scan the table: it takes a date, time or timestamp default to be a JSON number
