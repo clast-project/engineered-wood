@@ -686,7 +686,7 @@ print(json.dumps(result))
 
         try
         {
-            var result = RunPython($"\"{scriptPath}\" \"{path}\"", 30_000);
+            var result = RunPython($"\"{scriptPath}\" \"{path}\"", PythonProcess.ReadTimeoutMs);
             if (result.ExitCode != 0)
                 throw new Exception($"fastavro script failed (exit {result.ExitCode}): {result.Stderr}");
 

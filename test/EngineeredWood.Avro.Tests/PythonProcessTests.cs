@@ -31,34 +31,115 @@ public class PythonProcessTests
     /// is gone, not only that the wait gave up: on Windows a venv's <c>python.exe</c> can be a launcher that runs
     /// the interpreter as a child, and killing the launcher alone leaves the child running.
     /// </summary>
+    /// <remarks>
+    /// The test opens a handle on the interpreter while it is still sleeping and keeps it until the end. Once
+    /// every handle on a process is closed Windows may give its id to a new process, and on a busy CI runner it
+    /// did: looking the id up only after the kill found an unrelated process and reported Python as still running.
+    /// </remarks>
     [SkippableFact]
     public void AProcessThatOverruns_IsKilledAndReported()
     {
         Skip.If(Python.Value == null, "Python is not on the PATH.");
         // An apostrophe in the path: spliced into the script's source, it ended the string literal.
         string pidFile = Path.Combine(Path.GetTempPath(), $"ew_python_pid_o'brien_{Guid.NewGuid():N}.txt");
-        int? pid = null;
+        System.Diagnostics.Process? interpreter = null;
         try
         {
             var started = DateTime.UtcNow;
             // Long enough for the interpreter to start and write its id on a busy machine, far short of the sleep.
-            Assert.Throws<TimeoutException>(() => PythonProcess.Run(
+            var run = Task.Run(() => PythonProcess.Run(
                 Python.Value!,
                 $"-c \"import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(120)\" \"{pidFile}\"",
                 10_000));
+
+            bool notOpened = false;
+            while (interpreter == null && !notOpened && !run.IsCompleted)
+            {
+                if (TryReadPid(pidFile) is int id)
+                {
+                    interpreter = TryOpen(id);
+                    notOpened = interpreter == null;
+                }
+                else
+                {
+                    Thread.Sleep(20);
+                }
+            }
+
+            Assert.Throws<TimeoutException>(() => run.GetAwaiter().GetResult());
             Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(60));
 
-            Assert.True(File.Exists(pidFile), "The script did not start within the timeout.");
-            pid = int.Parse(File.ReadAllText(pidFile));
-            Assert.True(HasExited(pid.Value, TimeSpan.FromSeconds(10)), $"Python (pid {pid}) is still running.");
+            Assert.False(notOpened, "Python had exited, or its id was taken, before the test could open it.");
+            Assert.True(interpreter != null, "The script did not start within the timeout.");
+            Assert.True(
+                interpreter!.WaitForExit(10_000),
+                $"Python (pid {interpreter.Id}, {Describe(interpreter)}) is still running.");
         }
         finally
         {
-            if (pid is int alive && !HasExited(alive, TimeSpan.Zero))
+            if (interpreter != null)
             {
-                try { System.Diagnostics.Process.GetProcessById(alive).Kill(); } catch { /* raced to exit */ }
+                try { if (!interpreter.HasExited) interpreter.Kill(); } catch { /* raced to exit */ }
+                interpreter.Dispose();
             }
             File.Delete(pidFile);
+        }
+    }
+
+    /// <summary>The id the script wrote, or null while the file is missing or not yet complete.</summary>
+    private static int? TryReadPid(string pidFile)
+    {
+        try
+        {
+            return int.TryParse(File.ReadAllText(pidFile), out int pid) ? pid : null;
+        }
+        catch (IOException)
+        {
+            return null; // not created yet, or still open for writing
+        }
+    }
+
+    /// <summary>
+    /// Opens the process and holds its handle, so its id cannot be reused while the test looks at it. Null if
+    /// it has already exited, or if the id now belongs to something other than Python.
+    /// </summary>
+    private static System.Diagnostics.Process? TryOpen(int pid)
+    {
+        System.Diagnostics.Process p;
+        try
+        {
+            p = System.Diagnostics.Process.GetProcessById(pid);
+        }
+        catch (ArgumentException)
+        {
+            return null; // no such process
+        }
+
+        try
+        {
+            // GetProcessById only checks that the id exists. Reading Handle opens the process and caches the
+            // handle, which WaitForExit then waits on.
+            _ = p.Handle;
+            if (p.ProcessName.IndexOf("python", StringComparison.OrdinalIgnoreCase) >= 0)
+                return p;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // exited between the lookup and the open
+        }
+        p.Dispose();
+        return null;
+    }
+
+    private static string Describe(System.Diagnostics.Process p)
+    {
+        try
+        {
+            return $"{p.ProcessName}, started {p.StartTime:HH:mm:ss.fff}";
+        }
+        catch (Exception ex)
+        {
+            return ex.GetType().Name;
         }
     }
 
