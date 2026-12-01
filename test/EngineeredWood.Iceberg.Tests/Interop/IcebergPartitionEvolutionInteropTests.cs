@@ -161,20 +161,59 @@ public sealed class IcebergPartitionEvolutionInteropTests : IDisposable
         IcebergSpark.Require();
         await BuildAsync(_warehouse, table);
 
-        var after = IcebergSpark.Describe(_warehouse, "ew_evolved", PruningPredicates[table]);
+        var predicates = PruningPredicates[table].Concat(ValuePredicates(table)).ToList();
+        var after = IcebergSpark.Describe(_warehouse, "ew_evolved", predicates);
         var expected = Corpus.Expected(table).GetProperty("rows").EnumerateArray();
         Assert.Equal(Canonical(expected), Canonical(after.GetProperty("rows").EnumerateArray()));
 
         // Spark prunes by the partition tuples EW wrote under each spec (and by the files' metrics): a tuple EW got
         // wrong would drop rows the predicate matches.
         var pruned = after.GetProperty("pruned").EnumerateArray().ToList();
-        Assert.Equal(PruningPredicates[table].Length, pruned.Count);
+        Assert.Equal(predicates.Count, pruned.Count);
         foreach (var p in pruned)
             Assert.True(p.GetProperty("unpruned").GetInt64() == p.GetProperty("pruned").GetInt64(),
                 $"{table}: '{p.GetProperty("predicate").GetString()}' read {p.GetProperty("pruned").GetInt64()} rows with pruning, " +
                 $"{p.GetProperty("unpruned").GetInt64()} without");
         Assert.Contains(pruned, p => p.GetProperty("unpruned").GetInt64() > 0);
     }
+
+    /// <summary>
+    /// Equality predicates on values the table holds, for every source column of every spec's fields: a row's
+    /// partition tuple that EW got wrong (by as little as one day) puts its file in another partition, which the
+    /// predicate prunes, and the row goes missing. Range predicates alone rarely catch that.
+    /// </summary>
+    private static IEnumerable<string> ValuePredicates(string table)
+    {
+        var md = Corpus.Metadata(table);
+        var schema = md.Schemas.Single(s => s.SchemaId == md.CurrentSchemaId);
+        var sources = md.PartitionSpecs.SelectMany(s => s.Fields).Where(f => f.Transform is not VoidTransform)
+            .Select(f => f.SourceId).Distinct()
+            .Select(id => schema.Fields.FirstOrDefault(c => c.Id == id)).Where(c => c is not null).Select(c => c!).ToList();
+        var rows = Corpus.Expected(table).GetProperty("rows").EnumerateArray().ToList();
+        var sample = Enumerable.Range(0, Math.Min(6, rows.Count)).Select(i => rows[i * rows.Count / Math.Min(6, rows.Count)]);
+        foreach (var row in sample)
+        {
+            foreach (var column in sources)
+            {
+                if (row.TryGetProperty(column.Name, out var value) && value.ValueKind != JsonValueKind.Null
+                    && Literal(column.Type, value) is { } literal)
+                    yield return $"{column.Name} = {literal}";
+            }
+        }
+    }
+
+    /// <summary>A Spark SQL literal for a value as the driver writes it, or null for a type not covered.</summary>
+    private static string? Literal(IcebergType type, JsonElement value) => type switch
+    {
+        IntegerType or LongType => value.GetRawText(),
+        DecimalType d => $"CAST('{value.GetString()}' AS DECIMAL({d.Precision}, {d.Scale}))",
+        StringType => $"'{value.GetString()!.Replace("'", "''")}'",
+        BinaryType => $"X'{BitConverter.ToString(Convert.FromBase64String(value.GetString()!)).Replace("-", "")}'",
+        DateType => $"DATE '{value.GetString()}'",
+        TimestampType => $"TIMESTAMP_NTZ '{value.GetString()}'",
+        TimestamptzType => $"TIMESTAMP '{value.GetString()}'",
+        _ => null,
+    };
 
     // Predicates over each table's partition sources, so Spark prunes by every evolved spec's tuples.
     private static readonly string[] Typed =
