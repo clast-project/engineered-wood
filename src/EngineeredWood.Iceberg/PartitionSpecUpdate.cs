@@ -241,7 +241,9 @@ public sealed class PartitionSpecUpdate
 
     /// <summary>
     /// The checks Java's <c>PartitionSpec.Builder</c> makes of each field's name: not empty, not the name of a schema
-    /// column other than the field's source, and not used twice.
+    /// column other than the field's source, and not used twice. The second is skipped for a field whose source is no
+    /// longer in the schema (a v1 void field whose column was dropped, and another later took its name), as Java
+    /// skips it.
     /// </summary>
     private void ValidateNames(IEnumerable<PartitionField> fields)
     {
@@ -250,7 +252,7 @@ public sealed class PartitionSpecUpdate
         {
             if (field.Name.Length == 0)
                 throw new ArgumentException("Invalid column name: (empty)");
-            if (FindField(field.Name) is { } column && column.Id != field.SourceId)
+            if (FindField(field.Name) is { } column && column.Id != field.SourceId && HasField(field.SourceId))
                 throw new ArgumentException(
                     $"Cannot create identity partition sourced from different field in schema: {field.Name}");
             if (!names.Add(field.Name))
@@ -310,6 +312,20 @@ public sealed class PartitionSpecUpdate
             throw new ArgumentException(
                 $"Cannot bind: {TransformText(transform)} cannot transform {IcebergLiterals.TypeName(field.Type)} values from '{sourceColumn}'");
         return field.Id;
+    }
+
+    /// <summary>Whether the schema has a field of this id, at any depth.</summary>
+    private bool HasField(int id)
+    {
+        return Has(_schema.Fields);
+
+        bool Has(IReadOnlyList<NestedField> fields) => fields.Any(f => f.Id == id || f.Type switch
+        {
+            StructType st => Has(st.Fields),
+            ListType lt => lt.ElementId == id || (lt.ElementType is StructType es && Has(es.Fields)),
+            MapType mt => mt.KeyId == id || mt.ValueId == id || (mt.ValueType is StructType vs && Has(vs.Fields)),
+            _ => false,
+        });
     }
 
     /// <summary>A schema field by its full dotted name, through structs.</summary>

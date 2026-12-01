@@ -369,7 +369,7 @@ class EwEvolved:
     each of its specs (IcebergPartitionEvolutionInteropTests). Spark only reads it."""
 
     name = "ew_evolved"
-    predicates = ["id >= 0"]
+    predicates = ["id >= 0"]  # the test passes predicates over each table's partition sources
     build = None
     more = []
 
@@ -413,7 +413,7 @@ def _pruned_counts(t, predicates):
             for p in predicates]
 
 
-def _describe(warehouse, table, scenario):
+def _describe(warehouse, table, scenario, predicates=None):
     catalog = _catalog(warehouse)
     t = f"{catalog}.{NS}.{table}"
     out = {
@@ -423,7 +423,7 @@ def _describe(warehouse, table, scenario):
         "files": _rows(_spark().table(f"{t}.files").drop("readable_metrics").orderBy("content", "file_path")),
         "manifests": _table_rows(f"{t}.manifests", ["path"]),
         "refs": _table_rows(f"{t}.refs", ["name"]),
-        "pruned": _pruned_counts(t, scenario.predicates),
+        "pruned": _pruned_counts(t, scenario.predicates if predicates is None else predicates),
     }
     out["rows_by_ref"] = {
         ref["name"]: _table_rows(f"{t}.{'branch' if ref['type'] == 'BRANCH' else 'tag'}_{ref['name']}", ["id"])
@@ -453,7 +453,8 @@ def cmd_create(args):
 
 def cmd_describe(args):
     scenario = SCENARIOS[args["scenario"]]
-    return _describe(args["warehouse"], args.get("table", "target"), scenario)
+    # A caller may name the predicates to prune by, for a table whose columns the scenario does not know.
+    return _describe(args["warehouse"], args.get("table", "target"), scenario, args.get("predicates"))
 
 
 def _commit(t, ops):

@@ -42,7 +42,7 @@ public class PartitionEvolutionTests
     public void TheVectorsCoverEveryVersion()
     {
         // Regenerate with PartitionEvolutionOracle.java if this changes.
-        Assert.Equal(175, Cases().Count);
+        Assert.Equal(187, Cases().Count);
         Assert.Equal([1, 2, 3], Cases().Select(c => c.GetProperty("format_version").GetInt32()).Distinct().OrderBy(v => v));
     }
 
@@ -83,6 +83,22 @@ public class PartitionEvolutionTests
             var md = metadata;
             foreach (var commit in java.GetProperty("commits").EnumerateArray())
             {
+                if (commit.GetArrayLength() > 0 && commit[0].GetProperty("op").GetString()!.StartsWith("schema_", StringComparison.Ordinal))
+                {
+                    // A schema change between spec changes, as its own commit.
+                    var schemaUpdate = new SchemaUpdate(md);
+                    foreach (var op in commit.EnumerateArray())
+                    {
+                        string name = op.GetProperty("name").GetString()!;
+                        if (op.GetProperty("op").GetString() == "schema_delete")
+                            schemaUpdate.DropColumn(name);
+                        else
+                            schemaUpdate.AddColumn(name, IcebergJsonSerializer.Deserialize<IcebergType>(JsonSerializer.Serialize(op.GetProperty("type").GetString())));
+                    }
+                    md = schemaUpdate.Apply();
+                    continue;
+                }
+
                 var update = new PartitionSpecUpdate(md);
                 foreach (var op in commit.EnumerateArray())
                     Apply(update, op);

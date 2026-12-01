@@ -161,12 +161,40 @@ public sealed class IcebergPartitionEvolutionInteropTests : IDisposable
         IcebergSpark.Require();
         await BuildAsync(_warehouse, table);
 
-        var after = IcebergSpark.Describe(_warehouse, "ew_evolved");
+        var after = IcebergSpark.Describe(_warehouse, "ew_evolved", PruningPredicates[table]);
         var expected = Corpus.Expected(table).GetProperty("rows").EnumerateArray();
         Assert.Equal(Canonical(expected), Canonical(after.GetProperty("rows").EnumerateArray()));
-        foreach (var p in after.GetProperty("pruned").EnumerateArray())
-            Assert.Equal(p.GetProperty("unpruned").GetInt64(), p.GetProperty("pruned").GetInt64());
+
+        // Spark prunes by the partition tuples EW wrote under each spec (and by the files' metrics): a tuple EW got
+        // wrong would drop rows the predicate matches.
+        var pruned = after.GetProperty("pruned").EnumerateArray().ToList();
+        Assert.Equal(PruningPredicates[table].Length, pruned.Count);
+        foreach (var p in pruned)
+            Assert.True(p.GetProperty("unpruned").GetInt64() == p.GetProperty("pruned").GetInt64(),
+                $"{table}: '{p.GetProperty("predicate").GetString()}' read {p.GetProperty("pruned").GetInt64()} rows with pruning, " +
+                $"{p.GetProperty("unpruned").GetInt64()} without");
+        Assert.Contains(pruned, p => p.GetProperty("unpruned").GetInt64() > 0);
     }
+
+    // Predicates over each table's partition sources, so Spark prunes by every evolved spec's tuples.
+    private static readonly string[] Typed =
+    [
+        "i = 3", "i < 0", "l > 0", "l < 2000000000", "d > 0", "d < -5000", "s LIKE 'gamma%'", "s = 'alpha7'",
+        "bin = X'a3a44f0e'", "dt < DATE '1990-01-01'", "dt >= DATE '2010-06-01'",
+        "ts >= TIMESTAMP_NTZ '2000-01-01 00:00:00'", "ts < TIMESTAMP_NTZ '1975-01-01 00:00:00'",
+        "tstz < TIMESTAMP '1990-01-01 00:00:00+00:00'", "tstz > TIMESTAMP '2020-06-15 12:00:00+00:00'",
+    ];
+
+    private static readonly Dictionary<string, string[]> PruningPredicates = new()
+    {
+        ["promote"] = ["i = 3", "i > 10", "i < 0"],
+        ["spec_evo"] = ["part = 1", "part = 2 AND id > 10", "id = 3", "id >= 20"],
+        ["t_bucket"] = Typed,
+        ["t_truncate"] = Typed,
+        ["t_temporal"] = Typed,
+        ["v1"] = ["p = 1", "p = 2 AND id > 5", "id = 3"],
+        ["v1_v2"] = ["p = 1", "p IS NULL", "id = 3"],
+    };
 
     [Fact]
     public async Task TJavatypes_IsRefused_ForItsFixedIdentityPartition()

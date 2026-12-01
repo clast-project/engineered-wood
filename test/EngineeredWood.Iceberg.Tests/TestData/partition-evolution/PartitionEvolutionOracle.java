@@ -17,7 +17,8 @@
 //
 // Operations: {"op": "add", "source", "transform", "name"?} (addField(name, term)), {"op": "remove", "name"}
 // (removeField(name)), {"op": "remove_term", "source", "transform"} (removeField(term)), {"op": "rename", "from",
-// "to"}, {"op": "non_default"} (addNonDefaultSpec). A transform is Java's string form: identity, bucket[N],
+// "to"}, {"op": "non_default"} (addNonDefaultSpec). A commit of {"op": "schema_delete", "name"} or {"op": "schema_add",
+// "name", "type"} operations is an UpdateSchema commit instead (deleteColumn, addColumn). A transform is Java's string form: identity, bucket[N],
 // truncate[W], year, month, day, hour.
 
 import java.util.ArrayList;
@@ -137,6 +138,14 @@ public class PartitionEvolutionOracle {
       run(fv, "hour", c(removeTerm("ts", "hour"), add("ts", "day", null)));
       run(fv, "mixed", c(remove("d_day"), add("d", "month", null), rename("s_trunc", "st3")));
       run(fv, "mixed", c(removeTerm("p", "bucket[2]")), c(removeTerm("s", "truncate[3]")), c(add("p", "bucket[2]", null)));
+      // A field whose source column was dropped, and a new column taking its name: Java checks a partition name
+      // against the schema only while the field's own source is still there.
+      String dropP = "{\"op\":\"schema_delete\",\"name\":\"p\"}";
+      String addP = "{\"op\":\"schema_add\",\"name\":\"p\",\"type\":\"string\"}";
+      run(fv, "p", c(remove("p")), c(dropP), c(addP), c());
+      run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("id", "bucket[2]", null)));
+      run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("p", "identity", null)));
+      run(fv, "p", c(remove("p")), c(dropP), c(addP), c(add("id", "bucket[2]", "p")));
     }
 
     // A spec is reused when its fields match by source, transform and name, whatever their field ids: v1 does not
@@ -190,6 +199,16 @@ public class PartitionEvolutionOracle {
     String created = specsJson(current(t));
     try {
       for (List<String> commit : commits) {
+        if (!commit.isEmpty() && JSON.readTree(commit.get(0)).get("op").asText().startsWith("schema_")) {
+          org.apache.iceberg.UpdateSchema schemaUpdate = t.updateSchema();
+          for (String op : commit) {
+            JsonNode o = JSON.readTree(op);
+            if (o.get("op").asText().equals("schema_delete")) schemaUpdate.deleteColumn(o.get("name").asText());
+            else schemaUpdate.addColumn(o.get("name").asText(), Types.fromPrimitiveString(o.get("type").asText()));
+          }
+          schemaUpdate.commit();
+          continue;
+        }
         UpdatePartitionSpec update = t.updateSpec();
         for (String op : commit) apply(update, JSON.readTree(op));
         update.commit();
