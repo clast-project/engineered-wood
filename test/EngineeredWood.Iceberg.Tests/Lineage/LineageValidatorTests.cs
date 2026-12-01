@@ -135,6 +135,28 @@ public class LineageValidatorTests : IDisposable
         await AssertBrokenAsync(before, after, "is outside the snapshot's [0, 10)");
     }
 
+    /// <summary>A new range below the snapshot's first-row-id reuses retired ids: replacing the only live file leaves no
+    /// live file to overlap, so only the range check can see it (Copilot on #1072).</summary>
+    [Fact]
+    public async Task ARangeReusingRetiredRowIds_IsCaught()
+    {
+        var before = await _ops.AppendFilesAsync(NewTable(), [File("a")]);
+        var after = await new OverwriteFiles(_resolver).DeleteFile(File("a")).AddFile(File("b")).ApplyAsync(before);
+        after = await WithManifestsAsync(after, list =>
+            list.Select(m => m.AddedSnapshotId == after.CurrentSnapshotId && m.AddedDataFilesCount > 0 ? m with { FirstRowId = 0 } : m).ToList());
+        await AssertBrokenAsync(before, after, "range [0, 10) is outside the snapshot's [10, 20)");
+    }
+
+    [Fact]
+    public async Task ACarriedManifestChangingItsFirstRowId_IsCaught()
+    {
+        var before = await _ops.AppendFilesAsync(NewTable(), [File("a")]);
+        var after = await new AppendFiles(_resolver).AppendFile(File("b")).ApplyAsync(before);
+        after = await WithManifestsAsync(after, list =>
+            list.Select(m => m.AddedSnapshotId != after.CurrentSnapshotId ? m with { FirstRowId = 30 } : m).ToList());
+        await AssertBrokenAsync(before, after, "changed its first_row_id from 0 to 30");
+    }
+
     [Fact]
     public async Task ACarriedOverFileChangingItsRowId_IsCaught()
     {

@@ -77,7 +77,16 @@ internal static class LineageValidator
         ITableFileSystem fs, TableMetadata table, Snapshot snapshot, List<string> problems)
     {
         bool v3 = table.FormatVersion >= 3;
-        var files = await LiveDataFilesAsync(fs, table, snapshot, problems, checkWrittenManifests: true).ConfigureAwait(false);
+        var parent = snapshot.ParentSnapshotId is { } parentId ? table.Snapshots.FirstOrDefault(s => s.SnapshotId == parentId) : null;
+        // What each of the parent's manifests held as its first_row_id: a manifest is assigned a range by this snapshot
+        // if it is new, or if the parent listed it without one (written before an upgrade to v3).
+        var parentFirstRowIds = new Dictionary<string, long?>(StringComparer.Ordinal);
+        if (parent is not null && IsReadable(parent.ManifestList) && await fs.ExistsAsync(parent.ManifestList).ConfigureAwait(false))
+        {
+            foreach (var m in await ManifestIO.ReadManifestListAsync(fs, parent.ManifestList).ConfigureAwait(false))
+                parentFirstRowIds[m.ManifestPath] = m.FirstRowId;
+        }
+        var files = await LiveDataFilesAsync(fs, table, snapshot, problems, parentFirstRowIds).ConfigureAwait(false);
 
         if (!v3)
         {
@@ -101,9 +110,9 @@ internal static class LineageValidator
         }
 
         // Carried-over files keep their row ids.
-        if (snapshot.ParentSnapshotId is { } parentId && table.Snapshots.FirstOrDefault(s => s.SnapshotId == parentId) is { } parent)
+        if (parent is not null)
         {
-            var before = await LiveDataFilesAsync(fs, table, parent, problems, checkWrittenManifests: false).ConfigureAwait(false);
+            var before = await LiveDataFilesAsync(fs, table, parent, problems, parentFirstRowIds: null).ConfigureAwait(false);
             foreach (var (path, file) in files)
             {
                 if (before.TryGetValue(path, out var old) && old.FirstRowId is { } oldId && file.FirstRowId != oldId)
@@ -113,13 +122,19 @@ internal static class LineageValidator
         }
     }
 
+    // A manifest list that is not an absolute file location is the catalog's to refuse (tests check that it does).
+    private static bool IsReadable(string? manifestList) =>
+        !string.IsNullOrEmpty(manifestList) && LocationFileSystem.IsFileLocation(manifestList!);
+
+    /// <summary>The snapshot's live data files, with their row ids resolved. With <paramref name="parentFirstRowIds"/>
+    /// (the snapshot being validated), its manifests are checked too.</summary>
     private static async Task<Dictionary<string, DataFile>> LiveDataFilesAsync(
-        ITableFileSystem fs, TableMetadata table, Snapshot snapshot, List<string> problems, bool checkWrittenManifests)
+        ITableFileSystem fs, TableMetadata table, Snapshot snapshot, List<string> problems,
+        IReadOnlyDictionary<string, long?>? parentFirstRowIds)
     {
+        bool checkWrittenManifests = parentFirstRowIds is not null;
         var result = new Dictionary<string, DataFile>(StringComparer.Ordinal);
-        // A manifest list that is not an absolute file location is the catalog's to refuse (tests check that it does).
-        if (string.IsNullOrEmpty(snapshot.ManifestList) || !LocationFileSystem.IsFileLocation(snapshot.ManifestList)
-            || !await fs.ExistsAsync(snapshot.ManifestList).ConfigureAwait(false))
+        if (!IsReadable(snapshot.ManifestList) || !await fs.ExistsAsync(snapshot.ManifestList).ConfigureAwait(false))
             return result;
 
         var manifests = await ManifestIO.ReadManifestListAsync(fs, snapshot.ManifestList).ConfigureAwait(false);
@@ -143,8 +158,11 @@ internal static class LineageValidator
                 {
                     if (manifest.FirstRowId is not { } start)
                         problems.Add($"v3 snapshot {snapshot.SnapshotId}: data manifest '{manifest.ManifestPath}' has no first_row_id");
-                    else if (snapshot.FirstRowId is { } first && start >= first)
+                    else if (!parentFirstRowIds!.TryGetValue(manifest.ManifestPath, out var before) || before is null)
                         assigned.Add((manifest.ManifestPath, start, start + (manifest.AddedRowsCount ?? 0) + (manifest.ExistingRowsCount ?? 0)));
+                    else if (before != start)
+                        problems.Add($"snapshot {snapshot.SnapshotId}: carried manifest '{manifest.ManifestPath}' changed its " +
+                                     $"first_row_id from {before} to {start}");
                 }
             }
 
@@ -158,7 +176,7 @@ internal static class LineageValidator
         // Ranges assigned by this snapshot lie inside its range and do not overlap.
         if (snapshot.FirstRowId is { } snapFirst && snapshot.AddedRows is { } snapAdded)
         {
-            foreach (var (path, start, end) in assigned.Where(a => a.End > snapFirst + snapAdded))
+            foreach (var (path, start, end) in assigned.Where(a => a.Start < snapFirst || a.End > snapFirst + snapAdded))
                 problems.Add($"snapshot {snapshot.SnapshotId}: manifest '{path}' range [{start}, {end}) is outside the " +
                              $"snapshot's [{snapFirst}, {snapFirst + snapAdded})");
             var sorted = assigned.Where(a => a.End > a.Start).OrderBy(a => a.Start).ToList();

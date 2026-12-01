@@ -48,10 +48,13 @@ public abstract class SnapshotProducer
 
     private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
     private readonly Dictionary<ManifestContent, NewManifest> _newManifests = [];
-    private readonly Dictionary<string, Rewrite?> _rewrites = new(StringComparer.Ordinal);
+    // Keyed by the source manifest's path and first_row_id: a concurrent commit to a table upgraded to v3 can give a
+    // carried manifest row ids without changing its path, and a rewrite planned before that holds no ids to keep.
+    private readonly Dictionary<(string Path, long? FirstRowId), Rewrite?> _rewrites = [];
     private long? _snapshotId;
     private int? _specId;
     private int _attempt;
+    private bool _applied;
 
     private protected SnapshotProducer(StorageResolver resolver)
     {
@@ -88,8 +91,20 @@ public abstract class SnapshotProducer
     /// <summary>The files this change removes, data and delete files alike, which the table must hold.</summary>
     private protected abstract IReadOnlyList<DataFile> RemovedFiles { get; }
 
+    /// <summary>
+    /// Refuses to change what the change holds once it has been applied: an attempt's manifests are reused by the
+    /// next, so a file added afterwards would be counted in the summary but missing from the snapshot.
+    /// </summary>
+    private protected void ThrowIfApplied()
+    {
+        if (_applied)
+            throw new InvalidOperationException(
+                "This change has already been applied, and a retry reuses what it wrote; build a new one to change it.");
+    }
+
     private protected void SetTargetBranch(string branch)
     {
+        ThrowIfApplied();
         if (string.IsNullOrEmpty(branch))
             throw new ArgumentException("A branch name must not be empty.", nameof(branch));
         TargetBranch = branch;
@@ -97,6 +112,7 @@ public abstract class SnapshotProducer
 
     private protected void SetProperty(string key, string value)
     {
+        ThrowIfApplied();
         if (key is null) throw new ArgumentNullException(nameof(key));
         if (value is null) throw new ArgumentNullException(nameof(value));
         if (ComputedSummaryKeys.Contains(key))
@@ -118,6 +134,7 @@ public abstract class SnapshotProducer
 
         // Refuse before writing anything.
         ValidateInputs();
+        _applied = true;
         current.ThrowIfNotWritable();
         // New files belong to the spec that was the default when the change was first applied, as a file written
         // for a spec carries its id in Iceberg Java; a retry keeps it even if the default has changed since.
@@ -179,7 +196,7 @@ public abstract class SnapshotProducer
         {
             if (rewrite is null)
             {
-                carried.Add(new Planned(manifest, Written: false, null));
+                carried.Add(new Planned(await WithCountsAsync(current, parent!, manifest, ct).ConfigureAwait(false), Written: false, null));
                 continue;
             }
             replaced++;
@@ -217,7 +234,7 @@ public abstract class SnapshotProducer
             if (nextRowId is { } next && entry.Content == ManifestContent.Data && entry.FirstRowId is null)
             {
                 entry = entry with { FirstRowId = next };
-                nextRowId = next + await LiveRowsAsync(current, parent!, entry, ct).ConfigureAwait(false);
+                nextRowId = next + entry.AddedRowsCount!.Value + entry.ExistingRowsCount!.Value;
             }
             manifests.Add(entry);
         }
@@ -352,14 +369,14 @@ public abstract class SnapshotProducer
     private async ValueTask<Rewrite?> PlanRewriteAsync(
         TableMetadata current, Snapshot parent, ManifestListEntry manifest, HashSet<string> removedKeys, CancellationToken ct)
     {
-        if (_rewrites.TryGetValue(manifest.ManifestPath, out var cached))
+        if (_rewrites.TryGetValue((manifest.ManifestPath, manifest.FirstRowId), out var cached))
             return cached;
 
         var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent, manifest, ct)
             .ConfigureAwait(false);
         if (!decoded.Entries.Any(e => e.Status != ManifestEntryStatus.Deleted && removedKeys.Contains(FileKey(e.DataFile))))
         {
-            _rewrites[manifest.ManifestPath] = null;
+            _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = null;
             return null;
         }
 
@@ -395,7 +412,7 @@ public abstract class SnapshotProducer
 
         var live = entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
         var result = new Rewrite(entries, live.Count > 0 ? live.Min(e => e.SequenceNumber) : null, found, removed);
-        _rewrites[manifest.ManifestPath] = result;
+        _rewrites[(manifest.ManifestPath, manifest.FirstRowId)] = result;
         return result;
     }
 
@@ -429,16 +446,30 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// The ADDED and EXISTING rows of a data manifest, which is how many row ids it takes. A v1 manifest list may
-    /// leave the counts out; the manifest's own entries are counted then.
+    /// A carried manifest with all six file and row counts. A v1 manifest list may leave them out, but a v2 or v3 list
+    /// requires them, and a v3 commit sizes a manifest's row-id range by them: the manifest's own entries are counted
+    /// then, as Iceberg Java's <c>SnapshotProducer.addMetadata</c> counts them.
     /// </summary>
-    private async ValueTask<long> LiveRowsAsync(TableMetadata current, Snapshot? parent, ManifestListEntry manifest, CancellationToken ct)
+    private async ValueTask<ManifestListEntry> WithCountsAsync(
+        TableMetadata current, Snapshot parent, ManifestListEntry manifest, CancellationToken ct)
     {
-        if (manifest.AddedRowsCount is { } added && manifest.ExistingRowsCount is { } existing)
-            return added + existing;
-        var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent!, manifest, ct)
-            .ConfigureAwait(false);
-        return decoded.Entries.Where(e => e.Status != ManifestEntryStatus.Deleted).Sum(e => e.DataFile.RecordCount);
+        if (manifest is { AddedDataFilesCount: not null, ExistingDataFilesCount: not null, DeletedDataFilesCount: not null,
+                AddedRowsCount: not null, ExistingRowsCount: not null, DeletedRowsCount: not null })
+            return manifest;
+
+        var entries = (await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, parent, manifest, ct)
+            .ConfigureAwait(false)).Entries;
+        List<ManifestEntry> With(ManifestEntryStatus status) => entries.Where(e => e.Status == status).ToList();
+        var (added, existing, deleted) = (With(ManifestEntryStatus.Added), With(ManifestEntryStatus.Existing), With(ManifestEntryStatus.Deleted));
+        return manifest with
+        {
+            AddedDataFilesCount = added.Count,
+            ExistingDataFilesCount = existing.Count,
+            DeletedDataFilesCount = deleted.Count,
+            AddedRowsCount = added.Sum(e => e.DataFile.RecordCount),
+            ExistingRowsCount = existing.Sum(e => e.DataFile.RecordCount),
+            DeletedRowsCount = deleted.Sum(e => e.DataFile.RecordCount),
+        };
     }
 
     /// <summary>Whether a manifest may hold ADDED or EXISTING files: an unknown (v1) count may.</summary>

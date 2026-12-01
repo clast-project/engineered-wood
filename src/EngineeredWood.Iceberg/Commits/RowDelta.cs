@@ -40,6 +40,7 @@ public sealed class RowDelta : SnapshotProducer
     /// <summary>Adds a data file. It must be written for the table's default partition spec.</summary>
     public RowDelta AddRows(DataFile file)
     {
+        ThrowIfApplied();
         ValidateNewFile(file, nameof(file));
         if (file.Content != FileContent.Data)
             throw new ArgumentException($"Cannot add '{file.FilePath}' as rows: it is a {file.Content} file.", nameof(file));
@@ -50,6 +51,7 @@ public sealed class RowDelta : SnapshotProducer
     /// <summary>Adds a delete file. It is listed under the table's default partition spec.</summary>
     public RowDelta AddDeletes(DataFile file)
     {
+        ThrowIfApplied();
         ValidateNewFile(file, nameof(file));
         if (file.Content == FileContent.Data)
             throw new ArgumentException($"Expected a delete file but got data content: {file.FilePath}", nameof(file));
@@ -60,6 +62,7 @@ public sealed class RowDelta : SnapshotProducer
     /// <summary>Removes a data file the table holds, matched by its location.</summary>
     public RowDelta RemoveRows(DataFile file)
     {
+        ThrowIfApplied();
         if (file is null) throw new ArgumentNullException(nameof(file));
         if (file.Content != FileContent.Data)
             throw new ArgumentException($"Cannot remove '{file.FilePath}' as rows: it is a {file.Content} file.", nameof(file));
@@ -72,6 +75,7 @@ public sealed class RowDelta : SnapshotProducer
     /// offset in the Puffin file).</summary>
     public RowDelta RemoveDeletes(DataFile file)
     {
+        ThrowIfApplied();
         if (file is null) throw new ArgumentNullException(nameof(file));
         if (file.Content == FileContent.Data)
             throw new ArgumentException($"Expected a delete file but got data content: {file.FilePath}", nameof(file));

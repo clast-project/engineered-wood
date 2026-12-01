@@ -197,6 +197,43 @@ public class RowLineageCommitTests : IDisposable
         Assert.Equal(new Dictionary<string, long?> { ["a"] = 0, ["b"] = 10 }, await RowIdsAsync(md));
     }
 
+    /// <summary>
+    /// A v1 manifest list may leave its counts out; a v2 or v3 list requires them, and a v3 commit sizes each range by
+    /// them. A commit after an upgrade counts the manifest's own entries, as Iceberg Java's <c>addMetadata</c> does
+    /// (Copilot on #1072).
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task AV1ManifestListWithoutCounts_IsCountedAfterAnUpgrade(int upgradeTo)
+    {
+        var v1 = await _ops.AppendFilesAsync(NewTable(1), [File("a"), File("b", 5)]);
+        var io = TestResolvers.Io(_fs);
+        var snapshot = Current(v1);
+        var counted = await ManifestsAsync(snapshot);
+        var uncounted = counted.Select(m => m with
+        {
+            AddedDataFilesCount = null, ExistingDataFilesCount = null, DeletedDataFilesCount = null,
+            AddedRowsCount = null, ExistingRowsCount = null, DeletedRowsCount = null,
+        }).ToList();
+        string list = snapshot.ManifestList.Replace(".avro", "-uncounted.avro");
+        await ManifestIO.WriteManifestListAsync(io, list, uncounted, new ManifestListWriteOptions { FormatVersion = 1 });
+        Assert.All(await ManifestIO.ReadManifestListAsync(io, list), m => Assert.Null(m.AddedRowsCount));
+        v1 = v1 with { Snapshots = [snapshot with { ManifestList = list }] };
+
+        var upgraded = v1 with { FormatVersion = upgradeTo, NextRowId = upgradeTo >= 3 ? 0 : null };
+        var md = await _ops.AppendFilesAsync(upgraded, [File("c", 3)]);
+
+        var carried = (await ManifestsAsync(Current(md))).Single(m => m.ManifestPath == counted[0].ManifestPath);
+        Assert.Equal((2, 0, 0, 15L, 0L, 0L), (carried.AddedDataFilesCount, carried.ExistingDataFilesCount, carried.DeletedDataFilesCount,
+            carried.AddedRowsCount, carried.ExistingRowsCount, carried.DeletedRowsCount));
+        if (upgradeTo >= 3)
+        {
+            Assert.Equal((0, 18), (Current(md).FirstRowId, Current(md).AddedRows));
+            Assert.Equal(new Dictionary<string, long?> { ["a"] = 3, ["b"] = 13, ["c"] = 0 }, await RowIdsAsync(md));
+        }
+    }
+
     [Fact]
     public async Task ACommitToABranch_AdvancesTheTablesNextRowId()
     {

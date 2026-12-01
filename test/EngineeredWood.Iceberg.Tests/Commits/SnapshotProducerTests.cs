@@ -202,6 +202,58 @@ public class SnapshotProducerTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await new RowDelta(_resolver).ApplyAsync(table.Metadata));
     }
 
+    /// <summary>Once applied, a change holds still: an attempt's new-files manifest is reused by the next, so a file
+    /// added afterwards would be counted in the summary but left out of the snapshot (Copilot on #1072).</summary>
+    [Fact]
+    public async Task ChangingAChangeAfterItWasApplied_IsRefused()
+    {
+        var (catalog, table) = await CreateAsync();
+        await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
+        table = await catalog.LoadTableAsync(_id);
+
+        var append = new AppendFiles(_resolver).AppendFile(File("b"));
+        await append.ApplyAsync(table.Metadata);
+        Assert.Throws<InvalidOperationException>(() => append.AppendFile(File("c")));
+        Assert.Throws<InvalidOperationException>(() => append.ToBranch("x"));
+        Assert.Throws<InvalidOperationException>(() => append.Set("k", "v"));
+
+        var overwrite = new OverwriteFiles(_resolver).DeleteFile(File("a"));
+        await overwrite.ApplyAsync(table.Metadata);
+        Assert.Throws<InvalidOperationException>(() => overwrite.AddFile(File("d")));
+        Assert.Throws<InvalidOperationException>(() => overwrite.DeleteFile(File("a")));
+
+        var delta = new RowDelta(_resolver).AddRows(File("e"));
+        await delta.ApplyAsync(table.Metadata);
+        Assert.Throws<InvalidOperationException>(() => delta.AddRows(File("f")));
+        Assert.Throws<InvalidOperationException>(() => delta.RemoveRows(File("a")));
+    }
+
+    /// <summary>
+    /// After an upgrade to v3, a concurrent commit can give a carried manifest row ids without changing its path. A
+    /// rewrite planned before that holds files without ids; reusing it would give the surviving rows new
+    /// <c>_row_id</c>s (Copilot on #1072). The retry plans the rewrite again from the manifest as the table now lists it.
+    /// </summary>
+    [Fact]
+    public async Task ARetry_ReplansARewrite_WhenAConcurrentCommitGaveItsManifestRowIds()
+    {
+        var (catalog, table) = await CreateAsync(formatVersion: 2);
+        table = await new AppendFiles(_resolver).AppendFile(File("a")).AppendFile(File("b")).CommitAsync(catalog, _id);
+        table = await catalog.CommitTableAsync(table, table.Metadata with { FormatVersion = 3, NextRowId = 0 });
+
+        var overwrite = new OverwriteFiles(_resolver).DeleteFile(File("a"));
+        await overwrite.ApplyAsync(table.Metadata);
+
+        // The rival's append gives c ids 0-9 and the carried manifest (a, b) ids 10-29.
+        var rival = await new AppendFiles(_resolver).AppendFile(File("c")).CommitAsync(catalog, _id);
+        var ops = new TestTableOps(_resolver);
+        long? IdOf(IReadOnlyList<DataFile> files, string name) => files.Single(f => f.FilePath == File(name).FilePath).FirstRowId;
+        Assert.Equal(20, IdOf(await ops.ListDataFilesAsync(rival.Metadata), "b"));
+
+        var retried = await ops.ApplyAsync(overwrite, rival.Metadata);
+        Assert.Equal(20, IdOf(await ops.ListDataFilesAsync(retried), "b"));
+        await catalog.CommitTableAsync(rival, retried);
+    }
+
     [Fact]
     public async Task ARetry_KeepsTheSpecTheFilesWereWrittenFor()
     {

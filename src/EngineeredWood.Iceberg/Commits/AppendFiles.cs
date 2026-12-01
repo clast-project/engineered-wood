@@ -33,6 +33,7 @@ public sealed class AppendFiles : SnapshotProducer
     /// <summary>Adds a data file to append. It must be written for the table's default partition spec.</summary>
     public AppendFiles AppendFile(DataFile file)
     {
+        ThrowIfApplied();
         ValidateNewFile(file, nameof(file));
         if (file.Content != FileContent.Data)
             throw new ArgumentException(

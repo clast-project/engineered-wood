@@ -35,6 +35,7 @@ public sealed class OverwriteFiles : SnapshotProducer
     /// <summary>Adds a data file. It must be written for the table's default partition spec.</summary>
     public OverwriteFiles AddFile(DataFile file)
     {
+        ThrowIfApplied();
         ValidateNewFile(file, nameof(file));
         if (file.Content != FileContent.Data)
             throw new ArgumentException(
@@ -47,6 +48,7 @@ public sealed class OverwriteFiles : SnapshotProducer
     /// <summary>Removes a data file the table holds, matched by its location.</summary>
     public OverwriteFiles DeleteFile(DataFile file)
     {
+        ThrowIfApplied();
         if (file is null) throw new ArgumentNullException(nameof(file));
         if (file.Content != FileContent.Data)
             throw new ArgumentException(
