@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace EngineeredWood.Iceberg.Tests.Interop;
 
-/// <summary>The logical spelling the reader tiers compare column types in. Needs no reader.</summary>
+/// <summary>The one spelling the reader tiers compare column types and values in. Needs no reader.</summary>
 public class ScanRowsTests
 {
     [Theory]
@@ -44,10 +44,12 @@ public class ScanRowsTests
         Assert.Equal(expected, ScanRows.LogicalType(arrowType));
 
     [Theory]
-    // Trailing zeros and a bare point go, as arrow-go drops them; a sign on zero goes too.
+    // Trailing zeros and a bare point go, as arrow-go drops them, and so do leading zeros, an exponent and a sign on
+    // zero; a value printed as a JSON string reads as one printed as a number.
     [InlineData("-100.00", "-100", "decimal(10, 2)")]
     [InlineData("-100", "-100", "decimal(10, 2)")]
     [InlineData("0.50", "0.5", "decimal(10, 2)")]
+    [InlineData("\"100.\"", "100", "decimal(10, 2)")]
     [InlineData("-0.00", "0", "decimal(10, 2)")]
     [InlineData("\"007.10\"", "7.1", "decimal(10, 2)")]
     [InlineData("1.5E+2", "150", "decimal(10, 2)")]

@@ -180,7 +180,8 @@ internal sealed class ScanRows
     public IEnumerable<long> Ids => Rows.Select(r => r["id"].GetInt64()).OrderBy(x => x);
 
     /// <summary>Each row as one string, its columns in name order and each value in one spelling (the drivers
-    /// differ in how they escape a string), sorted.</summary>
+    /// differ in how they escape a string and print decimals, doubles and structs: see the value spelling below),
+    /// sorted.</summary>
     public IReadOnlyList<string> Canonical(IEnumerable<string>? columns = null)
     {
         var names = (columns ?? Columns).OrderBy(n => n, StringComparer.Ordinal).ToList();
