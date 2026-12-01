@@ -751,6 +751,10 @@ manifest EW rewrote. Remaining gaps:
     first partition field is 1000.
   - **Also:** `RenameField`, `RemoveField` by source and transform, `AddNonDefaultSpec`, and Java's refusals with
     its messages.
+  - **Compatibility.** Every spec `PartitionSpecUpdate` applies goes through Java's `checkCompatibility`: each
+    field's source must be in the schema (a `void` field's may be gone), primitive, and of a type the transform
+    takes. `SchemaUpdate` refuses to drop a column the default spec partitions by; remove the partition field
+    first, as in Java.
   - **The corpus.** Every Spark corpus table whose spec evolved replays to Spark's exact specs
     (`Corpus/SparkPartitionEvolutionReplayTests`). EW rebuilds each one and writes its rows under each spec, and
     Spark, pyiceberg, DuckDB and iceberg-go read them back (`Interop/IcebergPartitionEvolutionInteropTests`).
@@ -759,6 +763,8 @@ manifest EW rewrote. Remaining gaps:
     - **No case-insensitive mode.** Names match case-sensitively, Java's default.
     - **One recycled field among several.** When several earlier fields match, the latest spec's is recycled.
       Java picks one from a hash set.
+    - **Loading a spec that no longer fits.** Java refuses to load a table whose default spec partitions by a
+      column the schema lacks. EW loads it, and refuses to update its spec or drop more columns.
   - **iceberg-go v0.8.0-rc0 cannot open a file under an escaped partition path.** EW, like Java, escapes a
     partition value in the path (a truncated binary's base64 `=` is `%3D`), and iceberg-go decodes it. It fails
     on Spark's own tables the same way. `IcebergPartitionEvolutionInteropTests` pins it.
