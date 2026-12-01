@@ -42,7 +42,7 @@ public class PartitionEvolutionTests
     public void TheVectorsCoverEveryVersion()
     {
         // Regenerate with PartitionEvolutionOracle.java if this changes.
-        Assert.Equal(174, Cases().Count);
+        Assert.Equal(175, Cases().Count);
         Assert.Equal([1, 2, 3], Cases().Select(c => c.GetProperty("format_version").GetInt32()).Distinct().OrderBy(v => v));
     }
 
@@ -63,11 +63,20 @@ public class PartitionEvolutionTests
         _ = label;
         var java = Cases()[index];
         int formatVersion = java.GetProperty("format_version").GetInt32();
-        var schema = IcebergJsonSerializer.Deserialize<Schema>(Root.Value.GetProperty("schema").GetRawText());
-        var created = Assert.Single(Specs(java.GetProperty("created")));
-        var metadata = TableMetadata.Create(schema, created, formatVersion: formatVersion);
-        if (created.Fields.Count == 0)
-            Assert.Equal(999, metadata.LastPartitionId); // Java's: partition field ids start at 1000
+        TableMetadata metadata;
+        if (java.TryGetProperty("metadata", out var loaded))
+        {
+            // A table registered from its metadata JSON, in a state only metadata can give.
+            metadata = IcebergJsonSerializer.Deserialize<TableMetadata>(loaded.GetString()!);
+        }
+        else
+        {
+            var schema = IcebergJsonSerializer.Deserialize<Schema>(Root.Value.GetProperty("schema").GetRawText());
+            var created = Assert.Single(Specs(java.GetProperty("created")));
+            metadata = TableMetadata.Create(schema, created, formatVersion: formatVersion);
+            if (created.Fields.Count == 0)
+                Assert.Equal(999, metadata.LastPartitionId); // Java's: partition field ids start at 1000
+        }
 
         TableMetadata Run()
         {

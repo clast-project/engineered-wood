@@ -139,6 +139,16 @@ public class PartitionEvolutionOracle {
       run(fv, "mixed", c(removeTerm("p", "bucket[2]")), c(removeTerm("s", "truncate[3]")), c(add("p", "bucket[2]", null)));
     }
 
+    // A spec is reused when its fields match by source, transform and name, whatever their field ids: v1 does not
+    // recycle ids, so re-adding p to this table (spec 0 [1000 p], current spec 1 empty) makes a field 1001 that
+    // matches spec 0. A table in this state can only be had from its metadata, so it is registered from JSON.
+    runLoaded("{\"format-version\":1,\"table-uuid\":\"f2421770-dd06-4eff-b004-b1a4f73a0468\",\"location\":\"file:/warehouse/db/loaded\","
+        + "\"last-updated-ms\":1,\"last-column-id\":2,\"schema\":{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":true,\"type\":\"int\"},{\"id\":2,\"name\":\"p\",\"required\":false,\"type\":\"int\"}]},"
+        + "\"current-schema-id\":0,\"schemas\":[{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":true,\"type\":\"int\"},{\"id\":2,\"name\":\"p\",\"required\":false,\"type\":\"int\"}]}],"
+        + "\"partition-spec\":[],\"default-spec-id\":1,\"partition-specs\":[{\"spec-id\":0,\"fields\":[{\"name\":\"p\",\"transform\":\"identity\",\"source-id\":2,\"field-id\":1000}]},{\"spec-id\":1,\"fields\":[]}],"
+        + "\"last-partition-id\":1000,\"default-sort-order-id\":0,\"sort-orders\":[{\"order-id\":0,\"fields\":[]}],\"properties\":{},\"current-snapshot-id\":-1,\"refs\":{},\"snapshots\":[],\"snapshot-log\":[],\"metadata-log\":[]}",
+        c(add("p", "identity", null)));
+
     System.out.println("{\n  \"generator\": \"PartitionEvolutionOracle.java\",\n  \"iceberg_version\": \""
         + org.apache.iceberg.IcebergBuild.version() + "\",\n  \"java_version\": \"" + System.getProperty("java.version")
         + "\",\n  \"schema\": " + createdSchema + ",\n  \"cases\": [\n    " + String.join(",\n    ", out) + "\n  ]\n}");
@@ -190,6 +200,26 @@ public class PartitionEvolutionOracle {
     } catch (Exception e) {
       out.add(head + ", \"created\": " + created + ", \"error\": " + quote(e.getClass().getSimpleName() + ": " + e.getMessage()) + "}");
     }
+  }
+
+  @SafeVarargs
+  static void runLoaded(String metadataJson, List<String>... commits) throws Exception {
+    List<String> commitJson = new ArrayList<>();
+    for (List<String> commit : commits) commitJson.add("[" + String.join(", ", commit) + "]");
+    String path = "file:/warehouse/db/loaded" + tableCount + "/metadata/v1.metadata.json";
+    try (org.apache.iceberg.io.PositionOutputStream o = new org.apache.iceberg.inmemory.InMemoryFileIO().newOutputFile(path).create()) {
+      o.write(metadataJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    Table t = catalog.registerTable(TableIdentifier.of("db", "loaded" + (tableCount++)), path);
+    for (List<String> commit : commits) {
+      UpdatePartitionSpec update = t.updateSpec();
+      for (String op : commit) apply(update, JSON.readTree(op));
+      update.commit();
+    }
+    TableMetadata m = current(t);
+    out.add("{\"format_version\": " + m.formatVersion() + ", \"initial\": \"loaded\", \"metadata\": " + quote(metadataJson)
+        + ", \"commits\": [" + String.join(", ", commitJson) + "], \"specs\": " + specsJson(m) + ", \"default_spec_id\": "
+        + m.defaultSpecId() + ", \"last_partition_id\": " + m.lastAssignedPartitionId() + "}");
   }
 
   static TableMetadata current(Table t) {
