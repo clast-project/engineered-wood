@@ -108,6 +108,35 @@ public class DefaultsTests
     private static JsonElement? Default(JsonElement field, string which) =>
         field.TryGetProperty(which, out var value) ? value : null;
 
+    /// <summary>
+    /// Creating a table checks its schema as adding one does in Java (<c>newTableMetadata</c> goes through
+    /// <c>Builder.addSchema</c>): before v3 the v3 types and a non-null <c>initial-default</c> are refused, and a
+    /// default that is not a value of its type is refused in any version.
+    /// </summary>
+    [Fact]
+    public void Create_ChecksTheSchemaAgainstTheFormatVersion()
+    {
+        using var five = JsonDocument.Parse("5");
+        using var text = JsonDocument.Parse("\"x\"");
+        var nanos = new Schema(0, [new NestedField(1, "t", IcebergType.TimestampNs, false)]);
+        var initial = new Schema(0, [new NestedField(1, "i", IcebergType.Int, false, InitialDefault: five.RootElement.Clone())]);
+        var write = new Schema(0, [new NestedField(1, "i", IcebergType.Int, false, WriteDefault: five.RootElement.Clone())]);
+        var invalid = new Schema(0, [new NestedField(1, "i", IcebergType.Int, false, WriteDefault: text.RootElement.Clone())]);
+
+        foreach (int v in new[] { 1, 2 })
+        {
+            Assert.Equal($"Invalid schema for v{v}:\n- Invalid type for t: timestamp_ns is not supported until v3",
+                Assert.Throws<InvalidOperationException>(() => TableMetadata.Create(nanos, formatVersion: v)).Message);
+            Assert.Equal($"Invalid schema for v{v}:\n- Invalid initial default for i: non-null default (5) is not supported until v3",
+                Assert.Throws<InvalidOperationException>(() => TableMetadata.Create(initial, formatVersion: v)).Message);
+            Assert.Equal(v, TableMetadata.Create(write, formatVersion: v).FormatVersion);
+        }
+
+        Assert.Equal(3, TableMetadata.Create(nanos, formatVersion: 3).FormatVersion);
+        Assert.Equal(3, TableMetadata.Create(initial, formatVersion: 3).FormatVersion);
+        Assert.Throws<InvalidDataException>(() => TableMetadata.Create(invalid, formatVersion: 3));
+    }
+
     // ── Update ──
 
     [Theory]
