@@ -433,42 +433,12 @@ internal static class ManifestCodec
     private static AvroRecordValue EncodePartition(
         AvroRecordSchema partitionSchema, IReadOnlyList<PartitionValueType> partitionType, DataFile df)
     {
+        PartitionTypes.ThrowIfNotFit(df, partitionType);
         var values = new object?[partitionType.Count];
-        var partition = df.Partition;
-        if (partitionType.Count == 0)
-        {
-            if (partition is { Values.Count: > 0 })
-                throw new ArgumentException(
-                    $"Data file '{df.FilePath}' has partition values, but the manifest's partition spec is unpartitioned.");
-            return new AvroRecordValue(partitionSchema, values);
-        }
-
-        if (partition is null)
-            throw new ArgumentException(
-                $"Data file '{df.FilePath}' has no partition values, but the manifest's partition spec has " +
-                $"{partitionType.Count} field(s).");
-        if (partition.Values.Count != partitionType.Count)
-            throw new ArgumentException(
-                $"Data file '{df.FilePath}' has {partition.Values.Count} partition value(s); the spec has {partitionType.Count}.");
-
         for (int i = 0; i < partitionType.Count; i++)
         {
             var t = partitionType[i];
-            if (!partition.TryGetValue(t.FieldId, out var value))
-                throw new ArgumentException($"Data file '{df.FilePath}' has no value for partition field {t.FieldId} ({t.Name}).");
-            // The physical value means something only in its own type: unscaled 123 is 1.23 as decimal(9, 2) and
-            // 0.123 as decimal(9, 3), and a long is micros or nanos by its type. Refuse a value typed otherwise.
-            var declared = partition.Values.First(v => v.FieldId == t.FieldId).Type;
-            if (!declared.Equals(t.Type))
-                throw new ArgumentException(
-                    $"Data file '{df.FilePath}' has partition field {t.FieldId} ({t.Name}) typed {declared}; its spec types it {t.Type}.");
-            // Iceberg Java (1.8 on) reads a fixed partition value with a length prefix, though the spec and the
-            // schema say fixed has none (apache/iceberg#17501). Either encoding would be misread by one group of
-            // readers, so refuse to write one until that is settled. A null value is encoded the same either way.
-            if (t.Type is FixedType && value is not null)
-                throw new NotSupportedException(
-                    $"Cannot write data file '{df.FilePath}': its partition field '{t.Name}' is a non-null fixed " +
-                    "value, and readers disagree on how a manifest encodes fixed (apache/iceberg#17501).");
+            df.Partition!.TryGetValue(t.FieldId, out var value);
             values[i] = IcebergAvroTypes.ToAvro(value, t.Type);
         }
         return new AvroRecordValue(partitionSchema, values);
@@ -605,7 +575,8 @@ internal static class ManifestCodec
     /// entry is the manifest's; a v1 manifest has sequence number 0 throughout; and a live data file's null
     /// <c>first_row_id</c> is the manifest's <c>first_row_id</c> plus the record counts of the live data files
     /// before it that also had none. DELETED entries neither take a row id nor use one up, as Iceberg Java's
-    /// <c>ManifestReader</c> assigns them.
+    /// <c>ManifestReader</c> assigns them. Every file takes the manifest's <c>partition_spec_id</c> as its
+    /// <see cref="DataFile.SpecId"/>, as Java's <c>InheritableMetadataFactory</c> sets it.
     /// </summary>
     public static List<ManifestEntry> Inherit(DecodedManifest manifest, ManifestListEntry from)
     {
@@ -625,7 +596,7 @@ internal static class ManifestCodec
                 fileSeq ??= from.SequenceNumber;
             }
 
-            var df = entry.DataFile;
+            var df = entry.DataFile with { SpecId = from.PartitionSpecId };
             if (df.Content == FileContent.Data && entry.Status != ManifestEntryStatus.Deleted
                 && df.FirstRowId is null && nextRowId is { } rowId)
             {

@@ -32,12 +32,13 @@ public sealed class RowDelta : SnapshotProducer
         : _addedDeletes.Count > 0 && _addedRows.Count == 0 ? "delete"
         : "overwrite";
 
-    private protected override bool DropsManifestsWithoutLiveFiles => true;
+    private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _addedRows;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => _addedDeletes;
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
 
-    /// <summary>Adds a data file. It must be written for the table's default partition spec (see <c>BasedOn</c>).</summary>
+    /// <summary>Adds a data file. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
+    /// the change is bound to (see <c>BasedOn</c>).</summary>
     public RowDelta AddRows(DataFile file)
     {
         ThrowIfApplied();
@@ -48,7 +49,11 @@ public sealed class RowDelta : SnapshotProducer
         return this;
     }
 
-    /// <summary>Adds a delete file. It is listed under the table's default partition spec.</summary>
+    /// <summary>
+    /// Adds a delete file. It goes under its own spec (<see cref="DataFile.SpecId"/>): for a position delete or deletion
+    /// vector, the spec of the data file it applies to, as Iceberg Java lists it. With none, it goes under the spec the
+    /// change is bound to (see <c>BasedOn</c>).
+    /// </summary>
     public RowDelta AddDeletes(DataFile file)
     {
         ThrowIfApplied();
@@ -85,10 +90,13 @@ public sealed class RowDelta : SnapshotProducer
 
     /// <summary>
     /// Binds the change to <paramref name="table"/>, as loaded before the change's files were written for it. New
-    /// files take its default partition spec, even if another writer changes the default before the commit, and the
-    /// change is refused if the table is dropped and re-created meanwhile. Without it, both come from the table as the
-    /// first attempt finds it.
+    /// files with no <see cref="DataFile.SpecId"/> take its default partition spec, even if another writer changes the
+    /// default before the commit, and the change is refused if the table is dropped and re-created meanwhile. Without
+    /// it, both come from the table as the first attempt finds it. Once bound, each file's partition is checked against
+    /// its spec in <paramref name="table"/> as the file is added, and those added before are checked now.
     /// </summary>
+    /// <exception cref="ArgumentException">A file's spec is not in <paramref name="table"/>, or its partition does not
+    /// fit that spec.</exception>
     public RowDelta BasedOn(TableMetadata table)
     {
         SetBase(table);

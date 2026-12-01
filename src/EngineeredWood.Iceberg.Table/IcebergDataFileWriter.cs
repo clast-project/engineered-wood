@@ -266,6 +266,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             RecordCount = file.Rows,
             FileSizeInBytes = file.Size,
             Partition = _partitions.IsPartitioned ? partition : null,
+            SpecId = _spec.SpecId,
             // v1 manifests require block_size_in_bytes; Java writes its 64 MiB default.
             BlockSizeInBytes = _metadata.FormatVersion == 1 ? 64L * 1024 * 1024 : null,
             ColumnSizes = metrics.ColumnSizes,

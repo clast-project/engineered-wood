@@ -29,6 +29,14 @@ namespace EngineeredWood.Iceberg;
 /// keep the row ids they had, written out explicitly, so a row's <c>_row_id</c> does not change. Iceberg Java
 /// does the same, so a rewrite uses up ids for its EXISTING rows. Tables before v3 get no lineage.</para>
 ///
+/// <para><b>Partition specs.</b> Each new file goes in a manifest of the spec it was written for: its
+/// <see cref="DataFile.SpecId"/>, or, when that is unknown, the spec the change is bound to (the default spec of the
+/// table given to <c>BasedOn</c>, or else of the table the first attempt finds). So one commit can add files under
+/// several specs, one manifest per spec and content, as Iceberg Java's producers group them. A position delete or
+/// deletion vector belongs under the spec of the data file it applies to, which a file read from the table carries.
+/// A file's partition tuple must fit its spec. That is checked when the file is added to a change already bound to a
+/// table, and again before any attempt writes a file.</para>
+///
 /// <para>An instance is not thread-safe, and applies one change: build a new one for the next.</para>
 /// </summary>
 public abstract class SnapshotProducer
@@ -47,13 +55,14 @@ public abstract class SnapshotProducer
     };
 
     private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
-    private readonly Dictionary<ManifestContent, NewManifest> _newManifests = [];
+    private readonly Dictionary<(ManifestContent Content, int SpecId), NewManifest> _newManifests = [];
     // Keyed by the source manifest's path and first_row_id: a concurrent commit to a table upgraded to v3 can give a
     // carried manifest row ids without changing its path, and a rewrite planned before that holds no ids to keep.
     private readonly Dictionary<(string Path, long? FirstRowId), Rewrite?> _rewrites = [];
     private long? _snapshotId;
     private int? _specId;
     private string? _tableUuid;
+    private TableMetadata? _base;
     private int _attempt;
     private bool _applied;
 
@@ -75,18 +84,27 @@ public abstract class SnapshotProducer
     private protected abstract string Operation { get; }
 
     /// <summary>
-    /// Whether base manifests left with no ADDED or EXISTING files are dropped from the new snapshot. Iceberg Java's
-    /// merging operations drop them; its fast append carries every manifest.
+    /// <para>Whether the change is one of Iceberg Java's merging operations (<c>MergingSnapshotProducer</c>) rather
+    /// than its fast append. A merging commit:</para>
+    /// <list type="bullet">
+    ///   <item>drops base manifests left with no ADDED or EXISTING files, where a fast append carries every one;</item>
+    ///   <item>lists data manifests before delete manifests, new ones first, and, unless
+    ///   <c>commit.manifest-merge.enabled</c> is false, groups each kind by spec, highest spec id first, as Java's
+    ///   <c>ManifestMergeManager</c> does. A fast append lists its new manifests by ascending spec id, then the base
+    ///   manifests as they were.</item>
+    /// </list>
+    /// <para>The order matters in a v3 table: manifests without a <c>first_row_id</c> take row ids in list order. This
+    /// library does not merge manifests' contents.</para>
     /// </summary>
-    private protected abstract bool DropsManifestsWithoutLiveFiles { get; }
+    private protected abstract bool IsMerging { get; }
 
     /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
     private protected abstract void ValidateInputs();
 
-    /// <summary>The data files this change adds, all under one spec: the base table's default (see <c>SetBase</c>).</summary>
+    /// <summary>The data files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
 
-    /// <summary>The delete files this change adds, all under one spec: the base table's default (see <c>SetBase</c>).</summary>
+    /// <summary>The delete files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDeleteFiles { get; }
 
     /// <summary>The files this change removes, data and delete files alike, which the table must hold.</summary>
@@ -112,16 +130,20 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// Binds the change to <paramref name="table"/>, as loaded before its files were written: new files take its
-    /// default partition spec even if the default changes before the commit, and the change is refused if the table
-    /// is dropped and re-created meanwhile. Without it, both come from the table as the first attempt finds it.
+    /// Binds the change to <paramref name="table"/>, as loaded before its files were written. New files with no
+    /// <see cref="DataFile.SpecId"/> take its default partition spec, even if the default changes before the commit,
+    /// and the change is refused if the table is dropped and re-created meanwhile. Without it, both come from the table
+    /// as the first attempt finds it. Each new file's partition is checked against its spec in this table: files
+    /// added so far are checked now, and later ones as they are added.
     /// </summary>
     private protected void SetBase(TableMetadata table)
     {
         ThrowIfApplied();
         if (table is null) throw new ArgumentNullException(nameof(table));
+        ThrowIfNotFit(table, AddedDataFiles.Concat(AddedDeleteFiles), table.DefaultSpecId, atCommit: false);
         _specId = table.DefaultSpecId;
         _tableUuid = table.TableUuid;
+        _base = table;
     }
 
     private protected void SetProperty(string key, string value)
@@ -156,12 +178,11 @@ public abstract class SnapshotProducer
                 $"The change was made for table {_tableUuid}, but the table is now {current.TableUuid}: it was dropped " +
                 "and re-created, and the change was not applied to the new table.");
         current.ThrowIfNotWritable();
-        // New files belong to the spec they were written for (the base table's default, or else the default when the
-        // change was first applied), as a file written for a spec carries its id in Iceberg Java; a retry keeps it
-        // even if the default has changed since.
-        int specId = _specId ??= current.DefaultSpecId;
-        if (AddedDataFiles.Count > 0 || AddedDeleteFiles.Count > 0)
-            ThrowIfSpecNotWritable(current, specId);
+        // New files belong to the spec they were written for: their own spec id, or else the spec the change is bound
+        // to (the base table's default, or the default when the change was first applied). A retry keeps it even if
+        // the default has changed since. Every spec must still be in the table, and fit its files.
+        int pinnedSpecId = _specId ??= current.DefaultSpecId;
+        ThrowIfNotFit(current, AddedDataFiles.Concat(AddedDeleteFiles), pinnedSpecId, atCommit: true);
         long? nextRowId = null;
         if (current.FormatVersion >= 3)
         {
@@ -181,7 +202,7 @@ public abstract class SnapshotProducer
         // Carry the base manifests forward, rewriting those that hold a file to remove.
         var removedKeys = new HashSet<string>(RemovedFiles.Select(FileKey), StringComparer.Ordinal);
         var found = new HashSet<string>(StringComparer.Ordinal);
-        var removed = new List<(DataFile File, int SpecId)>();
+        var removed = new List<DataFile>();
         var kept = new List<(ManifestListEntry Manifest, Rewrite? Rewrite)>(baseManifests.Count);
         foreach (var manifest in baseManifests)
         {
@@ -191,10 +212,10 @@ public abstract class SnapshotProducer
             if (rewrite is not null)
             {
                 found.UnionWith(rewrite.Found);
-                removed.AddRange(rewrite.Removed.Select(f => (f, manifest.PartitionSpecId)));
+                removed.AddRange(rewrite.Removed);
                 kept.Add((manifest, rewrite));
             }
-            else if (!DropsManifestsWithoutLiveFiles || HasLiveFiles(manifest))
+            else if (!IsMerging || HasLiveFiles(manifest))
             {
                 kept.Add((manifest, null));
             }
@@ -226,14 +247,25 @@ public abstract class SnapshotProducer
                 Written: true, rewrite.MinLiveSequenceNumber));
         }
 
-        // New manifests come first, as Iceberg Java lists them.
-        var planned = new List<Planned>();
-        if (AddedDataFiles.Count > 0)
-            planned.Add(new Planned(await NewManifestAsync(current, specId, ManifestContent.Data, AddedDataFiles, metadataDir, ct).ConfigureAwait(false), Written: true, null));
-        if (AddedDeleteFiles.Count > 0)
-            planned.Add(new Planned(await NewManifestAsync(current, specId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir, ct).ConfigureAwait(false), Written: true, null));
-        int created = planned.Count + replaced;
-        planned.AddRange(carried);
+        // One manifest per spec and content for the new files, listed as Iceberg Java lists them (see IsMerging).
+        var newData = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Data, AddedDataFiles, metadataDir, ct).ConfigureAwait(false);
+        var newDeletes = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir, ct).ConfigureAwait(false);
+        int created = newData.Count + newDeletes.Count + replaced;
+        var planned = new List<Planned>(created + carried.Count);
+        if (!IsMerging)
+        {
+            planned.AddRange(newData);
+            planned.AddRange(newDeletes);
+            planned.AddRange(carried);
+        }
+        else
+        {
+            bool bySpec = ManifestMergeEnabled(current);
+            IEnumerable<Planned> Ordered(IEnumerable<Planned> manifests) =>
+                bySpec ? manifests.OrderByDescending(p => p.Entry.PartitionSpecId) : manifests; // a stable sort
+            planned.AddRange(Ordered(newData.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Data))));
+            planned.AddRange(Ordered(newDeletes.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Deletes))));
+        }
 
         // Per attempt: the sequence number of what this snapshot writes, and row ids for every data manifest without.
         var manifests = new List<ManifestListEntry>(planned.Count);
@@ -271,7 +303,7 @@ public abstract class SnapshotProducer
             FirstRowId = firstRowId,
         }, ct).ConfigureAwait(false);
 
-        var summary = Summary(specId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced);
+        var summary = Summary(pinnedSpecId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
             SnapshotId: snapshotId,
@@ -340,15 +372,33 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// Writes the manifest of the new files of one content type, once: later attempts reuse it, since its ADDED
-    /// entries inherit their sequence number and row ids from the manifest list. It is written again only if the
-    /// table's format version changed under it.
+    /// The manifests of the new files of one content type: one per spec, by ascending spec id, as Iceberg Java's
+    /// producers write them from their files grouped by spec. A file with no spec id is under
+    /// <paramref name="pinnedSpecId"/>.
+    /// </summary>
+    private async ValueTask<List<Planned>> NewManifestsAsync(
+        TableMetadata current, int pinnedSpecId, ManifestContent content, IReadOnlyList<DataFile> files,
+        string metadataDir, CancellationToken ct)
+    {
+        var result = new List<Planned>();
+        foreach (var group in files.GroupBy(f => f.SpecId ?? pinnedSpecId).OrderBy(g => g.Key))
+        {
+            var entry = await NewManifestAsync(current, group.Key, content, group.ToList(), metadataDir, ct).ConfigureAwait(false);
+            result.Add(new Planned(entry, Written: true, null));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Writes the manifest of the new files of one content type and spec, once: later attempts reuse it, since its
+    /// ADDED entries inherit their sequence number and row ids from the manifest list. It is written again only if
+    /// the table's format version changed under it.
     /// </summary>
     private async ValueTask<ManifestListEntry> NewManifestAsync(
         TableMetadata current, int specId, ManifestContent content, IReadOnlyList<DataFile> files, string metadataDir,
         CancellationToken ct)
     {
-        if (_newManifests.TryGetValue(content, out var cached) && cached.FormatVersion == current.FormatVersion)
+        if (_newManifests.TryGetValue((content, specId), out var cached) && cached.FormatVersion == current.FormatVersion)
             return cached.Entry;
 
         var entries = files.Select(f => new ManifestEntry
@@ -378,7 +428,7 @@ public abstract class SnapshotProducer
             DeletedRowsCount = 0,
             Partitions = PartitionSummaries.Build(options.ResolvePartitionType(entries), files, ManifestValues.EncodeBound),
         };
-        _newManifests[content] = new NewManifest(entry, current.FormatVersion);
+        _newManifests[(content, specId)] = new NewManifest(entry, current.FormatVersion);
         return entry;
     }
 
@@ -503,20 +553,21 @@ public abstract class SnapshotProducer
 
     /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
     private Dictionary<string, string> Summary(
-        int specId, Snapshot? parent, IReadOnlyList<(DataFile File, int SpecId)> removed,
-        int created, int kept, int replaced)
+        int pinnedSpecId, Snapshot? parent, IReadOnlyList<DataFile> removed, int created, int kept, int replaced)
     {
         var m = new SummaryMetrics();
+        // A partition is a spec and a tuple, as Java's SnapshotSummary keys it.
         var partitions = new HashSet<(int, PartitionData)>();
         foreach (var file in AddedDataFiles.Concat(AddedDeleteFiles))
         {
             m.Add(file, added: true);
-            partitions.Add((specId, file.Partition ?? PartitionData.Empty));
+            partitions.Add((file.SpecId ?? pinnedSpecId, file.Partition ?? PartitionData.Empty));
         }
-        foreach (var (file, removedSpecId) in removed)
+        foreach (var file in removed)
         {
             m.Add(file, added: false);
-            partitions.Add((removedSpecId, file.Partition ?? PartitionData.Empty));
+            // A removed file was read from its manifest, whose spec it carries.
+            partitions.Add((file.SpecId!.Value, file.Partition ?? PartitionData.Empty));
         }
 
         var summary = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -575,29 +626,52 @@ public abstract class SnapshotProducer
             ? file.FilePath + DvKeySeparator + offset.ToString(CultureInfo.InvariantCulture)
             : file.FilePath;
 
+    /// <summary>Java's <c>commit.manifest-merge.enabled</c>, read as Java's <c>Boolean.parseBoolean</c> reads it.</summary>
+    private static bool ManifestMergeEnabled(TableMetadata table) =>
+        !table.Properties.TryGetValue("commit.manifest-merge.enabled", out var value)
+        || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// A reader must accept a partition spec with a transform it does not know, but the spec forbids committing new
-    /// files under one: their partition values cannot be derived or checked.
+    /// <para>Refuses new files whose spec (their own, or else <paramref name="pinnedSpecId"/>) <paramref name="table"/>
+    /// does not have, cannot write, or that their partition tuple does not fit. Iceberg Java's producers look up a new
+    /// file's spec when it is added, and its file builders are bound to a spec.</para>
+    /// <para>A spec the table does not have is an <see cref="ArgumentException"/> when a file is added, and a
+    /// <see cref="CommitValidationException"/> at a commit (<paramref name="atCommit"/>): the table lost it since.</para>
     /// </summary>
-    private static void ThrowIfSpecNotWritable(TableMetadata table, int specId)
+    private static void ThrowIfNotFit(TableMetadata table, IEnumerable<DataFile> files, int pinnedSpecId, bool atCommit)
     {
-        var spec = table.PartitionSpecs.FirstOrDefault(s => s.SpecId == specId)
-            ?? throw new CommitValidationException(
-                $"Cannot add files to table {table.TableUuid}: they were written for partition spec {specId}, which the " +
-                "table no longer has.");
-        var unknown = spec.Fields.FirstOrDefault(f => f.Transform is UnknownTransform || f.SourceIds is { Count: > 1 });
-        if (unknown is not null)
-            throw new UnsupportedTableFeatureException(
-                $"Cannot add files to table {table.TableUuid}: partition spec {specId} has " +
-                $"field '{unknown.Name}' with transform '{(unknown.Transform is UnknownTransform u ? u.Name : unknown.Transform.GetType().Name)}', " +
-                "which this library does not know.");
+        foreach (var group in files.GroupBy(f => f.SpecId ?? pinnedSpecId))
+        {
+            int specId = group.Key;
+            var spec = table.PartitionSpecs.FirstOrDefault(s => s.SpecId == specId);
+            if (spec is null)
+            {
+                string message = $"Cannot add '{group.First().FilePath}' to table {table.TableUuid}: it was written for " +
+                    $"partition spec {specId}, which the table {(atCommit ? "no longer has" : "does not have")}.";
+                throw atCommit ? new CommitValidationException(message) : new ArgumentException(message);
+            }
+
+            // A reader must accept a partition spec with a transform it does not know, but the spec forbids committing
+            // new files under one: their partition values cannot be derived or checked.
+            var unknown = spec.Fields.FirstOrDefault(f => f.Transform is UnknownTransform || f.SourceIds is { Count: > 1 });
+            if (unknown is not null)
+                throw new UnsupportedTableFeatureException(
+                    $"Cannot add files to table {table.TableUuid}: partition spec {specId} has " +
+                    $"field '{unknown.Name}' with transform '{(unknown.Transform is UnknownTransform u ? u.Name : unknown.Transform.GetType().Name)}', " +
+                    "which this library does not know.");
+
+            var partitionType = PartitionTypes.Resolve(spec, table);
+            foreach (var file in group)
+                PartitionTypes.ThrowIfNotFit(file.SpecId is null ? file with { SpecId = specId } : file, partitionType);
+        }
     }
 
     /// <summary>
     /// Refuses a file to add that is encrypted, or whose location (or the data file a delete file references) is not
-    /// an absolute file location.
+    /// an absolute file location; and, once the change is bound to a table (<c>BasedOn</c>), one whose partition does
+    /// not fit its spec there.
     /// </summary>
-    private protected static void ValidateNewFile(DataFile file, string parameterName)
+    private protected void ValidateNewFile(DataFile file, string parameterName)
     {
         if (file is null) throw new ArgumentNullException(parameterName);
 
@@ -618,6 +692,9 @@ public abstract class SnapshotProducer
             throw new ArgumentException(
                 $"Cannot add '{file.FilePath}': the data file it references, '{referenced}', must be an absolute " +
                 "location that does not end with a separator.", parameterName);
+
+        if (_base is { } table)
+            ThrowIfNotFit(table, [file], _specId!.Value, atCommit: false);
     }
 
     private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);

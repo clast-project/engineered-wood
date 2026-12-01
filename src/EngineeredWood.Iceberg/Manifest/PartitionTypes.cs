@@ -58,6 +58,50 @@ internal static class PartitionTypes
     }
 
     /// <summary>
+    /// Refuses a file whose partition tuple does not fit <paramref name="partitionType"/>, its spec's type: values for
+    /// an unpartitioned spec, none for a partitioned one, a missing or extra field, or a value typed otherwise. Iceberg
+    /// Java's file builders are bound to a spec and cannot build such a file. Throws <see cref="ArgumentException"/>,
+    /// and <see cref="NotSupportedException"/> for a non-null fixed value, which no manifest can encode safely yet.
+    /// </summary>
+    public static void ThrowIfNotFit(DataFile df, IReadOnlyList<PartitionValueType> partitionType)
+    {
+        var partition = df.Partition;
+        string spec = df.SpecId is { } id ? $"partition spec {id}" : "its partition spec";
+        if (partitionType.Count == 0)
+        {
+            if (partition is { Values.Count: > 0 })
+                throw new ArgumentException($"Data file '{df.FilePath}' has partition values, but {spec} is unpartitioned.");
+            return;
+        }
+
+        if (partition is null)
+            throw new ArgumentException(
+                $"Data file '{df.FilePath}' has no partition values, but {spec} has {partitionType.Count} field(s).");
+        if (partition.Values.Count != partitionType.Count)
+            throw new ArgumentException(
+                $"Data file '{df.FilePath}' has {partition.Values.Count} partition value(s); {spec} has {partitionType.Count}.");
+
+        foreach (var t in partitionType)
+        {
+            if (!partition.TryGetValue(t.FieldId, out var value))
+                throw new ArgumentException($"Data file '{df.FilePath}' has no value for partition field {t.FieldId} ({t.Name}) of {spec}.");
+            // The physical value means something only in its own type: unscaled 123 is 1.23 as decimal(9, 2) and
+            // 0.123 as decimal(9, 3), and a long is micros or nanos by its type. Refuse a value typed otherwise.
+            var declared = partition.Values.First(v => v.FieldId == t.FieldId).Type;
+            if (!declared.Equals(t.Type))
+                throw new ArgumentException(
+                    $"Data file '{df.FilePath}' has partition field {t.FieldId} ({t.Name}) typed {declared}; {spec} types it {t.Type}.");
+            // Iceberg Java (1.8 on) reads a fixed partition value with a length prefix, though the spec and the
+            // schema say fixed has none (apache/iceberg#17501). Either encoding would be misread by one group of
+            // readers, so refuse to write one until that is settled. A null value is encoded the same either way.
+            if (t.Type is FixedType && value is not null)
+                throw new NotSupportedException(
+                    $"Cannot write data file '{df.FilePath}': its partition field '{t.Name}' is a non-null fixed " +
+                    "value, and readers disagree on how a manifest encodes fixed (apache/iceberg#17501).");
+        }
+    }
+
+    /// <summary>
     /// A single-argument transform's result type for a source of type <paramref name="source"/>, as a manifest
     /// stores it: <see cref="Transform.ResultType"/>, but for <c>void</c> over a type with no manifest encoding.
     /// </summary>
