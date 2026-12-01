@@ -182,9 +182,9 @@ public class DefaultsTests
                 Assert.IsAssignableFrom<ArgumentException>(ex);
                 string javaMessage = error.Substring("IllegalArgumentException: ".Length);
                 if (javaMessage.StartsWith("Invalid default value for "))
-                    Assert.EndsWith("(must be null)", ex.Message.Split(" (Parameter")[0]);
+                    Assert.EndsWith("(must be null)", WithoutParameterName(ex.Message));
                 else
-                    Assert.Equal(javaMessage, ex.Message.Split(" (Parameter")[0]);
+                    Assert.Equal(javaMessage, WithoutParameterName(ex.Message));
             }
             return;
         }
@@ -192,6 +192,16 @@ public class DefaultsTests
         var result = await RunAsync();
         var current = result.Metadata.Schemas.Single(s => s.SchemaId == result.Metadata.CurrentSchemaId);
         AssertSameFields(java.GetProperty("fields"), current.Fields);
+    }
+
+    /// <summary>An <see cref="ArgumentException"/>'s message without the parameter name .NET appends to it, which
+    /// .NET writes as " (Parameter 'x')" and .NET Framework as a new line "Parameter name: x".</summary>
+    private static string WithoutParameterName(string message)
+    {
+        int i = message.IndexOf(" (Parameter '", StringComparison.Ordinal);
+        if (i < 0)
+            i = message.IndexOf(Environment.NewLine + "Parameter name:", StringComparison.Ordinal);
+        return i < 0 ? message : message.Substring(0, i);
     }
 
     private static void Apply(SchemaUpdate update, JsonElement op, TableMetadata metadata)
