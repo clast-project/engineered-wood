@@ -69,7 +69,7 @@ internal static class CommitRoundTrip
     private static JsonNode? Sorted(JsonNode? node) => node switch
     {
         JsonObject o => new JsonObject(o.OrderBy(p => p.Key, StringComparer.Ordinal)
-            .Select(p => KeyValuePair.Create(p.Key, Sorted(p.Value?.DeepClone())))),
+            .Select(p => new KeyValuePair<string, JsonNode?>(p.Key, Sorted(p.Value?.DeepClone())))),
         JsonArray a => new JsonArray(a.Select(e => Sorted(e?.DeepClone())).ToArray()),
         _ => node?.DeepClone(),
     };

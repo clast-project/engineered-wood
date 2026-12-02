@@ -255,7 +255,7 @@ public class TableCommitDiffTests
     private static JsonNode? Sorted(JsonNode? node) => node switch
     {
         JsonObject o => new JsonObject(o.OrderBy(p => p.Key, StringComparer.Ordinal)
-            .Select(p => KeyValuePair.Create(p.Key, Sorted(p.Value?.DeepClone())))),
+            .Select(p => new KeyValuePair<string, JsonNode?>(p.Key, Sorted(p.Value?.DeepClone())))),
         JsonArray a => new JsonArray(a.Select(e => Sorted(e?.DeepClone())).ToArray()),
         JsonValue v when v.GetValue<JsonElement>() is { ValueKind: JsonValueKind.Number } e && e.TryGetDecimal(out var d) =>
             JsonValue.Create(d),
