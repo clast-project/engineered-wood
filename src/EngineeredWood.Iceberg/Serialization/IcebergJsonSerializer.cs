@@ -96,7 +96,8 @@ public static class IcebergJsonSerializer
     /// v1 table metadata as Iceberg Java's <c>TableMetadataParser</c> reads it when it has only v1's singular
     /// fields, as older writers wrote it: <c>schema</c> is the only schema and the current one (its <c>schema-id</c>,
     /// else 0), <c>partition-spec</c> is spec 0 and the default spec (a field without a <c>field-id</c> takes 1000,
-    /// 1001, ... by position), and a missing <c>last-partition-id</c> is the greatest field id (999 with none). Any
+    /// 1001, ... by position), a missing <c>last-partition-id</c> is the greatest field id (999 with none), and missing
+    /// <c>sort-orders</c> are the unsorted order alone, as default. Any
     /// other metadata is returned as it is.
     /// </summary>
     private static string NormalizeV1(string json)
@@ -133,6 +134,14 @@ public static class IcebergJsonSerializer
             root["partition-specs"] = new JsonArray(new JsonObject { ["spec-id"] = 0, ["fields"] = fields });
             if (!root.ContainsKey("default-spec-id"))
                 root["default-spec-id"] = 0;
+            changed = true;
+        }
+
+        // v1 may leave sort orders out: the table is unsorted, as Java's parser reads it.
+        if (!root.ContainsKey("sort-orders"))
+        {
+            root["sort-orders"] = new JsonArray(new JsonObject { ["order-id"] = 0, ["fields"] = new JsonArray() });
+            root["default-sort-order-id"] = 0;
             changed = true;
         }
 

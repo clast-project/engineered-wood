@@ -35,7 +35,7 @@ internal sealed class TableUpdateConverter : JsonConverter<TableUpdate>
             "assign-uuid" => new TableUpdate.AssignUuid(GetString(node, "uuid")),
             "upgrade-format-version" => new TableUpdate.UpgradeFormatVersion(GetInt(node, "format-version")),
             // last-column-id is not read: the server computes it, as Java's does.
-            "add-schema" => new TableUpdate.AddSchema(Nested<Schema>(node, "schema", options)),
+            "add-schema" => new TableUpdate.AddSchema(ReadSchema(Get(node, "schema"), options)),
             "set-current-schema" => new TableUpdate.SetCurrentSchema(GetInt(node, "schema-id")),
             "add-spec" => new TableUpdate.AddPartitionSpec(ReadSpec(Get(node, "spec"), options)),
             "set-default-spec" => new TableUpdate.SetDefaultSpec(GetInt(node, "spec-id")),
@@ -73,6 +73,22 @@ internal sealed class TableUpdateConverter : JsonConverter<TableUpdate>
         Get(node, property).Deserialize(options.TypeInfo<T>())
         ?? throw new JsonException($"Cannot parse missing field: {property}");
 
+    private static Schema ReadSchema(JsonElement node, JsonSerializerOptions options)
+    {
+        var schema = node.Deserialize(options.TypeInfo<Schema>())
+            ?? throw new JsonException("Cannot parse missing field: schema");
+        // Java's Schema constructor refuses invalid identifier fields, so its parser does.
+        try
+        {
+            SchemaIdentifierFields.Validate(schema);
+        }
+        catch (ArgumentException e)
+        {
+            throw new JsonException(e.Message, e);
+        }
+        return schema;
+    }
+
     private static PartitionSpec ReadSpec(JsonElement spec, JsonSerializerOptions options)
     {
         // Java's PartitionSpecParser requires a spec id for a spec in an update.
@@ -83,6 +99,17 @@ internal sealed class TableUpdateConverter : JsonConverter<TableUpdate>
 
     private static Snapshot ReadSnapshot(JsonElement node, JsonSerializerOptions options)
     {
+        // Java's SnapshotParser requires these; read as a record, a missing one would be 0.
+        GetLong(node, "snapshot-id");
+        GetLong(node, "timestamp-ms");
+        if (!node.TryGetProperty("manifest-list", out _))
+        {
+            // Java also takes v1's embedded "manifests" list, which this library does not model.
+            throw new JsonException(node.TryGetProperty("manifests", out _)
+                ? "A snapshot with an embedded manifests list (v1) is not supported; it needs a manifest-list."
+                : "Cannot parse missing list: manifests");
+        }
+
         var snapshot = node.Deserialize(options.TypeInfo<Snapshot>())
             ?? throw new JsonException("Cannot parse missing field: snapshot");
         if (snapshot.FirstRowId is not null && snapshot.AddedRows is null)

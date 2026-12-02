@@ -394,7 +394,8 @@ public static class IcebergLiterals
         _ => TypeName(type),
     };
 
-    private static string JavaNestedField(NestedField field) =>
+    /// <summary>A field as Java's <c>NestedField.toString</c> writes it, for messages.</summary>
+    internal static string JavaNestedField(NestedField field) =>
         $"{field.Id}: {field.Name}: {(field.IsRequired ? "required" : "optional")} {JavaTypeText(field.Type)}" +
         (field.Doc is null ? "" : $" ({field.Doc})");
 

@@ -158,6 +158,8 @@ internal sealed class MetadataBuilder
         {
             throw new CommitValidationException(e.Message, e);
         }
+        // Java's Schema constructor checks these for any schema, including one built in code.
+        Wrap(() => SchemaIdentifierFields.Validate(schema));
 
         AddSchemaInternal(schema, Math.Max(_lastColumnId, TableMetadata.ComputeMaxFieldId(schema)));
     }
@@ -223,8 +225,12 @@ internal sealed class MetadataBuilder
         if (!_schemas.Any(s => s.SchemaId == schemaId))
             throw Invalid($"Cannot set current schema to unknown schema: {schemaId}");
 
-        // Java re-binds every spec and sort order to the new schema here; this library's specs and orders name their
-        // sources by id and are not bound, so there is nothing to redo.
+        // Java re-binds every spec and sort order to the new schema here. This library's are not bound (they name their
+        // sources by id), but the re-binding also runs the partition-name checks against the new schema, which a
+        // rename can break (a column now named like another column's partition field).
+        var schema = _schemas.First(s => s.SchemaId == schemaId);
+        foreach (var spec in _specs)
+            Wrap(() => PartitionSpecUpdate.ValidateNames(spec.Fields, schema));
         _currentSchemaId = schemaId;
         _changes.Add(new TableUpdate.SetCurrentSchema(_lastAddedSchemaId == schemaId ? TableUpdate.LastAdded : schemaId));
     }
@@ -480,11 +486,10 @@ internal sealed class MetadataBuilder
 
     public void SetStatistics(StatisticsFile statistics)
     {
+        // A snapshot's files are all replaced (metadata from elsewhere may list several for one snapshot).
         int index = _statistics.FindIndex(s => s.SnapshotId == statistics.SnapshotId);
-        if (index >= 0)
-            _statistics[index] = statistics;
-        else
-            _statistics.Add(statistics);
+        _statistics.RemoveAll(s => s.SnapshotId == statistics.SnapshotId);
+        _statistics.Insert(index >= 0 ? index : _statistics.Count, statistics);
         _changes.Add(new TableUpdate.SetStatistics(statistics));
     }
 
@@ -497,10 +502,8 @@ internal sealed class MetadataBuilder
     public void SetPartitionStatistics(PartitionStatisticsFile statistics)
     {
         int index = _partitionStatistics.FindIndex(s => s.SnapshotId == statistics.SnapshotId);
-        if (index >= 0)
-            _partitionStatistics[index] = statistics;
-        else
-            _partitionStatistics.Add(statistics);
+        _partitionStatistics.RemoveAll(s => s.SnapshotId == statistics.SnapshotId);
+        _partitionStatistics.Insert(index >= 0 ? index : _partitionStatistics.Count, statistics);
         _changes.Add(new TableUpdate.SetPartitionStatistics(statistics));
     }
 
@@ -846,17 +849,26 @@ internal sealed class MetadataBuilder
         {
             var (x, y) = (a[i], b[i]);
             if (x.Id != y.Id || x.Name != y.Name || x.IsRequired != y.IsRequired || x.Doc != y.Doc ||
-                !SameJson(x.InitialDefault, y.InitialDefault) || !SameJson(x.WriteDefault, y.WriteDefault) ||
+                !SameDefault(x.Type, x.InitialDefault, y.InitialDefault) || !SameDefault(x.Type, x.WriteDefault, y.WriteDefault) ||
                 !SameType(x.Type, y.Type))
                 return false;
         }
         return true;
     }
 
-    private static bool SameJson(JsonElement? a, JsonElement? b) =>
-        (a is null || a.Value.ValueKind == JsonValueKind.Null)
-            ? b is null || b.Value.ValueKind == JsonValueKind.Null
-            : b is { } bv && bv.ValueKind != JsonValueKind.Null && a.Value.GetRawText() == bv.GetRawText();
+    /// <summary>Whether two defaults are the same value, as Java compares its parsed literals: <c>"a"</c> and
+    /// <c>"\u0061"</c> are one string. A default this library cannot parse as a value (a nested type's) compares by
+    /// its JSON.</summary>
+    private static bool SameDefault(IcebergType type, JsonElement? a, JsonElement? b)
+    {
+        bool aNull = a is null || a.Value.ValueKind == JsonValueKind.Null;
+        bool bNull = b is null || b.Value.ValueKind == JsonValueKind.Null;
+        if (aNull || bNull)
+            return aNull && bNull;
+        if (type is NestedType)
+            return a!.Value.GetRawText() == b!.Value.GetRawText();
+        return SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value));
+    }
 
     private static bool SameType(IcebergType a, IcebergType b) => (a, b) switch
     {

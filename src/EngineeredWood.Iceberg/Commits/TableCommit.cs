@@ -95,6 +95,8 @@ public sealed record TableCommit(IReadOnlyList<TableRequirement> Requirements, I
         // Java's create has no retry to offer, so a refusal Java calls retryable stays a refusal here.
         foreach (var update in Updates)
             update.ApplyTo(builder);
-        return builder.Build()!;
+        // Updates that change nothing build nothing (Java's create then has no metadata to commit).
+        return builder.Build()
+            ?? throw new CommitValidationException("Cannot create a table from updates that change nothing: it needs a schema and a location.");
     }
 }

@@ -19,6 +19,22 @@ public class SchemaUpdateTests
     }
 
     [Fact]
+    public void Create_CountsAContainersOwnId_SoANewColumnDoesNotReuseIt()
+    {
+        // A struct, list or map field can have an id above its contents' (Java's highestFieldId counts every field).
+        var schema = new Schema(0, [
+            new NestedField(10, "s", new StructType([new NestedField(4, "x", IcebergType.Int, false)]), false),
+            new NestedField(12, "l", new ListType(5, IcebergType.Int, false), false),
+            new NestedField(14, "m", new MapType(6, IcebergType.Int, 7, IcebergType.Int, false), false),
+        ]);
+        var metadata = TableMetadata.Create(schema, location: "/test");
+        Assert.Equal(14, metadata.LastColumnId);
+
+        var added = new SchemaUpdate(metadata).AddColumn("y", IcebergType.Int).Apply();
+        Assert.Equal(15, added.Schemas.Single(s => s.SchemaId == added.CurrentSchemaId).Fields.Last().Id);
+    }
+
+    [Fact]
     public void AddColumn_AppendsFieldWithNewId()
     {
         var updated = new SchemaUpdate(_metadata)

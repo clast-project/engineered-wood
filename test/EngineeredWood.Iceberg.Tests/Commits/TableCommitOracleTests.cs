@@ -65,6 +65,7 @@ public class TableCommitOracleTests
         ["upgrade 2 to 5"] = "message", // names v3 as the highest supported version, where Java names v4
         // Java's create with no updates builds nothing and "commits" no metadata; EW refuses it.
         ["create with no updates"] = "refused",
+        ["create with only no-op updates"] = "refused",
         // Java's message lists the requirement objects by identity hash.
         ["assert-create with another requirement"] = "message",
         // Java fails these with a NullPointerException.
@@ -73,6 +74,8 @@ public class TableCommitOracleTests
         ["set-default-sort-order unknown"] = "message",
         // Java's transform binding names only the type ("Unsupported type: string"); EW's check names the transform too.
         ["add-spec bad transform for type"] = "message",
+        // A default that is not a value of its type: EW's message names the field (as when it loads metadata).
+        ["add-schema identical but for a float default's spelling"] = "message",
     };
 
     // ── Parsing ──
@@ -265,6 +268,36 @@ public class TableCommitOracleTests
         var commit = new TableCommit([], [new TableUpdate.SetProperties(new Dictionary<string, string> { ["k"] = "v" })]);
         var ex = Assert.Throws<CommitValidationException>(() => commit.Apply(md, null, () => Now));
         Assert.Equal(message, ex.Message);
+    }
+
+    [Fact]
+    public void AddSchema_DefaultsSpelledDifferently_AreTheSameSchema()
+    {
+        // Java compares defaults as values. The oracle cannot carry this case: Jackson rewrites the escape when it
+        // writes the request, so the vectors hold the plain spelling.
+        var b = Root.Value.GetProperty("bases").GetProperty("v3-defaults");
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(b.GetProperty("metadata").GetRawText());
+        var schema = JsonNode.Parse(b.GetProperty("metadata").GetProperty("schemas")[0].GetRawText())!.ToJsonString();
+        var escaped = schema.Replace("\"write-default\":\"a\"", "\"write-default\":\"" + "\\" + "u0061\"");
+        Assert.NotEqual(schema, escaped);
+        var commit = IcebergJsonSerializer.Deserialize<TableCommit>(
+            "{\"updates\":[{\"action\":\"add-schema\",\"schema\":" + escaped + "},{\"action\":\"set-current-schema\",\"schema-id\":-1}]}");
+
+        var ex = Assert.Throws<CommitValidationException>(() => commit.Apply(md, null, () => Now));
+        Assert.Equal("Cannot set last added schema: no schema has been added", ex.Message);
+    }
+
+    [Fact]
+    public void AddSchema_BuiltInCode_ChecksIdentifierFields()
+    {
+        // The parser refuses these (as Java's does); a schema built in code is checked when it is applied.
+        var b = Root.Value.GetProperty("bases").GetProperty("v2");
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(b.GetProperty("metadata").GetRawText());
+        var schema = md.Schemas.Single(s => s.SchemaId == 1) with { SchemaId = 2, IdentifierFieldIds = [2] };
+        var commit = new TableCommit([], [new TableUpdate.AddSchema(schema)]);
+
+        var ex = Assert.Throws<CommitValidationException>(() => commit.Apply(md, null, () => Now));
+        Assert.Equal("Cannot add field cat as an identifier field: not a required field", ex.Message);
     }
 
     [Fact]

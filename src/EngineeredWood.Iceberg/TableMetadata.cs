@@ -200,22 +200,17 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         return schema.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type));
     }
 
+    /// <summary>The highest id of a field and everything inside it. The field's own id counts too: a struct, list or
+    /// map field may have an id above its contents' (Java's <c>highestFieldId</c> indexes every field).</summary>
     private static int MaxFieldIdInType(int fieldId, IcebergType type)
     {
-        return type switch
+        return Math.Max(fieldId, type switch
         {
-            StructType s => s.Fields.Count > 0
-                ? s.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type))
-                : fieldId,
-            ListType l => Math.Max(l.ElementId, MaxFieldIdInType(l.ElementId, l.ElementType)),
-            MapType m => new[]
-            {
-                m.KeyId, m.ValueId,
-                MaxFieldIdInType(m.KeyId, m.KeyType),
-                MaxFieldIdInType(m.ValueId, m.ValueType)
-            }.Max(),
+            StructType s => s.Fields.Count > 0 ? s.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type)) : fieldId,
+            ListType l => MaxFieldIdInType(l.ElementId, l.ElementType),
+            MapType m => Math.Max(MaxFieldIdInType(m.KeyId, m.KeyType), MaxFieldIdInType(m.ValueId, m.ValueType)),
             _ => fieldId,
-        };
+        });
     }
 
     /// <summary>The Iceberg format version (1, 2, or 3).</summary>

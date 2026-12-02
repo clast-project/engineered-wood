@@ -130,7 +130,38 @@ public class RestModelOracle {
         + "'last-updated-ms':1700000002000,'last-column-id':3,'current-schema-id':1,'schemas':[" + SCHEMA1 + "],"
         + SPECS + ORDERS + "'properties':{},'last-sequence-number':0,'snapshots':[],"
         + "'metadata-log':[{'timestamp-ms':1700000000000,'metadata-file':'file:/wh/db/t/metadata/v1.metadata.json'}]}");
+    // v1 may leave sort orders out; Java's parser gives the table the unsorted order.
+    base("v1-no-sort", "{'format-version':1,'table-uuid':'9c12d441-03fe-4693-9a96-a0705ddf69c1','location':'file:/wh/db/t',"
+        + "'last-updated-ms':1700000002000,'last-column-id':3,'schema':" + SCHEMA1 + ",'current-schema-id':1,'schemas':["
+        + SCHEMA1 + "],'partition-spec':[],'default-spec-id':0,'partition-specs':[{'spec-id':0,'fields':[]}],"
+        + "'last-partition-id':999,'properties':{},'snapshots':[]}");
+    // Two statistics files for one snapshot, which Java's parser keeps.
+    base("v2-dup-stats", "{'format-version':2," + common + "'last-sequence-number':2," + REFS
+        + "'snapshots':[" + snapshot(1000, null, 1L, 1700000001000L, null, null) + ","
+        + snapshot(1001, 1000L, 2L, 1700000002000L, null, null) + "],"
+        + "'statistics':[{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/stats-1000a.puffin','file-size-in-bytes':100,"
+        + "'file-footer-size-in-bytes':20,'blob-metadata':[]},{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/stats-1000b.puffin',"
+        + "'file-size-in-bytes':101,'file-footer-size-in-bytes':21,'blob-metadata':[]}]," + LOGS + "}");
+    // Write defaults, for comparing a schema whose defaults are spelled differently.
+    base("v3-defaults", "{'format-version':3,'table-uuid':'9c12d441-03fe-4693-9a96-a0705ddf69c1','location':'file:/wh/db/t',"
+        + "'last-updated-ms':1700000002000,'last-column-id':3,'current-schema-id':0,'schemas':[" + SCHEMA_DEFAULTS + "],"
+        + "'default-spec-id':0,'partition-specs':[{'spec-id':0,'fields':[]}],'last-partition-id':999,"
+        + "'default-sort-order-id':0,'sort-orders':[{'order-id':0,'fields':[]}],'properties':{},'last-sequence-number':0,"
+        + "'next-row-id':0,'snapshots':[]}");
   }
+
+  // A struct, a list and a map whose own ids are above their contents'.
+  static final String SCHEMA_NESTED = "{'type':'struct','schema-id':2,'fields':["
+      + "{'id':1,'name':'id','required':true,'type':'long'},{'id':2,'name':'cat','required':false,'type':'string'},"
+      + "{'id':3,'name':'ts','required':false,'type':'timestamptz'},"
+      + "{'id':10,'name':'s','required':false,'type':{'type':'struct','fields':[{'id':4,'name':'x','required':false,'type':'int'}]}},"
+      + "{'id':12,'name':'l','required':false,'type':{'type':'list','element-id':5,'element-required':false,'element':'int'}},"
+      + "{'id':14,'name':'m','required':false,'type':{'type':'map','key-id':6,'key':'int','value-id':7,'value-required':false,'value':'int'}}]}";
+
+  static final String SCHEMA_DEFAULTS ="{'type':'struct','schema-id':0,'fields':["
+      + "{'id':1,'name':'id','required':true,'type':'long'},"
+      + "{'id':2,'name':'cat','required':false,'type':'string','write-default':'a'},"
+      + "{'id':3,'name':'f','required':false,'type':'float','write-default':1.0}]}";
 
   // ---- parse ------------------------------------------------------------------------------------------------------
 
@@ -177,6 +208,40 @@ public class RestModelOracle {
     parseUpdate("add-schema without last-column-id", "{'action':'add-schema','schema':" + SCHEMA_NEW + "}");
     parseUpdate("add-schema with identifier fields", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
         + "'identifier-field-ids':[1],'fields':[{'id':1,'name':'id','required':true,'type':'long'}]}}");
+    parseUpdate("add-schema without schema-id", "{'action':'add-schema','schema':{'type':'struct','fields':["
+        + "{'id':1,'name':'id','required':true,'type':'long'}]}}");
+    parseUpdate("add-schema with a nested schema", "{'action':'add-schema','schema':" + SCHEMA_NESTED + "}");
+    parseUpdate("identifier field optional", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[2],'fields':[{'id':1,'name':'id','required':true,'type':'long'},{'id':2,'name':'cat','required':false,'type':'string'}]}}");
+    parseUpdate("identifier field missing", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[9],'fields':[{'id':1,'name':'id','required':true,'type':'long'}]}}");
+    parseUpdate("identifier field float", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[1],'fields':[{'id':1,'name':'x','required':true,'type':'float'}]}}");
+    parseUpdate("identifier field double", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[1],'fields':[{'id':1,'name':'x','required':true,'type':'double'}]}}");
+    parseUpdate("identifier field a struct", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[1],'fields':[{'id':1,'name':'s','required':true,'type':{'type':'struct','fields':["
+        + "{'id':2,'name':'x','required':true,'type':'int'}]}}]}}");
+    parseUpdate("identifier field in a required struct", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[2],'fields':[{'id':1,'name':'s','required':true,'type':{'type':'struct','fields':["
+        + "{'id':2,'name':'x','required':true,'type':'int'}]}}]}}");
+    parseUpdate("identifier field in an optional struct", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[2],'fields':[{'id':1,'name':'s','required':false,'type':{'type':'struct','fields':["
+        + "{'id':2,'name':'x','required':true,'type':'int'}]}}]}}");
+    parseUpdate("identifier field in a list", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[3],'fields':[{'id':1,'name':'l','required':true,'type':{'type':'list','element-id':2,"
+        + "'element-required':true,'element':{'type':'struct','fields':[{'id':3,'name':'x','required':true,'type':'int'}]}}}]}}");
+    parseUpdate("identifier field in a map", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
+        + "'identifier-field-ids':[2],'fields':[{'id':1,'name':'m','required':true,'type':{'type':'map','key-id':2,"
+        + "'key':'int','value-id':3,'value-required':true,'value':'int'}}]}}");
+    parseUpdate("add-snapshot without snapshot-id", "{'action':'add-snapshot','snapshot':{'sequence-number':3,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
+    parseUpdate("add-snapshot without timestamp-ms", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
+    parseUpdate("add-snapshot without manifest-list", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'schema-id':1}}");
+    parseUpdate("add-snapshot without summary", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'manifest-list':'file:/m.avro','schema-id':1}}");
     parseUpdate("set-current-schema", "{'action':'set-current-schema','schema-id':-1}");
     parseUpdate("add-spec", "{'action':'add-spec','spec':" + SPEC_NEW + "}");
     parseUpdate("add-spec without spec-id", "{'action':'add-spec','spec':{'fields':[]}}");
@@ -351,6 +416,39 @@ public class RestModelOracle {
         "{'action':'set-location','location':'file:/wh/db/t'},", ""));
     apply("create without a schema", null, "{'type':'assert-create'}", "{'action':'set-location','location':'file:/wh/db/t'}");
     apply("create with no updates", null, "{'type':'assert-create'}", "");
+    apply("create with only no-op updates", null, "{'type':'assert-create'}", "{'action':'upgrade-format-version','format-version':2}");
+
+    // Schemas whose ids or defaults need care
+    apply("add-schema with a nested schema", "v2", "", "{'action':'add-schema','schema':" + SCHEMA_NESTED + "},"
+        + "{'action':'set-current-schema','schema-id':-1}");
+    apply("add-schema identical but for a string default's escapes", "v3-defaults", "", "{'action':'add-schema','schema':"
+        + SCHEMA_DEFAULTS.replace("'write-default':'a'", "'write-default':'\\u0061'") + "},{'action':'set-current-schema','schema-id':-1}");
+    apply("add-schema identical but for a float default's spelling", "v3-defaults", "", "{'action':'add-schema','schema':"
+        + SCHEMA_DEFAULTS.replace("'write-default':1.0", "'write-default':1") + "},{'action':'set-current-schema','schema-id':-1}");
+    apply("add-schema with a different default", "v3-defaults", "", "{'action':'add-schema','schema':"
+        + SCHEMA_DEFAULTS.replace("'write-default':'a'", "'write-default':'b'") + "},{'action':'set-current-schema','schema-id':-1}");
+
+    // Making a schema current re-binds every spec and sort order to it
+    apply("set-current-schema whose names conflict with a spec", "v2", "", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':["
+        + "{'id':1,'name':'id','required':true,'type':'long'},{'id':2,'name':'category','required':false,'type':'string'},"
+        + "{'id':3,'name':'ts','required':false,'type':'timestamptz'},{'id':5,'name':'cat','required':false,'type':'string'}]}},"
+        + "{'action':'set-current-schema','schema-id':-1}");
+    apply("set-current-schema dropping a non-default spec's source", "v2", "", "{'action':'set-default-spec','spec-id':0},"
+        + "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':["
+        + "{'id':1,'name':'id','required':true,'type':'long'},{'id':3,'name':'ts','required':false,'type':'timestamptz'}]}},"
+        + "{'action':'set-current-schema','schema-id':-1}");
+    apply("set-current-schema dropping a non-default sort order's source", "v2", "", "{'action':'set-default-sort-order','sort-order-id':0},"
+        + "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':["
+        + "{'id':2,'name':'cat','required':false,'type':'string'},{'id':3,'name':'ts','required':false,'type':'timestamptz'}]}},"
+        + "{'action':'set-current-schema','schema-id':-1}");
+
+    // Bases Java's parser fills in or keeps as they are
+    apply("set-properties on v1 without sort orders", "v1-no-sort", "", PROP);
+    apply("append on v1 without sort orders", "v1-no-sort", "", addSnapshot(snapshot(1, null, null, 1700000003000L, null, null))
+        + "," + ref("main", 1, "branch"));
+    apply("set-statistics replaces every file of the snapshot", "v2-dup-stats", "", "{'action':'set-statistics','statistics':"
+        + STATS_1001.replace("'snapshot-id':1001", "'snapshot-id':1000").replace("stats-1001", "stats-1000c") + "}");
+    apply("remove-statistics removes every file of the snapshot", "v2-dup-stats", "", "{'action':'remove-statistics','snapshot-id':1000}");
 
     // assign-uuid and upgrade-format-version
     apply("assign-uuid same", "v2", "", "{'action':'assign-uuid','uuid':" + UUID + "}");
