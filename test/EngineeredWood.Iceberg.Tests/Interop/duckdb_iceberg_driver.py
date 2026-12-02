@@ -11,8 +11,8 @@ code 0, so the C# side asserts on a message rather than on a process crash.
 
 DuckDB is a READER oracle here (doc/iceberg-v3-plan.md, #953 item 6): iceberg_scan reads v3 deletion
 vectors, row lineage, nanosecond timestamps and initial defaults straight from a metadata file, with no
-catalog. Its writes need a REST catalog and belong to that tier. Commands stay dumb; all judgement lives
-in the C# assertions.
+catalog. Its writes need a REST catalog: rest_write and rest_scan attach the REST tier's fixture. Commands
+stay dumb; all judgement lives in the C# assertions.
 """
 import json
 import sys
@@ -59,6 +59,35 @@ def cmd_scan(args):
     return _rows(con.sql(f"SELECT *{lineage} FROM {source}").to_arrow_table())
 
 
+def _attach(con, uri):
+    """The REST catalog at `uri` as `cat` (the REST tier's fixture, which checks no credentials)."""
+    con.execute(f"ATTACH '' AS cat (TYPE iceberg, ENDPOINT {_quote(uri.rstrip('/'))}, AUTHORIZATION_TYPE 'none')")
+
+
+def _ident(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def cmd_rest_write(args):
+    """Through the REST catalog at `uri`: create schema `namespace` and table `name` (id BIGINT NOT NULL, name
+    VARCHAR) if they do not exist, then insert a row per `ids` (name "duck<id>")."""
+    con = _connect()
+    _attach(con, args["uri"])
+    table = f"cat.{_ident(args['namespace'])}.{_ident(args['name'])}"
+    con.execute(f"CREATE SCHEMA IF NOT EXISTS cat.{_ident(args['namespace'])}")
+    con.execute(f"CREATE TABLE IF NOT EXISTS {table} (id BIGINT NOT NULL, name VARCHAR)")
+    values = ", ".join(f"({int(i)}, {_quote('duck' + str(int(i)))})" for i in args["ids"])
+    con.execute(f"INSERT INTO {table} VALUES {values}")
+    return {}
+
+
+def cmd_rest_scan(args):
+    """Every row of table `namespace`.`name`, read through the REST catalog at `uri`."""
+    con = _connect()
+    _attach(con, args["uri"])
+    return _rows(con.sql(f"SELECT * FROM cat.{_ident(args['namespace'])}.{_ident(args['name'])}").to_arrow_table())
+
+
 def cmd_version(args):
     import duckdb
 
@@ -69,6 +98,8 @@ def cmd_version(args):
 
 
 COMMANDS = {
+    "rest_scan": cmd_rest_scan,
+    "rest_write": cmd_rest_write,
     "scan": cmd_scan,
     "version": cmd_version,
 }

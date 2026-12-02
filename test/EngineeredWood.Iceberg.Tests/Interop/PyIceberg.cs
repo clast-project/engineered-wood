@@ -63,6 +63,16 @@ internal static class PyIceberg
 
     /// <summary>Writes one of the driver's v2 scenario tables into <paramref name="warehouse"/> and returns its
     /// newest metadata file's location.</summary>
+    /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, and
+    /// appends a row per id.</summary>
+    public static string RestWrite(Uri uri, string ns, string name, IEnumerable<long> ids) =>
+        Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray() })
+            .GetProperty("metadata_location").GetString()!;
+
+    /// <summary>Every row of a table, loaded through the REST catalog at <paramref name="uri"/>.</summary>
+    public static JsonElement RestScan(Uri uri, string ns, string name) =>
+        Driver.Invoke("rest_scan", new { uri = uri.AbsoluteUri, @namespace = ns, name });
+
     public static string Scenario(string warehouse, string scenario) =>
         Driver.Invoke("scenario", new { warehouse, scenario }).GetProperty("metadata_location").GetString()!;
 }
