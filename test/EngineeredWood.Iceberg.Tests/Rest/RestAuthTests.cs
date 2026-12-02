@@ -357,8 +357,9 @@ public class RestAuthTests
         // The server wrote the append, then failed: the reload that finds it bears the table's token too.
         var reconciled = await catalog.CommitTableAsync(table, appended);
         Assert.Equal(42, reconciled.Metadata.CurrentSnapshotId);
-        Assert.Equal(["POST", "GET"], server.Requests.TakeLast(2).Select(r => r.Method));
-        Assert.All(server.Requests.TakeLast(2), r => Assert.Equal("Bearer table-tok", r.Authorization));
+        var lastTwo = server.Requests.Skip(server.Requests.Count - 2).ToList();
+        Assert.Equal(["POST", "GET"], lastTwo.Select(r => r.Method));
+        Assert.All(lastTwo, r => Assert.Equal("Bearer table-tok", r.Authorization));
         Assert.Same(table.Resolver, reconciled.Resolver);
     }
 
