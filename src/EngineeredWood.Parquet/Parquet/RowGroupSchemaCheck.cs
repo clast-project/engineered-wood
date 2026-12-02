@@ -75,6 +75,13 @@ internal static class RowGroupSchemaCheck
         Field expected, Field actual, IArrowArray? array, string path, WrittenSlots slots, bool firstBatch,
         bool alwaysRequired = false)
     {
+        // Arrow does not check that an array has its field's type (#1080). The writers take the column's Parquet
+        // type from the field and its values from the array, so a mismatch is written as wrong data: a UInt8 array
+        // under an Int8 field wrote 128 into an INT(8, signed) column, an Int32 array under an Int64 field read
+        // its 4-byte buffer as 8-byte values. Every array reaches the writers through here, at every depth.
+        if (array is not null && !SameType(actual.DataType, array.Data.DataType))
+            throw ArrayTypeMismatch(path, actual.DataType, array.Data.DataType);
+
         if ((alwaysRequired || !expected.IsNullable) && HasWrittenNull(array, slots))
         {
             if (firstBatch)
@@ -269,6 +276,49 @@ internal static class RowGroupSchemaCheck
         _ => true,
     };
 
+    // The same equality CheckType enforces between two schemas, as a predicate: names, order and parameters at
+    // every depth, but not nullability or field metadata (an array's type carries what its builder chose).
+    private static bool SameType(IArrowType declared, IArrowType array)
+    {
+        if (ReferenceEquals(declared, array))
+            return true;
+        if (declared.TypeId != array.TypeId)
+            return false;
+
+        return (declared, array) switch
+        {
+            (ExtensionType d, ExtensionType a) =>
+                string.Equals(d.Name, a.Name, StringComparison.Ordinal) && SameType(d.StorageType, a.StorageType),
+            (StructType d, StructType a) => SameFields(d.Fields, a.Fields),
+            (MapType d, MapType a) =>
+                SameType(d.KeyField.DataType, a.KeyField.DataType)
+                && SameType(d.ValueField.DataType, a.ValueField.DataType),
+            (ListType d, ListType a) => SameType(d.ValueDataType, a.ValueDataType),
+            (LargeListType d, LargeListType a) => SameType(d.ValueDataType, a.ValueDataType),
+            (FixedSizeListType d, FixedSizeListType a) =>
+                d.ListSize == a.ListSize && SameType(d.ValueDataType, a.ValueDataType),
+            (RunEndEncodedType d, RunEndEncodedType a) => SameType(d.ValuesDataType, a.ValuesDataType),
+            (DictionaryType d, DictionaryType a) =>
+                SameType(d.IndexType, a.IndexType) && SameType(d.ValueType, a.ValueType),
+            _ => SameParameters(declared, array),
+        };
+    }
+
+    private static bool SameFields(IReadOnlyList<Field> declared, IReadOnlyList<Field> array)
+    {
+        if (declared.Count != array.Count)
+            return false;
+        for (int i = 0; i < declared.Count; i++)
+        {
+            if (!string.Equals(declared[i].Name, array[i].Name, StringComparison.Ordinal)
+                || !SameType(declared[i].DataType, array[i].DataType))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static (int Precision, int Scale)? Decimal(IArrowType type) => type switch
     {
         Decimal32Type d => (d.Precision, d.Scale),
@@ -286,6 +336,13 @@ internal static class RowGroupSchemaCheck
     private static ArgumentException Mismatch(string path, string detail) =>
         new($"The row group does not match the file's schema at column '{path}': {detail}. A Parquet file has "
             + "one schema, fixed by the first batch written; write a batch of a different shape to a new file.",
+            "batch");
+
+    private static ArgumentException ArrayTypeMismatch(string path, IArrowType declared, IArrowType array) =>
+        new($"The batch's column '{path}' is declared {Describe(declared)} in its schema, but its array is "
+            + $"{Describe(array)}. Arrow does not check that the two agree, and the column cannot be written "
+            + "correctly when they do not; build the array with the field's type, or declare the field with the "
+            + "array's.",
             "batch");
 
     private static ArgumentException NullInRequired(string path, bool mapKey) =>
