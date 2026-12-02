@@ -91,6 +91,27 @@ public class CommitFailedException : Exception
 }
 
 /// <summary>
+/// Thrown when a commit may or may not have been written: the catalog failed in a way that leaves its outcome
+/// unknown, as a REST catalog does when the server answers a commit with a 5xx. Unlike
+/// <see cref="CommitFailedException"/>, do not simply retry: if the commit was written, a retry writes its change
+/// twice. Reload the table and check whether it holds the change first. Files the commit wrote are not deleted, since
+/// the table may reference them.
+/// </summary>
+public class CommitStateUnknownException : Exception
+{
+    /// <summary>The table whose commit has an unknown outcome.</summary>
+    public TableIdentifier Identifier { get; }
+
+    /// <summary>Creates the exception for <paramref name="identifier"/>, caused by <paramref name="innerException"/>.</summary>
+    public CommitStateUnknownException(TableIdentifier identifier, string message, Exception? innerException = null)
+        : base($"Commit to {identifier} may or may not have been written: {message}. Reload the table and check " +
+               "whether it holds the change before retrying it.", innerException)
+    {
+        Identifier = identifier;
+    }
+}
+
+/// <summary>
 /// Thrown when an operation cannot be applied to the table as it now stands, for example an overwrite that
 /// deletes a file the table no longer contains. Unlike <see cref="CommitFailedException"/>, retrying against
 /// newer metadata does not help: the change itself conflicts with the table.

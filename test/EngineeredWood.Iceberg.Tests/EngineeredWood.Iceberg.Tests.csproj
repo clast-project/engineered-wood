@@ -30,6 +30,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\EngineeredWood.Core\EngineeredWood.Core.csproj" />
     <ProjectReference Include="..\..\src\EngineeredWood.Iceberg\EngineeredWood.Iceberg.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.Iceberg.Rest\EngineeredWood.Iceberg.Rest.csproj" />
     <!-- The reader is checked against the Spark corpus's rows, which live here. -->
     <ProjectReference Include="..\..\src\EngineeredWood.Iceberg.Table\EngineeredWood.Iceberg.Table.csproj" />
     <ProjectReference Include="..\..\src\EngineeredWood.Expressions\EngineeredWood.Expressions.csproj" />

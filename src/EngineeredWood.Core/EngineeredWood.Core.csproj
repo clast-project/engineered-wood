@@ -65,6 +65,7 @@
     <InternalsVisibleTo Include="EngineeredWood.TableFormat" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
+    <InternalsVisibleTo Include="EngineeredWood.Iceberg.Rest" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.Vortex" />
     <InternalsVisibleTo Include="EngineeredWood.Vortex.Tests" />
