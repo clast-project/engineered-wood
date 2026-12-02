@@ -240,6 +240,33 @@ public class TableCommitOracleTests
         Assert.Empty(commit.Updates);
     }
 
+    /// <summary>
+    /// Metadata whose refs disagree with its snapshots: Java's parser refuses to load it (its <c>TableMetadata</c>
+    /// constructor runs these checks), so the oracle cannot have it as a base; EW loads it, and a commit to it is
+    /// refused with Java's messages.
+    /// </summary>
+    [Theory]
+    [InlineData("b", 99L, 1001L, "Snapshot for reference b does not exist in the existing snapshots list")]
+    [InlineData("main", 1000L, 1001L, "Current snapshot ID does not match main branch (1001 != 1000)")]
+    [InlineData("main", 1000L, null, "Current snapshot is not set, but main branch exists: 1000")]
+    // No refs: like Java's parser, the builder gives the table a main branch at its current snapshot, which is missing.
+    [InlineData(null, null, 99L, "Snapshot for reference main does not exist in the existing snapshots list")]
+    public void Commit_ToMetadataWithInconsistentRefs_IsRefused(string? refName, long? refSnapshot, long? current, string message)
+    {
+        var b = Root.Value.GetProperty("bases").GetProperty("v2");
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(b.GetProperty("metadata").GetRawText());
+        var refs = new Dictionary<string, SnapshotRef>();
+        if (refName is not null)
+            refs[refName] = SnapshotRef.Branch(refSnapshot!.Value);
+        if (refName != "main" && current is { } c && c != 99)
+            refs["main"] = SnapshotRef.Branch(c);
+        md = md with { Refs = refs, CurrentSnapshotId = current };
+
+        var commit = new TableCommit([], [new TableUpdate.SetProperties(new Dictionary<string, string> { ["k"] = "v" })]);
+        var ex = Assert.Throws<CommitValidationException>(() => commit.Apply(md, null, () => Now));
+        Assert.Equal(message, ex.Message);
+    }
+
     [Fact]
     public void Commit_WithoutCreateNeedsATable()
     {
