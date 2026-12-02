@@ -1,0 +1,212 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using EngineeredWood.Iceberg.Rest;
+using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.Iceberg.Tests.Lineage;
+
+namespace EngineeredWood.Iceberg.Tests.Rest;
+
+/// <summary><see cref="RestCatalog"/>'s behaviour the transcripts do not show, each as Iceberg Java 1.12's client
+/// behaves (from its bytecode) or as <see cref="ICatalog"/> says.</summary>
+public class RestCatalogTests
+{
+    private static readonly TableIdentifier Id = new(new Namespace(["e"]), "t");
+
+    [Fact]
+    public async Task ADroppedConnection_IsRetried_ButARefusedOneIsNot()
+    {
+        var dropped = new Handler((r, n) => IsTable(r) && n == 1 ? throw new HttpRequestException("reset", new IOException("reset")) : null);
+        using (var catalog = await Connect(dropped))
+            await catalog.LoadTableAsync(Id);
+        Assert.Equal(2, dropped.Requests.Count(r => r.Path.EndsWith("/tables/t", StringComparison.Ordinal)));
+
+        // Java does not retry a refused connection, an unknown host or a TLS failure.
+        var refused = new Handler((r, n) => IsTable(r) && n == 1
+            ? throw new HttpRequestException("refused", new SocketException((int)SocketError.ConnectionRefused))
+            : null);
+        using (var catalog = await Connect(refused))
+            await Assert.ThrowsAsync<HttpRequestException>(() => catalog.LoadTableAsync(Id));
+        Assert.Single(refused.Requests, r => r.Path.EndsWith("/tables/t", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ListingTables_ThatTheServerDoesNotList_IsEmpty()
+    {
+        var handler = new Handler(config: """{"defaults":{},"overrides":{},"endpoints":["GET /v1/{prefix}/namespaces"]}""");
+        using var catalog = await Connect(handler);
+
+        Assert.Empty(await catalog.ListTablesAsync(Id.Namespace));
+        Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/tables", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheConfigurationsUri_TakesOver()
+    {
+        var handler = new Handler(config: """{"defaults":{},"overrides":{"uri":"http://elsewhere.test/base"}}""");
+        using var catalog = await Connect(handler);
+
+        await catalog.LoadTableAsync(Id);
+        Assert.Equal("http://elsewhere.test/base/v1/namespaces/e/tables/t?snapshots=all", handler.Requests[^1].Uri);
+    }
+
+    [Fact]
+    public async Task AConfigurationRefused_IsAnError()
+    {
+        var handler = new Handler((r, _) => r.RequestUri!.AbsolutePath == "/v1/config"
+            ? Respond(404, """{"error":{"message":"no warehouse w","type":"NoSuchWarehouseException","code":404}}""")
+            : null);
+        var e = await Assert.ThrowsAsync<RestCatalogException>(() => Connect(handler));
+        Assert.Equal("no warehouse w", e.Message);
+    }
+
+    [Fact]
+    public async Task ACommitThatChangesNothing_SendsNothing()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+
+        Assert.Same(table, await catalog.CommitTableAsync(table, table.Metadata));
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
+    }
+
+    [Fact]
+    public async Task ACommitOfAnotherTablesMetadata_IsRefused()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            catalog.CommitTableAsync(table, table.Metadata with { TableUuid = Guid.NewGuid().ToString() }));
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
+    }
+
+    /// <summary>Java reconciles only a commit that adds one snapshot and sets <c>main</c> to it; anything else after a
+    /// <c>5xx</c> stays unknown, even when the server did write it.</summary>
+    [Fact]
+    public async Task AFailedCommit_ThatIsNotJustAnAppend_StaysUnknown()
+    {
+        var loaded = Loaded();
+        var snapshot = new Snapshot(42, null, 1, loaded.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
+            new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
+        var appended = loaded with
+        {
+            Snapshots = [snapshot],
+            CurrentSnapshotId = 42,
+            Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(42) },
+            LastSequenceNumber = 1,
+        };
+
+        // An append with a property change; and a snapshot added off main.
+        foreach (var updated in new[]
+                 {
+                     appended with { Properties = new Dictionary<string, string>(appended.Properties) { ["k"] = "v" } },
+                     appended with { CurrentSnapshotId = null, Refs = new Dictionary<string, SnapshotRef> { ["b"] = SnapshotRef.Branch(42) } },
+                 })
+        {
+            // The server writes it, then fails.
+            var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, load: () => updated);
+            using var catalog = await Connect(handler);
+            var table = await catalog.LoadTableAsync(Id);
+            handler.Load = () => updated;
+            await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), updated));
+        }
+    }
+
+    [Fact]
+    public async Task RenamingOntoATable_NamesTheTarget()
+    {
+        var handler = new Handler((r, _) => r.RequestUri!.AbsolutePath.EndsWith("/rename", StringComparison.Ordinal)
+            ? Respond(409, """{"error":{"message":"exists","type":"AlreadyExistsException","code":409}}""")
+            : null);
+        using var catalog = await Connect(handler);
+        var to = new TableIdentifier(Id.Namespace, "u");
+
+        var e = await Assert.ThrowsAsync<TableAlreadyExistsException>(() => catalog.RenameTableAsync(Id, to));
+        Assert.Equal(to, e.Identifier);
+    }
+
+    [Fact]
+    public async Task Exists_AnswersOnlyForAMissingItem()
+    {
+        var handler = new Handler((_, _) => Respond(403, """{"error":{"message":"no","type":"ForbiddenException","code":403}}"""));
+        handler.Allow("/v1/config");
+        using var catalog = await Connect(handler);
+
+        await Assert.ThrowsAsync<RestForbiddenException>(() => catalog.TableExistsAsync(Id));
+        await Assert.ThrowsAsync<RestForbiddenException>(() => catalog.NamespaceExistsAsync(Id.Namespace));
+    }
+
+    [Fact]
+    public async Task Bodies_KeepTextAsItIs_AsJavasDo()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+
+        await catalog.CreateNamespaceAsync(new Namespace(["é+<x>"]));
+        var body = handler.Requests.Single(r => r.Method == "POST").Body!;
+        Assert.Contains("é+<x>", body);
+        Assert.DoesNotContain("\\u", body);
+    }
+
+    private static bool IsTable(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.EndsWith("/tables/t", StringComparison.Ordinal);
+
+    private static Task<ValidatingRestCatalog> Connect(Handler handler) => ConnectAsync(handler);
+
+    private static async Task<ValidatingRestCatalog> ConnectAsync(Handler handler) =>
+        TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions { Uri = new Uri("http://catalog.test/"), HttpMessageHandler = handler, Delay = (_, _) => Task.CompletedTask }));
+
+    private static TableMetadata Loaded() =>
+        TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]), location: "file:/t");
+
+    private static HttpResponseMessage Respond(int status, string body) =>
+        new((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private sealed record Request(string Method, string Uri, string Path, string? Body);
+
+    /// <summary>A catalog with namespace <c>e</c> and table <c>e.t</c>. <c>fault</c> answers a request first (given it
+    /// and its number among requests to the same path), or passes it on with <see langword="null"/>.</summary>
+    private sealed class Handler(
+        Func<HttpRequestMessage, int, HttpResponseMessage?>? fault = null,
+        string config = """{"defaults":{},"overrides":{}}""",
+        Func<TableMetadata>? load = null) : HttpMessageHandler
+    {
+        private readonly TableMetadata _table = Loaded();
+        private readonly HashSet<string> _allowed = [];
+
+        public List<Request> Requests { get; } = [];
+
+        public Func<TableMetadata>? Load { get; set; } = load;
+
+        public void Allow(string path) => _allowed.Add(path);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync();
+            Requests.Add(new Request(request.Method.Method, request.RequestUri.AbsoluteUri, path, body));
+            int n = Requests.Count(r => r.Path == path);
+            if (!_allowed.Contains(path) && fault?.Invoke(request, n) is { } faulted)
+                return faulted;
+            if (path == "/v1/config")
+                return Respond(200, config);
+            if (path.EndsWith("/tables/t", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
+            {
+                var metadata = Load?.Invoke() ?? _table;
+                return Respond(200, new JsonObject
+                {
+                    ["metadata-location"] = "m" + n,
+                    ["metadata"] = JsonNode.Parse(IcebergJsonSerializer.Serialize(metadata)),
+                }.ToJsonString());
+            }
+            return Respond(200, """{"namespace":["e"],"properties":{}}""");
+        }
+    }
+}
