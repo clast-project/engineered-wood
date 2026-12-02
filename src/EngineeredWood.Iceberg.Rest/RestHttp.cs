@@ -98,7 +98,7 @@ internal sealed class RestHttp : IDisposable
             {
                 response = await _client.SendAsync(request, ct).ConfigureAwait(false);
             }
-            catch (HttpRequestException e) when (repeatable && attempt <= MaxRetries && Retryable(e))
+            catch (HttpRequestException e) when (repeatable && attempt <= MaxRetries && MayHaveBeenSent(e))
             {
                 retriedAfterServerError = true;
                 await _delay(Backoff(attempt), ct).ConfigureAwait(false);
@@ -149,9 +149,10 @@ internal sealed class RestHttp : IDisposable
         return null;
     }
 
-    /// <summary>Java does not retry an unknown host, a refused connection, an unreachable network or a TLS failure;
-    /// a connection dropped mid-request it does.</summary>
-    private static bool Retryable(HttpRequestException e)
+    /// <summary>Whether the request may have reached the server: not for an unknown host, a refused connection, an
+    /// unreachable network or a TLS failure, which Java does not retry either; yes for a connection dropped
+    /// mid-request, which it does.</summary>
+    internal static bool MayHaveBeenSent(HttpRequestException e)
     {
         for (Exception? inner = e.InnerException; inner is not null; inner = inner.InnerException)
         {

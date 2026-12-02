@@ -97,12 +97,13 @@ public sealed class RestCatalog : ICatalog, IDisposable
             var config = response.Json();
             var merged = new Dictionary<string, string>(StringComparer.Ordinal);
             Merge(merged, config["defaults"]);
+            // The caller's URI is a client property: a default does not replace it, an override does.
+            merged["uri"] = options.Uri.AbsoluteUri;
             foreach (var (key, value) in client)
                 merged[key] = value;
             Merge(merged, config["overrides"]);
 
-            if (merged.TryGetValue("uri", out var uri))
-                http.BaseUri = BaseUri(new Uri(uri));
+            http.BaseUri = BaseUri(new Uri(merged["uri"]));
             Configure(http, merged);
 
             var endpoints = config["endpoints"] is JsonArray { Count: > 0 } listed
@@ -341,7 +342,18 @@ public sealed class RestCatalog : ICatalog, IDisposable
             return baseTable;
 
         var body = JsonNode.Parse(IcebergJsonSerializer.Serialize(commit))!;
-        var response = await SendAsync(HttpMethod.Post, _paths.Table(identifier), null, body, ct).ConfigureAwait(false);
+        RestResponse response;
+        try
+        {
+            response = await SendAsync(HttpMethod.Post, _paths.Table(identifier), null, body, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e) when (RestHttp.MayHaveBeenSent(e))
+        {
+            // The connection failed once the request could have reached the server, which may have written it. (Java's
+            // client reports this as a plain RESTException; one a caller retried could write the change twice.)
+            var unknown = new CommitStateUnknownException(identifier, $"the connection failed ({e.Message})", e);
+            return await ReconcileAsync(identifier, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
+        }
         if (response.IsSuccess)
             return ToTable(identifier, response.Json());
 

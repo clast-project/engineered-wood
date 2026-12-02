@@ -56,6 +56,54 @@ public class RestCatalogTests
     }
 
     [Fact]
+    public async Task AConfigurationsDefaultUri_DoesNotReplaceTheClients()
+    {
+        var handler = new Handler(config: """{"defaults":{"uri":"http://elsewhere.test/"},"overrides":{}}""");
+        using var catalog = await Connect(handler);
+
+        await catalog.LoadTableAsync(Id);
+        Assert.Equal("http://catalog.test/v1/namespaces/e/tables/t?snapshots=all", handler.Requests[^1].Uri);
+    }
+
+    /// <summary>A commit whose connection fails once it could have reached the server may have been written: an append
+    /// is reconciled, anything else is unknown. A connection that was never made fails as it is.</summary>
+    [Fact]
+    public async Task ACommitWhoseConnectionFails_IsReconciledOrUnknown()
+    {
+        var loaded = Loaded();
+        var snapshot = new Snapshot(42, null, 1, loaded.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
+            new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
+        var appended = loaded with
+        {
+            Snapshots = [snapshot],
+            CurrentSnapshotId = 42,
+            Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(42) },
+            LastSequenceNumber = 1,
+            SnapshotLog = [new SnapshotLogEntry(snapshot.TimestampMs, 42)],
+        };
+        HttpResponseMessage? Drop(HttpRequestMessage r, int _) =>
+            r.Method == HttpMethod.Post ? throw new HttpRequestException("reset", new IOException("reset")) : null;
+
+        // The server wrote the append before the connection dropped: reloading finds its snapshot.
+        var written = new Handler(Drop, load: () => appended);
+        using (var catalog = await Connect(written))
+            Assert.Equal(42, (await catalog.CommitTableAsync(new Table(Id, loaded, "m0"), appended)).Metadata.CurrentSnapshotId);
+
+        var properties = loaded with { Properties = loaded.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) };
+        using (var catalog = await Connect(new Handler(Drop)))
+        {
+            var e = await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), properties));
+            Assert.IsType<HttpRequestException>(e.InnerException);
+        }
+
+        var refused = new Handler((r, _) => r.Method == HttpMethod.Post
+            ? throw new HttpRequestException("refused", new SocketException((int)SocketError.ConnectionRefused))
+            : null);
+        using (var catalog = await Connect(refused))
+            await Assert.ThrowsAsync<HttpRequestException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), properties));
+    }
+
+    [Fact]
     public async Task AConfigurationRefused_IsAnError()
     {
         var handler = new Handler((r, _) => r.RequestUri!.AbsolutePath == "/v1/config"

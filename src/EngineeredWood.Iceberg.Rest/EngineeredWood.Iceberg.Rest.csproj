@@ -5,6 +5,9 @@
     <LangVersion>preview</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- New since the last release, so there is no earlier package to validate the API against (doc/releasing.md).
+         Remove after its first release. -->
+    <PackageValidationBaselineVersion />
     <Description>An Apache Iceberg REST catalog client for EngineeredWood: namespaces, tables and commits over the Iceberg REST protocol, as Iceberg Java's RESTCatalog speaks it.</Description>
   </PropertyGroup>
 
