@@ -337,6 +337,47 @@ public class RestAuthTests
         Assert.Empty(catalog.Rest.GetStorageCredentials(first));
     }
 
+    [Fact]
+    public async Task AFailedAppendIsReconciled_WithTheTablesToken_AndKeepsItsResolver()
+    {
+        var server = new FakeServer { TableConfig = new() { ["token"] = "table-tok" }, CommitStatus = 503 };
+        using var catalog = await ConnectAsync(server, new() { ["token"] = "cat-tok" }, new TestAuthClock());
+        var table = await catalog.LoadTableAsync(new TableIdentifier(new Namespace(["e"]), "t"));
+
+        var snapshot = new Snapshot(42, null, 1, table.Metadata.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
+            new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
+        var appended = table.Metadata with
+        {
+            Snapshots = [snapshot],
+            CurrentSnapshotId = 42,
+            Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(42) },
+            LastSequenceNumber = 1,
+            SnapshotLog = [new SnapshotLogEntry(snapshot.TimestampMs, 42)],
+        };
+        // The server wrote the append, then failed: the reload that finds it bears the table's token too.
+        var reconciled = await catalog.CommitTableAsync(table, appended);
+        Assert.Equal(42, reconciled.Metadata.CurrentSnapshotId);
+        Assert.Equal(["POST", "GET"], server.Requests.TakeLast(2).Select(r => r.Method));
+        Assert.All(server.Requests.TakeLast(2), r => Assert.Equal("Bearer table-tok", r.Authorization));
+        Assert.Same(table.Resolver, reconciled.Resolver);
+    }
+
+    [Fact]
+    public async Task TheSessionsAuthorization_ReplacesAConfiguredHeader()
+    {
+        var server = new FakeServer();
+        using var catalog = await ConnectAsync(server,
+            new() { ["token"] = "tok", ["header.Authorization"] = "Bearer configured" }, new TestAuthClock());
+        await catalog.ListNamespacesAsync();
+        Assert.All(server.Requests, r => Assert.Equal("Bearer tok", r.Authorization));
+        Assert.All(server.Headers, h => Assert.Single(h.GetValues("Authorization")));
+
+        // Without a session token the configured header is sent, as Java sends header.* properties.
+        using var plain = await ConnectAsync(server, new() { ["header.Authorization"] = "Bearer configured" }, new TestAuthClock());
+        await plain.ListNamespacesAsync();
+        Assert.Equal("Bearer configured", server.Requests.Last().Authorization);
+    }
+
     private static string Jwt(long exp, string subject = "x")
     {
         static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -390,6 +431,12 @@ public class RestAuthTests
 
         public Dictionary<string, string> TableConfig { get; init; } = [];
 
+        /// <summary>The status a commit answers with, after applying it.</summary>
+        public int CommitStatus { get; init; } = 200;
+
+        /// <summary>Every request's headers.</summary>
+        public List<System.Net.Http.Headers.HttpRequestHeaders> Headers { get; } = [];
+
         public IReadOnlyList<Request> Requests
         {
             get { lock (_lock) return _requests.ToList(); }
@@ -403,7 +450,10 @@ public class RestAuthTests
             var body = request.Content is null ? null : await request.Content.ReadAsStringAsync();
             var authorization = request.Headers.Authorization?.ToString();
             lock (_lock)
+            {
                 _requests.Add(new Request(request.Method.Method, path, authorization, body));
+                Headers.Add(request.Headers);
+            }
 
             if (path == "/v1/oauth/tokens")
             {
@@ -437,6 +487,8 @@ public class RestAuthTests
                     var commit = IcebergJsonSerializer.Deserialize<TableCommit>(body!);
                     lock (_lock)
                         _table = commit.Apply(_table);
+                    if (CommitStatus != 200)
+                        return Respond(CommitStatus, """{"error":{"message":"down","type":"X","code":503}}""");
                 }
                 var config = new JsonObject();
                 foreach (var (key, value) in TableConfig)
