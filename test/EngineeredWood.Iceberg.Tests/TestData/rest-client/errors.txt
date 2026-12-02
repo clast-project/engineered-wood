@@ -1,0 +1,942 @@
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+  RESULT updateProperties under 409: org.apache.iceberg.exceptions.CommitFailedException: Commit failed: injected 409
+
+================ ERRORS(idempotency-key=true): commit POST always returns 409 (4 requests)
+[+  460ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  469ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-724e-7d50-af62-3ef033654de9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v409"}}]}
+      <<< 409 {"error":{"message":"injected 409","type":"CommitFailedException","code":409}}
+[+  488ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  491ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7269-7d1b-90e0-9debdcea8fdd
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v409"}}]}
+      <<< 409 {"error":{"message":"injected 409","type":"CommitFailedException","code":409}}
+  RESULT updateProperties under 500: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 500: injected 500
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=true): commit POST always returns 500 (4 requests)
+[+  500ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  503ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7274-7249-af02-99e761319c13
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v500"}}]}
+      <<< 500 {"error":{"message":"injected 500","type":"SomeException","code":500}}
+[+ 1598ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7274-7249-af02-99e761319c13
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v500"}}]}
+      <<< 500 {"error":{"message":"injected 500","type":"SomeException","code":500}}
+[+ 3724ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7274-7249-af02-99e761319c13
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v500"}}]}
+      <<< 500 {"error":{"message":"injected 500","type":"SomeException","code":500}}
+  RESULT updateProperties under 502: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 502: injected 502
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=true): commit POST always returns 502 (4 requests)
+[+ 3731ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+ 3733ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7f12-7b74-8892-458a3e234920
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v502"}}]}
+      <<< 502 {"error":{"message":"injected 502","type":"SomeException","code":502}}
+[+ 4765ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7f12-7b74-8892-458a3e234920
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v502"}}]}
+      <<< 502 {"error":{"message":"injected 502","type":"SomeException","code":502}}
+[+ 6801ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-7f12-7b74-8892-458a3e234920
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v502"}}]}
+      <<< 502 {"error":{"message":"injected 502","type":"SomeException","code":502}}
+  RESULT updateProperties under 503: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 503: injected 503
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=true): commit POST always returns 503 (4 requests)
+[+ 6804ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+ 6807ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-8b13-794a-811a-3f074a1198a9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v503"}}]}
+      <<< 503 {"error":{"message":"injected 503","type":"SomeException","code":503}}
+[+ 7877ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-8b13-794a-811a-3f074a1198a9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v503"}}]}
+      <<< 503 {"error":{"message":"injected 503","type":"SomeException","code":503}}
+[+10014ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-8b13-794a-811a-3f074a1198a9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v503"}}]}
+      <<< 503 {"error":{"message":"injected 503","type":"SomeException","code":503}}
+  RESULT updateProperties under 504: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 504: injected 504
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=true): commit POST always returns 504 (4 requests)
+[+10018ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+10020ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-97a1-73af-8dfe-2fa853f83b43
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v504"}}]}
+      <<< 504 {"error":{"message":"injected 504","type":"SomeException","code":504}}
+[+11039ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-97a1-73af-8dfe-2fa853f83b43
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v504"}}]}
+      <<< 504 {"error":{"message":"injected 504","type":"SomeException","code":504}}
+[+13213ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-97a1-73af-8dfe-2fa853f83b43
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v504"}}]}
+      <<< 504 {"error":{"message":"injected 504","type":"SomeException","code":504}}
+  RESULT updateProperties under 429: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 429, type: SomeException): injected 429
+
+================ ERRORS(idempotency-key=true): commit POST always returns 429 (4 requests)
+[+13218ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+13221ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-a423-764d-aa41-76bc92794068
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+[+14292ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-a423-764d-aa41-76bc92794068
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+[+16493ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-a423-764d-aa41-76bc92794068
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+  RESULT updateProperties under 408: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 408, type: SomeException): injected 408
+
+================ ERRORS(idempotency-key=true): commit POST always returns 408 (4 requests)
+[+16499ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+16502ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-b0f3-7fb8-8f9d-0ea75a1e4a59
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v408"}}]}
+      <<< 408 {"error":{"message":"injected 408","type":"SomeException","code":408}}
+[+17533ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-b0f3-7fb8-8f9d-0ea75a1e4a59
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v408"}}]}
+      <<< 408 {"error":{"message":"injected 408","type":"SomeException","code":408}}
+[+19720ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-b0f3-7fb8-8f9d-0ea75a1e4a59
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v408"}}]}
+      <<< 408 {"error":{"message":"injected 408","type":"SomeException","code":408}}
+  RESULT updateProperties under 400: org.apache.iceberg.exceptions.BadRequestException: Malformed request: injected 400
+
+================ ERRORS(idempotency-key=true): commit POST always returns 400 (2 requests)
+[+19728ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19729ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bd8f-7ba2-9217-d7055f15336e
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v400"}}]}
+      <<< 400 {"error":{"message":"injected 400","type":"SomeException","code":400}}
+  RESULT updateProperties under 401: org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: injected 401
+
+================ ERRORS(idempotency-key=true): commit POST always returns 401 (2 requests)
+[+19732ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19733ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bd93-7608-984b-a6453bfdf836
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v401"}}]}
+      <<< 401 {"error":{"message":"injected 401","type":"SomeException","code":401}}
+  RESULT updateProperties under 403: org.apache.iceberg.exceptions.ForbiddenException: Forbidden: injected 403
+
+================ ERRORS(idempotency-key=true): commit POST always returns 403 (2 requests)
+[+19740ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19743ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bd9c-731c-9aee-23e9fc342551
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v403"}}]}
+      <<< 403 {"error":{"message":"injected 403","type":"SomeException","code":403}}
+  RESULT updateProperties under 404: org.apache.iceberg.exceptions.NoSuchTableException: injected 404
+
+================ ERRORS(idempotency-key=true): commit POST always returns 404 (2 requests)
+[+19745ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19747ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bd9f-79d4-a9b8-dd561493bb23
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v404"}}]}
+      <<< 404 {"error":{"message":"injected 404","type":"SomeException","code":404}}
+  RESULT updateProperties under 406: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 406, type: SomeException): injected 406
+
+================ ERRORS(idempotency-key=true): commit POST always returns 406 (2 requests)
+[+19749ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19751ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bda5-716c-aa15-bb5ec480d7da
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v406"}}]}
+      <<< 406 {"error":{"message":"injected 406","type":"SomeException","code":406}}
+  RESULT updateProperties under 419: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 419, type: SomeException): injected 419
+
+================ ERRORS(idempotency-key=true): commit POST always returns 419 (2 requests)
+[+19753ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19755ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bda8-7273-90b7-59f3878b023e
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v419"}}]}
+      <<< 419 {"error":{"message":"injected 419","type":"SomeException","code":419}}
+  RESULT updateProperties under 422: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 422, type: SomeException): injected 422
+
+================ ERRORS(idempotency-key=true): commit POST always returns 422 (2 requests)
+[+19757ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19758ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bdac-73df-af0e-6e667c965de8
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"v422"}}]}
+      <<< 422 {"error":{"message":"injected 422","type":"SomeException","code":422}}
+  RESULT updateProperties under 503+Retry-After once: OK
+
+================ ERRORS(idempotency-key=true): commit POST 503 + Retry-After once (3 requests)
+[+19761ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238111278,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+19762ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bdb0-7988-8e02-4139d6891216
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"ra"}}]}
+      <<< 503 {"error":{"message":"busy","type":"ServiceUnavailableException","code":503}}
+      <<< header Retry-After: 1
+[+20763ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-bdb0-7988-8e02-4139d6891216
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"k":"ra"}}]}
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238131614,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"}]}}
+  RESULT loadTable under 500 once: OK
+
+================ ERRORS(idempotency-key=true): GET load 500 once (2 requests)
+[+20772ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 500 {"error":{"message":"boom","type":"X","code":500}}
+[+21818ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238131614,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"}]}}
+  RESULT append applied then 500: OK
+
+================ ERRORS: append, server applies commit then answers 500 once (retry hits 409?) (5 requests)
+[+21864ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238131614,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"}]}}
+[+21959ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-c644-7791-87df-ef1e1a98e8ce
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":null}],"updates":[{"action":"add-snapshot","snapshot":{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":1721312480418933315,"type":"branch"}]}
+      <<< 500 {"error":{"message":"applied-then-500","type":"X","code":500}}
+[+23051ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23822-c644-7791-87df-ef1e1a98e8ce
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":null}],"updates":[{"action":"add-snapshot","snapshot":{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":1721312480418933315,"type":"branch"}]}
+      <<< 409 {"error":{"message":"Requirement failed: branch main was created concurrently","type":"CommitFailedException","code":409}}
+[+23074ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-f1572067-4a28-4e1c-ac88-7b6b9de9694a.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238132806,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":1721312480418933315,"refs":{"main":{"snapshot-id":1721312480418933315,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238132800,"snapshot-id":1721312480418933315}],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"},{"timestamp-ms":1796238131614,"metadata-file":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json"}]}}
+[+23154ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-f1572067-4a28-4e1c-ac88-7b6b9de9694a.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238132806,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":1721312480418933315,"refs":{"main":{"snapshot-id":1721312480418933315,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238132800,"snapshot-id":1721312480418933315}],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"},{"timestamp-ms":1796238131614,"metadata-file":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json"}]}}
+  RESULT loadTable 400: org.apache.iceberg.exceptions.BadRequestException: Malformed request: inj
+  RESULT loadNamespace 400: org.apache.iceberg.exceptions.BadRequestException: Malformed request: inj
+  RESULT createTable 400: org.apache.iceberg.exceptions.BadRequestException: Malformed request: inj
+  RESULT dropNamespace 400: org.apache.iceberg.exceptions.BadRequestException: Malformed request: inj
+  RESULT loadTable 401: org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: inj
+  RESULT loadNamespace 401: org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: inj
+  RESULT createTable 401: org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: inj
+  RESULT dropNamespace 401: org.apache.iceberg.exceptions.NotAuthorizedException: Not authorized: inj
+  RESULT loadTable 403: org.apache.iceberg.exceptions.ForbiddenException: Forbidden: inj
+  RESULT loadNamespace 403: org.apache.iceberg.exceptions.ForbiddenException: Forbidden: inj
+  RESULT createTable 403: org.apache.iceberg.exceptions.ForbiddenException: Forbidden: inj
+  RESULT dropNamespace 403: org.apache.iceberg.exceptions.ForbiddenException: Forbidden: inj
+  RESULT loadTable 404: org.apache.iceberg.exceptions.NoSuchTableException: inj
+  RESULT loadNamespace 404: org.apache.iceberg.exceptions.NoSuchNamespaceException: inj
+  RESULT createTable 404: org.apache.iceberg.exceptions.NoSuchTableException: inj
+  RESULT dropNamespace 404: OK
+  RESULT loadTable 405: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 405, type: SomeType): inj
+  RESULT loadNamespace 405: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 405, type: SomeType): inj
+  RESULT createTable 405: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 405, type: SomeType): inj
+  RESULT dropNamespace 405: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 405, type: SomeType): inj
+  RESULT loadTable 409: org.apache.iceberg.exceptions.AlreadyExistsException: inj
+  RESULT loadNamespace 409: org.apache.iceberg.exceptions.AlreadyExistsException: inj
+  RESULT createTable 409: org.apache.iceberg.exceptions.AlreadyExistsException: inj
+  RESULT dropNamespace 409: org.apache.iceberg.exceptions.NamespaceNotEmptyException: inj
+  RESULT loadTable 419: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 419, type: SomeType): inj
+  RESULT loadNamespace 419: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 419, type: SomeType): inj
+  RESULT createTable 419: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 419, type: SomeType): inj
+  RESULT dropNamespace 419: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 419, type: SomeType): inj
+  RESULT loadTable 422: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 422, type: SomeType): inj
+  RESULT loadNamespace 422: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 422, type: SomeType): inj
+  RESULT createTable 422: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 422, type: SomeType): inj
+  RESULT dropNamespace 422: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 422, type: SomeType): inj
+  RESULT loadTable 500: org.apache.iceberg.exceptions.ServiceFailureException: Server error: SomeType: inj
+  RESULT loadNamespace 500: org.apache.iceberg.exceptions.ServiceFailureException: Server error: SomeType: inj
+  RESULT createTable 500: org.apache.iceberg.exceptions.ServiceFailureException: Server error: SomeType: inj
+  RESULT dropNamespace 500: org.apache.iceberg.exceptions.ServiceFailureException: Server error: SomeType: inj
+  RESULT loadTable 501: java.lang.UnsupportedOperationException: inj
+  RESULT loadNamespace 501: java.lang.UnsupportedOperationException: inj
+  RESULT createTable 501: java.lang.UnsupportedOperationException: inj
+  RESULT dropNamespace 501: java.lang.UnsupportedOperationException: inj
+  RESULT loadTable 503: org.apache.iceberg.exceptions.ServiceUnavailableException: Service unavailable: inj
+  RESULT loadNamespace 503: org.apache.iceberg.exceptions.ServiceUnavailableException: Service unavailable: inj
+  RESULT createTable 503: org.apache.iceberg.exceptions.ServiceUnavailableException: Service unavailable: inj
+  RESULT dropNamespace 503: org.apache.iceberg.exceptions.ServiceUnavailableException: Service unavailable: inj
+  RESULT loadTable 404 type=NoSuchNamespaceException: org.apache.iceberg.exceptions.NoSuchNamespaceException: nsx
+  RESULT loadTable 400 type=IllegalArgumentException: java.lang.IllegalArgumentException: iae
+  RESULT loadTable 500 non-json body: OK
+  RESULT loadTable 418: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 418, type: T): m
+  -> false
+  RESULT dropTable 404: OK
+  RESULT dropNamespace 400 NamespaceNotEmptyException: org.apache.iceberg.exceptions.NamespaceNotEmptyException: x
+  RESULT multi commit 409: org.apache.iceberg.exceptions.CommitFailedException: Commit failed: x
+
+================ ERRORS: misc mapping on non-commit endpoints (transcript only for the last block) (9 requests)
+[+48442ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 404 {"error":{"message":"nsx","type":"NoSuchNamespaceException","code":404}}
+[+48443ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 400 {"error":{"message":"iae","type":"IllegalArgumentException","code":400}}
+[+48444ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 500 not json at all
+[+49500ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-f1572067-4a28-4e1c-ac88-7b6b9de9694a.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238132806,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":1721312480418933315,"refs":{"main":{"snapshot-id":1721312480418933315,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238132800,"snapshot-id":1721312480418933315}],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"},{"timestamp-ms":1796238131614,"metadata-file":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json"}]}}
+[+49503ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 418 {"error":{"message":"m","type":"T","code":418}}
+[+49504ms] >>> DELETE /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23823-31de-7f0f-b4fa-53986ce7e1ae
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 404 {"error":{"message":"x","type":"NoSuchTableException","code":404}}
+[+49506ms] >>> DELETE /v1/namespaces/e
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23823-31df-7cb6-9afc-988d25f5065b
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 400 {"error":{"message":"x","type":"NamespaceNotEmptyException","code":400}}
+[+49507ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-f1572067-4a28-4e1c-ac88-7b6b9de9694a.metadata.json","metadata":{"format-version":2,"table-uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238132806,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":1721312480418933315,"refs":{"main":{"snapshot-id":1721312480418933315,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":1721312480418933315,"timestamp-ms":1796238132800,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-1721312480418933315-1-f7d47af4-08be-4b2e-80ce-02aa7be04070.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238132800,"snapshot-id":1721312480418933315}],"metadata-log":[{"timestamp-ms":1796238111278,"metadata-file":"mem://wh/e/t/metadata/00000-ac9b0ee5-3071-45af-aa39-2798f13a529f.metadata.json"},{"timestamp-ms":1796238131614,"metadata-file":"mem://wh/e/t/metadata/00001-5cfee49c-fbb5-4886-9240-3113d950edb2.metadata.json"}]}}
+[+49514ms] >>> POST /v1/transactions/commit
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      Idempotency-key: 01a23823-31e4-7880-964b-9ac076020166
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"table-changes":[{"identifier":{"namespace":["e"],"name":"t"},"requirements":[{"type":"assert-table-uuid","uuid":"7d3d083d-a968-4e51-a5c0-c1c6b79c1f12"}],"updates":[{"action":"set-properties","updates":{"q":"1"}}]}]}
+      <<< 409 {"error":{"message":"x","type":"CommitFailedException","code":409}}
+  RESULT updateProperties under 500: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 500: injected 500
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=false): commit POST always returns 500 (2 requests)
+[+   16ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238160372,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+   17ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"v500"}}]}
+      <<< 500 {"error":{"message":"injected 500","type":"SomeException","code":500}}
+  RESULT updateProperties under 503: org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 503: injected 503
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was actu...(595 chars)
+
+================ ERRORS(idempotency-key=false): commit POST always returns 503 (2 requests)
+[+   19ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238160372,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+   20ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"v503"}}]}
+      <<< 503 {"error":{"message":"injected 503","type":"SomeException","code":503}}
+  RESULT updateProperties under 429: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 429, type: SomeException): injected 429
+
+================ ERRORS(idempotency-key=false): commit POST always returns 429 (4 requests)
+[+   21ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238160372,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+   22ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+[+ 1056ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+[+ 3210ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"v429"}}]}
+      <<< 429 {"error":{"message":"injected 429","type":"SomeException","code":429}}
+  RESULT updateProperties under 503+Retry-After once: OK
+
+================ ERRORS(idempotency-key=false): commit POST 503 + Retry-After once (3 requests)
+[+ 3213ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238160372,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+ 3217ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"ra"}}]}
+      <<< 503 {"error":{"message":"busy","type":"ServiceUnavailableException","code":503}}
+      <<< header Retry-After: 1
+[+ 4218ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"}],"updates":[{"action":"set-properties","updates":{"k":"ra"}}]}
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238164580,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"}]}}
+  RESULT loadTable under 500 once: OK
+
+================ ERRORS(idempotency-key=false): GET load 500 once (2 requests)
+[+ 4221ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 500 {"error":{"message":"boom","type":"X","code":500}}
+[+ 5238ms] >>> GET /v1/namespaces/e/tables/t?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238164580,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"}]}}
+  RESULT append applied then 502 (no key -> not retried): OK
+
+================ ERRORS: append, server applies commit then answers 502 once, no idempotency key -> reconcile (4 requests)
+[+ 5252ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":0,"last-updated-ms":1796238164580,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"}]}}
+[+ 5288ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":null}],"updates":[{"action":"add-snapshot","snapshot":{"sequence-number":1,"snapshot-id":3235214690840598542,"timestamp-ms":1796238165650,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3235214690840598542-1-aad8c1d9-45e6-49a5-aaa7-f64c40748c04.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":3235214690840598542,"type":"branch"}]}
+      <<< 502 {"error":{"message":"applied-then-502","type":"X","code":502}}
+[+ 5291ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-c53b0b96-abb9-44a2-b4ab-dcd47ea305cb.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238165651,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":3235214690840598542,"refs":{"main":{"snapshot-id":3235214690840598542,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":3235214690840598542,"timestamp-ms":1796238165650,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3235214690840598542-1-aad8c1d9-45e6-49a5-aaa7-f64c40748c04.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238165650,"snapshot-id":3235214690840598542}],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"},{"timestamp-ms":1796238164580,"metadata-file":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json"}]}}
+[+ 5292ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-c53b0b96-abb9-44a2-b4ab-dcd47ea305cb.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238165651,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":3235214690840598542,"refs":{"main":{"snapshot-id":3235214690840598542,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":3235214690840598542,"timestamp-ms":1796238165650,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3235214690840598542-1-aad8c1d9-45e6-49a5-aaa7-f64c40748c04.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238165650,"snapshot-id":3235214690840598542}],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"},{"timestamp-ms":1796238164580,"metadata-file":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json"}]}}
+  RESULT append NOT applied, 502 once (no key): org.apache.iceberg.exceptions.CommitStateUnknownException: Service failed: 502: not-applied-502
+Cannot determine whether the commit was successful or not, the underlying data files may or may not be needed. Manual intervention via the Remove Orphan Files Action can remove these files when a connection to the Catalog can be re-established if the commit was a...(598 chars)
+
+================ ERRORS: append, server does NOT apply, answers 502 once, no idempotency key (3 requests)
+[+ 5297ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-c53b0b96-abb9-44a2-b4ab-dcd47ea305cb.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238165651,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":3235214690840598542,"refs":{"main":{"snapshot-id":3235214690840598542,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":3235214690840598542,"timestamp-ms":1796238165650,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3235214690840598542-1-aad8c1d9-45e6-49a5-aaa7-f64c40748c04.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238165650,"snapshot-id":3235214690840598542}],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"},{"timestamp-ms":1796238164580,"metadata-file":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json"}]}}
+[+ 5348ms] >>> POST /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":3235214690840598542}],"updates":[{"action":"add-snapshot","snapshot":{"sequence-number":2,"snapshot-id":3771626055272190234,"parent-snapshot-id":3235214690840598542,"timestamp-ms":1796238165709,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"1","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"2","total-files-size":"200","total-data-files":"2","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3771626055272190234-1-80f30819-2b67-459c-a5a4-176e0bfdfdab.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":3771626055272190234,"type":"branch"}]}
+      <<< 502 {"error":{"message":"not-applied-502","type":"X","code":502}}
+[+ 5349ms] >>> GET /v1/namespaces/e/tables/t
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer static-token
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"metadata-location":"mem://wh/e/t/metadata/00002-c53b0b96-abb9-44a2-b4ab-dcd47ea305cb.metadata.json","metadata":{"format-version":2,"table-uuid":"57bb9942-8d10-4fe5-b711-b41433fcfc81","location":"mem://wh/e/t","last-sequence-number":1,"last-updated-ms":1796238165651,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"commit.retry.max-wait-ms":"20","commit.retry.num-retries":"1","k":"ra","commit.retry.min-wait-ms":"10","write.parquet.compression-codec":"zstd"},"current-snapshot-id":3235214690840598542,"refs":{"main":{"snapshot-id":3235214690840598542,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":3235214690840598542,"timestamp-ms":1796238165650,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/e/t/metadata/snap-3235214690840598542-1-aad8c1d9-45e6-49a5-aaa7-f64c40748c04.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238165650,"snapshot-id":3235214690840598542}],"metadata-log":[{"timestamp-ms":1796238160372,"metadata-file":"mem://wh/e/t/metadata/00000-09e05496-e29a-4f73-be83-6f5f8f0f7171.metadata.json"},{"timestamp-ms":1796238164580,"metadata-file":"mem://wh/e/t/metadata/00001-b706394c-c544-4912-9e77-36167553735f.metadata.json"}]}}

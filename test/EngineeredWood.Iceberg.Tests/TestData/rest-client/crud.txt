@@ -1,0 +1,692 @@
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+
+================ CRUD: initialize (credential + warehouse + header.*) (2 requests)
+[+  296ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: grant_type=client_credentials&client_id=client1&client_secret=test-secret&scope=catalog
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3600}
+[+  335ms] >>> GET /v1/config?warehouse=wh%201%2Fx
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"defaults":{"d1":"server-default","clientwins":"server-default","rest-page-size":"2"},"overrides":{"prefix":"pfx","o1":"server-override","clientloses":"server-override"},"idempotency-key-lifetime":"PT30M"}
+  merged props: d1=server-default clientwins=client clientloses=server-override o1=server-override prefix=pfx
+  RESULT createNamespace: OK
+  RESULT createNamespace nested: OK
+  RESULT createNamespace dup: org.apache.iceberg.exceptions.AlreadyExistsException: Cannot create namespace db. Namespace already exists
+  RESULT createNamespace extra0: OK
+  RESULT createNamespace extra1: OK
+  RESULT createNamespace extra2: OK
+
+================ CRUD: createNamespace (6 requests)
+[+  395ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6d83-78da-be28-e384c2198736
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["db"],"properties":{"owner":"me"}}
+      <<< 200 {"namespace":["db"],"properties":{"owner":"me"}}
+[+  418ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6dba-7a5e-8cac-05d2963d8c4d
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["db","sp ace/x%+é"],"properties":{}}
+      <<< 200 {"namespace":["db","sp ace/x%+é"],"properties":{}}
+[+  421ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6dbf-7466-b9e2-8021e8e494e8
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["db"],"properties":{}}
+      <<< 409 {"error":{"message":"Cannot create namespace db. Namespace already exists","type":"AlreadyExistsException","code":409}}
+[+  429ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6dc7-78f4-97ee-75a38d4eda85
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["n0"],"properties":{}}
+      <<< 200 {"namespace":["n0"],"properties":{}}
+[+  430ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6dc8-7ad4-8afe-533c4f27391a
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["n1"],"properties":{}}
+      <<< 200 {"namespace":["n1"],"properties":{}}
+[+  432ms] >>> POST /v1/pfx/namespaces
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6dca-7f48-a0a8-36289e4d7ab3
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"namespace":["n2"],"properties":{}}
+      <<< 200 {"namespace":["n2"],"properties":{}}
+  -> [db, n0, n1, n2]
+  RESULT listNamespaces: OK
+  -> [db.sp ace/x%+é]
+  RESULT listNamespaces(db): OK
+
+================ CRUD: listNamespaces (rest-page-size=2 from config defaults) (3 requests)
+[+  433ms] >>> GET /v1/pfx/namespaces?pageSize=2&pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"namespaces":[["db"],["n0"]],"next-page-token":"2"}
+[+  443ms] >>> GET /v1/pfx/namespaces?pageSize=2&pageToken=2
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"namespaces":[["n1"],["n2"]],"next-page-token":null}
+[+  445ms] >>> GET /v1/pfx/namespaces?parent=db&pageSize=2&pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"namespaces":[["db","sp ace/x%+é"]],"next-page-token":null}
+  -> true
+  RESULT namespaceExists: OK
+  -> false
+  RESULT namespaceExists missing: OK
+  -> {owner=me}
+  RESULT loadNamespaceMetadata: OK
+  RESULT setProperties: OK
+  RESULT removeProperties: OK
+
+================ CRUD: namespace exists/load/properties (5 requests)
+[+  450ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"namespace":["db","sp ace/x%+é"],"properties":{}}
+[+  454ms] >>> GET /v1/pfx/namespaces/nope
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 404 {"error":{"message":"Namespace does not exist: nope","type":"NoSuchNamespaceException","code":404}}
+[+  455ms] >>> GET /v1/pfx/namespaces/db
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"namespace":["db"],"properties":{"owner":"me"}}
+[+  459ms] >>> POST /v1/pfx/namespaces/db/properties
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6de4-7980-942c-90e7dcdfe96b
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"removals":[],"updates":{"k":"v"}}
+      <<< 200 {"removed":[],"updated":["k"],"missing":[]}
+[+  465ms] >>> POST /v1/pfx/namespaces/db/properties
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6deb-7fd3-a409-96fe887255f7
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"removals":["k"],"updates":{}}
+      <<< 200 {"removed":["k"],"updated":[],"missing":[]}
+  RESULT createTable: OK
+  RESULT createTable2: OK
+  RESULT createTable3: OK
+  RESULT createTable dup: org.apache.iceberg.exceptions.AlreadyExistsException: Table already exists: db.sp ace/x%+é.t 1/%
+
+================ CRUD: createTable (4 requests)
+[+  473ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6def-79a4-ba56-f7f4991604c9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"t 1/%","location":null,"schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"partition-spec":null,"write-order":null,"properties":{"p1":"v1"},"stage-create":false}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110216,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  511ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6e18-729c-8c5a-260a50f5e989
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"t2","location":null,"schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"partition-spec":{"spec-id":0,"fields":[]},"write-order":null,"properties":{},"stage-create":false}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110234,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  514ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6e1c-755d-8e75-372780c4d3ee
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"t3","location":null,"schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"partition-spec":{"spec-id":0,"fields":[]},"write-order":null,"properties":{},"stage-create":false}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t3/metadata/00000-0fcebfd8-2865-4bdd-8bfd-0117e54e5997.metadata.json","metadata":{"format-version":2,"table-uuid":"5861a961-df0d-4491-9c69-e679b103ff36","location":"mem://wh/db/sp ace/x%+é/t3","last-sequence-number":0,"last-updated-ms":1796238110238,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  518ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6e20-71a3-8e5e-da513b21f2e4
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"t 1/%","location":null,"schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"partition-spec":{"spec-id":0,"fields":[]},"write-order":null,"properties":{},"stage-create":false}
+      <<< 409 {"error":{"message":"Table already exists: db.sp ace/x%+é.t 1/%","type":"AlreadyExistsException","code":409}}
+  -> [db.sp ace/x%+é.t 1/%, db.sp ace/x%+é.t2, db.sp ace/x%+é.t3]
+  RESULT listTables: OK
+
+================ CRUD: listTables (2 requests)
+[+  520ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables?pageSize=2&pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"identifiers":[{"namespace":["db","sp ace/x%+é"],"name":"t 1/%"},{"namespace":["db","sp ace/x%+é"],"name":"t2"}],"next-page-token":"2"}
+[+  524ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables?pageSize=2&pageToken=2
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"identifiers":[{"namespace":["db","sp ace/x%+é"],"name":"t3"}],"next-page-token":null}
+  -> true
+  RESULT tableExists: OK
+  -> false
+  RESULT tableExists missing: OK
+
+================ CRUD: tableExists (2 requests)
+[+  528ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110216,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  531ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/nope?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 404 {"error":{"message":"Table does not exist: db.sp ace/x%+é.nope","type":"NoSuchTableException","code":404}}
+  RESULT loadTable: OK
+  RESULT loadTable again: OK
+  RESULT loadTable missing: org.apache.iceberg.exceptions.NoSuchTableException: Table does not exist: db.sp ace/x%+é.nope
+
+================ CRUD: loadTable (3 requests)
+[+  534ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110216,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  537ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110216,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  538ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/nope?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 404 {"error":{"message":"Table does not exist: db.sp ace/x%+é.nope","type":"NoSuchTableException","code":404}}
+  RESULT updateProperties: OK
+
+================ CRUD: commit updateProperties (2 requests)
+[+  540ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110216,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  550ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6e3c-7dff-a99c-3c2f3807ee9e
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2"}],"updates":[{"action":"set-properties","updates":{"k2":"v2"}}]}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00001-4ab61980-d356-46f4-b7f4-31e04658330c.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110275,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd","k2":"v2"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110216,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json"}]}}
+  RESULT append: OK
+
+================ CRUD: commit append (3 requests)
+[+  592ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00001-4ab61980-d356-46f4-b7f4-31e04658330c.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":0,"last-updated-ms":1796238110275,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd","k2":"v2"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110216,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json"}]}}
+[+  691ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6ecd-75c6-aab4-8906c22d70e9
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2"},{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":null}],"updates":[{"action":"add-snapshot","snapshot":{"sequence-number":1,"snapshot-id":8467272887822159147,"timestamp-ms":1796238110411,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/snap-8467272887822159147-1-1695ea7b-b6a9-4482-ab21-a734c9129273.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":8467272887822159147,"type":"branch"}]}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00002-fe347472-b0d6-4fab-9632-24e69e308e48.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":1,"last-updated-ms":1796238110415,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd","k2":"v2"},"current-snapshot-id":8467272887822159147,"refs":{"main":{"snapshot-id":8467272887822159147,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":8467272887822159147,"timestamp-ms":1796238110411,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/snap-8467272887822159147-1-1695ea7b-b6a9-4482-ab21-a734c9129273.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238110411,"snapshot-id":8467272887822159147}],"metadata-log":[{"timestamp-ms":1796238110216,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json"},{"timestamp-ms":1796238110275,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00001-4ab61980-d356-46f4-b7f4-31e04658330c.metadata.json"}]}}
+[+  695ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00002-fe347472-b0d6-4fab-9632-24e69e308e48.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":1,"last-updated-ms":1796238110415,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd","k2":"v2"},"current-snapshot-id":8467272887822159147,"refs":{"main":{"snapshot-id":8467272887822159147,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":8467272887822159147,"timestamp-ms":1796238110411,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/snap-8467272887822159147-1-1695ea7b-b6a9-4482-ab21-a734c9129273.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238110411,"snapshot-id":8467272887822159147}],"metadata-log":[{"timestamp-ms":1796238110216,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json"},{"timestamp-ms":1796238110275,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00001-4ab61980-d356-46f4-b7f4-31e04658330c.metadata.json"}]}}
+  RESULT schema change: OK
+
+================ CRUD: commit schema change (1 requests)
+[+  737ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t%201%2F%25
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6efb-7315-a027-40660b6933ec
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2"},{"type":"assert-last-assigned-field-id","last-assigned-field-id":2},{"type":"assert-current-schema-id","current-schema-id":0}],"updates":[{"action":"add-schema","schema":{"type":"struct","schema-id":1,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"},{"id":3,"name":"extra","required":false,"type":"int"}]},"last-column-id":3},{"action":"set-current-schema","schema-id":-1}]}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00003-830a01d4-8bd9-42b2-99bd-3c103ec3f7f0.metadata.json","metadata":{"format-version":2,"table-uuid":"ee516ab5-38be-42af-a32c-27271f2bd0d2","location":"mem://wh/db/sp ace/x%+é/t 1/%","last-sequence-number":1,"last-updated-ms":1796238110461,"last-column-id":3,"current-schema-id":1,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},{"type":"struct","schema-id":1,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"},{"id":3,"name":"extra","required":false,"type":"int"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"p1":"v1","write.parquet.compression-codec":"zstd","k2":"v2"},"current-snapshot-id":8467272887822159147,"refs":{"main":{"snapshot-id":8467272887822159147,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":8467272887822159147,"timestamp-ms":1796238110411,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/snap-8467272887822159147-1-1695ea7b-b6a9-4482-ab21-a734c9129273.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238110411,"snapshot-id":8467272887822159147}],"metadata-log":[{"timestamp-ms":1796238110216,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00000-84eaef6d-c090-4a07-970f-5d28bed7df33.metadata.json"},{"timestamp-ms":1796238110275,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00001-4ab61980-d356-46f4-b7f4-31e04658330c.metadata.json"},{"timestamp-ms":1796238110415,"metadata-file":"mem://wh/db/sp ace/x%+é/t 1/%/metadata/00002-fe347472-b0d6-4fab-9632-24e69e308e48.metadata.json"}]}}
+  RESULT tx create (stage): OK
+
+================ CRUD: createTransaction (stage-create) (2 requests)
+[+  741ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6eff-7ea2-a097-aa7b6728cc37
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"staged","location":null,"schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"partition-spec":{"spec-id":0,"fields":[]},"write-order":null,"properties":{"sp":"1"},"stage-create":true}
+      <<< 200 {"metadata":{"format-version":2,"table-uuid":"e6ed8efd-d851-48b4-b1a9-76759969b2ec","location":"mem://wh/db/sp ace/x%+é/staged","last-sequence-number":0,"last-updated-ms":1796238110466,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"created-at":"2026-12-02T19:01:50.464995900Z","sp":"1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  805ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/staged
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f3d-7368-a733-4abdfbcdee31
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"requirements":[{"type":"assert-create"}],"updates":[{"action":"assign-uuid","uuid":"e6ed8efd-d851-48b4-b1a9-76759969b2ec"},{"action":"upgrade-format-version","format-version":2},{"action":"add-schema","schema":{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]},"last-column-id":2},{"action":"set-current-schema","schema-id":-1},{"action":"add-spec","spec":{"spec-id":0,"fields":[]}},{"action":"set-default-spec","spec-id":-1},{"action":"add-sort-order","sort-order":{"order-id":0,"fields":[]}},{"action":"set-default-sort-order","sort-order-id":-1},{"action":"set-location","location":"mem://wh/db/sp ace/x%+é/staged"},{"action":"set-properties","updates":{"created-at":"2026-12-02T19:01:50.464995900Z","sp":"1","write.parquet.compression-codec":"zstd"}},{"action":"add-snapshot","snapshot":{"sequence-number":1,"snapshot-id":7490680163913900213,"timestamp-ms":1796238110520,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/staged/metadata/snap-7490680163913900213-1-9200cc49-18a2-400c-a41e-6251262e1ab3.avro","schema-id":0}},{"action":"set-snapshot-ref","ref-name":"main","snapshot-id":7490680163913900213,"type":"branch"}]}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/staged/metadata/00000-5579ae2b-a1f1-4f4a-a569-a3e16c312b9f.metadata.json","metadata":{"format-version":2,"table-uuid":"e6ed8efd-d851-48b4-b1a9-76759969b2ec","location":"mem://wh/db/sp ace/x%+é/staged","last-sequence-number":1,"last-updated-ms":1796238110530,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"created-at":"2026-12-02T19:01:50.464995900Z","sp":"1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":7490680163913900213,"refs":{"main":{"snapshot-id":7490680163913900213,"type":"branch"}},"snapshots":[{"sequence-number":1,"snapshot-id":7490680163913900213,"timestamp-ms":1796238110520,"summary":{"operation":"append","manifests-created":"1","manifests-kept":"0","manifests-replaced":"0","added-data-files":"1","added-records":"1","added-files-size":"100","changed-partition-count":"1","total-records":"1","total-files-size":"100","total-data-files":"1","total-delete-files":"0","total-position-deletes":"0","total-equality-deletes":"0","iceberg-version":"Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)"},"manifest-list":"mem://wh/db/sp ace/x%+é/staged/metadata/snap-7490680163913900213-1-9200cc49-18a2-400c-a41e-6251262e1ab3.avro","schema-id":0}],"statistics":[],"partition-statistics":[],"snapshot-log":[{"timestamp-ms":1796238110520,"snapshot-id":7490680163913900213}],"metadata-log":[]}}
+  RESULT tx replace: OK
+
+================ CRUD: replaceTransaction (3 requests)
+[+  811ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110234,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  817ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110234,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  819ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f4d-7920-b19e-1ce8367b789e
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"requirements":[{"type":"assert-table-uuid","uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3"}],"updates":[{"action":"set-current-schema","schema-id":0},{"action":"set-default-spec","spec-id":0},{"action":"set-default-sort-order","sort-order-id":0},{"action":"set-properties","updates":{"write.parquet.compression-codec":"zstd"}}]}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00001-4d36266a-8731-4aec-a4cf-36ffc44489da.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110543,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110234,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json"}]}}
+  RESULT multi-table commit: OK
+
+================ CRUD: multi-table commitTransaction (3 requests)
+[+  822ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00001-4d36266a-8731-4aec-a4cf-36ffc44489da.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110543,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110234,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json"}]}}
+[+  823ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t3?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t3/metadata/00000-0fcebfd8-2865-4bdd-8bfd-0117e54e5997.metadata.json","metadata":{"format-version":2,"table-uuid":"5861a961-df0d-4491-9c69-e679b103ff36","location":"mem://wh/db/sp ace/x%+é/t3","last-sequence-number":0,"last-updated-ms":1796238110238,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[]}}
+[+  827ms] >>> POST /v1/pfx/transactions/commit
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f55-775c-ad05-7250f696a563
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"table-changes":[{"identifier":{"namespace":["db","sp ace/x%+é"],"name":"t2"},"requirements":[{"type":"assert-table-uuid","uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3"}],"updates":[{"action":"set-properties","updates":{"x":"1"}}]},{"identifier":{"namespace":["db","sp ace/x%+é"],"name":"t3"},"requirements":[{"type":"assert-table-uuid","uuid":"5861a961-df0d-4491-9c69-e679b103ff36"}],"updates":[{"action":"set-properties","updates":{"y":"2"}}]}]}
+      <<< 204 
+  RESULT rename: OK
+
+================ CRUD: rename (1 requests)
+[+  832ms] >>> POST /v1/pfx/tables/rename
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f5a-708e-bff5-5e2c3825f78a
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"source":{"namespace":["db","sp ace/x%+é"],"name":"t3"},"destination":{"namespace":["db"],"name":"t3r"}}
+      <<< 204 
+  -> true
+  RESULT drop no purge: OK
+  -> true
+  RESULT drop purge: OK
+  -> false
+  RESULT drop missing: OK
+
+================ CRUD: drop (4 requests)
+[+  833ms] >>> GET /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2?snapshots=all
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00002-0ed3d602-a384-4176-a4df-80ad10c990bc.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110551,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"x":"1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110234,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json"},{"timestamp-ms":1796238110543,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00001-4d36266a-8731-4aec-a4cf-36ffc44489da.metadata.json"}]}}
+[+  835ms] >>> DELETE /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/t2
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f5e-70b7-82fe-fcdfa269c826
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 204 
+[+  836ms] >>> DELETE /v1/pfx/namespaces/db/tables/t3r?purgeRequested=true
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f5f-77bd-b2b1-131775519117
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 204 
+[+  860ms] >>> DELETE /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/tables/nope
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f76-7b03-a704-e0a1d091f679
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 404 {"error":{"message":"Table does not exist: db.sp ace/x%+é.nope","type":"NoSuchTableException","code":404}}
+  RESULT register: OK
+
+================ CRUD: register (1 requests)
+[+  862ms] >>> POST /v1/pfx/namespaces/db%1Fsp%20ace%2Fx%25%2B%C3%A9/register
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f77-7838-b32a-163070993eeb
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      BODY: {"name":"reg","metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00002-0ed3d602-a384-4176-a4df-80ad10c990bc.metadata.json"}
+      <<< 200 {"metadata-location":"mem://wh/db/sp ace/x%+é/t2/metadata/00002-0ed3d602-a384-4176-a4df-80ad10c990bc.metadata.json","metadata":{"format-version":2,"table-uuid":"3e2c271e-ce3a-41a0-9808-9b86c5aacaa3","location":"mem://wh/db/sp ace/x%+é/t2","last-sequence-number":0,"last-updated-ms":1796238110551,"last-column-id":2,"current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"long"},{"id":2,"name":"data","required":false,"type":"string"}]}],"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],"properties":{"x":"1","write.parquet.compression-codec":"zstd"},"current-snapshot-id":-1,"refs":{},"snapshots":[],"statistics":[],"partition-statistics":[],"snapshot-log":[],"metadata-log":[{"timestamp-ms":1796238110234,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00000-5590a954-7665-46c4-a15e-d267e4caa3bc.metadata.json"},{"timestamp-ms":1796238110543,"metadata-file":"mem://wh/db/sp ace/x%+é/t2/metadata/00001-4d36266a-8731-4aec-a4cf-36ffc44489da.metadata.json"}]}}
+org.apache.iceberg.exceptions.NamespaceNotEmptyException: Namespace db.sp ace/x%+é is not empty. Contains 3 table(s).
+	at org.apache.iceberg.inmemory.InMemoryCatalog.dropNamespace(InMemoryCatalog.java:233)
+	at org.apache.iceberg.rest.CatalogHandlers.dropNamespace(CatalogHandlers.java:359)
+	at org.apache.iceberg.rest.Probe$Server.route(Probe.java:176)
+	at org.apache.iceberg.rest.Probe$Server.handle(Probe.java:107)
+	at jdk.httpserver/com.sun.net.httpserver.Filter$Chain.doFilter(Filter.java:95)
+	at jdk.httpserver/sun.net.httpserver.AuthFilter.doFilter(AuthFilter.java:82)
+	at jdk.httpserver/com.sun.net.httpserver.Filter$Chain.doFilter(Filter.java:98)
+	at jdk.httpserver/sun.net.httpserver.ServerImpl$Exchange$LinkHandler.handle(ServerImpl.java:928)
+	at jdk.httpserver/com.sun.net.httpserver.Filter$Chain.doFilter(Filter.java:95)
+	at jdk.httpserver/sun.net.httpserver.ServerImpl$Exchange.run(ServerImpl.java:904)
+	at jdk.httpserver/sun.net.httpserver.ServerImpl$DefaultExecutor.execute(ServerImpl.java:203)
+	at jdk.httpserver/sun.net.httpserver.ServerImpl$Dispatcher.handle(ServerImpl.java:613)
+	at jdk.httpserver/sun.net.httpserver.ServerImpl$Dispatcher.run(ServerImpl.java:578)
+	at java.base/java.lang.Thread.run(Thread.java:840)
+  RESULT dropNamespace non-empty: org.apache.iceberg.exceptions.RESTException: Unable to process (code: 599, type: null): 
+  -> true
+  RESULT dropNamespace: OK
+  -> false
+  RESULT dropNamespace missing: OK
+
+================ CRUD: dropNamespace (3 requests)
+      !!! server-side exception: org.apache.iceberg.exceptions.NamespaceNotEmptyException: Namespace db.sp ace/x%+é is not empty. Contains 3 table(s).
+[+  866ms] >>> DELETE /v1/pfx/namespaces/n0
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f7d-7ce7-bba6-c9d546bcb1bb
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 204 
+[+  867ms] >>> DELETE /v1/pfx/namespaces/nope
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      Idempotency-key: 01a23822-6f7e-7a5d-bf04-48f50f859634
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      X-custom: foo
+      X-iceberg-access-delegation: vended-credentials
+      <<< 404 {"error":{"message":"Namespace does not exist: nope","type":"NoSuchNamespaceException","code":404}}

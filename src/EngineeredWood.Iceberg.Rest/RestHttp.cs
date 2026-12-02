@@ -51,6 +51,11 @@ internal sealed class RestHttp : IDisposable
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Random _jitter = new();
 
+    /// <summary>Bodies as Java's client writes them: characters JSON does not require escaped stay as they are
+    /// (UTF-8), not escape sequences.</summary>
+    private static readonly JsonSerializerOptions JsonOptions =
+        new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
     public RestHttp(HttpMessageHandler? handler, Func<TimeSpan, CancellationToken, Task>? delay)
     {
         _client = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
@@ -72,7 +77,7 @@ internal sealed class RestHttp : IDisposable
         string? idempotencyKey, CancellationToken ct)
     {
         var uri = new Uri(BaseUri, path + QueryString(query));
-        string? json = body?.ToJsonString();
+        string? json = body?.ToJsonString(JsonOptions);
         bool repeatable = method == HttpMethod.Get || method == HttpMethod.Head || method == HttpMethod.Put ||
                           method == HttpMethod.Delete || idempotencyKey is not null;
         bool retriedAfterServerError = false;

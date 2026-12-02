@@ -449,7 +449,6 @@ public sealed class RestCatalog : ICatalog, IDisposable
             400 => new RestBadRequestException(400, type, message),
             404 => new NoSuchNamespaceException(ns),
             409 => new NamespaceAlreadyExistsException(ns),
-            422 => new RestCatalogException($"Unable to process: {message}", 422, type, message),
             _ => Default(response.Status, type, message),
         };
     }
