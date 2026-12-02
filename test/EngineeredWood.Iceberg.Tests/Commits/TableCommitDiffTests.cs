@@ -245,6 +245,8 @@ public class TableCommitDiffTests
 
         var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(null, md));
         Assert.StartsWith("Cannot express this change as Iceberg table updates: its stats-fields changed.", ex.Message);
+        // None written as an empty list is none.
+        TableCommit.Diff(null, md with { StatsFields = [] });
     }
 
     [Fact]
@@ -274,6 +276,20 @@ public class TableCommitDiffTests
             Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
             {
                 SortOrders = [.. md.SortOrders, new SortOrder(2, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+            })).Message);
+
+        // An item the same as one added before it would be given that one's id.
+        var order = new SortOrder(1, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)]);
+        Assert.Contains("sort order 2 is sort order 1 again",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
+            {
+                SortOrders = [.. md.SortOrders, order, order with { OrderId = 2 }],
+            })).Message);
+        Assert.Contains("partition spec 2 has spec 1's fields",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
+            {
+                PartitionSpecs = [.. md.PartitionSpecs, spec with { SpecId = 1 }, spec with { SpecId = 2 }],
+                LastPartitionId = 1000,
             })).Message);
     }
 
@@ -305,9 +321,37 @@ public class TableCommitDiffTests
         Assert.Equal(0, updated.DefaultSpecId);
         Assert.Equal(2, updated.PartitionSpecs.Count);
 
-        var updates = TableCommit.Diff(md, updated).Updates;
+        // And a sort order on cat, made and then replaced in the same transaction.
+        updated = updated with
+        {
+            SortOrders = [.. updated.SortOrders, new SortOrder(1, [new SortField(2, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+        };
+
+        var updates = TableCommit.Diff(md, updated).Updates.ToList();
         Assert.IsType<TableUpdate.AddPartitionSpec>(updates[0]);
-        Assert.IsType<TableUpdate.AddSchema>(updates[1]);
+        Assert.IsType<TableUpdate.AddSortOrder>(updates[1]);
+        Assert.IsType<TableUpdate.AddSchema>(updates[2]);
+        CommitRoundTrip.Check(md, updated);
+    }
+
+    [Fact]
+    public void Diff_AddsAV1SpecWithAVoidFieldOnADroppedColumnAfterTheSchema()
+    {
+        // v1 keeps a removed field as void, which binds with its column gone; the spec's other field is on a column
+        // the commit adds, so it goes after the schema.
+        var md = TableMetadata.Create(new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "cat", IcebergType.String, false),
+        ]), new PartitionSpec(0, [new PartitionField(2, 1000, "cat", Transform.Identity)]), location: "file:/t", formatVersion: 1);
+        var updated = new SchemaUpdate(md).AddColumn("x", IcebergType.Long).Apply();
+        updated = new PartitionSpecUpdate(updated).RemoveField("cat").AddField("x").Apply();
+        updated = new SchemaUpdate(updated).DropColumn("cat").Apply();
+        Assert.Contains(updated.PartitionSpecs.Single(s => s.SpecId == updated.DefaultSpecId).Fields,
+            f => f.Transform is VoidTransform && f.SourceId == 2);
+
+        var updates = TableCommit.Diff(md, updated).Updates.ToList();
+        Assert.True(updates.FindIndex(u => u is TableUpdate.AddSchema) < updates.FindIndex(u => u is TableUpdate.AddPartitionSpec));
         CommitRoundTrip.Check(md, updated);
     }
 
@@ -336,6 +380,9 @@ public class TableCommitDiffTests
         Assert.Equal(picked.CurrentSnapshotId, picked.Refs["main"].SnapshotId);
         Assert.Equal(5, picked.Refs["main"].MinSnapshotsToKeep);
         Assert.Equal(picked.CurrentSnapshotId, picked.SnapshotLog[^1].SnapshotId);
+        // Logged at the snapshot's own timestamp, as a server logs a snapshot the commit adds.
+        Assert.Equal(picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId).TimestampMs,
+            picked.SnapshotLog[^1].TimestampMs);
         CommitRoundTrip.Check(rolledBack, picked);
     }
 

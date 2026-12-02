@@ -815,17 +815,22 @@ manifest EW rewrote. Remaining gaps:
     (`Commits/TableCommitDiffTests`). Every commit the tests' catalogs take, and each version of each Spark,
     iceberg-go and iceberg-rust corpus table, must also round-trip: `Apply(current, Diff(current, updated))` is
     `updated`, apart from what the server derives.
-    - Updates come in one fixed order: uuid and version; schemas, specs and sort orders, each made current by `-1`
-      when it is the last added; location; properties; new snapshots, each followed by the refs at it; other refs;
-      statistics; removals. Java sends a transaction's updates in the order its operations ran, which the metadata
-      does not record, so the order there can differ from Java's. The updates are the same.
-    - A change no update can carry is refused (`ArgumentException`): a schema, spec, sort order, snapshot or
-      encryption key changed under an id it keeps, a sort order removed, or `stats-fields` changed.
-  - **Producers that differed from Java's builder (found by the round trip).** `SchemaUpdate` gave a new id to a
-    schema identical to one the table has; it now reuses that id (dropping a column just added makes the earlier
-    schema current again, and a change that changes nothing commits nothing). `SnapshotRefs.SetBranch` moved `main`
-    without a snapshot-log entry and rewrote a ref set the same way. `ExpireSnapshots` kept the snapshot-log history
-    before an expired snapshot, which Java drops.
+    - Updates come in one fixed order: uuid and version; schemas, specs and sort orders, each added in id order and
+      made current by `-1` when it is the last added (a spec or sort order on a column the commit drops goes before
+      the schemas, while it can bind); location; properties; new snapshots, each followed by the refs at it; other
+      refs; statistics; removals. Java sends a transaction's updates in the order its operations ran, which the
+      metadata does not record, so the order there can differ from Java's. The updates are the same.
+    - A change no update can carry, or that a server would apply differently, is refused (`ArgumentException`): a
+      schema, spec, sort order, snapshot or encryption key changed under an id it keeps; a schema, spec or sort order
+      added under an id the server would not give it (it takes the next id, or an identical item's); a sort order
+      removed; a current snapshot that is not `main`'s; a snapshot left with several statistics files that changed
+      (setting one replaces them all); or `stats-fields` set or changed, a create's included.
+  - **Producers that differed from Java's builder (found by the round trip and review).** `SchemaUpdate` gave a new
+    id to a schema identical to one the table has; it now reuses that id (dropping a column just added makes the
+    earlier schema current again, and a change that changes nothing commits nothing). `SnapshotRefs.SetBranch` moved
+    `main` without a snapshot-log entry and rewrote a ref set the same way. `ExpireSnapshots` kept the snapshot-log
+    history before an expired snapshot, which Java drops. `TimeTravel.Rollback` and `CherryPick` moved
+    `current-snapshot-id` and left `main` where it was; they now move `main`, keeping its retention.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for

@@ -68,15 +68,15 @@ public static class TimeTravel
         if (!metadata.Snapshots.Any(s => s.SnapshotId == snapshotId))
             throw new ArgumentException($"Snapshot not found: {snapshotId}");
 
-        return SetMain(metadata, snapshotId);
+        return SetMain(metadata, snapshotId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     /// <summary>Moves <c>main</c>, keeping its retention, as Java's builder sets a branch's snapshot.</summary>
-    private static TableMetadata SetMain(TableMetadata metadata, long snapshotId)
+    private static TableMetadata SetMain(TableMetadata metadata, long snapshotId, long now)
     {
         metadata.Refs.TryGetValue(SnapshotRefs.MainBranch, out var main);
         return SnapshotRefs.SetBranch(metadata, SnapshotRefs.MainBranch, snapshotId,
-            main?.MinSnapshotsToKeep, main?.MaxSnapshotAgeMs);
+            main?.MinSnapshotsToKeep, main?.MaxSnapshotAgeMs, now);
     }
 
     /// <summary>
@@ -110,13 +110,13 @@ public static class TimeTravel
         var snapshots = metadata.Snapshots.ToList();
         snapshots.Add(cherryPicked);
 
-        // The new snapshot goes on main, which makes it current and logs it.
+        // The new snapshot goes on main, which makes it current and logs it at the snapshot's timestamp.
         return SetMain(metadata with
         {
             LastSequenceNumber = metadata.LastSequenceNumber + 1,
             LastUpdatedMs = now,
             Snapshots = snapshots,
-        }, newSnapshotId);
+        }, newSnapshotId, now);
     }
 
     private static Dictionary<string, string> CherryPickSummary(

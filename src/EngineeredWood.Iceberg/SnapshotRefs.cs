@@ -19,7 +19,14 @@ public static class SnapshotRefs
         string name,
         long snapshotId,
         int? minSnapshotsToKeep = null,
-        long? maxSnapshotAgeMs = null)
+        long? maxSnapshotAgeMs = null) =>
+        SetBranch(metadata, name, snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    /// <summary><see cref="SetBranch(TableMetadata, string, long, int?, long?)"/> at <paramref name="now"/>: a commit
+    /// that adds the snapshot logs it at the snapshot's own timestamp, as Java's builder does.</summary>
+    internal static TableMetadata SetBranch(
+        TableMetadata metadata, string name, long snapshotId, int? minSnapshotsToKeep, long? maxSnapshotAgeMs, long now)
     {
         ValidateSnapshotExists(metadata, snapshotId);
 
@@ -31,7 +38,6 @@ public static class SnapshotRefs
         var refs = metadata.Refs.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
         refs[name] = branch;
 
-        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var result = metadata with
         {
             Refs = refs,
