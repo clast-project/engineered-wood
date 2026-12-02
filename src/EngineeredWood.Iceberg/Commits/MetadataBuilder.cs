@@ -873,10 +873,12 @@ internal sealed class MetadataBuilder
         if (!SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value)))
             return false;
         // Java compares a float or double default with Float.equals or Double.equals, which tell 0.0 from -0.0; .NET's
-        // Equals does not.
+        // Equals does not. The values are equal here, so they differ only as zeros of two signs, which the text's sign
+        // tells (.NET Framework's parser reads "-0.0" as 0.0).
         return type is not (FloatType or DoubleType) ||
                a.Value.ValueKind != JsonValueKind.Number || b.Value.ValueKind != JsonValueKind.Number ||
-               BitConverter.DoubleToInt64Bits(a.Value.GetDouble()) < 0 == BitConverter.DoubleToInt64Bits(b.Value.GetDouble()) < 0;
+               a.Value.GetRawText().StartsWith("-", StringComparison.Ordinal) ==
+               b.Value.GetRawText().StartsWith("-", StringComparison.Ordinal);
     }
 
     private static bool SameType(IcebergType a, IcebergType b) => (a, b) switch
