@@ -108,7 +108,7 @@ public class RestCatalogTests
         var older = snapshot with { SnapshotId = 41, TimestampMs = loaded.LastUpdatedMs };
         var cases = new[]
         {
-            (loaded, appended with { Properties = new Dictionary<string, string>(appended.Properties) { ["k"] = "v" } }),
+            (loaded, appended with { Properties = appended.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) }),
             (loaded, appended with { CurrentSnapshotId = null, Refs = new Dictionary<string, SnapshotRef> { ["b"] = SnapshotRef.Branch(42) } }),
             (loaded with { Snapshots = [older], LastSequenceNumber = 1 },
              appended with { Snapshots = [older, snapshot with { SequenceNumber = 2 }], CurrentSnapshotId = 41, LastSequenceNumber = 2,
