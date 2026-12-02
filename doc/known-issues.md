@@ -865,7 +865,10 @@ manifest EW rewrote. Remaining gaps:
     state unknown rather than a failure a caller would retry.
   - **Deviations from Java's client:** dropping a table or namespace that does not exist throws, as `ICatalog` says
     (Java's answers `false`); creating a table in a missing namespace is `NoSuchNamespaceException` (Java's, given a
-    `404` without a type, `NoSuchTableException`); requests say `X-Client-Version: EngineeredWood <version>`.
+    `404` without a type, `NoSuchTableException`); requests say `X-Client-Version: EngineeredWood <version>`; a
+    commit whose connection fails once the request could have reached the server is reconciled like a `5xx` or else
+    `CommitStateUnknownException` (Java's client reports a plain `RESTException`, which a caller could retry into a
+    second write).
   - **Not yet:** auth (a token, OAuth2 client credentials and refresh, table tokens) and per-table storage from the
     load response (#1069, next); stage-create, replace and multi-table transactions; views; scan planning;
     `/credentials` (#989).
