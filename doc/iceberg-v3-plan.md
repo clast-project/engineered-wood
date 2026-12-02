@@ -287,9 +287,12 @@ columns and time travel. Pruning counts are reported and tested.
     REST JSON as Java does, and `TableCommit.Apply` does what Java's REST server does with a commit, checked against a
     Java oracle. `TableCommit.Diff` turns a whole-metadata change into the updates and requirements Java's client
     sends, checked against Java's own operations, and every test commit and corpus version round-trips through it.
-    The client (#1069), without auth: `EngineeredWood.Iceberg.Rest.RestCatalog`, checked against transcripts of Java's
-    client and against Java 1.12's own REST server (the REST tier, per commit in CI), which pyiceberg and DuckDB write
-    to as well. Still to come: auth, per-table storage from the load response, and Spark through REST.
+    The client (#1069): `EngineeredWood.Iceberg.Rest.RestCatalog`, with Java 1.12's auth (a static token, OAuth2
+    client credentials, refresh by token exchange, table-scoped tokens, HTTP basic), checked against transcripts of
+    Java's client and against Java 1.12's own REST server (the REST tier), which pyiceberg and DuckDB (per commit) and
+    Spark (nightly) write to as well. Each loaded `Table` carries its own `StorageResolver`, the caller's as its
+    fallback, and the load response's `config` and `storage-credentials` are kept for #989, which builds storage
+    from them.
 
 **Exit:** Spark, pyiceberg and DuckDB read EW-appended v3 tables row-identically, including `_row_id`. Spark can
 then commit on top of EW's commits, and EW on top of Spark's. Lineage invariants are checked by a validator

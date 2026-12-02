@@ -847,14 +847,39 @@ manifest EW rewrote. Remaining gaps:
     `ExpireSnapshots` keeps each ref's snapshot only, by its own age and count rules.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
-- **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069), without auth so far.**
+- **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**
   `EngineeredWood.Iceberg.Rest.RestCatalog` is an `ICatalog`: the `v1/config` handshake (`defaults` < client
   properties < `overrides`, the `endpoints` it lists or Java's defaults), RFC 3986 paths with the `%1F` separator,
   pagination, Java's error handlers, `header.*` properties, `Idempotency-Key`s (UUIDv7) when the configuration offers
   them, and Java's HTTP retries (a `429`, or a `503` with `Retry-After`, always; a `5xx` or `408` only for an
   idempotent or keyed request; 1 s doubling to 64 s). It is checked against transcripts of Java's own client
   (`TestData/rest-client`) and against Java's own REST server (`RESTCatalogServer`, the REST tier), with pyiceberg
-  and DuckDB writing to the same catalog.
+  and DuckDB (per commit) and Spark (nightly) writing to the same catalog.
+  - **Auth is Java 1.12's.** `rest.auth.type` is `none`, `basic` or `oauth2`; without it, `oauth2` when the
+    client's properties set `credential` or `token`, else none (the type is read before the server's configuration,
+    so a `token` only the configuration supplies is not used unless the type is `oauth2`). A `credential`
+    (`id:secret`, or a secret alone) is a `client_credentials` form POST to `oauth2-server-uri` (default
+    `v1/oauth/tokens`, relative to the URI) with `scope` (default `catalog`), `audience` and `resource`, before
+    `GET v1/config`; the catalog keeps that token even when the configuration overrides `token`. A token whose expiry
+    is known (`expires_in`, a JWT's `exp`, or `token-expires-in-ms` for a static token) is refreshed at expiry minus
+    min(10%, 5 min) by an RFC 8693 token exchange bearing it, or a new `client_credentials` request with
+    `token-exchange-enabled=false`; a JWT already expired is exchanged with the credential (HTTP basic) instead. A
+    refresh is tried six times (100 ms apart, doubling); if all fail, the session keeps its token and stops
+    refreshing. A `401` is never answered by re-authenticating. A table whose load response `config` holds a `token`
+    (or a token under a token-type key, exchanged with the catalog's token as actor) commits with it; such sessions
+    are shared by token and dropped `auth.session-timeout-ms` (1 h) after their last use. Token endpoint errors are
+    mapped by their OAuth error code (`invalid_client` is `RestNotAuthorizedException`, the other RFC 6749 codes
+    `RestBadRequestException`), as Java's `OAuthErrorHandler` maps them. Checked against Java's transcripts
+    (`auth.txt`, `refresh.txt`, `misc.txt`) and an in-process fake token endpoint; the REST tier authenticates EW and
+    Spark against Java's own token endpoint. *Not supported:* `sigv4` and `google` (refused), a custom
+    `AuthManager`, Java's per-user `SessionCatalog` contexts, and `rest.client.user-agent`. When a refresh fails six
+    times, Java also tries one `client_credentials` request whose result it discards; EW does not send it.
+  - **Each table has its own `StorageResolver`.** `Table.Resolver` (new) is, for a REST table, a resolver of its own
+    whose fallback is `RestCatalogOptions.StorageResolver`, so a file system registered in it serves that table only;
+    a commit's result keeps its base's. `StorageResolver` gains that fallback: its own registrations win over the
+    fallback's, however specific. The load response's `config` and `storage-credentials` are kept
+    (`GetTableConfig`, `GetStorageCredentials`), but no storage client is built from them: that, and refreshing
+    them, is #989. `FileSystemCatalog`'s tables carry its resolver; `InMemoryCatalog`'s carry none.
   - **A commit sends `Diff` of the base and new metadata, and the server applies it to the table as it stands.** A
     commit on an older version still succeeds where its requirements hold (a property change on a table another
     writer appended to), and the table returned is the server's. A `409` is `CommitFailedException`; a `5xx` is
@@ -873,9 +898,8 @@ manifest EW rewrote. Remaining gaps:
     snapshots lazily when it needs them, and EW's `TableMetadata` has no such step, so a table loaded with only its
     refs' snapshots would look like a table that has lost its history. An operation whose endpoint the configuration
     does not list is refused without a request, as Java's client refuses it.
-  - **Not yet:** auth (a token, OAuth2 client credentials and refresh, table tokens) and per-table storage from the
-    load response (#1069, next); stage-create, replace and multi-table transactions; views; scan planning;
-    `/credentials` (#989).
+  - **Not yet:** stage-create, replace and multi-table transactions; views; scan planning; `ETag` /
+    `If-None-Match` on loads; storage clients from vended credentials and `/credentials` (#989).
   - **The server makes a new table's metadata.** Iceberg Java's server gives the schema, spec and sort order fresh
     ids, as its `newTableMetadata` does; the `Table` `CreateTableAsync` returns has them.
 - **`current-snapshot-id` of `-1` is no current snapshot.** Iceberg Java writes `-1` for a v1 or v2 table with no
@@ -996,7 +1020,7 @@ deletes.
 implemented.
 
 **Catalogs.** `FileSystemCatalog`, `InMemoryCatalog` and an Iceberg REST client
-(`EngineeredWood.Iceberg.Rest`, without auth so far; see above). No Glue, Hive or
+(`EngineeredWood.Iceberg.Rest`; see above). No Glue, Hive or
 JDBC catalog of its own.
 
 **Delete files are not applied.** `TableScan` attaches to each
