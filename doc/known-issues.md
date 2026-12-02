@@ -808,8 +808,45 @@ manifest EW rewrote. Remaining gaps:
     create whose updates change nothing is refused (Java's builds no metadata); an `add-snapshot` with v1's embedded
     `manifests` list instead of a `manifest-list` is refused; some refusals have EW's own message where Java's
     is a `NullPointerException` or names the transform's type only.
+  - **`TableCommit.Diff(current, updated)` sends what Java's client sends.** EW's producers return whole metadata,
+    so `Diff` works out the updates Java would have recorded for the same change, and the requirements Java's
+    `UpdateRequirements.forUpdateTable` derives from them (`[assert-create]` for a create). It is checked against
+    `TestData/rest-model/DiffOracle.java`, Java's own operations from create to expiry
+    (`Commits/TableCommitDiffTests`). Every commit the tests' catalogs take, and each version of each Spark,
+    iceberg-go and iceberg-rust corpus table, must also round-trip: `Apply(current, Diff(current, updated))` is
+    `updated`, apart from what the server derives.
+    - Updates come in one fixed order: uuid and version; schemas, specs and sort orders, each added in id order and
+      made current by `-1` when it is the last added (a spec or sort order on a column the commit drops goes before
+      the schemas, while it can bind); location; properties; new snapshots, each followed by the refs at it; other
+      refs; statistics; removals. Java sends a transaction's updates in the order its operations ran, which the
+      metadata does not record, so the order there can differ from Java's. The updates are the same.
+    - A change no update can carry, or that a server would apply differently, is refused (`ArgumentException`): a
+      schema, spec, sort order, snapshot or encryption key changed under an id it keeps; a schema, spec or sort order
+      added under an id the server would not give it (it takes the next id, or an identical item's); a sort order
+      removed; a current snapshot that is not `main`'s; a snapshot left with several statistics files that changed
+      (setting one replaces them all, in any order); `stats-fields` set or changed, a create's included; a change to
+      properties this library does not model (unknown keys at the top level, on a schema or its fields), which no
+      update carries; a lower format version; a ref to a snapshot the table does not have, or statistics kept for a
+      snapshot the change removes (removing a snapshot removes both); or a spec or sort order on a column neither the
+      current schema nor the new one has (added and dropped within the commit).
+    - What the server normalizes is not a change: a location that differs only in trailing slashes, which the server
+      strips; and `main` absent from a table's refs, read as a branch at the current snapshot (a v1 table may list no
+      refs, and a branch added to it then stands alone).
+  - **Producers that differed from Java's builder (found by the round trip and review).** `SchemaUpdate` gave a new
+    id to a schema identical to one the table has; it now reuses that id (dropping a column just added makes the
+    earlier schema current again, and a change that changes nothing commits nothing). `SnapshotRefs.SetBranch` moved
+    `main` without a snapshot-log entry and rewrote a ref set the same way. `ExpireSnapshots` kept the snapshot-log
+    history before an expired snapshot, which Java drops. `TimeTravel.Rollback` and `CherryPick` moved
+    `current-snapshot-id` and left `main` where it was; they now move `main`, keeping its retention, and
+    `CherryPick` logs the snapshot at its own timestamp. `ExpireSnapshots` ignored refs, so it could expire a tag's or
+    branch's snapshot and leave the ref dangling; it now keeps every ref's snapshot and refuses to expire one by id
+    ("Cannot expire {id}. Still referenced by refs: [...]"), as Java's `RemoveSnapshots` does, the current snapshot
+    (`main`'s) included, where it used to skip it silently.
+  - **Expiry does not age out refs or apply a branch's retention.** Java's `RemoveSnapshots` removes a ref older than
+    its `max-ref-age-ms` and keeps a branch's ancestors per its `min-snapshots-to-keep` / `max-snapshot-age-ms`; EW's
+    `ExpireSnapshots` keeps each ref's snapshot only, by its own age and count rules.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
-    their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `TableCommit`s.
+    their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
   Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
   `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a

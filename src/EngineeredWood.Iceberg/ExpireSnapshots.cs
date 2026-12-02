@@ -68,6 +68,19 @@ public sealed class ExpireSnapshots
         if (metadata.CurrentSnapshotId is not null)
             retained.Add(metadata.CurrentSnapshotId.Value);
 
+        // And each branch's and tag's, as Java's RemoveSnapshots keeps every ref it retains (this library ages no ref
+        // out), refusing to expire one by id.
+        var refs = metadata.Refs.ToDictionary(r => r.Key, r => r.Value);
+        if (refs.Count == 0 && metadata.CurrentSnapshotId is { } current && current >= 0)
+            refs[SnapshotRefs.MainBranch] = SnapshotRef.Branch(current);
+        foreach (var group in refs.GroupBy(r => r.Value.SnapshotId))
+        {
+            if (_idsToExpire.Contains(group.Key))
+                throw new ArgumentException(
+                    $"Cannot expire {group.Key}. Still referenced by refs: [{string.Join(", ", group.Select(r => r.Key))}]");
+            retained.Add(group.Key);
+        }
+
         // Retain last N snapshots by timestamp
         if (_retainLast is not null)
         {
@@ -174,9 +187,20 @@ public sealed class ExpireSnapshots
         // validated from the expired snapshot still sees that the history since then is complete (#1065).
         var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
 
-        var keptSnapshotLog = metadata.SnapshotLog
-            .Where(e => keptIds.Contains(e.SnapshotId))
-            .ToList();
+        // As Java's TableMetadata.Builder trims the snapshot log when snapshots are removed: an entry for a removed
+        // snapshot goes, and so does all history before it, which can no longer show what was current then.
+        var keptSnapshotLog = metadata.SnapshotLog.ToList();
+        if (keptSnapshots.Count != metadata.Snapshots.Count)
+        {
+            keptSnapshotLog.Clear();
+            foreach (var entry in metadata.SnapshotLog)
+            {
+                if (keptIds.Contains(entry.SnapshotId))
+                    keptSnapshotLog.Add(entry);
+                else
+                    keptSnapshotLog.Clear();
+            }
+        }
 
         // Statistics computed for an expired snapshot describe a snapshot that no longer exists, so their
         // entries go with it, as Java's RemoveSnapshots drops them. Their files are not deleted yet: the

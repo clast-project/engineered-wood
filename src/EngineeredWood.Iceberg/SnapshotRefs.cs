@@ -19,22 +19,38 @@ public static class SnapshotRefs
         string name,
         long snapshotId,
         int? minSnapshotsToKeep = null,
-        long? maxSnapshotAgeMs = null)
+        long? maxSnapshotAgeMs = null) =>
+        SetBranch(metadata, name, snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+    /// <summary><see cref="SetBranch(TableMetadata, string, long, int?, long?)"/> at <paramref name="now"/>: a commit
+    /// that adds the snapshot logs it at the snapshot's own timestamp, as Java's builder does.</summary>
+    internal static TableMetadata SetBranch(
+        TableMetadata metadata, string name, long snapshotId, int? minSnapshotsToKeep, long? maxSnapshotAgeMs, long now)
     {
         ValidateSnapshotExists(metadata, snapshotId);
 
+        // As Java's TableMetadata.Builder sets a ref: the same ref again is no change.
+        var branch = SnapshotRef.Branch(snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs);
+        if (TableRequirement.FindRef(metadata, name) is { } existing && existing == branch)
+            return metadata;
+
         var refs = metadata.Refs.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-        refs[name] = SnapshotRef.Branch(snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs);
+        refs[name] = branch;
 
         var result = metadata with
         {
             Refs = refs,
-            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            LastUpdatedMs = now,
         };
 
-        // Setting the main branch also updates current-snapshot-id
+        // Setting the main branch makes its snapshot current, and the snapshot log records that, as in Java.
         if (name == MainBranch)
-            result = result with { CurrentSnapshotId = snapshotId };
+            result = result with
+            {
+                CurrentSnapshotId = snapshotId,
+                SnapshotLog = [.. metadata.SnapshotLog, new SnapshotLogEntry(now, snapshotId)],
+            };
 
         return result;
     }

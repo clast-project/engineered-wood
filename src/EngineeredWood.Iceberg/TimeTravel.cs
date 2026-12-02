@@ -60,24 +60,23 @@ public static class TimeTravel
     }
 
     /// <summary>
-    /// Rolls back the table to a previous snapshot, updating the current snapshot and appending to the snapshot log.
+    /// Rolls back the table to a previous snapshot: <c>main</c> moves to it, which makes it current and appends it to
+    /// the snapshot log.
     /// </summary>
     public static TableMetadata Rollback(TableMetadata metadata, long snapshotId)
     {
-        var snapshot = metadata.Snapshots.FirstOrDefault(s => s.SnapshotId == snapshotId)
-            ?? throw new ArgumentException($"Snapshot not found: {snapshotId}");
+        if (!metadata.Snapshots.Any(s => s.SnapshotId == snapshotId))
+            throw new ArgumentException($"Snapshot not found: {snapshotId}");
 
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return SetMain(metadata, snapshotId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
 
-        var snapshotLog = metadata.SnapshotLog.ToList();
-        snapshotLog.Add(new SnapshotLogEntry(now, snapshotId));
-
-        return metadata with
-        {
-            CurrentSnapshotId = snapshotId,
-            LastUpdatedMs = now,
-            SnapshotLog = snapshotLog,
-        };
+    /// <summary>Moves <c>main</c>, keeping its retention, as Java's builder sets a branch's snapshot.</summary>
+    private static TableMetadata SetMain(TableMetadata metadata, long snapshotId, long now)
+    {
+        metadata.Refs.TryGetValue(SnapshotRefs.MainBranch, out var main);
+        return SnapshotRefs.SetBranch(metadata, SnapshotRefs.MainBranch, snapshotId,
+            main?.MinSnapshotsToKeep, main?.MaxSnapshotAgeMs, now);
     }
 
     /// <summary>
@@ -111,17 +110,13 @@ public static class TimeTravel
         var snapshots = metadata.Snapshots.ToList();
         snapshots.Add(cherryPicked);
 
-        var snapshotLog = metadata.SnapshotLog.ToList();
-        snapshotLog.Add(new SnapshotLogEntry(now, newSnapshotId));
-
-        return metadata with
+        // The new snapshot goes on main, which makes it current and logs it at the snapshot's timestamp.
+        return SetMain(metadata with
         {
             LastSequenceNumber = metadata.LastSequenceNumber + 1,
             LastUpdatedMs = now,
-            CurrentSnapshotId = newSnapshotId,
             Snapshots = snapshots,
-            SnapshotLog = snapshotLog,
-        };
+        }, newSnapshotId, now);
     }
 
     private static Dictionary<string, string> CherryPickSummary(
