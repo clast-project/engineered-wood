@@ -47,6 +47,9 @@ internal sealed class RestAuthClock
 
     /// <summary>The wait between attempts of a refresh that failed.</summary>
     public Func<TimeSpan, CancellationToken, Task> RetryDelay { get; }
+
+    /// <summary>Called when a scheduled refresh has finished, whether it succeeded or not; for tests.</summary>
+    public Action? Refreshed { get; init; }
 }
 
 /// <summary>
@@ -557,9 +560,6 @@ internal sealed class OAuth2Session : RestAuthSession
 
     public override string? Authorization => _state.Token is { } token ? OAuth2Manager.Bearer(token) : null;
 
-    /// <summary>Raised after each scheduled refresh attempt finishes, for tests.</summary>
-    internal event Action<OAuth2Session>? Refreshed;
-
     /// <summary>Refreshes at <paramref name="expiresAtMillis"/> minus min(10%, 5 min), at least 10 ms from now; then,
     /// when the new token's <c>expires_in</c> is known, again before that.</summary>
     public void Schedule(long expiresAtMillis)
@@ -576,9 +576,9 @@ internal sealed class OAuth2Session : RestAuthSession
                 await clock.RefreshDelay(TimeSpan.FromMilliseconds(wait), stop).ConfigureAwait(false);
                 long start = clock.NowMillis();
                 var expiresInSeconds = await RefreshAsync(stop).ConfigureAwait(false);
-                Refreshed?.Invoke(this);
                 if (expiresInSeconds is { } seconds && !stop.IsCancellationRequested)
                     Schedule(start + seconds * 1000L);
+                clock.Refreshed?.Invoke();
             }
             catch (OperationCanceledException)
             {

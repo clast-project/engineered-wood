@@ -32,6 +32,17 @@ public class FileSystemCatalogTests : IDisposable
     // --- Namespace tests ---
 
     [Fact]
+    public async Task EveryTable_CarriesTheCatalogsResolver()
+    {
+        await _catalog.CreateNamespaceAsync(_ns);
+        var identifier = new TableIdentifier(_ns, "t");
+        var created = await _catalog.CreateTableAsync(identifier, _schema);
+        var loaded = await _catalog.LoadTableAsync(identifier);
+        var committed = await _catalog.CommitTableAsync(loaded, new PropertiesUpdate(loaded.Metadata).Set("k", "v").Apply());
+        Assert.All(new[] { created, loaded, committed }, t => Assert.Same(_catalog.Resolver, t.Resolver));
+    }
+
+    [Fact]
     public async Task CreateAndLoadNamespace()
     {
         var props = new Dictionary<string, string> { ["owner"] = "test" };

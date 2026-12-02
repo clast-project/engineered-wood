@@ -124,7 +124,7 @@ internal static class RestTranscript
 }
 
 /// <summary>A request the client under test sent.</summary>
-internal sealed record SentRequest(string Method, string PathAndQuery, IReadOnlyDictionary<string, string> Headers, string? Body);
+internal sealed record SentRequest(string Method, string PathAndQuery, IReadOnlyDictionary<string, string> Headers, string? Body, string Uri);
 
 /// <summary>
 /// Serves recorded responses: each request takes the first unserved exchange with its method, path and query. A
@@ -158,7 +158,7 @@ internal sealed class ReplayHandler(IEnumerable<RestExchange> exchanges) : HttpM
                 headers[header.Key] = string.Join(", ", header.Value);
             body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
         }
-        Sent.Add(new SentRequest(request.Method.Method, target, headers, body));
+        Sent.Add(new SentRequest(request.Method.Method, target, headers, body, request.RequestUri.AbsoluteUri));
 
         var exchange = _pending.FirstOrDefault(e => e.Method == request.Method.Method && e.PathAndQuery == target)
             ?? throw new InvalidOperationException($"Java made no such request: {request.Method} {target}");
