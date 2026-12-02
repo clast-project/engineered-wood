@@ -359,9 +359,16 @@ internal static class NestedAssembler
         int repThreshold = ComputeAccumulatedRepLevel(keyValueGroup);
         int numValues = repLevels?.Length ?? 0;
 
-        // Build offsets FIRST to determine elementCount for inner assembly
-        var (offsets, bitmap, nullCount, elementCount) = BuildOffsetsAndBitmap(
-            node, repLevels, defLevels, nullDefThreshold, emptyDefThreshold, parentCount, numValues, repThreshold);
+        // Build offsets FIRST to determine elementCount for inner assembly. A key leaf read down the fixed-list fast
+        // path carries no levels, only its length, exactly as a list's first leaf does: every map then holds that
+        // many entries. Scanning its (absent) repetition levels instead read every map back empty. The value's
+        // leaves need not agree on the path taken (map<k, list<v>> fast-paths only the key); they are assembled
+        // against elementCount either way.
+        int fixedLength = FixedLengthFor(leafFixedLengths, firstLeafIndex, repLevels, repThreshold);
+        var (offsets, bitmap, nullCount, elementCount) = fixedLength > 0
+            ? (BuildFixedOffsets(parentCount, fixedLength), (byte[]?)null, 0, parentCount * fixedLength)
+            : BuildOffsetsAndBitmap(
+                node, repLevels, defLevels, nullDefThreshold, emptyDefThreshold, parentCount, numValues, repThreshold);
 
         // Filter phantom entries (outer null/empty map markers) before inner recursive assembly
         FilterSubtree(ref leafArrays, ref leafDefLevels, ref leafRepLevels,

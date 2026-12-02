@@ -30,12 +30,12 @@ internal static class ArrowArrayBuilder
         var arrowType = field.DataType;
         MaybeConvertInt96(state, arrowType);
 
-        // The number of non-null values is state.ValueCount.
-        // If there are no def levels (required leaf), all values are present — build directly.
+        // No def levels (the fixed-list fast path, which proved every value present): the buffers are already dense,
+        // which is exactly what Build makes of a required column. Sharing its switch keeps every type arm in one
+        // place; a separate non-nullable switch here once lacked the decimal and view arms, and read FLBA decimals
+        // byte-reversed and views as offsets.
         if (!state.IsNullable)
-        {
-            return BuildNonNullableDense(state, arrowType, numValues);
-        }
+            return BuildFromType(state, arrowType, numValues);
 
         // Nullable: build array of numValues length, inserting nulls for elements
         // where defLevel < maxDefLevel
@@ -73,57 +73,6 @@ internal static class ArrowArrayBuilder
             _ => throw new NotSupportedException(
                 $"Arrow type '{arrowType.Name}' is not supported for dense array building."),
         };
-    }
-
-    private static IArrowArray BuildNonNullableDense(ColumnBuildState state, IArrowType arrowType, int numValues)
-    {
-        // Int8/UInt8/Int16/UInt16 decode as INT32 and must be narrowed: handing the 4-byte buffer to a 1- or 2-byte
-        // array read [1, -2, 3] back as [1, 0, 0, 0] (#1084 review; reached through the fixed-list fast path).
-        switch (arrowType)
-        {
-            case Int8Type:
-                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<sbyte>(s, t, n), numValues);
-            case UInt8Type:
-                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<byte>(s, t, n), numValues);
-            case Int16Type:
-                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<short>(s, t, n), numValues);
-            case UInt16Type:
-                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<ushort>(s, t, n), numValues);
-        }
-
-        // Non-nullable: all numValues values are present, buffer is already dense
-        if (arrowType is BooleanType)
-        {
-            var valueBuffer = state.BuildValueBuffer();
-            var arrayData = new ArrayData(BooleanType.Default, numValues, nullCount: 0, offset: 0,
-                new[] { ArrowBuffer.Empty, valueBuffer });
-            return new BooleanArray(arrayData);
-        }
-
-        if (arrowType is StringType or BinaryType)
-        {
-            var offsetsBuffer = state.BuildOffsetsBuffer();
-            var dataBuffer = state.BuildDataBuffer();
-            var arrayData = new ArrayData(arrowType, numValues, nullCount: 0, offset: 0,
-                new[] { ArrowBuffer.Empty, offsetsBuffer, dataBuffer });
-            return ArrowArrayFactory.BuildArray(arrayData);
-        }
-
-        if (arrowType is LargeStringType or LargeBinaryType)
-        {
-            var offsetsBuffer = state.BuildLargeOffsetsBuffer();
-            var dataBuffer = state.BuildDataBuffer();
-            var arrayData = new ArrayData(arrowType, numValues, nullCount: 0, offset: 0,
-                new[] { ArrowBuffer.Empty, offsetsBuffer, dataBuffer });
-            return ArrowArrayFactory.BuildArray(arrayData);
-        }
-
-        {
-            var valueBuffer = state.BuildValueBuffer();
-            var arrayData = new ArrayData(arrowType, numValues, nullCount: 0, offset: 0,
-                new[] { ArrowBuffer.Empty, valueBuffer });
-            return ArrowArrayFactory.BuildArray(arrayData);
-        }
     }
 
     private static IArrowArray BuildDenseFixedArray<T>(ColumnBuildState state, IArrowType arrowType, int numValues)
@@ -296,7 +245,16 @@ internal static class ArrowArrayBuilder
     {
         var arrowType = field.DataType;
         MaybeConvertInt96(state, arrowType);
+        return BuildFromType(state, arrowType, rowCount);
+    }
 
+    /// <summary>
+    /// Builds an array of <paramref name="rowCount"/> slots, one per level entry when the column is nullable. A
+    /// column without definition levels holds exactly <paramref name="rowCount"/> dense values, so this is also
+    /// how <see cref="BuildDense"/> builds one: every arm handles that case as the dense buffers it already is.
+    /// </summary>
+    private static IArrowArray BuildFromType(ColumnBuildState state, IArrowType arrowType, int rowCount)
+    {
         return arrowType switch
         {
             BooleanType => BuildBooleanArray(state, rowCount),
@@ -656,19 +614,8 @@ internal static class ArrowArrayBuilder
     private static IArrowArray BuildDenseStringViewArray(
         ColumnBuildState state, IArrowType arrowType, int numValues)
     {
-        // Dense view arrays (repeated columns): all numValues entries present, no nulls/scatter
+        // Nullable only: BuildDense sends a column without definition levels to Build's arm, BuildVarViewArray.
         int nonNullCount = state.ValueCount;
-
-        if (!state.IsNullable)
-        {
-            var viewsArrow = state.BuildViewsBuffer();
-            var dataArrow = state.BuildDataBuffer();
-            var arrayData = new ArrayData(arrowType, numValues, nullCount: 0, offset: 0,
-                new[] { ArrowBuffer.Empty, viewsArrow, dataArrow });
-            return ArrowArrayFactory.BuildArray(arrayData);
-        }
-
-        // Nullable dense: same scatter logic
         int nullCount = numValues - nonNullCount;
         var defLevels = state.DefLevelSpan;
         var denseViews = state.GetDenseViewsSpan();
