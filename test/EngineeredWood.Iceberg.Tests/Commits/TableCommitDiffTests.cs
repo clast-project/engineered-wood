@@ -482,6 +482,10 @@ public class TableCommitDiffTests
         Assert.Same(md, result.Metadata);
         var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(1).ApplyAsync(md));
         Assert.Equal("Cannot expire 1. Still referenced by refs: [t1]", ex.Message);
+        // main as a table that lists no refs implies it.
+        var noRefs = Table(refs: new Dictionary<string, SnapshotRef>());
+        ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(2).ApplyAsync(noRefs));
+        Assert.Equal("Cannot expire 2. Still referenced by refs: [main]", ex.Message);
     }
 
     private static TableMetadata Table(IReadOnlyDictionary<string, SnapshotRef>? refs = null)
