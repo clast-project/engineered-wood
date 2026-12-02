@@ -8,6 +8,22 @@ namespace EngineeredWood.Iceberg.Tests.Serialization;
 
 public class TableMetadataSerializationTests
 {
+    /// <summary>Iceberg Java writes <c>"current-snapshot-id": -1</c> for a v1 or v2 table with no snapshots (its REST
+    /// server's empty tables have it), and reads it as none. So does this library: a producer appending to such a table
+    /// found -1 named no snapshot.</summary>
+    [Fact]
+    public void ACurrentSnapshotIdOfMinusOne_IsNone()
+    {
+        var json = System.Text.Json.Nodes.JsonNode.Parse(IcebergJsonSerializer.Serialize(
+            TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]), location: "file:/t")))!;
+        json["current-snapshot-id"] = -1;
+
+        var metadata = IcebergJsonSerializer.Deserialize<TableMetadata>(json.ToJsonString());
+
+        Assert.Null(metadata.CurrentSnapshotId);
+        Assert.Null(metadata.CurrentSnapshotOrNull());
+    }
+
     [Fact]
     public void TableMetadata_RoundTrips()
     {
