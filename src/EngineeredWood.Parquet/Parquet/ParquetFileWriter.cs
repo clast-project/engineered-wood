@@ -216,6 +216,9 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         EnsureWritable();
         if (offset < 0 || offset > batch.Length)
             throw new ArgumentOutOfRangeException(nameof(offset));
+        // Unlike the checks below, this one is O(schema), not O(rows), so it costs nothing to repeat here: a writer
+        // opened after a rollover sees the batch first at a nonzero offset (#1084 review).
+        RowGroupSchemaCheck.EnsureArraysMatchFields(batch);
 
         // Nothing is held between the calls that take one batch, but rows held before it go first.
         if (await EncodeHeldAsync(cancellationToken).ConfigureAwait(false))

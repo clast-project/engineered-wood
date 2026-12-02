@@ -246,4 +246,105 @@ public class ArrayFieldTypeMismatchTests : IDisposable
         Assert.Contains("int8", ex.Message);
         Assert.IsType<OverflowException>(ex.InnerException);
     }
+
+    // #1084 review: a writer opened after a rollover sees the batch first at a nonzero offset, a path that skipped
+    // the check.
+    [Fact]
+    public async Task MismatchFirstSeenAtNonzeroOffset_IsRefused()
+    {
+        var batch = Single(Int64Type.Default, new Int32Array.Builder().Append(1).Append(2).Append(3).Build());
+
+        await using var file = new LocalSequentialFile(NewPath());
+        await using var w = new ParquetFileWriter(file, ownsFile: false);
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await w.WriteBatchUntilRowGroupAsync(batch, 1));
+        Assert.Contains("'status_code'", ex.Message);
+    }
+
+    // #1084 review: the fixed-list fast path built a required leaf with no narrowing at all, so even valid
+    // narrow-int lists read back wrong ([1, -2, 3] as [1, 0, 0, 0]).
+    public static TheoryData<IArrowType> NarrowTypes() =>
+        new() { Int8Type.Default, UInt8Type.Default, Int16Type.Default, UInt16Type.Default };
+
+    [Theory]
+    [MemberData(nameof(NarrowTypes))]
+    public async Task FixedListFastPath_NarrowsNarrowInts(IArrowType type)
+    {
+        long[] expected = [1, 2, 3, 4, 5, 127];
+        var item = new Field("item", type, nullable: false);
+        var values = Widen(type, expected);
+        var offsets = new ArrowBuffer.Builder<int>().Append(0).Append(3).Append(6).Build();
+        var list = new ListArray(new ListType(item), 2, offsets, values, ArrowBuffer.Empty, nullCount: 0);
+        string path = NewPath();
+        await WriteAsync(Writer.File, path,
+            new RecordBatch(new ArrowSchema.Builder().Field(new Field("l", list.Data.DataType, false)).Build(), [list], 2));
+
+        await using var file = new LocalRandomAccessFile(path);
+        await using var reader = new ParquetFileReader(file, ownsFile: false, new ParquetReadOptions { FixedListFastPath = true });
+        using var read = await reader.ReadRowGroupAsync(0);
+        var readValues = ((ListArray)read.Column(0)).Values;
+        Assert.Equal(type.TypeId, readValues.Data.DataType.TypeId);
+        Assert.Equal(expected, Enumerable.Range(0, readValues.Length).Select(i => Convert.ToInt64(Value(readValues, i))));
+    }
+
+    [Fact]
+    public async Task FixedListFastPath_OutOfRangeInt8Value_IsAFormatError()
+    {
+        var offsets = new ArrowBuffer.Builder<int>().Append(0).Append(2).Append(4).Build();
+        var values = new Int32Array.Builder().Append(1).Append(2).Append(128).Append(3).Build();
+        var list = new ListArray(new ListType(new Field("item", Int32Type.Default, nullable: false)), 2, offsets, values,
+            ArrowBuffer.Empty, nullCount: 0);
+        string path = NewPath();
+        await WriteAsync(Writer.File, path,
+            new RecordBatch(new ArrowSchema.Builder().Field(new Field("l", list.Data.DataType, false)).Build(), [list], 2));
+
+        // Annotate the INT32 leaf INT(8, signed), and drop ARROW:schema, which would say int32.
+        FooterRewrite.Rewrite(path, metadata =>
+        {
+            var annotated = metadata.Schema.Select(e => e.Type is null ? e
+                : FooterRewrite.With(FooterRewrite.With(e, nameof(SchemaElement.LogicalType),
+                    new LogicalType.IntType(8, IsSigned: true)), nameof(SchemaElement.ConvertedType), ConvertedType.Int8))
+                .ToList();
+            return FooterRewrite.With(
+                FooterRewrite.With(metadata, nameof(FileMetaData.Schema), annotated),
+                nameof(FileMetaData.KeyValueMetadata), null);
+        });
+
+        await using var file = new LocalRandomAccessFile(path);
+        await using var reader = new ParquetFileReader(file, ownsFile: false, new ParquetReadOptions { FixedListFastPath = true });
+        var ex = await Assert.ThrowsAsync<ParquetFormatException>(async () => (await reader.ReadRowGroupAsync(0)).Dispose());
+        Assert.Contains("'l.", ex.Message);
+        Assert.IsType<OverflowException>(ex.InnerException);
+    }
+
+    private static IArrowArray Widen(IArrowType type, long[] values)
+    {
+        switch (type)
+        {
+            case Int8Type:
+                var i8 = new Int8Array.Builder();
+                foreach (long v in values) i8.Append((sbyte)v);
+                return i8.Build();
+            case UInt8Type:
+                var u8 = new UInt8Array.Builder();
+                foreach (long v in values) u8.Append((byte)v);
+                return u8.Build();
+            case Int16Type:
+                var i16 = new Int16Array.Builder();
+                foreach (long v in values) i16.Append((short)v);
+                return i16.Build();
+            default:
+                var u16 = new UInt16Array.Builder();
+                foreach (long v in values) u16.Append((ushort)v);
+                return u16.Build();
+        }
+    }
+
+    private static object? Value(IArrowArray array, int i) => array switch
+    {
+        Int8Array a => a.GetValue(i),
+        UInt8Array a => a.GetValue(i),
+        Int16Array a => a.GetValue(i),
+        UInt16Array a => a.GetValue(i),
+        _ => throw new NotSupportedException(array.GetType().Name),
+    };
 }

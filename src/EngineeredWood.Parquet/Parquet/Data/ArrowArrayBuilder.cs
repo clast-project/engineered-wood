@@ -77,6 +77,20 @@ internal static class ArrowArrayBuilder
 
     private static IArrowArray BuildNonNullableDense(ColumnBuildState state, IArrowType arrowType, int numValues)
     {
+        // Int8/UInt8/Int16/UInt16 decode as INT32 and must be narrowed: handing the 4-byte buffer to a 1- or 2-byte
+        // array read [1, -2, 3] back as [1, 0, 0, 0] (#1084 review; reached through the fixed-list fast path).
+        switch (arrowType)
+        {
+            case Int8Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<sbyte>(s, t, n), numValues);
+            case UInt8Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<byte>(s, t, n), numValues);
+            case Int16Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<short>(s, t, n), numValues);
+            case UInt16Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<ushort>(s, t, n), numValues);
+        }
+
         // Non-nullable: all numValues values are present, buffer is already dense
         if (arrowType is BooleanType)
         {
