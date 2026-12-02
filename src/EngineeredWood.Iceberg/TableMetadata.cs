@@ -388,8 +388,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
             SchemaDefaults.Validate(schema);
 
         // v1's schema and partition-spec stand for the current schema and the default spec, and are written from them
-        // for v1. Kept as unmodelled properties, they would carry a stale copy into the table once it is upgraded.
-        if (AdditionalProperties is { } extra)
+        // for v1. Kept as unmodelled properties, they would carry a stale copy into the table once it is upgraded. In
+        // v2 and v3 they are not those aliases, so like any other unmodelled property they are kept.
+        if (FormatVersion == 1 && AdditionalProperties is { } extra)
         {
             extra.Remove("schema");
             extra.Remove("partition-spec");

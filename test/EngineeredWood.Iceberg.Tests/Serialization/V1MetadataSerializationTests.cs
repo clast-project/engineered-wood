@@ -75,6 +75,22 @@ public class V1MetadataSerializationTests
     [Theory]
     [InlineData(2)]
     [InlineData(3)]
+    public void V2AndV3_KeepUnmodelledPropertiesNamedLikeV1Fields(int formatVersion)
+    {
+        // Only v1's are the legacy aliases; in v2 and v3 they are unknown properties, which a rewrite keeps.
+        var node = System.Text.Json.Nodes.JsonNode.Parse(IcebergJsonSerializer.Serialize(Evolved(formatVersion)))!.AsObject();
+        node["schema"] = "kept";
+        node["partition-spec"] = 7;
+        var read = IcebergJsonSerializer.Deserialize<TableMetadata>(node.ToJsonString());
+
+        using var doc = JsonDocument.Parse(IcebergJsonSerializer.Serialize(read));
+        Assert.Equal("kept", doc.RootElement.GetProperty("schema").GetString());
+        Assert.Equal(7, doc.RootElement.GetProperty("partition-spec").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
     public void V2AndV3_KeepTheirSequenceNumbers_AndWriteNoV1Fields(int formatVersion)
     {
         using var doc = JsonDocument.Parse(IcebergJsonSerializer.Serialize(Evolved(formatVersion)));
