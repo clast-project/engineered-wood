@@ -40,6 +40,77 @@ internal static class RowGroupSchemaCheck
         CheckChildren(fields, fields, i => batch.Column(i), prefix: null, AllSlots, firstBatch: true);
     }
 
+    /// <summary>
+    /// Refuses a batch with an array, at any depth, whose type is not the one its field declares (#1080). Arrow does
+    /// not check this, and the writers take a column's Parquet type from the field and its values from the array, so
+    /// a mismatch is written as wrong data: a UInt8 array under an Int8 field wrote 128 into an INT(8, signed)
+    /// column, and an Int32 array under an Int64 field read its 4-byte buffer as 8-byte values.
+    /// </summary>
+    /// <remarks>
+    /// Must see the caller's batch, every batch, before anything else does: the normalizers rebuild every field from
+    /// its array's type when they rewrite any column, which would erase a mismatch in a sibling, and the held-batch
+    /// path checks a schema it has seen only for nulls. Compares types only, never values.
+    /// </remarks>
+    public static void EnsureArraysMatchFields(RecordBatch batch)
+    {
+        var fields = batch.Schema.FieldsList;
+        if (fields.Count != batch.ColumnCount)
+        {
+            throw new ArgumentException(
+                $"The batch's schema has {fields.Count} fields, but the batch has {batch.ColumnCount} columns.",
+                nameof(batch));
+        }
+
+        for (int i = 0; i < fields.Count; i++)
+            CheckArray(fields[i].DataType, batch.Column(i), fields[i].Name);
+    }
+
+    private static void CheckArray(IArrowType declared, IArrowArray array, string path)
+    {
+        var type = array.Data.DataType;
+        if (!SameType(declared, type))
+            throw ArrayTypeMismatch(path, declared, type);
+
+        // The array's own type agrees with its field; what remains is whether its children agree with it. MapArray
+        // derives from ListArray, so it comes first.
+        switch (array)
+        {
+            case StructArray sa:
+                var structFields = ((StructType)type).Fields;
+                if (sa.Fields.Count != structFields.Count)
+                {
+                    throw ArrayTypeMismatch(path, declared, type,
+                        $" (its type has {structFields.Count} fields, its array {sa.Fields.Count} children)");
+                }
+                for (int i = 0; i < structFields.Count; i++)
+                    CheckArray(structFields[i].DataType, sa.Fields[i], Join(path, structFields[i].Name));
+                return;
+            case MapArray ma:
+                var mapType = (MapType)type;
+                CheckArray(mapType.KeyField.DataType, ma.Keys, path + ".key");
+                CheckArray(mapType.ValueField.DataType, ma.Values, path + ".value");
+                return;
+            case ListArray la:
+                CheckArray(((ListType)type).ValueDataType, la.Values, path + ".element");
+                return;
+            case LargeListArray lla:
+                CheckArray(((LargeListType)type).ValueDataType, lla.Values, path + ".element");
+                return;
+            case FixedSizeListArray fa:
+                CheckArray(((FixedSizeListType)type).ValueDataType, fa.Values, path + ".element");
+                return;
+            case RunEndEncodedArray ree:
+                CheckArray(((RunEndEncodedType)type).ValuesDataType, ree.Values, path);
+                return;
+            case ExtensionArray ea:
+                CheckArray(((ExtensionType)type).StorageType, ea.Storage, path);
+                return;
+            case DictionaryArray da:
+                CheckArray(((DictionaryType)type).ValueType, da.Dictionary, path);
+                return;
+        }
+    }
+
     // The positions of an array that the writers actually encode, in the array's own index space (what IsNull
     // takes); null means every position. A slot under a null parent, or outside a list's offsets, is never
     // written, so a null there is harmless even in a required column. Computed only when a null check needs it.
@@ -75,13 +146,6 @@ internal static class RowGroupSchemaCheck
         Field expected, Field actual, IArrowArray? array, string path, WrittenSlots slots, bool firstBatch,
         bool alwaysRequired = false)
     {
-        // Arrow does not check that an array has its field's type (#1080). The writers take the column's Parquet
-        // type from the field and its values from the array, so a mismatch is written as wrong data: a UInt8 array
-        // under an Int8 field wrote 128 into an INT(8, signed) column, an Int32 array under an Int64 field read
-        // its 4-byte buffer as 8-byte values. Every array reaches the writers through here, at every depth.
-        if (array is not null && !SameType(actual.DataType, array.Data.DataType))
-            throw ArrayTypeMismatch(path, actual.DataType, array.Data.DataType);
-
         if ((alwaysRequired || !expected.IsNullable) && HasWrittenNull(array, slots))
         {
             if (firstBatch)
@@ -338,9 +402,10 @@ internal static class RowGroupSchemaCheck
             + "one schema, fixed by the first batch written; write a batch of a different shape to a new file.",
             "batch");
 
-    private static ArgumentException ArrayTypeMismatch(string path, IArrowType declared, IArrowType array) =>
+    private static ArgumentException ArrayTypeMismatch(
+        string path, IArrowType declared, IArrowType array, string? detail = null) =>
         new($"The batch's column '{path}' is declared {Describe(declared)} in its schema, but its array is "
-            + $"{Describe(array)}. Arrow does not check that the two agree, and the column cannot be written "
+            + $"{Describe(array)}{detail}. Arrow does not check that the two agree, and the column cannot be written "
             + "correctly when they do not; build the array with the field's type, or declare the field with the "
             + "array's.",
             "batch");
@@ -361,7 +426,11 @@ internal static class RowGroupSchemaCheck
         Time64Type t => $"time64[{t.Unit}]",
         DurationType d => $"duration[{d.Unit}]",
         FixedSizeBinaryType f => $"fixed_size_binary[{f.ByteWidth}]",
-        FixedSizeListType f => $"fixed_size_list[{f.ListSize}]",
+        FixedSizeListType f => $"fixed_size_list[{f.ListSize}]<{Describe(f.ValueDataType)}>",
+        ListType l => $"list<{Describe(l.ValueDataType)}>",
+        LargeListType l => $"large_list<{Describe(l.ValueDataType)}>",
+        MapType m => $"map<{Describe(m.KeyField.DataType)}, {Describe(m.ValueField.DataType)}>",
+        StructType s => $"struct<{string.Join(", ", s.Fields.Select(f => $"{f.Name}: {Describe(f.DataType)}"))}>",
         ExtensionType e => $"extension<{e.Name}>",
         _ => type.Name,
     };
