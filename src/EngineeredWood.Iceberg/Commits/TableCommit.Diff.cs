@@ -17,8 +17,9 @@ public sealed partial record TableCommit
     /// metadata and snapshot logs, <c>last-updated-ms</c>, <c>last-sequence-number</c>, <c>next-row-id</c>, and the
     /// last assigned field and partition ids.</para>
     /// <para>The updates come in this order: the table's uuid and format version; schemas, then specs, then sort
-    /// orders, each added (in <paramref name="updated"/>'s order) and then made current, by <c>-1</c> when the
-    /// current one is the last added; the location; properties set, then removed; encryption keys added; each new
+    /// orders, each added in id order and then made current, by <c>-1</c> when the current one is the last added
+    /// (a spec or sort order on a column the commit drops is added before the schemas, while it can still bind); the
+    /// location; properties set, then removed; encryption keys added; each new
     /// snapshot in sequence-number order followed by the refs that point at it, then the other refs that changed,
     /// then refs removed; statistics set and removed; snapshots removed (one update each, followed by their
     /// statistics); specs, schemas and encryption keys removed. Refs, properties and statistics follow
@@ -28,7 +29,10 @@ public sealed partial record TableCommit
     /// <param name="current">The table's metadata before the change, or <see langword="null"/> for a create.</param>
     /// <param name="updated">The metadata after it.</param>
     /// <exception cref="ArgumentException">The change has no Iceberg update: a schema, spec, sort order, snapshot or
-    /// encryption key that changed under an id it keeps, a sort order removed, or <c>stats-fields</c> changed.</exception>
+    /// encryption key that changed under an id it keeps; a schema, spec or sort order added under an id a server would
+    /// not give it, or the same as one the table has; a sort order removed; a current snapshot that is not
+    /// <c>main</c>'s; a snapshot left with several statistics files that changed; or <c>stats-fields</c>
+    /// changed.</exception>
     public static TableCommit Diff(TableMetadata? current, TableMetadata updated)
     {
         if (updated is null) throw new ArgumentNullException(nameof(updated));
@@ -135,9 +139,45 @@ public sealed partial record TableCommit
                     _updates.Add(new TableUpdate.UpgradeFormatVersion(updated.FormatVersion));
             }
 
+            // The current snapshot is main's: a server moves it only by setting main.
+            long? currentSnapshot = updated.CurrentSnapshotId is { } c && c >= 0 ? c : null;
+            long? main = Refs(updated).TryGetValue(SnapshotRefs.MainBranch, out var mainRef) ? mainRef.SnapshotId : null;
+            if (currentSnapshot != main)
+                throw Inexpressible(
+                    $"its current snapshot ({currentSnapshot?.ToString() ?? "none"}) is not main's ({main?.ToString() ?? "none"})");
+
+            // A spec or sort order this commit adds on a column it also drops goes before the schema change, while the
+            // column is there to bind it to, as a transaction that made them in that order sent them.
+            var schema = updated.Schemas.FirstOrDefault(s => s.SchemaId == updated.CurrentSchemaId);
+            bool Binds(int sourceId) => schema is null || MetadataBuilder.FindType(schema, sourceId) is not null;
+            var specs = Added(current?.PartitionSpecs, updated.PartitionSpecs, s => s.SpecId,
+                (a, b) => Json(a) == Json(b), "partition spec");
+            var orders = Added(current?.SortOrders, updated.SortOrders, o => o.OrderId,
+                (a, b) => Json(a) == Json(b), "sort order");
+            var earlySpecs = specs.Where(s => s.Fields.Any(f => f.Transform is not VoidTransform && !Binds(f.SourceId))).ToList();
+            var earlyOrders = orders.Where(o => o.Fields.Any(f => !Binds(f.SourceId))).ToList();
+
+            var specIds = new SpecIds(current);
+            var orderIds = new OrderIds(current);
+            foreach (var spec in earlySpecs)
+                AddSpec(spec, specIds);
+            foreach (var order in earlyOrders)
+                AddOrder(order, orderIds);
             Schemas();
-            Specs();
-            SortOrders();
+            foreach (var spec in specs.Except(earlySpecs))
+                AddSpec(spec, specIds);
+            if (current is null || current.DefaultSpecId != updated.DefaultSpecId)
+                _updates.Add(new TableUpdate.SetDefaultSpec(
+                    updated.DefaultSpecId == specIds.LastAdded ? TableUpdate.LastAdded : updated.DefaultSpecId));
+            foreach (var order in orders.Except(earlyOrders))
+                AddOrder(order, orderIds);
+            var kept = new HashSet<int>(updated.SortOrders.Select(o => o.OrderId));
+            if ((current?.SortOrders ?? []).Select(o => (int?)o.OrderId).FirstOrDefault(id => !kept.Contains(id!.Value)) is { } removed)
+                throw Inexpressible($"sort order {removed} was removed");
+            if (current is null || current.DefaultSortOrderId != updated.DefaultSortOrderId)
+                _updates.Add(new TableUpdate.SetDefaultSortOrder(
+                    updated.DefaultSortOrderId == orderIds.LastAdded ? TableUpdate.LastAdded : updated.DefaultSortOrderId));
+
             if (current?.Location != updated.Location)
                 _updates.Add(new TableUpdate.SetLocation(updated.Location));
             Properties();
@@ -148,25 +188,48 @@ public sealed partial record TableCommit
             RemovedSpecsAndSchemas();
             EncryptionKeys(added: false);
 
-            if (current is not null && Json(current.StatsFields) != Json(updated.StatsFields))
+            // No update carries stats-fields, a create's included.
+            if (Json(NonEmpty(current?.StatsFields)) != Json(NonEmpty(updated.StatsFields)))
                 throw Inexpressible("its stats-fields changed");
             return _updates;
         }
 
+        private static IReadOnlyList<T>? NonEmpty<T>(IReadOnlyList<T>? items) => items is { Count: > 0 } ? items : null;
+
+        /// <summary>The items <paramref name="after"/> adds, in id order (the order a server gives them ids in), having
+        /// checked those it keeps are unchanged.</summary>
+        private static List<T> Added<T>(IReadOnlyList<T>? before, IReadOnlyList<T> after, Func<T, int> id,
+            Func<T, T, bool> same, string what)
+        {
+            var existing = (before ?? []).ToDictionary(id);
+            var added = new List<T>();
+            foreach (var item in after)
+            {
+                if (!existing.TryGetValue(id(item), out var old))
+                    added.Add(item);
+                else if (!same(old, item))
+                    throw Inexpressible($"{what} {id(item)} changed");
+            }
+            return added.OrderBy(id).ToList();
+        }
+
         private void Schemas()
         {
-            var before = (current?.Schemas ?? []).ToDictionary(s => s.SchemaId);
+            var schemas = Added(current?.Schemas, updated.Schemas, s => s.SchemaId, MetadataBuilder.SameSchema, "schema");
+            // Java's builder: an identical schema's id, or the next after the current one and every other.
+            var known = new List<Schema>(current?.Schemas ?? []);
+            int next = known.Aggregate(current?.CurrentSchemaId ?? 0, (n, s) => s.SchemaId >= n ? s.SchemaId + 1 : n);
             int? lastAdded = null;
-            foreach (var schema in updated.Schemas)
+            foreach (var schema in schemas)
             {
-                if (before.TryGetValue(schema.SchemaId, out var existing))
-                {
-                    if (!MetadataBuilder.SameSchema(existing, schema))
-                        throw Inexpressible($"schema {schema.SchemaId} changed");
-                    continue;
-                }
+                if (known.FirstOrDefault(s => MetadataBuilder.SameSchema(s, schema)) is { } same)
+                    throw Inexpressible($"schema {schema.SchemaId} is schema {same.SchemaId} again, whose id a server reuses");
+                if (schema.SchemaId != next)
+                    throw Inexpressible($"schema {schema.SchemaId} would be added as schema {next}");
                 _updates.Add(new TableUpdate.AddSchema(schema));
+                known.Add(schema);
                 lastAdded = schema.SchemaId;
+                next = schema.SchemaId + 1;
             }
 
             if (current is null || current.CurrentSchemaId != updated.CurrentSchemaId)
@@ -174,50 +237,43 @@ public sealed partial record TableCommit
                     updated.CurrentSchemaId == lastAdded ? TableUpdate.LastAdded : updated.CurrentSchemaId));
         }
 
-        private void Specs()
+        /// <summary>The ids Java's builder gives specs: a compatible spec's, or the next after every other.</summary>
+        private sealed class SpecIds(TableMetadata? current)
         {
-            var before = (current?.PartitionSpecs ?? []).ToDictionary(s => s.SpecId);
-            int? lastAdded = null;
-            foreach (var spec in updated.PartitionSpecs)
-            {
-                if (before.TryGetValue(spec.SpecId, out var existing))
-                {
-                    if (Json(existing) != Json(spec))
-                        throw Inexpressible($"partition spec {spec.SpecId} changed");
-                    continue;
-                }
-                _updates.Add(new TableUpdate.AddPartitionSpec(spec));
-                lastAdded = spec.SpecId;
-            }
-
-            if (current is null || current.DefaultSpecId != updated.DefaultSpecId)
-                _updates.Add(new TableUpdate.SetDefaultSpec(
-                    updated.DefaultSpecId == lastAdded ? TableUpdate.LastAdded : updated.DefaultSpecId));
+            public readonly List<PartitionSpec> Known = [.. current?.PartitionSpecs ?? []];
+            public int? LastAdded;
         }
 
-        private void SortOrders()
+        private void AddSpec(PartitionSpec spec, SpecIds ids)
         {
-            var before = (current?.SortOrders ?? []).ToDictionary(o => o.OrderId);
-            int? lastAdded = null;
-            foreach (var order in updated.SortOrders)
-            {
-                if (before.TryGetValue(order.OrderId, out var existing))
-                {
-                    if (Json(existing) != Json(order))
-                        throw Inexpressible($"sort order {order.OrderId} changed");
-                    continue;
-                }
-                _updates.Add(new TableUpdate.AddSortOrder(order));
-                lastAdded = order.OrderId;
-            }
+            if (ids.Known.FirstOrDefault(s => PartitionSpecUpdate.Compatible(s.Fields, spec.Fields)) is { } same)
+                throw Inexpressible($"partition spec {spec.SpecId} has spec {same.SpecId}'s fields, whose id a server reuses");
+            int next = ids.Known.Aggregate(0, (n, s) => s.SpecId >= n ? s.SpecId + 1 : n);
+            if (spec.SpecId != next)
+                throw Inexpressible($"partition spec {spec.SpecId} would be added as spec {next}");
+            _updates.Add(new TableUpdate.AddPartitionSpec(spec));
+            ids.Known.Add(spec);
+            ids.LastAdded = spec.SpecId;
+        }
 
-            var kept = new HashSet<int>(updated.SortOrders.Select(o => o.OrderId));
-            if (before.Keys.Where(id => !kept.Contains(id)).Select(id => (int?)id).FirstOrDefault() is { } removed)
-                throw Inexpressible($"sort order {removed} was removed");
+        /// <summary>The ids Java's builder gives sort orders: 0 for unsorted, a same order's, or the next after every
+        /// other from 1.</summary>
+        private sealed class OrderIds(TableMetadata? current)
+        {
+            public readonly List<SortOrder> Known = [.. current?.SortOrders ?? []];
+            public int? LastAdded;
+        }
 
-            if (current is null || current.DefaultSortOrderId != updated.DefaultSortOrderId)
-                _updates.Add(new TableUpdate.SetDefaultSortOrder(
-                    updated.DefaultSortOrderId == lastAdded ? TableUpdate.LastAdded : updated.DefaultSortOrderId));
+        private void AddOrder(SortOrder order, OrderIds ids)
+        {
+            if (ids.Known.FirstOrDefault(o => MetadataBuilder.SameOrder(o, order)) is { } same)
+                throw Inexpressible($"sort order {order.OrderId} is sort order {same.OrderId} again, whose id a server reuses");
+            int next = order.Fields.Count == 0 ? 0 : ids.Known.Aggregate(1, (n, o) => o.OrderId >= n ? o.OrderId + 1 : n);
+            if (order.OrderId != next)
+                throw Inexpressible($"sort order {order.OrderId} would be added as sort order {next}");
+            _updates.Add(new TableUpdate.AddSortOrder(order));
+            ids.Known.Add(order);
+            ids.LastAdded = order.OrderId;
         }
 
         private void Properties()
@@ -296,25 +352,32 @@ public sealed partial record TableCommit
 
         private void Statistics()
         {
-            var kept = new HashSet<long>(updated.Snapshots.Select(s => s.SnapshotId));
+            Statistics(current?.Statistics, updated.Statistics, s => s.SnapshotId,
+                s => new TableUpdate.SetStatistics(s), id => new TableUpdate.RemoveStatistics(id), "statistics");
+            Statistics(current?.PartitionStatistics, updated.PartitionStatistics, s => s.SnapshotId,
+                s => new TableUpdate.SetPartitionStatistics(s), id => new TableUpdate.RemovePartitionStatistics(id),
+                "partition statistics");
+        }
 
-            var before = BySnapshot(current?.Statistics, s => s.SnapshotId);
-            var after = BySnapshot(updated.Statistics, s => s.SnapshotId);
-            foreach (var statistics in after.Values)
-                if (!before.TryGetValue(statistics.SnapshotId, out var old) || Json(old) != Json(statistics))
-                    _updates.Add(new TableUpdate.SetStatistics(statistics));
+        /// <summary>Each snapshot's files, compared whole: setting one replaces every file a snapshot has (metadata
+        /// from elsewhere may list several), so a snapshot left with several cannot be set.</summary>
+        private void Statistics<T>(IReadOnlyList<T>? beforeList, IReadOnlyList<T>? afterList, Func<T, long> snapshotId,
+            Func<T, TableUpdate> set, Func<long, TableUpdate> remove, string what)
+        {
+            var kept = new HashSet<long>(updated.Snapshots.Select(s => s.SnapshotId));
+            var before = BySnapshot(beforeList, snapshotId);
+            var after = BySnapshot(afterList, snapshotId);
+            foreach (var (id, files) in after)
+            {
+                if (before.TryGetValue(id, out var old) && old.Select(Json).SequenceEqual(files.Select(Json)))
+                    continue;
+                if (files.Count > 1)
+                    throw Inexpressible($"snapshot {id} has {files.Count} {what} files");
+                _updates.Add(set(files[0]));
+            }
             foreach (var id in before.Keys)
                 if (!after.ContainsKey(id) && kept.Contains(id))
-                    _updates.Add(new TableUpdate.RemoveStatistics(id));
-
-            var partitionBefore = BySnapshot(current?.PartitionStatistics, s => s.SnapshotId);
-            var partitionAfter = BySnapshot(updated.PartitionStatistics, s => s.SnapshotId);
-            foreach (var statistics in partitionAfter.Values)
-                if (!partitionBefore.TryGetValue(statistics.SnapshotId, out var old) || Json(old) != Json(statistics))
-                    _updates.Add(new TableUpdate.SetPartitionStatistics(statistics));
-            foreach (var id in partitionBefore.Keys)
-                if (!partitionAfter.ContainsKey(id) && kept.Contains(id))
-                    _updates.Add(new TableUpdate.RemovePartitionStatistics(id));
+                    _updates.Add(remove(id));
         }
 
         /// <summary>As Java's builder records an expiry: each snapshot alone, then the statistics it took with it.</summary>
@@ -366,13 +429,17 @@ public sealed partial record TableCommit
                 : new Dictionary<string, SnapshotRef>();
         }
 
-        /// <summary>The first entry for each snapshot (a table may list one twice; the server keeps one).</summary>
-        private static Dictionary<long, T> BySnapshot<T>(IReadOnlyList<T>? items, Func<T, long> snapshotId)
+        /// <summary>Each snapshot's entries (a table from elsewhere may list several), in the order the snapshots are
+        /// first listed: a dictionary only added to enumerates in insertion order.</summary>
+        private static Dictionary<long, List<T>> BySnapshot<T>(IReadOnlyList<T>? items, Func<T, long> snapshotId)
         {
-            var result = new Dictionary<long, T>();
+            var result = new Dictionary<long, List<T>>();
             foreach (var item in items ?? [])
-                if (!result.ContainsKey(snapshotId(item)))
-                    result.Add(snapshotId(item), item);
+            {
+                if (!result.TryGetValue(snapshotId(item), out var group))
+                    result.Add(snapshotId(item), group = []);
+                group.Add(item);
+            }
             return result;
         }
 

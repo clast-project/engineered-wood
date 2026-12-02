@@ -777,7 +777,7 @@ internal sealed class MetadataBuilder
         return text.Append(']').ToString();
     }
 
-    private static IcebergType? FindType(Schema schema, int id)
+    internal static IcebergType? FindType(Schema schema, int id)
     {
         return Find(schema.Fields);
 

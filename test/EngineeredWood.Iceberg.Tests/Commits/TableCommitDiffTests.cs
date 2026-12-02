@@ -238,6 +238,126 @@ public class TableCommitDiffTests
         Assert.StartsWith("Cannot express this change as Iceberg table updates: snapshot 2 changed.", ex.Message);
     }
 
+    [Fact]
+    public void Diff_RefusesStatsFieldsOnACreate()
+    {
+        var md = Table() with { StatsFields = [new StatsField(1000, "value-count")] };
+
+        var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(null, md));
+        Assert.StartsWith("Cannot express this change as Iceberg table updates: its stats-fields changed.", ex.Message);
+    }
+
+    [Fact]
+    public void Diff_RefusesAnIdAServerWouldNotGive()
+    {
+        var md = Table();
+        var spec = new PartitionSpec(0, [new PartitionField(1, 1000, "id", Transform.Identity)]);
+
+        // add-schema, add-spec and add-sort-order take the next id (or an identical item's), not the one sent.
+        Assert.Contains("schema 7 would be added as schema 0",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(null, md with
+            {
+                Schemas = [md.Schemas[0] with { SchemaId = 7 }],
+                CurrentSchemaId = 7,
+            })).Message);
+        Assert.Contains("partition spec 2 would be added as spec 1",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
+            {
+                PartitionSpecs = [.. md.PartitionSpecs, spec with { SpecId = 2 }],
+            })).Message);
+        Assert.Contains("schema 1 is schema 0 again",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
+            {
+                Schemas = [md.Schemas[0], md.Schemas[0] with { SchemaId = 1 }],
+            })).Message);
+        Assert.Contains("sort order 2 would be added as sort order 1",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with
+            {
+                SortOrders = [.. md.SortOrders, new SortOrder(2, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+            })).Message);
+    }
+
+    [Fact]
+    public void Diff_AddsInIdOrder()
+    {
+        var md = Table();
+        var specs = new[] { "id", "id_bucket" }.Select((name, i) => new PartitionSpec(i + 1,
+            [new PartitionField(1, 1000, name, i == 0 ? Transform.Identity : Transform.Bucket(4))])).ToArray();
+        var updated = md with { PartitionSpecs = [md.PartitionSpecs[0], specs[1], specs[0]], LastPartitionId = 1000 };
+
+        Assert.Equal([1, 2], TableCommit.Diff(md, updated).Updates.OfType<TableUpdate.AddPartitionSpec>().Select(a => a.Spec.SpecId));
+        CommitRoundTrip.Check(md, updated);
+    }
+
+    [Fact]
+    public void Diff_AddsASpecOnAColumnItDropsBeforeTheSchema()
+    {
+        // One transaction: partition by cat, revert to unpartitioned, drop cat. The spec it added binds only before the
+        // drop, so it is sent first, as Java's transaction sends it.
+        var md = TableMetadata.Create(new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "cat", IcebergType.String, false),
+        ]), location: "file:/t");
+        var partitioned = new PartitionSpecUpdate(md).AddField("cat").Apply();
+        var reverted = new PartitionSpecUpdate(partitioned).RemoveField("cat").Apply();
+        var updated = new SchemaUpdate(reverted).DropColumn("cat").Apply();
+        Assert.Equal(0, updated.DefaultSpecId);
+        Assert.Equal(2, updated.PartitionSpecs.Count);
+
+        var updates = TableCommit.Diff(md, updated).Updates;
+        Assert.IsType<TableUpdate.AddPartitionSpec>(updates[0]);
+        Assert.IsType<TableUpdate.AddSchema>(updates[1]);
+        CommitRoundTrip.Check(md, updated);
+    }
+
+    [Fact]
+    public void Diff_RefusesACurrentSnapshotMainDoesNotHold()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2) });
+
+        var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, md with { CurrentSnapshotId = 1 }));
+        Assert.StartsWith(
+            "Cannot express this change as Iceberg table updates: its current snapshot (1) is not main's (2).", ex.Message);
+    }
+
+    [Fact]
+    public void RollbackAndCherryPick_MoveMain()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2, minSnapshotsToKeep: 5) });
+
+        var rolledBack = TimeTravel.Rollback(md, 1);
+        Assert.Equal(SnapshotRef.Branch(1, minSnapshotsToKeep: 5), rolledBack.Refs["main"]);
+        Assert.Equal(1, rolledBack.CurrentSnapshotId);
+        Assert.Equal(1, rolledBack.SnapshotLog[^1].SnapshotId);
+        CommitRoundTrip.Check(md, rolledBack);
+
+        var picked = TimeTravel.CherryPick(rolledBack, 2);
+        Assert.Equal(picked.CurrentSnapshotId, picked.Refs["main"].SnapshotId);
+        Assert.Equal(5, picked.Refs["main"].MinSnapshotsToKeep);
+        Assert.Equal(picked.CurrentSnapshotId, picked.SnapshotLog[^1].SnapshotId);
+        CommitRoundTrip.Check(rolledBack, picked);
+    }
+
+    [Fact]
+    public void Diff_ReplacesASnapshotsDuplicateStatistics()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2) });
+        var a = new StatisticsFile(2, "file:/t/metadata/a.stats", 10, 5, []);
+        var b = a with { StatisticsPath = "file:/t/metadata/b.stats" };
+        var c = a with { StatisticsPath = "file:/t/metadata/c.stats" };
+        var both = md with { Statistics = [a, b] };
+
+        // Setting one file replaces every file the snapshot has.
+        var one = both with { Statistics = [a] };
+        Assert.Equal([new TableUpdate.SetStatistics(a)], TableCommit.Diff(both, one).Updates);
+        CommitRoundTrip.Check(both, one);
+        // Two files cannot be set, but two left as they were need no update.
+        Assert.Contains("snapshot 2 has 2 statistics files",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(both, both with { Statistics = [a, c] })).Message);
+        Assert.Equal([new TableUpdate.SetLocation("file:/u")], TableCommit.Diff(both, both with { Location = "file:/u" }).Updates);
+    }
+
     private static TableMetadata Table(IReadOnlyDictionary<string, SnapshotRef>? refs = null)
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]), location: "file:/t");
