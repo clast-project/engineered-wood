@@ -23,18 +23,28 @@ public static class SnapshotRefs
     {
         ValidateSnapshotExists(metadata, snapshotId);
 
-        var refs = metadata.Refs.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-        refs[name] = SnapshotRef.Branch(snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs);
+        // As Java's TableMetadata.Builder sets a ref: the same ref again is no change.
+        var branch = SnapshotRef.Branch(snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs);
+        if (metadata.Refs.TryGetValue(name, out var existing) && existing == branch)
+            return metadata;
 
+        var refs = metadata.Refs.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
+        refs[name] = branch;
+
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var result = metadata with
         {
             Refs = refs,
-            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            LastUpdatedMs = now,
         };
 
-        // Setting the main branch also updates current-snapshot-id
+        // Setting the main branch makes its snapshot current, and the snapshot log records that, as in Java.
         if (name == MainBranch)
-            result = result with { CurrentSnapshotId = snapshotId };
+            result = result with
+            {
+                CurrentSnapshotId = snapshotId,
+                SnapshotLog = [.. metadata.SnapshotLog, new SnapshotLogEntry(now, snapshotId)],
+            };
 
         return result;
     }

@@ -17,7 +17,7 @@ namespace EngineeredWood.Iceberg;
 /// <param name="Requirements">What the table's current metadata must meet.</param>
 /// <param name="Updates">The changes, applied in order.</param>
 [JsonConverter(typeof(TableCommitConverter))]
-public sealed record TableCommit(IReadOnlyList<TableRequirement> Requirements, IReadOnlyList<TableUpdate> Updates)
+public sealed partial record TableCommit(IReadOnlyList<TableRequirement> Requirements, IReadOnlyList<TableUpdate> Updates)
 {
     /// <summary>
     /// <para>Checks the requirements against <paramref name="current"/> and applies the updates to it, as Iceberg

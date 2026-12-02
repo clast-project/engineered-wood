@@ -8,7 +8,8 @@ namespace EngineeredWood.Iceberg.Tests.Lineage;
 
 /// <summary>
 /// An <see cref="ICatalog"/> that checks every commit with <see cref="LineageValidator"/> before passing it to the
-/// catalog it wraps, so a commit that breaks row lineage fails the test that made it and is never written. Tests
+/// catalog it wraps, so a commit that breaks row lineage fails the test that made it and is never written. Once the
+/// catalog takes a commit (or a create), <see cref="CommitRoundTrip"/> checks it can be sent as REST updates. Tests
 /// build catalogs through <see cref="TestCatalogs"/>, and <c>CatalogConstructionTests</c> fails if one does not.
 /// </summary>
 internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : ICatalog
@@ -37,10 +38,14 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
     public Task<IReadOnlyList<TableIdentifier>> ListTablesAsync(Namespace ns, CancellationToken ct = default) =>
         Inner.ListTablesAsync(ns, ct);
 
-    public Task<Table> CreateTableAsync(
+    public async Task<Table> CreateTableAsync(
         TableIdentifier identifier, Schema schema, PartitionSpec? spec = null, SortOrder? sortOrder = null,
-        string? location = null, IReadOnlyDictionary<string, string>? properties = null, CancellationToken ct = default) =>
-        Inner.CreateTableAsync(identifier, schema, spec, sortOrder, location, properties, ct);
+        string? location = null, IReadOnlyDictionary<string, string>? properties = null, CancellationToken ct = default)
+    {
+        var table = await Inner.CreateTableAsync(identifier, schema, spec, sortOrder, location, properties, ct).ConfigureAwait(false);
+        CommitRoundTrip.Check(null, table.Metadata);
+        return table;
+    }
 
     public Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default) =>
         Inner.LoadTableAsync(identifier, ct);
@@ -58,7 +63,9 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
     {
         if (baseTable is not null && newMetadata is not null)
             await LineageValidator.ValidateAsync(resolver, baseTable.Metadata, newMetadata).ConfigureAwait(false);
-        return await Inner.CommitTableAsync(baseTable!, newMetadata!, ct).ConfigureAwait(false);
+        var committed = await Inner.CommitTableAsync(baseTable!, newMetadata!, ct).ConfigureAwait(false);
+        CommitRoundTrip.Check(baseTable!.Metadata, newMetadata!);
+        return committed;
     }
 }
 

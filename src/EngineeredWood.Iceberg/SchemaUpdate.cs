@@ -345,14 +345,22 @@ public sealed class SchemaUpdate
         PartitionSpecUpdate.ThrowIfIncompatible(
             _metadata.PartitionSpecs.First(s => s.SpecId == _metadata.DefaultSpecId).Fields, newSchema);
 
+        // As Java's TableMetadata.Builder adds it: a schema identical to one the table has takes that one's id rather
+        // than a new one (dropping a column just added makes the earlier schema current again), and the current
+        // schema with no new column id is no change at all.
+        var existing = _metadata.Schemas.FirstOrDefault(s => MetadataBuilder.SameSchema(s, newSchema));
+        if (existing is not null && existing.SchemaId == _metadata.CurrentSchemaId && _nextColumnId == _metadata.LastColumnId)
+            return _metadata;
+
         var schemas = _metadata.Schemas.ToList();
-        schemas.Add(newSchema);
+        if (existing is null)
+            schemas.Add(newSchema);
 
         return _metadata with
         {
             LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             LastColumnId = _nextColumnId,
-            CurrentSchemaId = newSchemaId,
+            CurrentSchemaId = existing?.SchemaId ?? newSchemaId,
             Schemas = schemas,
         };
     }

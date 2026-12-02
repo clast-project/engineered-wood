@@ -296,13 +296,14 @@ public class ConflictMatrixTests : IDisposable
             case "concurrent-replace":
             {
                 // EW has no compaction producer: the same files change as Java's RewriteFiles changes them, and the
-                // snapshot is then labelled "replace", as Java labels it.
-                var t = await new OverwriteFiles(_resolver).DeleteFile(F2).AddFile(DataFile("f2c", 1, 5, 11, 15)).CommitAsync(catalog, _id);
-                var snapshots = t.Metadata.Snapshots.Select(s => s.SnapshotId != t.Metadata.CurrentSnapshotId ? s : s with
+                // snapshot is labelled "replace", as Java labels it, before it is committed.
+                var before = await catalog.LoadTableAsync(_id);
+                var md = await new OverwriteFiles(_resolver).DeleteFile(F2).AddFile(DataFile("f2c", 1, 5, 11, 15)).ApplyAsync(before.Metadata);
+                var snapshots = md.Snapshots.Select(s => s.SnapshotId != md.CurrentSnapshotId ? s : s with
                 {
                     Summary = s.Summary.Where(kv => kv.Key != "operation").Append(new KeyValuePair<string, string>("operation", "replace")).ToDictionary(kv => kv.Key, kv => kv.Value),
                 }).ToList();
-                await catalog.CommitTableAsync(t, t.Metadata with { Snapshots = snapshots });
+                await catalog.CommitTableAsync(before, md with { Snapshots = snapshots });
                 return s0;
             }
             case "rewritten-delete-manifest":

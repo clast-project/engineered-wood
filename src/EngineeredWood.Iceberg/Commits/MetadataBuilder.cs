@@ -861,7 +861,7 @@ internal sealed class MetadataBuilder
 
     /// <summary>Whether two defaults are the same value, as Java compares its parsed literals: <c>"a"</c> and
     /// <c>"\u0061"</c> are one string. A default this library cannot parse as a value (a nested type's) compares by
-    /// its JSON.</summary>
+    /// its JSON, and so does one outside what .NET's types hold (a date past the year 9999).</summary>
     private static bool SameDefault(IcebergType type, JsonElement? a, JsonElement? b)
     {
         bool aNull = a is null || a.Value.ValueKind == JsonValueKind.Null;
@@ -870,8 +870,15 @@ internal sealed class MetadataBuilder
             return aNull && bNull;
         if (type is NestedType)
             return a!.Value.GetRawText() == b!.Value.GetRawText();
-        if (!SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value)))
-            return false;
+        try
+        {
+            if (!SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value)))
+                return false;
+        }
+        catch (NotSupportedException)
+        {
+            return a!.Value.GetRawText() == b!.Value.GetRawText();
+        }
         // Java compares a float or double default with Float.equals or Double.equals, which tell 0.0 from -0.0; .NET's
         // Equals does not. The values are equal here, so they differ only as zeros of two signs, which the text's sign
         // tells (.NET Framework's parser reads "-0.0" as 0.0).
