@@ -141,7 +141,9 @@ public class RestModelOracle {
         + snapshot(1001, 1000L, 2L, 1700000002000L, null, null) + "],"
         + "'statistics':[{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/stats-1000a.puffin','file-size-in-bytes':100,"
         + "'file-footer-size-in-bytes':20,'blob-metadata':[]},{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/stats-1000b.puffin',"
-        + "'file-size-in-bytes':101,'file-footer-size-in-bytes':21,'blob-metadata':[]}]," + LOGS + "}");
+        + "'file-size-in-bytes':101,'file-footer-size-in-bytes':21,'blob-metadata':[]}],"
+        + "'partition-statistics':[{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/pstats-1000a.parquet','file-size-in-bytes':50},"
+        + "{'snapshot-id':1000,'statistics-path':'file:/wh/db/t/metadata/pstats-1000b.parquet','file-size-in-bytes':51}]," + LOGS + "}");
     // Write defaults, for comparing a schema whose defaults are spelled differently.
     base("v3-defaults", "{'format-version':3,'table-uuid':'9c12d441-03fe-4693-9a96-a0705ddf69c1','location':'file:/wh/db/t',"
         + "'last-updated-ms':1700000002000,'last-column-id':3,'current-schema-id':0,'schemas':[" + SCHEMA_DEFAULTS + "],"
@@ -449,6 +451,9 @@ public class RestModelOracle {
     apply("set-statistics replaces every file of the snapshot", "v2-dup-stats", "", "{'action':'set-statistics','statistics':"
         + STATS_1001.replace("'snapshot-id':1001", "'snapshot-id':1000").replace("stats-1001", "stats-1000c") + "}");
     apply("remove-statistics removes every file of the snapshot", "v2-dup-stats", "", "{'action':'remove-statistics','snapshot-id':1000}");
+    apply("set-partition-statistics replaces every file of the snapshot", "v2-dup-stats", "", "{'action':'set-partition-statistics','partition-statistics':"
+        + PSTATS_1001.replace("'snapshot-id':1001", "'snapshot-id':1000").replace("pstats-1001", "pstats-1000c") + "}");
+    apply("remove-partition-statistics removes every file of the snapshot", "v2-dup-stats", "", "{'action':'remove-partition-statistics','snapshot-id':1000}");
 
     // assign-uuid and upgrade-format-version
     apply("assign-uuid same", "v2", "", "{'action':'assign-uuid','uuid':" + UUID + "}");
