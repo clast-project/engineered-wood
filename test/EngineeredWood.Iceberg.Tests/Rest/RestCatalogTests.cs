@@ -104,19 +104,24 @@ public class RestCatalogTests
             LastSequenceNumber = 1,
         };
 
-        // An append with a property change; and a snapshot added off main.
-        foreach (var updated in new[]
-                 {
-                     appended with { Properties = new Dictionary<string, string>(appended.Properties) { ["k"] = "v" } },
-                     appended with { CurrentSnapshotId = null, Refs = new Dictionary<string, SnapshotRef> { ["b"] = SnapshotRef.Branch(42) } },
-                 })
+        // An append with a property change; a snapshot added off main; and one added while main moves to another.
+        var older = snapshot with { SnapshotId = 41, TimestampMs = loaded.LastUpdatedMs };
+        var cases = new[]
+        {
+            (loaded, appended with { Properties = new Dictionary<string, string>(appended.Properties) { ["k"] = "v" } }),
+            (loaded, appended with { CurrentSnapshotId = null, Refs = new Dictionary<string, SnapshotRef> { ["b"] = SnapshotRef.Branch(42) } }),
+            (loaded with { Snapshots = [older], LastSequenceNumber = 1 },
+             appended with { Snapshots = [older, snapshot with { SequenceNumber = 2 }], CurrentSnapshotId = 41, LastSequenceNumber = 2,
+                             Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(41) } }),
+        };
+        foreach (var (current, updated) in cases)
         {
             // The server writes it, then fails.
             var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, load: () => updated);
             using var catalog = await Connect(handler);
             var table = await catalog.LoadTableAsync(Id);
             handler.Load = () => updated;
-            await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), updated));
+            await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, current, "m0"), updated));
         }
     }
 
