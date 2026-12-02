@@ -267,8 +267,11 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <summary>User-defined key-value properties for this table.</summary>
     public IReadOnlyDictionary<string, string> Properties { get => _properties; init => _properties = value ?? new Dictionary<string, string>(); }
 
-    /// <summary>The snapshot ID of the current table state, or <see langword="null"/> if no snapshots exist.</summary>
-    public long? CurrentSnapshotId { get; init; }
+    /// <summary>The snapshot ID of the current table state, or <see langword="null"/> if no snapshots exist. Read
+    /// from metadata, Iceberg Java's <c>-1</c> for none (what v1 and v2 writers write) is <see langword="null"/>.</summary>
+    public long? CurrentSnapshotId { get => _currentSnapshotId; init => _currentSnapshotId = value; }
+
+    private long? _currentSnapshotId;
 
     /// <summary>All snapshots in this table's history.</summary>
     public IReadOnlyList<Snapshot> Snapshots { get => _snapshots; init => _snapshots = value ?? []; }
@@ -385,6 +388,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     void IJsonOnDeserialized.OnDeserialized()
     {
         ThrowIfUnsupportedVersion("read");
+        // Java writes -1 for no current snapshot (and its parser reads it so); it names no snapshot.
+        if (_currentSnapshotId == -1)
+            _currentSnapshotId = null;
         // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)

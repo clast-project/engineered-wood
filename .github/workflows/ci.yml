@@ -308,6 +308,40 @@ jobs:
           "$exe" version
           echo "EW_ICEBERG_GO_DRIVER=$exe" >> "$GITHUB_ENV"
 
+      # The Iceberg REST tier (test/EngineeredWood.Iceberg.Tests/Rest/RestFixture.cs) runs Iceberg Java 1.12.0's own
+      # REST server, RESTCatalogServer. No fat jar or 1.12.0 Docker image is published, so
+      # TestData/rest-fixture/setup.sh fetches its classpath with Maven (41 jars, ~80 MB, ~10 s) and compiles the
+      # test-only LocalFileIO (the server's Hadoop FileIO needs winutils, which Windows runners lack). The result is
+      # cached on those sources. The tests start the server per class (~1.5 s) and need Java 17 or later.
+      - name: Setup Java (Iceberg REST fixture)
+        if: steps.icego.outputs.needed == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore Iceberg REST fixture from cache
+        id: rest-fixture-cache
+        if: steps.icego.outputs.needed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\iceberg-rest-fixture
+          key: iceberg-rest-fixture-${{ runner.os }}-${{ hashFiles('test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/*') }}
+
+      - name: Build Iceberg REST fixture
+        if: steps.icego.outputs.needed == 'true' && steps.rest-fixture-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/setup.sh "$RUNNER_TEMP/iceberg-rest-fixture"
+
+      - name: Use Iceberg REST fixture
+        if: steps.icego.outputs.needed == 'true'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/iceberg-rest-fixture"
+          ls "$dir/jars" | wc -l
+          test -f "$dir/classes/ew/fixture/LocalFileIO.class"
+          echo "EW_ICEBERG_REST_FIXTURE_DIR=$dir" >> "$GITHUB_ENV"
+
       # What this leg builds and tests. The primary leg takes the whole target: it packs, and it is
       # where every project (libraries on every framework, benchmarks, tools) is proven to compile.
       # The other legs take only the target's TEST projects, so each library builds only for the
@@ -369,6 +403,7 @@ jobs:
           EW_REQUIRE_ICEBERG_GO_INTEROP: '1'
           EW_REQUIRE_ICEBERG_DUCKDB_INTEROP: '1'
           EW_REQUIRE_ICEBERG_PYICEBERG_INTEROP: '1'
+          EW_REQUIRE_ICEBERG_REST_INTEROP: '1'
           EW_REQUIRE_LANCE_PYLANCE_INTEROP: '1'
         # LogFilePrefix, not LogFileName: most test projects target three frameworks, and a
         # fixed file name made each framework's results overwrite the last, so the uploaded

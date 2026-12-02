@@ -12,6 +12,8 @@ namespace EngineeredWood.Iceberg.Tests.Lineage;
 public class CatalogConstructionTests
 {
     private static readonly Regex Direct = new(@"new\s+(FileSystemCatalog|InMemoryCatalog)\s*\(", RegexOptions.Compiled);
+    // A REST catalog is connected, not constructed: the connection must be wrapped where it is made.
+    private static readonly Regex RestConnect = new(@"RestCatalog\.ConnectAsync\(", RegexOptions.Compiled);
     private static readonly Regex TargetTyped = new(
         @"\b(FileSystemCatalog|InMemoryCatalog)\b[^;\n]*(=|=>)\s*new\s*\(", RegexOptions.Compiled);
 
@@ -29,7 +31,8 @@ public class CatalogConstructionTests
             var lines = File.ReadAllLines(file);
             for (int i = 0; i < lines.Length; i++)
             {
-                if (Direct.IsMatch(lines[i]) || TargetTyped.IsMatch(lines[i]))
+                if (Direct.IsMatch(lines[i]) || TargetTyped.IsMatch(lines[i]) ||
+                    (RestConnect.IsMatch(lines[i]) && !lines[i].Contains("TestCatalogs.Rest(")))
                     offenders.Add($"{relative}:{i + 1}: {lines[i].Trim()}");
             }
         }

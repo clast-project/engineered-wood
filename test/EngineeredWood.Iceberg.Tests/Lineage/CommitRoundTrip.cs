@@ -33,7 +33,22 @@ internal static class CommitRoundTrip
                 $"expected: {expected}{Environment.NewLine}actual:   {actual}");
     }
 
-    private static string Canonical(TableMetadata metadata)
+    /// <summary>
+    /// Checks that a REST server's result is the metadata the commit was made from: what the server committed must be
+    /// <paramref name="expected"/>, apart from what the server derives itself, and the snapshot log's times (the
+    /// server stamps an entry for a ref it moves to an older snapshot with its own clock).
+    /// </summary>
+    public static void CheckServer(TableMetadata expected, TableMetadata committed)
+    {
+        var want = Canonical(expected, untimedLog: true);
+        var got = Canonical(committed, untimedLog: true);
+        if (want != got)
+            throw new InvalidOperationException(
+                $"The server committed other metadata than the commit was made from.{Environment.NewLine}" +
+                $"expected: {want}{Environment.NewLine}server:   {got}");
+    }
+
+    private static string Canonical(TableMetadata metadata, bool untimedLog = false)
     {
         var json = JsonNode.Parse(IcebergJsonSerializer.Serialize(metadata))!.AsObject();
         foreach (var key in Derived)
@@ -69,6 +84,9 @@ internal static class CommitRoundTrip
                 json[key] = new JsonArray(list.OrderBy(e => e?[idKey]?.ToJsonString(), StringComparer.Ordinal)
                     .Select(e => e?.DeepClone()).ToArray());
         }
+        if (untimedLog && json["snapshot-log"] is JsonArray log)
+            foreach (var entry in log.OfType<JsonObject>())
+                entry.Remove("timestamp-ms");
         return Sorted(json)!.ToJsonString();
     }
 

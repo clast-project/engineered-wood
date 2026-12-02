@@ -93,6 +93,8 @@ src/
   EngineeredWood.Iceberg.Table/         Iceberg data reads (namespace EngineeredWood.Iceberg.Data): a scan plan's
                                         rows from Parquet by field id, with partition values, name mapping, defaults,
                                         deletion vectors, position-delete files
+  EngineeredWood.Iceberg.Rest/          Iceberg REST catalog client: RestCatalog (an ICatalog) commits through
+                                        TableCommit.Diff, with Java 1.12's paths, errors and retries
   EngineeredWood.Azure/                 Azure Blob backends (namespace EngineeredWood.IO.Azure)
   EngineeredWood.Gcs/                   Google Cloud Storage backends (namespace EngineeredWood.IO.Gcs)
   EngineeredWood.Aws/                   Amazon S3 backends (namespace EngineeredWood.IO.Aws)
@@ -119,7 +121,8 @@ EngineeredWood.Expressions
   │     └── EngineeredWood.DeltaLake                  (checkpoints are Parquet; + TableFormat)
   │           └── EngineeredWood.DeltaLake.Table      (+ Expressions.Arrow)
   ├── EngineeredWood.Iceberg                          (+ Avro, TableFormat)
-  │     └── EngineeredWood.Iceberg.Table              (+ Parquet)
+  │     ├── EngineeredWood.Iceberg.Table              (+ Parquet)
+  │     └── EngineeredWood.Iceberg.Rest
   ├── EngineeredWood.Vortex
   └── EngineeredWood.Lance.Table                      (+ Lance, Expressions.Arrow)
 EngineeredWood.Orc, .Avro, .Lance, .Azure, .Gcs, .Aws, .TableFormat  (Core only)

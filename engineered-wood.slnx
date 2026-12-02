@@ -15,6 +15,7 @@
     <Project Path="src/EngineeredWood.DeltaLake/EngineeredWood.DeltaLake.csproj" />
     <Project Path="src/EngineeredWood.DeltaLake.Table/EngineeredWood.DeltaLake.Table.csproj" />
     <Project Path="src/EngineeredWood.Iceberg/EngineeredWood.Iceberg.csproj" />
+    <Project Path="src/EngineeredWood.Iceberg.Rest/EngineeredWood.Iceberg.Rest.csproj" />
     <Project Path="src/EngineeredWood.Iceberg.Table/EngineeredWood.Iceberg.Table.csproj" />
     <Project Path="src/EngineeredWood.Expressions/EngineeredWood.Expressions.csproj" />
     <Project Path="src/EngineeredWood.Expressions.Arrow/EngineeredWood.Expressions.Arrow.csproj" />

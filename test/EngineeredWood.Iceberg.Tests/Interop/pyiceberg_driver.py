@@ -228,6 +228,40 @@ def cmd_scenario(args):
         catalog.close()
 
 
+def _rest(uri):
+    """A catalog on the REST server at `uri` (the REST tier's fixture, which checks no credentials)."""
+    from pyiceberg.catalog.rest import RestCatalog
+
+    return RestCatalog("rest", uri=uri, **{"py-io-impl": FILE_IO})
+
+
+def cmd_rest_write(args):
+    """Through the REST catalog at `uri`: create `namespace` and table `name` (id long required, name string) if
+    they do not exist, then append a row per `ids` (name "py<id>"). Returns the table's metadata location."""
+    import pyarrow as pa
+    from pyiceberg.schema import Schema
+    from pyiceberg.types import LongType, NestedField, StringType
+
+    catalog = _rest(args["uri"])
+    ns, ident = args["namespace"], f"{args['namespace']}.{args['name']}"
+    if (ns,) not in catalog.list_namespaces():
+        catalog.create_namespace(ns)
+    if not catalog.table_exists(ident):
+        catalog.create_table(ident, schema=Schema(
+            NestedField(1, "id", LongType(), required=True), NestedField(2, "name", StringType(), required=False)))
+    table = catalog.load_table(ident)
+    arrow = pa.Table.from_pydict(
+        {"id": [int(i) for i in args["ids"]], "name": [f"py{i}" for i in args["ids"]]},
+        schema=pa.schema([pa.field("id", pa.int64(), nullable=False), pa.field("name", pa.string())]))
+    table.append(arrow)
+    return {"metadata_location": catalog.load_table(ident).metadata_location}
+
+
+def cmd_rest_scan(args):
+    """Every row of table `namespace`.`name`, loaded through the REST catalog at `uri`."""
+    return _rows(_rest(args["uri"]).load_table(f"{args['namespace']}.{args['name']}").scan().to_arrow())
+
+
 def cmd_version(args):
     import pyiceberg
 
@@ -237,6 +271,8 @@ def cmd_version(args):
 COMMANDS = {
     "describe": cmd_describe,
     "plan": cmd_plan,
+    "rest_scan": cmd_rest_scan,
+    "rest_write": cmd_rest_write,
     "scan": cmd_scan,
     "scenario": cmd_scenario,
     "version": cmd_version,

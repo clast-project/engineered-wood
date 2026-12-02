@@ -49,6 +49,15 @@ internal static class DuckDbIceberg
 
     /// <summary>Every row of the table at <paramref name="metadataLocation"/>; with
     /// <paramref name="rowLineage"/>, its <c>_row_id</c> and <c>_last_updated_sequence_number</c> too.</summary>
+    /// <summary>Creates a table (id BIGINT NOT NULL, name VARCHAR) through the REST catalog at <paramref name="uri"/> if
+    /// needed, and inserts a row per id.</summary>
+    public static void RestWrite(Uri uri, string ns, string name, IEnumerable<long> ids) =>
+        Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray() });
+
+    /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
+    public static JsonElement RestScan(Uri uri, string ns, string name) =>
+        Driver.Invoke("rest_scan", new { uri = uri.AbsoluteUri, @namespace = ns, name });
+
     public static JsonElement Scan(string metadataLocation, bool rowLineage) =>
         Driver.Invoke("scan", new { metadata_location = metadataLocation, row_lineage = rowLineage });
 }
