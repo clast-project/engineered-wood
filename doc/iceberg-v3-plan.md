@@ -283,6 +283,9 @@ columns and time travel. Pruning counts are reported and tested.
 15. **REST catalog client** (`ICatalog`): config, load, create, commit with requirements and updates, and
     OAuth2/token auth. Test against the Iceberg REST fixture container or `iceberg-rest-fixture`. This is an
     independent track that can start as soon as Phase 0 item 2 lands.
+    *Done so far:* the commit model (#1068): `TableRequirement`, `TableUpdate` and `TableCommit` read and write the
+    REST JSON as Java does, and `TableCommit.Apply` does what Java's REST server does with a commit, checked against a
+    Java oracle. Still to come: `Diff` (whole-metadata changes as requirements and updates), then the client (#1069).
 
 **Exit:** Spark, pyiceberg and DuckDB read EW-appended v3 tables row-identically, including `_row_id`. Spark can
 then commit on top of EW's commits, and EW on top of Spark's. Lineage invariants are checked by a validator
