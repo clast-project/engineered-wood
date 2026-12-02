@@ -83,6 +83,7 @@ public class RestCatalogTranscriptTests
         });
 
         var t1 = new TableIdentifier(Odd, "t 1/%");
+        Table? loaded = null;
         await Replay(server, Step("createTable"), async () =>
         {
             await catalog.CreateTableAsync(t1, Schema, properties: new Dictionary<string, string> { ["p1"] = "v1" });
@@ -102,7 +103,7 @@ public class RestCatalogTranscriptTests
 
         await Replay(server, Step("loadTable"), async () =>
         {
-            await catalog.LoadTableAsync(t1);
+            loaded = await catalog.LoadTableAsync(t1);
             await catalog.LoadTableAsync(t1);
             await Assert.ThrowsAsync<NoSuchTableException>(() => catalog.LoadTableAsync(new TableIdentifier(Odd, "nope")));
         });
@@ -112,7 +113,12 @@ public class RestCatalogTranscriptTests
         foreach (var name in new[] { "commit updateProperties", "commit append", "commit schema change" })
         {
             var step = Step(name);
-            table ??= LoadedTable(t1, step.Exchanges.First(e => e.Method == "GET"));
+            // The table as EW loaded it, which is the version Java loaded before this commit.
+            if (table is null)
+            {
+                table = loaded!;
+                Assert.Equal(LoadedTable(t1, step.Exchanges.First(e => e.Method == "GET")).MetadataLocation, table.MetadataLocation);
+            }
             var sent = step.Exchanges.Single(e => e.Method == "POST");
             var change = IcebergJsonSerializer.Deserialize<TableCommit>(sent.Body!);
             var updated = change.Apply(table.Metadata, null, () => table.Metadata.LastUpdatedMs);

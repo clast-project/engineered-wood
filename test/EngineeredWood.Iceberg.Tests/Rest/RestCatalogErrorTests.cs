@@ -53,9 +53,9 @@ public class RestCatalogErrorTests
         var load = section.Exchanges[0];
         Assert.Equal("GET", load.Method);
         var identifier = new TableIdentifier(new Namespace(["e"]), "t");
-        var response = JsonNode.Parse(load.ResponseBody)!;
-        var table = new Table(identifier, IcebergJsonSerializer.Deserialize<TableMetadata>(response["metadata"]!.ToJsonString()),
-            response["metadata-location"]!.GetValue<string>());
+        // Loaded through the catalog (with snapshots=all, where Java's refresh sent no query), as a commit's base must be.
+        server.Serve([load with { PathAndQuery = load.PathAndQuery + "?snapshots=all" }]);
+        var table = await catalog.LoadTableAsync(identifier);
         var sent = section.Exchanges.First(e => e.Method == "POST");
         var updated = IcebergJsonSerializer.Deserialize<TableCommit>(sent.Body!).Apply(table.Metadata, null, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         server.Serve(section.Exchanges.Skip(1));

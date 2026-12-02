@@ -56,6 +56,7 @@ public class RestCatalogTests
              "GET /v1/{prefix}/namespaces/{namespace}","POST /v1/{prefix}/namespaces/{namespace}/tables"]}
             """);
         using var catalog = await Connect(handler);
+        var created = await catalog.CreateTableAsync(Id, new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]));
         int connected = handler.Requests.Count;
 
         var e = await Assert.ThrowsAsync<NotSupportedException>(() => catalog.DropTableAsync(Id));
@@ -66,9 +67,7 @@ public class RestCatalogTests
         await Assert.ThrowsAsync<NotSupportedException>(() => catalog.Rest.RegisterTableAsync(Id, "file:/t/metadata/v1.json"));
         await Assert.ThrowsAsync<NoSuchTableException>(() => catalog.LoadTableAsync(Id));
         Assert.False(await catalog.TableExistsAsync(Id));
-        var loaded = Loaded();
-        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"),
-            loaded with { Properties = loaded.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) }));
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.CommitTableAsync(created, WithProperty(created.Metadata)));
         Assert.Equal(connected, handler.Requests.Count);
 
         // What it does list goes through.
@@ -80,11 +79,13 @@ public class RestCatalogTests
     [Fact]
     public async Task AFailedAppend_OnAServerThatCannotLoadTables_StaysUnknown()
     {
-        var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, config: """
-            {"defaults":{},"overrides":{},"endpoints":["POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"]}
+        var handler = new Handler((r, _) => r.Method == HttpMethod.Post && IsTable(r) ? Respond(502, "{}") : null, config: """
+            {"defaults":{},"overrides":{},"endpoints":["POST /v1/{prefix}/namespaces/{namespace}/tables",
+             "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"]}
             """);
         using var catalog = await Connect(handler);
-        var loaded = Loaded();
+        var created = await catalog.CreateTableAsync(Id, new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]));
+        var loaded = created.Metadata;
         var snapshot = new Snapshot(42, null, 1, loaded.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
             new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
         var appended = loaded with
@@ -96,7 +97,7 @@ public class RestCatalogTests
             SnapshotLog = [new SnapshotLogEntry(snapshot.TimestampMs, 42)],
         };
 
-        await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), appended));
+        await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(created, appended));
         Assert.DoesNotContain(handler.Requests, r => r.Method == "GET" && r.Path.EndsWith("/tables/t", StringComparison.Ordinal));
     }
 
@@ -140,22 +141,26 @@ public class RestCatalogTests
             r.Method == HttpMethod.Post ? throw new HttpRequestException("reset", new IOException("reset")) : null;
 
         // The server wrote the append before the connection dropped: reloading finds its snapshot.
-        var written = new Handler(Drop, load: () => appended);
+        var written = new Handler(Drop, load: () => loaded);
         using (var catalog = await Connect(written))
-            Assert.Equal(42, (await catalog.CommitTableAsync(new Table(Id, loaded, "m0"), appended)).Metadata.CurrentSnapshotId);
-
-        var properties = loaded with { Properties = loaded.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) };
-        using (var catalog = await Connect(new Handler(Drop)))
         {
-            var e = await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), properties));
+            var table = await catalog.LoadTableAsync(Id);
+            written.Load = () => appended;
+            Assert.Equal(42, (await catalog.CommitTableAsync(table, appended)).Metadata.CurrentSnapshotId);
+        }
+
+        var properties = WithProperty(loaded);
+        using (var catalog = await Connect(new Handler(Drop, load: () => loaded)))
+        {
+            var e = await Assert.ThrowsAsync<CommitStateUnknownException>(async () => await catalog.CommitTableAsync(await catalog.LoadTableAsync(Id), properties));
             Assert.IsType<HttpRequestException>(e.InnerException);
         }
 
         var refused = new Handler((r, _) => r.Method == HttpMethod.Post
             ? throw new HttpRequestException("refused", new SocketException((int)SocketError.ConnectionRefused))
-            : null);
+            : null, load: () => loaded);
         using (var catalog = await Connect(refused))
-            await Assert.ThrowsAsync<HttpRequestException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), properties));
+            await Assert.ThrowsAsync<HttpRequestException>(async () => await catalog.CommitTableAsync(await catalog.LoadTableAsync(Id), properties));
     }
 
     [Fact]
@@ -166,6 +171,41 @@ public class RestCatalogTests
             : null);
         var e = await Assert.ThrowsAsync<RestCatalogException>(() => Connect(handler));
         Assert.Equal("no warehouse w", e.Message);
+    }
+
+    /// <summary>As <see cref="ICatalog.CommitTableAsync"/> says, and as the other catalogs refuse it: a base this
+    /// catalog did not return, built by hand or loaded elsewhere, is refused before anything is sent.</summary>
+    [Fact]
+    public async Task ACommitOnABaseFromElsewhere_IsRefused()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+        using var other = await Connect(new Handler(load: () => table.Metadata));
+        var elsewhere = await other.LoadTableAsync(Id);
+
+        foreach (var foreign in new[] { new Table(Id, table.Metadata, table.MetadataLocation), elsewhere })
+            await Assert.ThrowsAsync<ArgumentException>(() => catalog.CommitTableAsync(foreign, WithProperty(table.Metadata)));
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
+        // Its own table commits.
+        await catalog.CommitTableAsync(table, WithProperty(table.Metadata));
+    }
+
+    /// <summary>Java reads <c>rest.client.max-retries</c> with <c>Integer.parseInt</c>, which refuses what is not
+    /// an integer.</summary>
+    [Fact]
+    public async Task AMaxRetriesThatIsNotAnInteger_IsRefused()
+    {
+        foreach (var value in new[] { "two", "2.0", " 2", "" })
+        {
+            var e = await Assert.ThrowsAsync<ArgumentException>(() => RestCatalog.ConnectAsync(new RestCatalogOptions
+            {
+                Uri = new Uri("http://catalog.test/"),
+                HttpMessageHandler = new Handler(),
+                Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = value },
+            }));
+            Assert.Equal($"For input string: \"{value}\"", e.Message);
+        }
     }
 
     [Fact]
@@ -220,11 +260,11 @@ public class RestCatalogTests
         foreach (var (current, updated) in cases)
         {
             // The server writes it, then fails.
-            var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, load: () => updated);
+            var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, load: () => current);
             using var catalog = await Connect(handler);
             var table = await catalog.LoadTableAsync(Id);
             handler.Load = () => updated;
-            await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, current, "m0"), updated));
+            await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(table, updated));
         }
     }
 
@@ -263,6 +303,9 @@ public class RestCatalogTests
         Assert.Contains("é+<x>", body);
         Assert.DoesNotContain("\\u", body);
     }
+
+    private static TableMetadata WithProperty(TableMetadata metadata) =>
+        metadata with { Properties = metadata.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) };
 
     private static bool IsTable(HttpRequestMessage request) => request.RequestUri!.AbsolutePath.EndsWith("/tables/t", StringComparison.Ordinal);
 
@@ -305,7 +348,8 @@ public class RestCatalogTests
                 return faulted;
             if (path == "/v1/config")
                 return Respond(200, config);
-            if (path.EndsWith("/tables/t", StringComparison.Ordinal) && request.Method == HttpMethod.Get)
+            if ((path.EndsWith("/tables/t", StringComparison.Ordinal) && request.Method != HttpMethod.Delete && request.Method != HttpMethod.Head) ||
+                (request.Method == HttpMethod.Post && (path.EndsWith("/tables", StringComparison.Ordinal) || path.EndsWith("/register", StringComparison.Ordinal))))
             {
                 var metadata = Load?.Invoke() ?? _table;
                 return Respond(200, new JsonObject

@@ -64,6 +64,14 @@ public sealed class RestCatalog : ICatalog, IDisposable
     private readonly bool _idempotencyKeys;
     private readonly string? _pageSize;
 
+    /// <summary>The tables this catalog returned, so a commit can refuse a base it did not issue, as
+    /// <see cref="ICatalog.CommitTableAsync"/> says. Weak: a table no longer referenced is no longer tracked.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Table, object> _issued = new();
+
+    private static readonly object Issued_ = new();
+
+    private Table Issue(Table table) => (_issued.GetValue(table, _ => Issued_), table).table;
+
     private RestCatalog(RestHttp http, IReadOnlyDictionary<string, string> properties, HashSet<string> endpoints,
         bool idempotencyKeys)
     {
@@ -140,9 +148,14 @@ public sealed class RestCatalog : ICatalog, IDisposable
             if (key.StartsWith("header.", StringComparison.Ordinal))
                 headers[key.Substring("header.".Length)] = value;
         http.Headers = headers;
-        if (properties.TryGetValue("rest.client.max-retries", out var retries) &&
-            int.TryParse(retries, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var max))
+        if (properties.TryGetValue("rest.client.max-retries", out var retries))
+        {
+            // Java's PropertyUtil.propertyAsInt: Integer.parseInt, which refuses what is not an integer.
+            if (!int.TryParse(retries, System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var max))
+                throw new ArgumentException($"For input string: \"{retries}\"");
             http.MaxRetries = max > 0 ? max : throw new ArgumentException($"Cannot set retries to {max}, the value must be positive");
+        }
     }
 
     private static Uri BaseUri(Uri uri) => uri.AbsoluteUri.EndsWith("/", StringComparison.Ordinal) ? uri : new Uri(uri.AbsoluteUri + "/");
@@ -284,7 +297,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
                 _ => Default(response.Status, type, message),
             };
         }
-        return ToTable(identifier, response.Json());
+        return Issue(ToTable(identifier, response.Json()));
     }
 
     /// <inheritdoc/>
@@ -297,7 +310,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
             .ConfigureAwait(false);
         if (!response.IsSuccess)
             throw TableHandler(response, identifier.Namespace, identifier);
-        return ToTable(identifier, response.Json());
+        return Issue(ToTable(identifier, response.Json()));
     }
 
     /// <summary>Registers an existing table's metadata file as <paramref name="identifier"/>
@@ -311,7 +324,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
         var response = await SendAsync(HttpMethod.Post, _paths.Register(identifier.Namespace), null, body, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
             throw TableHandler(response, identifier.Namespace, identifier);
-        return ToTable(identifier, response.Json());
+        return Issue(ToTable(identifier, response.Json()));
     }
 
     /// <inheritdoc/>
@@ -362,6 +375,11 @@ public sealed class RestCatalog : ICatalog, IDisposable
         if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));
         if (newMetadata is null) throw new ArgumentNullException(nameof(newMetadata));
         var identifier = baseTable.Identifier;
+        // A base built by hand, or loaded from another catalog, is a misuse, as in the other catalogs.
+        if (!_issued.TryGetValue(baseTable, out _))
+            throw new ArgumentException(
+                "The base table was not loaded from this catalog; load the table from this catalog before committing to it.",
+                nameof(baseTable));
         if (newMetadata.TableUuid != baseTable.Metadata.TableUuid)
             throw new ArgumentException(
                 $"The new metadata belongs to table {newMetadata.TableUuid}, not {baseTable.Metadata.TableUuid}.",
@@ -386,7 +404,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
             return await ReconcileAsync(identifier, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
         }
         if (response.IsSuccess)
-            return ToTable(identifier, response.Json());
+            return Issue(ToTable(identifier, response.Json()));
 
         var (type, message) = response.Error();
         switch (response.Status)
@@ -438,7 +456,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
             var response = await SendAsync(HttpMethod.Get, _paths.Table(identifier), null, null, ct).ConfigureAwait(false);
             if (!response.IsSuccess)
                 return null;
-            var table = ToTable(identifier, response.Json());
+            var table = Issue(ToTable(identifier, response.Json()));
             return table.Metadata.Snapshots.Any(s => s.SnapshotId == added) ? table : null;
         }
         catch (Exception e) when (e is not OperationCanceledException)
