@@ -122,6 +122,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         CancellationToken cancellationToken = default)
     {
         EnsureWritable();
+        RowGroupSchemaCheck.EnsureArraysMatchFields(batch);
         cancellationToken.ThrowIfCancellationRequested();
 
         // The caller's batch, rooted until every row group of it is written: CompactSlicedColumns and
@@ -215,6 +216,9 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         EnsureWritable();
         if (offset < 0 || offset > batch.Length)
             throw new ArgumentOutOfRangeException(nameof(offset));
+        // Unlike the checks below, this one is O(schema), not O(rows), so it costs nothing to repeat here: a writer
+        // opened after a rollover sees the batch first at a nonzero offset (#1084 review).
+        RowGroupSchemaCheck.EnsureArraysMatchFields(batch);
 
         // Nothing is held between the calls that take one batch, but rows held before it go first.
         if (await EncodeHeldAsync(cancellationToken).ConfigureAwait(false))
@@ -268,6 +272,8 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         RecordBatch batch, bool stopAfterRowGroup, CancellationToken cancellationToken)
     {
         EnsureWritable();
+        // Before the held-batch path, which checks a schema it has already seen only for nulls (#1084 review).
+        RowGroupSchemaCheck.EnsureArraysMatchFields(batch);
         cancellationToken.ThrowIfCancellationRequested();
 
         // A small batch is held, copied, and encoded with the next (#941). One that cannot be is checked, then has the

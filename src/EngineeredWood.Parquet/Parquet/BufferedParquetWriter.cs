@@ -92,6 +92,10 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
         var source = batch;
         try
         {
+            // Before the normalizers, which rebuild every field from its array's type when they rewrite any
+            // column, and so would erase a mismatch in a sibling (#1084 review).
+            RowGroupSchemaCheck.EnsureArraysMatchFields(batch);
+
             // As in ParquetFileWriter: the caller's schema is kept for ARROW:schema, and the batch is
             // rescaled out of second precision before its schema is captured, so the footer declares
             // what the encoders write.

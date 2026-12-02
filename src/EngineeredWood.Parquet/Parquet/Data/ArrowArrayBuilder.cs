@@ -42,10 +42,10 @@ internal static class ArrowArrayBuilder
         return arrowType switch
         {
             BooleanType => BuildDenseBooleanArray(state, numValues),
-            Int8Type => BuildDenseNarrowIntArray<sbyte>(state, arrowType, numValues),
-            UInt8Type => BuildDenseNarrowIntArray<byte>(state, arrowType, numValues),
-            Int16Type => BuildDenseNarrowIntArray<short>(state, arrowType, numValues),
-            UInt16Type => BuildDenseNarrowIntArray<ushort>(state, arrowType, numValues),
+            Int8Type => Narrow(state, arrowType, static (s, t, n) => BuildDenseNarrowIntArray<sbyte>(s, t, n), numValues),
+            UInt8Type => Narrow(state, arrowType, static (s, t, n) => BuildDenseNarrowIntArray<byte>(s, t, n), numValues),
+            Int16Type => Narrow(state, arrowType, static (s, t, n) => BuildDenseNarrowIntArray<short>(s, t, n), numValues),
+            UInt16Type => Narrow(state, arrowType, static (s, t, n) => BuildDenseNarrowIntArray<ushort>(s, t, n), numValues),
             Int32Type or Date32Type or Time32Type => BuildDenseFixedArray<int>(state, arrowType, numValues),
             UInt32Type => BuildDenseFixedArray<uint>(state, arrowType, numValues),
             Int64Type or TimestampType or Time64Type => BuildDenseFixedArray<long>(state, arrowType, numValues),
@@ -77,6 +77,20 @@ internal static class ArrowArrayBuilder
 
     private static IArrowArray BuildNonNullableDense(ColumnBuildState state, IArrowType arrowType, int numValues)
     {
+        // Int8/UInt8/Int16/UInt16 decode as INT32 and must be narrowed: handing the 4-byte buffer to a 1- or 2-byte
+        // array read [1, -2, 3] back as [1, 0, 0, 0] (#1084 review; reached through the fixed-list fast path).
+        switch (arrowType)
+        {
+            case Int8Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<sbyte>(s, t, n), numValues);
+            case UInt8Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<byte>(s, t, n), numValues);
+            case Int16Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<short>(s, t, n), numValues);
+            case UInt16Type:
+                return Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<ushort>(s, t, n), numValues);
+        }
+
         // Non-nullable: all numValues values are present, buffer is already dense
         if (arrowType is BooleanType)
         {
@@ -286,10 +300,10 @@ internal static class ArrowArrayBuilder
         return arrowType switch
         {
             BooleanType => BuildBooleanArray(state, rowCount),
-            Int8Type => BuildNarrowIntArray<sbyte>(state, arrowType, rowCount),
-            UInt8Type => BuildNarrowIntArray<byte>(state, arrowType, rowCount),
-            Int16Type => BuildNarrowIntArray<short>(state, arrowType, rowCount),
-            UInt16Type => BuildNarrowIntArray<ushort>(state, arrowType, rowCount),
+            Int8Type => Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<sbyte>(s, t, n), rowCount),
+            UInt8Type => Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<byte>(s, t, n), rowCount),
+            Int16Type => Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<short>(s, t, n), rowCount),
+            UInt16Type => Narrow(state, arrowType, static (s, t, n) => BuildNarrowIntArray<ushort>(s, t, n), rowCount),
             Int32Type or Date32Type or Time32Type => BuildFixedArray<int>(state, arrowType, rowCount),
             UInt32Type => BuildFixedArray<uint>(state, arrowType, rowCount),
             Int64Type or TimestampType or Time64Type => BuildFixedArray<long>(state, arrowType, rowCount),
@@ -435,6 +449,28 @@ internal static class ArrowArrayBuilder
         var data = new ArrayData(arrowType, rowCount, nullCount, offset: 0,
             new[] { bitmapArrow, valueArrow });
         return ArrowArrayFactory.BuildArray(data);
+    }
+
+    /// <summary>
+    /// Builds an Int8/UInt8/Int16/UInt16 column, refusing an INT32 value outside the narrow type's range as the
+    /// malformed data it is (#1080): the per-value cast is checked, and its OverflowException named nothing. Caught
+    /// once per column, so the loop stays as it was.
+    /// </summary>
+    private static IArrowArray Narrow(
+        ColumnBuildState state, IArrowType arrowType, Func<ColumnBuildState, IArrowType, int, IArrowArray> build,
+        int count)
+    {
+        try
+        {
+            return build(state, arrowType, count);
+        }
+        catch (OverflowException e)
+        {
+            string column = state.ColumnPath is { } path ? $"Column '{path}'" : "A column";
+            throw new ParquetFormatException(
+                $"{column} is declared {arrowType.Name}, but holds a value outside its range. The file is malformed: "
+                + "an INT(8) or INT(16) annotated INT32 column's values must fit the annotated width.", e);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1053,6 +1089,9 @@ internal sealed class ColumnBuildState : IDisposable
 
     // Dotted column path, for the diagnostics in ByteArrayCapacity. Null when the caller had none to give.
     private readonly string? _columnPath;
+
+    /// <summary>The column's dotted path, for messages; null when the caller gave none.</summary>
+    internal string? ColumnPath => _columnPath;
 
     // For ByteArray/String (view mode): 16-byte views buffer + overflow data buffer
     private readonly ByteArrayOutputKind _byteArrayOutput;
