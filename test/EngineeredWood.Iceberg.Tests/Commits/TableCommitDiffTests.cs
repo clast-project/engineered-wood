@@ -223,6 +223,14 @@ public class TableCommitDiffTests
 
         var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, renamed));
         Assert.StartsWith("Cannot express this change as Iceberg table updates: schema 0 changed.", ex.Message);
+
+        // No update removes a sort order.
+        var sorted = md with
+        {
+            SortOrders = [.. md.SortOrders, new SortOrder(1, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+        };
+        Assert.StartsWith("Cannot express this change as Iceberg table updates: sort order 1 was removed.",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(sorted, md)).Message);
     }
 
     [Fact]
