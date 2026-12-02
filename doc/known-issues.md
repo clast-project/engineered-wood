@@ -775,7 +775,11 @@ manifest EW rewrote. Remaining gaps:
   fields as `partition-spec`, and no `last-sequence-number` or snapshot `sequence-number`. pyiceberg refuses v1
   metadata without `schema`, and iceberg-go refuses v1 metadata with sequence numbers. When v1 metadata is read,
   `schema` and `partition-spec` are not kept as unmodelled properties: an upgraded table used to carry a stale copy of
-  them into its v2 or v3 metadata (#1068).
+  them into its v2 or v3 metadata (#1068). v1 metadata without `sort-orders` reads as unsorted, and a schema without a
+  `schema-id` as schema 0, as Java's parser reads them (#1083).
+- **The highest field id counts container fields (#1083).** A struct, list or map field can have an id above its
+  contents'. `TableMetadata.Create` used to set `last-column-id` from the contents only, so a column added later could
+  reuse the container's id.
 - **The REST commit model follows Iceberg Java 1.12 (#1068).** `TableRequirement`, `TableUpdate` and `TableCommit`
   are the REST spec's commit request, read and written as Java's `UpdateRequirementParser` and
   `MetadataUpdateParser` read and write them (the legacy `updated`/`removed` keys included).
@@ -787,12 +791,17 @@ manifest EW rewrote. Remaining gaps:
     its `first-row-id`; the metadata log gains the current file (trimmed to `write.metadata.previous-versions-max`),
     and `last-updated-ms` is now. An update that changes nothing writes no new version, but some that look empty
     still do, as in Java (`remove-properties` of an absent key, `remove-schemas` of an unknown id).
+  - **What a server checks.** An added schema's identifier fields (required primitives, not float or double, inside
+    required structs only), its defaults (compared as values when looking for an identical schema), and, when a
+    schema becomes current, every spec's partition-field names against it. Setting a snapshot's statistics replaces
+    every file listed for it.
   - **Java's server, not Java's client.** `set-properties` stores what it is given: `format-version` is a plain
     property there, not an upgrade (that is `upgrade-format-version`). `assign-uuid` can replace an existing
     table's uuid. A spec field without a `field-id` gets 1000, 1001, ... by position, as in Java, even where that
     reuses an id another spec gave a different field.
   - **Deviations from Java:** format versions above 3 are refused, as everywhere in this library (Java accepts 4); a
-    create with no updates is refused (Java's builds no metadata); some refusals have EW's own message where Java's
+    create whose updates change nothing is refused (Java's builds no metadata); an `add-snapshot` with v1's embedded
+    `manifests` list instead of a `manifest-list` is refused; some refusals have EW's own message where Java's
     is a `NullPointerException` or names the transform's type only.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `TableCommit`s.
