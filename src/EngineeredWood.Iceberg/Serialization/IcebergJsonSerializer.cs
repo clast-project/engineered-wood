@@ -43,6 +43,9 @@ public static class IcebergJsonSerializer
         IcebergType icebergType => JsonSerializer.Serialize(icebergType, Options.TypeInfo<IcebergType>()),
         Transform transform => JsonSerializer.Serialize(transform, Options.TypeInfo<Transform>()),
         TableMetadata { FormatVersion: 1 } v1 => SerializeV1(v1),
+        // Polymorphic like the types above: any concrete update or requirement goes through its base's converter.
+        TableUpdate update => JsonSerializer.Serialize(update, Options.TypeInfo<TableUpdate>()),
+        TableRequirement requirement => JsonSerializer.Serialize(requirement, Options.TypeInfo<TableRequirement>()),
         _ => JsonSerializer.Serialize(value, Options.TypeInfo<T>()),
     };
 

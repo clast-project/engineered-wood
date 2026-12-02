@@ -385,6 +385,19 @@ public static class IcebergLiterals
         return powers;
     }
 
+    /// <summary>A type as Java's <c>Type.toString</c> writes it.</summary>
+    internal static string JavaTypeText(IcebergType type) => type switch
+    {
+        StructType st => $"struct<{string.Join(", ", st.Fields.Select(JavaNestedField))}>",
+        ListType lt => $"list<{JavaTypeText(lt.ElementType)}>",
+        MapType mt => $"map<{JavaTypeText(mt.KeyType)}, {JavaTypeText(mt.ValueType)}>",
+        _ => TypeName(type),
+    };
+
+    private static string JavaNestedField(NestedField field) =>
+        $"{field.Id}: {field.Name}: {(field.IsRequired ? "required" : "optional")} {JavaTypeText(field.Type)}" +
+        (field.Doc is null ? "" : $" ({field.Doc})");
+
     /// <summary>Whether an unscaled value has at most <paramref name="precision"/> digits.</summary>
     internal static bool FitsPrecision(BigInteger unscaled, int precision)
     {

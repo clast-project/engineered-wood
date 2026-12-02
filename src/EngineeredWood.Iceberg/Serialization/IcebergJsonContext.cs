@@ -11,6 +11,9 @@ namespace EngineeredWood.Iceberg.Serialization;
 /// Enables AOT compilation and reduces startup/allocation overhead.
 /// </summary>
 [JsonSerializable(typeof(TableMetadata))]
+[JsonSerializable(typeof(TableUpdate))]
+[JsonSerializable(typeof(TableRequirement))]
+[JsonSerializable(typeof(TableCommit))]
 [JsonSerializable(typeof(Schema))]
 [JsonSerializable(typeof(NestedField))]
 [JsonSerializable(typeof(Snapshot))]

@@ -191,7 +191,8 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
                 $"{MaxSupportedFormatVersion}.");
     }
 
-    private static int ComputeMaxFieldId(Schema schema)
+    /// <summary>The highest field id anywhere in <paramref name="schema"/> (Java's <c>Schema.highestFieldId</c>), 0 for none.</summary>
+    internal static int ComputeMaxFieldId(Schema schema)
     {
         if (schema.Fields.Count == 0)
             return 0;
@@ -390,6 +391,16 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)
             SchemaDefaults.Validate(schema);
+
+        // v1's schema and partition-spec stand for the current schema and the default spec, and are written from them
+        // for v1. Kept as unmodelled properties, they would carry a stale copy into the table once it is upgraded.
+        if (AdditionalProperties is { } extra)
+        {
+            extra.Remove("schema");
+            extra.Remove("partition-spec");
+            if (extra.Count == 0)
+                AdditionalProperties = null;
+        }
     }
 
     // Writing is checked too: metadata built with `with { FormatVersion = 4 }` would otherwise be written as a
