@@ -27,6 +27,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- The REST catalog's tests serve requests from an HttpMessageHandler. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\EngineeredWood.Core\EngineeredWood.Core.csproj" />
     <ProjectReference Include="..\..\src\EngineeredWood.Iceberg\EngineeredWood.Iceberg.csproj" />

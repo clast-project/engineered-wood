@@ -69,6 +69,31 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
     }
 }
 
+/// <summary>
+/// A validating <see cref="EngineeredWood.Iceberg.Rest.RestCatalog"/>. A REST server applies a commit's updates to the
+/// table as it stands, so beyond the round trip of <see cref="ValidatingCatalog"/> the metadata it committed is checked
+/// against the metadata the commit was made from, when that was based on the version the server held. A real
+/// server's result checks <see cref="TableCommit.Diff"/> against Java's own <c>Apply</c>.
+/// </summary>
+internal sealed class ValidatingRestCatalog(EngineeredWood.Iceberg.Rest.RestCatalog inner, StorageResolver? resolver)
+    : ValidatingCatalog(inner, resolver), IDisposable
+{
+    public EngineeredWood.Iceberg.Rest.RestCatalog Rest => inner;
+
+    public override async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
+    {
+        var committed = await base.CommitTableAsync(baseTable, newMetadata, ct).ConfigureAwait(false);
+        // A commit on an older version is applied to the newer one; only one on the version it was based on gives
+        // exactly the metadata it was made from.
+        if (committed.Metadata.MetadataLog.LastOrDefault()?.MetadataFile == baseTable.MetadataLocation &&
+            !ReferenceEquals(committed, baseTable))
+            CommitRoundTrip.CheckServer(newMetadata, committed.Metadata);
+        return committed;
+    }
+
+    public void Dispose() => inner.Dispose();
+}
+
 /// <summary>A validating <see cref="FileSystemCatalog"/>, with its own members passed through.</summary>
 internal sealed class ValidatingFileSystemCatalog(FileSystemCatalog inner) : ValidatingCatalog(inner, inner.Resolver)
 {
@@ -106,6 +131,11 @@ internal static class TestCatalogs
         new PropertiesUpdate(metadata)
             .Set(TableMetadata.FormatVersionProperty, formatVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Apply();
+
+    /// <summary>A REST catalog. Its tables' files are reached through <paramref name="resolver"/> when given; each
+    /// commit's result is also checked against the metadata it was made from.</summary>
+    public static ValidatingRestCatalog Rest(EngineeredWood.Iceberg.Rest.RestCatalog catalog, StorageResolver? resolver = null) =>
+        new(catalog, resolver);
 
     /// <summary>A catalog whose commits are not checked, for a test that commits invalid lineage on purpose.</summary>
     public static ICatalog Unvalidated(ICatalog catalog) => catalog;

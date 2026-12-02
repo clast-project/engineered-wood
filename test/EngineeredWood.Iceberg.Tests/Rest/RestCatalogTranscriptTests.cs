@@ -1,9 +1,11 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Net.Http;
 using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Rest;
 using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.Iceberg.Tests.Lineage;
 
 namespace EngineeredWood.Iceberg.Tests.Rest;
 
@@ -36,7 +38,7 @@ public class RestCatalogTranscriptTests
         var server = new ReplayHandler(Step("initialize (credential + warehouse + header.*)").Exchanges
             .Where(e => e.PathAndQuery != "/v1/oauth/tokens"));
 
-        using var catalog = await RestCatalog.ConnectAsync(new RestCatalogOptions
+        using var catalog = TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions
         {
             Uri = new Uri("http://catalog.test/"),
             Warehouse = "wh 1/x",
@@ -48,12 +50,12 @@ public class RestCatalogTranscriptTests
                 ["clientwins"] = "client",
                 ["clientloses"] = "client",
             },
-        });
+        }));
         // defaults < client < overrides
-        Assert.Equal("server-default", catalog.Properties["d1"]);
-        Assert.Equal("client", catalog.Properties["clientwins"]);
-        Assert.Equal("server-override", catalog.Properties["clientloses"]);
-        Assert.Equal("pfx", catalog.Properties["prefix"]);
+        Assert.Equal("server-default", catalog.Rest.Properties["d1"]);
+        Assert.Equal("client", catalog.Rest.Properties["clientwins"]);
+        Assert.Equal("server-override", catalog.Rest.Properties["clientloses"]);
+        Assert.Equal("pfx", catalog.Rest.Properties["prefix"]);
         Done(server);
 
         await Replay(server, Step("createNamespace"), async () =>
@@ -133,7 +135,7 @@ public class RestCatalogTranscriptTests
         var register = Step("register").Exchanges.Single();
         await Replay(server, Step("register"), async () =>
         {
-            var registered = await catalog.RegisterTableAsync(new TableIdentifier(Odd, "reg"),
+            var registered = await catalog.Rest.RegisterTableAsync(new TableIdentifier(Odd, "reg"),
                 JsonNode.Parse(register.Body!)!["metadata-location"]!.GetValue<string>());
             Assert.Equal(JsonNode.Parse(register.ResponseBody)!["metadata"]!["table-uuid"]!.GetValue<string>(),
                 registered.Metadata.TableUuid);

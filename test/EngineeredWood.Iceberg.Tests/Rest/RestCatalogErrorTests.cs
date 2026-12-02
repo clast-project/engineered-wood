@@ -1,11 +1,13 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Net.Http;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Rest;
 using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.Iceberg.Tests.Lineage;
 
 namespace EngineeredWood.Iceberg.Tests.Rest;
 
@@ -150,13 +152,13 @@ public class RestCatalogErrorTests
             _ => throw new InvalidOperationException(operation),
         };
         var handler = new FaultHandler(method, path, code, body, times);
-        using var catalog = await RestCatalog.ConnectAsync(new RestCatalogOptions
+        using var catalog = TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions
         {
             Uri = new Uri("http://catalog.test/"),
             HttpMessageHandler = handler,
             Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = "2" },
             Delay = (_, _) => Task.CompletedTask,
-        });
+        }));
 
         Exception? thrown = null;
         try
@@ -230,8 +232,8 @@ public class RestCatalogErrorTests
         keyed ? "{\"defaults\":{},\"overrides\":{},\"idempotency-key-lifetime\":\"PT30M\"}" : "{\"defaults\":{},\"overrides\":{}}",
         new Dictionary<string, string>());
 
-    private static Task<RestCatalog> Connect(HttpMessageHandler handler, List<TimeSpan> waits) =>
-        RestCatalog.ConnectAsync(new RestCatalogOptions
+    private static async Task<ValidatingRestCatalog> Connect(HttpMessageHandler handler, List<TimeSpan> waits) =>
+        TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions
         {
             Uri = new Uri("http://catalog.test/"),
             HttpMessageHandler = handler,
@@ -241,7 +243,7 @@ public class RestCatalogErrorTests
                 waits.Add(wait);
                 return Task.CompletedTask;
             },
-        });
+        }));
 
     /// <summary>Fails one request as the probe's server did (up to <paramref name="times"/> times), and answers the
     /// others as a catalog with namespace <c>e</c> and table <c>e.t</c> would.</summary>
