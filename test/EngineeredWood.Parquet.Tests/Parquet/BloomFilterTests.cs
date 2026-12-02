@@ -107,6 +107,31 @@ public class BloomFilterTests
         Assert.True(result[0]);
     }
 
+    // The encoder's offsets-buffer arm (large string/binary, and anything else that is not a StringArray or
+    // BinaryArray) skipped empty values, so a filter for '' ruled out a row group holding one. The writers convert
+    // large and view layouts to plain string/binary before they get here (#482), so only a direct call reaches it.
+    [Theory]
+    [InlineData("string")]
+    [InlineData("large_string")]
+    [InlineData("large_binary")]
+    public void AddArrowValues_KeepsAnEmptyValue(string layout)
+    {
+        Apache.Arrow.IArrowArray array = layout switch
+        {
+            "string" => new Apache.Arrow.StringArray.Builder().Append("x").Append("").AppendNull().Build(),
+            "large_string" => new Apache.Arrow.LargeStringArray.Builder().Append("x").Append("").AppendNull().Build(),
+            _ => new Apache.Arrow.LargeBinaryArray.Builder()
+                .Append("x"u8.ToArray()).Append(System.Array.Empty<byte>()).AppendNull().Build(),
+        };
+        var builder = new SplitBlockBloomFilterBuilder(SplitBlockBloomFilterBuilder.OptimalNumBytes(10, 0.01, 1024));
+
+        BloomFilterArrowEncoder.AddArrowValues(builder, array, PhysicalType.ByteArray, 0);
+
+        var filter = BloomFilterReader.Parse(BloomFilterSerializer.Serialize(builder.ToArray()));
+        Assert.True(filter.MightContain("x"u8));
+        Assert.True(filter.MightContain(System.ReadOnlySpan<byte>.Empty));
+    }
+
     [Fact]
     public void SplitBlockBloomFilterBuilder_RoundTrip()
     {
