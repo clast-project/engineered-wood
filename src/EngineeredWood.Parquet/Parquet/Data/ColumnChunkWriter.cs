@@ -533,6 +533,7 @@ internal sealed class ColumnChunkWriter
     /// </summary>
     public void AppendFlat(IArrowArray array)
     {
+        array = StorageOf(array);
         int rowCount = array.Length;
 
         // Extract definition levels for nullable columns
@@ -553,7 +554,7 @@ internal sealed class ColumnChunkWriter
             }
             else
             {
-                // NullArray, UnionArray and ExtensionArray answer IsNull their own way.
+                // NullArray and UnionArray answer IsNull their own way.
                 nonNullCount = 0;
                 for (int i = 0; i < rowCount; i++)
                 {
@@ -601,7 +602,7 @@ internal sealed class ColumnChunkWriter
     {
         try
         {
-            AppendCore(array, defLevels, repLevels, nonNullCount, levelCount);
+            AppendCore(StorageOf(array), defLevels, repLevels, nonNullCount, levelCount);
         }
         finally
         {
@@ -3565,6 +3566,21 @@ internal sealed class ColumnChunkWriter
         }
 
         return nonNullCount;
+    }
+
+    /// <summary>
+    /// The values of an extension column: its storage, at any depth of wrapping. Everything a chunk writer does is
+    /// keyed on the Arrow type of the values -- narrow-int widening, decimal narrowing and byte reversal, the
+    /// statistics order, the page index's UTF-8 flag -- and its encoders and collectors cast to the concrete array
+    /// classes, so a wrapped array would miss every one of them (or throw). The column's annotation is not the
+    /// writer's business: the schema element was derived from the field, extension and all, before it was opened.
+    /// Unwrapped here rather than in <see cref="ValueType"/>, which would fix the type tests and leave the casts.
+    /// </summary>
+    private static IArrowArray StorageOf(IArrowArray array)
+    {
+        while (array is ExtensionArray extension)
+            array = extension.Storage;
+        return array;
     }
 
     /// <summary>

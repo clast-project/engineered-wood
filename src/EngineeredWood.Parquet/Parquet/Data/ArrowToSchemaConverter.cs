@@ -407,11 +407,15 @@ internal static class ArrowToSchemaConverter
         int? Precision)
         MapExtensionType(ExtensionType ext)
     {
-        var (phys, len, _, conv, scale, prec) = MapArrowType(ext.StorageType);
+        // An extension the writer does not annotate is written as its bare storage, logical type and all. Keeping
+        // only the converted type left a UINT_64 column without INT(64, false), so a reader that goes by the logical
+        // type decoded its unsigned statistics as signed and pruned rows it held; and a storage with no converted
+        // type (TIMESTAMP(NANOS), FLOAT16) went out with no annotation at all.
+        var (phys, len, storageLogical, conv, scale, prec) = MapArrowType(ext.StorageType);
         LogicalType? logical = ext.Name switch
         {
             "arrow.uuid" => new LogicalType.UuidType(),
-            _ => null,
+            _ => storageLogical,
         };
         return (phys, len, logical, conv, scale, prec);
     }

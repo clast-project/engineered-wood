@@ -186,8 +186,9 @@ internal static class BloomFilterArrowEncoder
                 end = BinaryPrimitives.ReadInt32LittleEndian(offsets.Slice((idx + 1) * 4));
             }
 
-            if (end > start)
-                builder.Add(values.Slice((int)start, (int)(end - start)));
+            // An empty value is a value: the typed arms above add it, and a filter that lacks it rules out
+            // a row group holding ''.
+            builder.Add(values.Slice((int)start, (int)(end - start)));
         }
     }
 }
