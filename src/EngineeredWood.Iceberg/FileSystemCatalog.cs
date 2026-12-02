@@ -404,7 +404,7 @@ public sealed class FileSystemCatalog : ICatalog
             throw new FormatException(
                 $"{identifier}'s metadata log names {unlogged}, which is not a file in its metadata directory, " +
                 $"'{location!.Combine("metadata")}'.");
-        return new Table(identifier, metadata, Absolute(path));
+        return new Table(identifier, metadata, Absolute(path), Resolver);
     }
 
     /// <summary>
@@ -626,7 +626,7 @@ public sealed class FileSystemCatalog : ICatalog
                 $"another writer committed version {baseVersion + 1} first.");
 
         await TryWriteVersionHintAsync(identifier, baseVersion + 1).ConfigureAwait(false);
-        return new Table(identifier, committed, Absolute(path));
+        return new Table(identifier, committed, Absolute(path), Resolver);
     }
 
     // --- Internal helpers ---
@@ -680,7 +680,7 @@ public sealed class FileSystemCatalog : ICatalog
             throw new TableAlreadyExistsException(identifier);
 
         await TryWriteVersionHintAsync(identifier, 1).ConfigureAwait(false);
-        return new Table(identifier, metadata, Absolute(path));
+        return new Table(identifier, metadata, Absolute(path), Resolver);
     }
 
     private int ParseBaseVersion(Table baseTable)

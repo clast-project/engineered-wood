@@ -1,0 +1,224 @@
+SLF4J(W): No SLF4J providers were found.
+SLF4J(W): Defaulting to no-operation (NOP) logger implementation
+SLF4J(W): See https://www.slf4j.org/codes.html#noProviders for further details.
+  RESULT list: OK
+  RESULT list after ~6.5s: OK
+
+================ REFRESH: expires_in=3, token-exchange enabled (default) (6 requests)
+[+  311ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=client_credentials&client_id=client1&client_secret=test-secret&scope=catalog
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+  351ms] >>> GET /v1/config
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"defaults":{},"overrides":{}}
+[+  371ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}
+[+ 3003ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=tok-1&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 200 {"access_token":"tok-2","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+ 5718ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-2
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=tok-2&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 200 {"access_token":"tok-3","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+ 6939ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-3
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}
+  RESULT list after 4s: OK
+
+================ REFRESH: expires_in=3, token-exchange-enabled=false (4 requests)
+[+    3ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=client_credentials&client_id=client1&client_secret=test-secret&scope=catalog
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+    4ms] >>> GET /v1/config
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"defaults":{},"overrides":{}}
+[+ 2716ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=client_credentials&client_id=client1&client_secret=test-secret&scope=catalog
+      <<< 200 {"access_token":"tok-2","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+ 4010ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-2
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}
+  RESULT list after failing refresh: OK
+
+================ REFRESH: token endpoint fails (500) twice during refresh (6 requests)
+[+    9ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=client_credentials&client_id=client1&client_secret=test-secret&scope=catalog
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+   11ms] >>> GET /v1/config
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"defaults":{},"overrides":{}}
+[+ 2711ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=tok-1&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 500 {"error":{"message":"token server down","type":"X","code":500}}
+[+ 2821ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=tok-1&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 500 {"error":{"message":"token server down","type":"X","code":500}}
+[+ 3027ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=tok-1&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 200 {"access_token":"tok-2","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3}
+[+ 4520ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-2
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}
+  RESULT list after 4s (static JWT token, exp=+3s): OK
+
+================ REFRESH: static token is a JWT with exp=+3s (no credential) (3 requests)
+[+    6ms] >>> GET /v1/config
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer eyJhbGciOiJub25lIn0.eyJleHAiOjE3OTYyNTE5OTUsInN1YiI6IngifQ.sig
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"defaults":{},"overrides":{}}
+[+ 2706ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer eyJhbGciOiJub25lIn0.eyJleHAiOjE3OTYyNTE5OTUsInN1YiI6IngifQ.sig
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=eyJhbGciOiJub25lIn0.eyJleHAiOjE3OTYyNTE5OTUsInN1YiI6IngifQ.sig&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3600}
+[+ 4016ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}
+  RESULT list after 3.5s (opaque token, token-expires-in-ms=2000): OK
+
+================ REFRESH: static opaque token + token-expires-in-ms=2000 (3 requests)
+[+    2ms] >>> GET /v1/config
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer opaque-static
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"defaults":{},"overrides":{}}
+[+ 1809ms] >>> POST /v1/oauth/tokens
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer opaque-static
+      Content-type: application/x-www-form-urlencoded
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      BODY: grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&scope=catalog&subject_token=opaque-static&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token
+      <<< 200 {"access_token":"tok-1","token_type":"bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","expires_in":3600}
+[+ 3508ms] >>> GET /v1/namespaces?pageToken=
+      Accept: application/json
+      Accept-encoding: gzip, deflate, x-gzip
+      Authorization: Bearer tok-1
+      Content-type: application/json
+      User-agent: Apache-HttpClient/5.6.4 (Java/17.0.20)
+      X-client-git-commit-short: 212aa89
+      X-client-version: Apache Iceberg 1.12.0 (commit 212aa894e919ff9fdf89160da4aadcbe6858ac01)
+      <<< 200 {"namespaces":[],"next-page-token":null}

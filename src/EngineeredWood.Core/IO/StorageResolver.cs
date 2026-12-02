@@ -16,16 +16,36 @@ namespace EngineeredWood.IO;
 ///
 /// <para>Each cloud package adds a <c>Register</c> overload for its own file system, which knows the location it is
 /// rooted at. Registration is safe to call concurrently with resolution.</para>
+///
+/// <para>A resolver can have a fallback: a location none of its own prefixes covers is resolved by the fallback. A
+/// catalog that vends credentials per table gives each table a resolver of its own, with the caller's registrations
+/// as the fallback, so what was vended for the table wins and is never added to the caller's resolver.</para>
 /// </summary>
 public sealed class StorageResolver
 {
     private readonly object _lock = new();
     private Registration[] _registrations = [];
 
+    /// <summary>Creates a resolver with no registrations and no fallback.</summary>
+    public StorageResolver()
+    {
+    }
+
+    /// <summary>Creates a resolver with no registrations of its own that resolves through
+    /// <paramref name="fallback"/> what they do not cover. Registering here never changes
+    /// <paramref name="fallback"/>.</summary>
+    public StorageResolver(StorageResolver fallback)
+    {
+        Fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
+    }
+
+    /// <summary>The resolver for locations this one's own registrations do not cover, or <see langword="null"/>.</summary>
+    public StorageResolver? Fallback { get; }
+
     /// <summary>
     /// Registers <paramref name="fileSystem"/> for every location under <paramref name="prefix"/>.
     /// <paramref name="fileSystem"/> must be rooted at <paramref name="prefix"/>: it is handed paths relative to it.
-    /// A prefix can be registered once.
+    /// A prefix can be registered once in a resolver; the same prefix in its <see cref="Fallback"/> is shadowed.
     /// </summary>
     /// <returns>This resolver, so registrations can be chained.</returns>
     public StorageResolver Register(StorageLocation prefix, ITableFileSystem fileSystem)
@@ -63,12 +83,14 @@ public sealed class StorageResolver
         return Register(fileSystem.Location, fileSystem);
     }
 
-    /// <summary>The prefixes registered so far, most specific first.</summary>
-    public IReadOnlyList<StorageLocation> Prefixes => Volatile.Read(ref _registrations).Select(r => r.Prefix).ToArray();
+    /// <summary>The prefixes registered so far, most specific first, then those of the <see cref="Fallback"/>.</summary>
+    public IReadOnlyList<StorageLocation> Prefixes =>
+        Volatile.Read(ref _registrations).Select(r => r.Prefix).Concat(Fallback?.Prefixes ?? []).ToArray();
 
     /// <summary>
     /// Finds the file system for <paramref name="location"/> and its path there, or returns <see langword="false"/>
-    /// when no registered prefix covers it.
+    /// when no registered prefix covers it. This resolver's own registrations are tried before its
+    /// <see cref="Fallback"/>'s, however specific those are.
     /// </summary>
     public bool TryResolve(StorageLocation location, out ResolvedStorageLocation resolved)
     {
@@ -85,6 +107,8 @@ public sealed class StorageResolver
             }
         }
 
+        if (Fallback is not null)
+            return Fallback.TryResolve(location, out resolved);
         resolved = default;
         return false;
     }
