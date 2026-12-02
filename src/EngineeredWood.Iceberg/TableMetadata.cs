@@ -51,7 +51,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// the <c>format-version</c> property. When both are given they must agree.</param>
     /// <returns>A new <see cref="TableMetadata"/> instance.</returns>
     /// <exception cref="ArgumentException">The <c>format-version</c> property is not an integer, the version is not
-    /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree.</exception>
+    /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree; or an identifier field of the schema is
+    /// not a required primitive (not a float or a double) inside required structs only, as Java's <c>Schema</c>
+    /// requires.</exception>
     /// <exception cref="InvalidOperationException">The schema has a type or a non-null <c>initial-default</c> the
     /// format version does not allow (Iceberg Java's <c>Schema.checkCompatibility</c>).</exception>
     /// <exception cref="InvalidDataException">A field's default is not a value of its type.</exception>
@@ -73,6 +75,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         var version = formatVersion ?? fromProperty ?? DefaultFormatVersion;
         ThrowIfUnsupportedTarget(version, nameof(formatVersion));
         SchemaDefaults.Validate(schema);
+        SchemaIdentifierFields.Validate(schema);
         SchemaDefaults.CheckCompatibility(schema, version);
 
         var stored = new Dictionary<string, string>(StringComparer.Ordinal) { [ParquetCompressionCodecProperty] = "zstd" };
@@ -385,7 +388,18 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)
+        {
             SchemaDefaults.Validate(schema);
+            // Java's Schema constructor refuses invalid identifier fields, so its parser refuses the table (any schema).
+            try
+            {
+                SchemaIdentifierFields.Validate(schema);
+            }
+            catch (ArgumentException e)
+            {
+                throw new InvalidDataException(e.Message, e);
+            }
+        }
 
         // v1's schema and partition-spec stand for the current schema and the default spec, and are written from them
         // for v1. Kept as unmodelled properties, they would carry a stale copy into the table once it is upgraded. In

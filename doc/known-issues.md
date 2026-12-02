@@ -794,7 +794,9 @@ manifest EW rewrote. Remaining gaps:
   - **What a server checks.** An added schema's identifier fields (required primitives, not float or double, inside
     required structs only), its defaults (compared as values when looking for an identical schema), and, when a
     schema becomes current, every spec's partition-field names against it. Setting a snapshot's statistics replaces
-    every file listed for it.
+    every file listed for it. The identifier-field rules apply wherever a schema enters, as Java's `Schema`
+    constructor applies them: loading metadata (any schema), `TableMetadata.Create` and `SchemaUpdate` refuse an
+    invalid one too.
   - **Java's server, not Java's client.** `set-properties` stores what it is given: `format-version` is a plain
     property there, not an upgrade (that is `upgrade-format-version`). `assign-uuid` can replace an existing
     table's uuid. A spec field without a `field-id` gets 1000, 1001, ... by position, as in Java, even where that
