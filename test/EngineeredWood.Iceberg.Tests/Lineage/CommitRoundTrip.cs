@@ -38,6 +38,30 @@ internal static class CommitRoundTrip
         var json = JsonNode.Parse(IcebergJsonSerializer.Serialize(metadata))!.AsObject();
         foreach (var key in Derived)
             json.Remove(key);
+
+        // One table written two ways: no statistics as an empty list or none, no current snapshot as -1 or none, and
+        // a current snapshot with no refs, which Java (and this library) reads as a main branch at it.
+        foreach (var key in new[] { "statistics", "partition-statistics" })
+            if (json[key] is JsonArray { Count: 0 })
+                json.Remove(key);
+        if (json["current-snapshot-id"] is JsonValue current && current.GetValue<long>() == -1)
+            json.Remove("current-snapshot-id");
+        if (json["current-snapshot-id"] is JsonValue id && json["refs"] is not JsonObject { Count: > 0 })
+            json["refs"] = new JsonObject { ["main"] = new JsonObject { ["snapshot-id"] = id.GetValue<long>(), ["type"] = "branch" } };
+
+        // Lists keyed by an id, which some writers keep in a hash map's order (iceberg-rust's snapshots and schemas):
+        // the order means nothing, and a server appends what it adds.
+        foreach (var (key, idKey) in new[]
+                 {
+                     ("schemas", "schema-id"), ("partition-specs", "spec-id"), ("sort-orders", "order-id"),
+                     ("snapshots", "snapshot-id"), ("statistics", "snapshot-id"),
+                     ("partition-statistics", "snapshot-id"), ("encryption-keys", "key-id"),
+                 })
+        {
+            if (json[key] is JsonArray list)
+                json[key] = new JsonArray(list.OrderBy(e => e?[idKey]?.ToJsonString(), StringComparer.Ordinal)
+                    .Select(e => e?.DeepClone()).ToArray());
+        }
         return Sorted(json)!.ToJsonString();
     }
 

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Serialization;
 
 namespace EngineeredWood.Iceberg;
@@ -376,7 +377,18 @@ public sealed partial record TableCommit
             return result;
         }
 
-        private static string Json<T>(T value) => value is null ? "null" : IcebergJsonSerializer.Serialize(value);
+        /// <summary>A value's JSON with object keys in order, so maps (a snapshot's summary) compare whatever order
+        /// their writer kept.</summary>
+        private static string Json<T>(T value) =>
+            value is null ? "null" : Sorted(JsonNode.Parse(IcebergJsonSerializer.Serialize(value)))?.ToJsonString() ?? "null";
+
+        private static JsonNode? Sorted(JsonNode? node) => node switch
+        {
+            JsonObject o => new JsonObject(o.OrderBy(p => p.Key, StringComparer.Ordinal)
+                .Select(p => new KeyValuePair<string, JsonNode?>(p.Key, Sorted(p.Value)))),
+            JsonArray a => new JsonArray(a.Select(Sorted).ToArray()),
+            _ => node?.DeepClone(),
+        };
 
         private static ArgumentException Inexpressible(string what) =>
             new($"Cannot express this change as Iceberg table updates: {what}.", nameof(updated));
