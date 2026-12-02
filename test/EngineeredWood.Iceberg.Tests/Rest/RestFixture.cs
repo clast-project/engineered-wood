@@ -69,9 +69,14 @@ public sealed class RestFixture : IDisposable
         }
     }
 
-    /// <summary>A catalog on this server, its commits checked as every test catalog's are.</summary>
-    internal async Task<ValidatingRestCatalog> CatalogAsync(StorageResolver resolver) =>
-        TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions { Uri = Uri }), resolver);
+    /// <summary>A catalog on this server, its commits checked as every test catalog's are, and
+    /// <paramref name="resolver"/> the fallback of each table's own resolver. The server issues a token for any
+    /// credential (and never checks one), so <paramref name="properties"/> can exercise the client's OAuth2 requests
+    /// against Java's token endpoint.</summary>
+    internal async Task<ValidatingRestCatalog> CatalogAsync(
+        StorageResolver resolver, IReadOnlyDictionary<string, string>? properties = null) =>
+        TestCatalogs.Rest(await RestCatalog.ConnectAsync(
+            new RestCatalogOptions { Uri = Uri, StorageResolver = resolver, Properties = properties }), resolver);
 
     /// <summary>The warehouse as the server names locations in it.</summary>
     public string WarehouseUri => new Uri(Warehouse + Path.DirectorySeparatorChar).AbsoluteUri.TrimEnd('/');

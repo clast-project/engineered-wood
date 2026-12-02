@@ -65,6 +65,16 @@ internal static class IcebergSpark
     public static JsonElement CommitOnTop(string warehouse, string scenario) =>
         Driver.Invoke("commit_on_top", new { warehouse, scenario });
 
+    /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, and
+    /// inserts a row per id, authenticating with <paramref name="credential"/> (OAuth2 client credentials) when
+    /// given.</summary>
+    public static void RestWrite(Uri uri, string ns, string name, IEnumerable<long> ids, string? credential = null) =>
+        Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray(), credential });
+
+    /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
+    public static JsonElement RestScan(Uri uri, string ns, string name, string? credential = null) =>
+        Driver.Invoke("rest_scan", new { uri = uri.AbsoluteUri, @namespace = ns, name, credential });
+
     /// <summary>The same prerequisites as the Delta suite's Spark tier, checked before a session fails deep inside
     /// the JVM with an error that does not name them.</summary>
     private static string? Preflight()

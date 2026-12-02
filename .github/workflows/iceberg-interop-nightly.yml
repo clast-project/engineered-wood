@@ -15,12 +15,17 @@ on:
       - '.github/workflows/iceberg-interop-nightly.yml'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/iceberg_spark_driver.py'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/IcebergSpark*.cs'
+      - 'test/EngineeredWood.Iceberg.Tests/Rest/RestFixture.cs'
+      - 'test/EngineeredWood.Iceberg.Tests/Rest/RestInteropTests.cs'
+      - 'test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/**'
       - 'test/Shared/InteropDriver.cs'
 
 jobs:
   # The Iceberg suite's Spark tier (#953 item 6): Spark 4.1 + iceberg-spark-runtime 1.12.0, the
   # reference implementation and the only engine that writes all of v3. EW commits to tables Spark
-  # built, Spark reads those commits and commits on top (Interop/IcebergSparkInteropTests.cs).
+  # built, Spark reads those commits and commits on top (Interop/IcebergSparkInteropTests.cs). Spark
+  # also shares the REST fixture with EW (the spark case of Rest/RestInteropTests.cs): both write and
+  # read the same tables through Iceberg Java 1.12.0's REST server, authenticating with OAuth2.
   #
   # One lane: the runtime jar is built for one Spark minor, and 4.1 is the newest it supports.
   # Linux for the same reason as interop-nightly.yml (no winutils.exe). Only the Spark cases run here;
@@ -66,17 +71,39 @@ jobs:
            .getOrCreate().stop())
           PY
 
+      # The REST fixture, built as ci.yml builds it (see there): Maven fetches Iceberg Java 1.12.0's
+      # RESTCatalogServer and its classpath, since no 1.12.0 Docker image or fat jar is published.
+      - name: Restore Iceberg REST fixture from cache
+        id: rest-fixture-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/iceberg-rest-fixture
+          key: iceberg-rest-fixture-${{ runner.os }}-${{ hashFiles('test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/*') }}
+
+      - name: Build Iceberg REST fixture
+        if: steps.rest-fixture-cache.outputs.cache-hit != 'true'
+        run: bash test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/setup.sh "$RUNNER_TEMP/iceberg-rest-fixture"
+
+      - name: Use Iceberg REST fixture
+        run: |
+          dir="$RUNNER_TEMP/iceberg-rest-fixture"
+          test -f "$dir/classes/ew/fixture/LocalFileIO.class"
+          echo "EW_ICEBERG_REST_FIXTURE_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: Build
         run: dotnet build test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj -f net10.0 --configuration Release
 
-      # EW_REQUIRE_ICEBERG_SPARK_INTEROP: an unreachable Spark is a failure, not a green run of skips.
+      # EW_REQUIRE_*: an unreachable Spark or REST fixture is a failure, not a green run of skips. The
+      # REST interop theory's other engines (pyiceberg, DuckDB) run per commit in ci.yml, so only its
+      # spark case is selected here.
       - name: Iceberg Spark tests
         env:
           EW_REQUIRE_ICEBERG_SPARK_INTEROP: '1'
+          EW_REQUIRE_ICEBERG_REST_INTEROP: '1'
         run: |
           dotnet test test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj \
             -f net10.0 --no-build --configuration Release \
-            --filter "FullyQualifiedName~IcebergSparkInteropTests" \
+            --filter "FullyQualifiedName~IcebergSparkInteropTests|(FullyQualifiedName~RestInteropTests&DisplayName~spark)" \
             --logger "trx;LogFileName=iceberg-spark-results.trx"
 
       - name: Upload test results

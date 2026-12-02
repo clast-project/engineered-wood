@@ -14,60 +14,74 @@ using EngineeredWood.IO.Local;
 namespace EngineeredWood.Iceberg.Tests.Rest;
 
 /// <summary>
-/// pyiceberg and DuckDB share a REST catalog (<see cref="RestFixture"/>, Iceberg Java 1.12.0's server) with EW: each
-/// writes a table through it, EW reads the table and appends to it through <see cref="RestCatalog"/>, the engine reads
-/// EW's rows back through the catalog, and appends on top of EW's commit, which EW reads again. Needs the REST tier
-/// and the engine's tier.
+/// <para>pyiceberg, DuckDB and Spark share a REST catalog (<see cref="RestFixture"/>, Iceberg Java 1.12.0's server)
+/// with EW: each writes a table through it, EW reads the table and appends to it through <see cref="RestCatalog"/>, the
+/// engine reads EW's rows back through the catalog, and appends on top of EW's commit, which EW reads again. Needs the
+/// REST tier and the engine's tier (Spark's is nightly).</para>
+/// <para>EW authenticates with an OAuth2 client credential, so its token request goes to Java's own token endpoint
+/// (which issues a token for any credential); Spark does too. EW reads and writes each table through the table's own
+/// <see cref="Table.Resolver"/>, whose fallback holds the warehouse.</para>
 /// </summary>
 public sealed class RestInteropTests(RestFixture fixture) : IClassFixture<RestFixture>
 {
-    public static TheoryData<string> Engines => ["pyiceberg", "duckdb"];
+    public static TheoryData<string> Engines => ["pyiceberg", "duckdb", "spark"];
 
     [SkippableTheory]
     [MemberData(nameof(Engines))]
     public async Task AnEnginesTable_IsAppendedToByEw_AndEachReadsTheOthersRows(string engine)
     {
         await fixture.StartAsync();
-        (engine == "pyiceberg" ? (Action)PyIceberg.Require : DuckDbIceberg.Require)();
+        (engine switch { "pyiceberg" => (Action)PyIceberg.Require, "duckdb" => DuckDbIceberg.Require, _ => IcebergSpark.Require })();
         var ns = "x_" + Guid.NewGuid().ToString("N").Substring(0, 8);
         var id = new TableIdentifier(new Namespace([ns]), "t");
 
         Write(engine, ns, [1, 2, 3]);
 
         var resolver = TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));
-        using var catalog = await fixture.CatalogAsync(resolver);
+        using var catalog = await fixture.CatalogAsync(resolver, new Dictionary<string, string> { ["credential"] = "ew:test-secret" });
         var table = await catalog.LoadTableAsync(id);
-        Assert.Equal(Rows(engine, 1, 2, 3), await RowsAsync(table, resolver));
+        Assert.Same(resolver, table.Resolver!.Fallback);
+        Assert.Equal(Rows(engine, 1, 2, 3), await RowsAsync(table, table.Resolver!));
 
         table = await catalog.CommitTableAsync(table,
-            await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, await WriteAsync(table, resolver, 4, 5)));
+            await new TestTableOps(table.Resolver!).AppendFilesAsync(table.Metadata, await WriteAsync(table, table.Resolver!, 4, 5)));
         var expected = Rows(engine, 1, 2, 3).Concat(Rows("ew", 4, 5)).ToList();
         Assert.Equal(expected, Scan(engine, ns));
 
         Write(engine, ns, [6]);
         expected.AddRange(Rows(engine, 6));
-        Assert.Equal(expected, await RowsAsync(await catalog.LoadTableAsync(id), resolver));
+        var reloaded = await catalog.LoadTableAsync(id);
+        Assert.Equal(expected, await RowsAsync(reloaded, reloaded.Resolver!));
     }
 
     private void Write(string engine, string ns, long[] ids)
     {
         if (engine == "pyiceberg")
             PyIceberg.RestWrite(fixture.Uri, ns, "t", ids);
-        else
+        else if (engine == "duckdb")
             DuckDbIceberg.RestWrite(fixture.Uri, ns, "t", ids);
+        else
+            IcebergSpark.RestWrite(fixture.Uri, ns, "t", ids, SparkCredential);
     }
 
     private List<(long, string)> Scan(string engine, string ns)
     {
-        var result = engine == "pyiceberg" ? PyIceberg.RestScan(fixture.Uri, ns, "t") : DuckDbIceberg.RestScan(fixture.Uri, ns, "t");
+        var result = engine switch
+        {
+            "pyiceberg" => PyIceberg.RestScan(fixture.Uri, ns, "t"),
+            "duckdb" => DuckDbIceberg.RestScan(fixture.Uri, ns, "t"),
+            _ => IcebergSpark.RestScan(fixture.Uri, ns, "t", SparkCredential),
+        };
         return result.GetProperty("rows").EnumerateArray()
             .Select(r => (r[0].GetInt64(), r[1].GetString()!))
             .OrderBy(r => r.Item1).ToList();
     }
 
+    private const string SparkCredential = "spark:test-secret";
+
     /// <summary>The rows each writer writes: an id and its name, prefixed by who wrote it.</summary>
     private static IEnumerable<(long, string)> Rows(string writer, params long[] ids) =>
-        ids.Select(i => (i, (writer == "pyiceberg" ? "py" : writer == "duckdb" ? "duck" : "ew") + i));
+        ids.Select(i => (i, writer switch { "pyiceberg" => "py", "duckdb" => "duck", "spark" => "spark", _ => "ew" } + i));
 
     private static async Task<IReadOnlyList<EngineeredWood.Iceberg.Manifest.DataFile>> WriteAsync(Table table, StorageResolver resolver, params long[] ids)
     {

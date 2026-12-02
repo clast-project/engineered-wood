@@ -497,10 +497,58 @@ def cmd_commit_on_top(args):
             "after_commit": after_commit, "after_rewrite": _describe(args["warehouse"], "target", scenario)}
 
 
+_REST_CATALOGS = {}
+
+
+def _rest_catalog(uri, credential):
+    """The name of a REST catalog at `uri`, authenticating with `credential` (an OAuth2 client credential, as
+    Iceberg Java's client sends it) when given; registered on first use, with the table cache off: EW commits to the
+    same tables between commands."""
+    key = (uri, credential)
+    name = _REST_CATALOGS.get(key)
+    if name is None:
+        name = "r" + hashlib.sha1(repr(key).encode("utf-8")).hexdigest()[:12]
+        spark = _spark()
+        prefix = f"spark.sql.catalog.{name}"
+        spark.conf.set(prefix, "org.apache.iceberg.spark.SparkCatalog")
+        spark.conf.set(f"{prefix}.type", "rest")
+        spark.conf.set(f"{prefix}.uri", uri)
+        spark.conf.set(f"{prefix}.cache-enabled", "false")
+        if credential:
+            spark.conf.set(f"{prefix}.credential", credential)
+        _REST_CATALOGS[key] = name
+    return name
+
+
+def _rest_table(args):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", args["namespace"]) or not re.fullmatch(r"[A-Za-z0-9_]+", args["name"]):
+        raise ValueError("namespace and name must be plain identifiers")
+    return _rest_catalog(args["uri"], args.get("credential")), args["namespace"], args["name"]
+
+
+def cmd_rest_write(args):
+    """Through the REST catalog at `uri`: create namespace `namespace` and table `name` (id BIGINT NOT NULL, name
+    STRING) if they do not exist, then insert a row per `ids` (name "spark<id>")."""
+    catalog, ns, name = _rest_table(args)
+    _sql(f"CREATE NAMESPACE IF NOT EXISTS {catalog}.{ns}")
+    _sql(f"CREATE TABLE IF NOT EXISTS {catalog}.{ns}.{name} (id BIGINT NOT NULL, name STRING) USING iceberg")
+    values = ", ".join(f"({int(i)}, 'spark{int(i)}')" for i in args["ids"])
+    _sql(f"INSERT INTO {catalog}.{ns}.{name} VALUES {values}")
+    return {}
+
+
+def cmd_rest_scan(args):
+    """Every row of table `namespace`.`name`, read through the REST catalog at `uri`."""
+    catalog, ns, name = _rest_table(args)
+    return {"rows": [[r.id, r.name] for r in _sql(f"SELECT id, name FROM {catalog}.{ns}.{name} ORDER BY id").collect()]}
+
+
 COMMANDS = {
     "create": cmd_create,
     "describe": cmd_describe,
     "commit_on_top": cmd_commit_on_top,
+    "rest_scan": cmd_rest_scan,
+    "rest_write": cmd_rest_write,
 }
 
 
