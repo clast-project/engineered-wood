@@ -55,6 +55,8 @@ public class TableCommitOracleTests
         // Java reads a field without an id and fails only when it writes it back (a NullPointerException). EW gives it
         // the id Java gives it when the spec is applied (1000, 1001, ... by position), so it writes it back with that.
         ["add-spec field without field-id"] = "accepted",
+        // Java names the two fields in a hash map's order, which here puts the list after its element.
+        ["add-schema with a list element reusing the list's id"] = "message",
     };
 
     /// <summary>Apply cases where EW does not do what Java does, and why.</summary>

@@ -791,12 +791,15 @@ manifest EW rewrote. Remaining gaps:
     its `first-row-id`; the metadata log gains the current file (trimmed to `write.metadata.previous-versions-max`),
     and `last-updated-ms` is now. An update that changes nothing writes no new version, but some that look empty
     still do, as in Java (`remove-properties` of an absent key, `remove-schemas` of an unknown id).
-  - **What a server checks.** An added schema's identifier fields (required primitives, not float or double, inside
-    required structs only), its defaults (compared as values when looking for an identical schema), and, when a
-    schema becomes current, every spec's partition-field names against it. Setting a snapshot's statistics replaces
-    every file listed for it. The identifier-field rules apply wherever a schema enters, as Java's `Schema`
+  - **What a server checks.** An added schema's identifier fields (required primitives other than a variant, not
+    float or double, inside required structs only), that no two of its fields share an id, its defaults (compared
+    as values when looking for an identical schema; a float or double `0.0` and `-0.0` differ, as in Java), and,
+    when a schema becomes current, every spec's partition-field names against it. Setting a snapshot's statistics
+    replaces every file listed for it. The schema rules apply wherever a schema enters, as Java's `Schema`
     constructor applies them: loading metadata (any schema), `TableMetadata.Create` and `SchemaUpdate` refuse an
-    invalid one too.
+    invalid one too. A schema whose repeated ids make a loop of parents is refused; Java 1.12 never returns on one.
+    The duplicate-id message names the two fields in Java's order, except that where a list's element reuses the
+    list's id, Java names the list first.
   - **Java's server, not Java's client.** `set-properties` stores what it is given: `format-version` is a plain
     property there, not an upgrade (that is `upgrade-format-version`). `assign-uuid` can replace an existing
     table's uuid. A spec field without a `field-id` gets 1000, 1001, ... by position, as in Java, even where that

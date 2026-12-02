@@ -75,7 +75,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         var version = formatVersion ?? fromProperty ?? DefaultFormatVersion;
         ThrowIfUnsupportedTarget(version, nameof(formatVersion));
         SchemaDefaults.Validate(schema);
-        SchemaIdentifierFields.Validate(schema);
+        SchemaChecks.Validate(schema);
         SchemaDefaults.CheckCompatibility(schema, version);
 
         var stored = new Dictionary<string, string>(StringComparer.Ordinal) { [ParquetCompressionCodecProperty] = "zstd" };
@@ -393,7 +393,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
             // Java's Schema constructor refuses invalid identifier fields, so its parser refuses the table (any schema).
             try
             {
-                SchemaIdentifierFields.Validate(schema);
+                SchemaChecks.Validate(schema);
             }
             catch (ArgumentException e)
             {

@@ -338,7 +338,7 @@ public sealed class SchemaUpdate
         }
 
         // Java's Schema constructor refuses invalid identifier fields (an optional column, a float, ...).
-        SchemaIdentifierFields.Validate(newSchema);
+        SchemaChecks.Validate(newSchema);
         SchemaDefaults.CheckCompatibility(newSchema, _metadata.FormatVersion);
         // As Java's builder checks the default spec against a schema it adds: a column the spec partitions by cannot
         // be dropped (remove the partition field first; a v1 void field's source may go).

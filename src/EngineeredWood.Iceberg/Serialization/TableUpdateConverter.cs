@@ -80,7 +80,7 @@ internal sealed class TableUpdateConverter : JsonConverter<TableUpdate>
         // Java's Schema constructor refuses invalid identifier fields, so its parser does.
         try
         {
-            SchemaIdentifierFields.Validate(schema);
+            SchemaChecks.Validate(schema);
         }
         catch (ArgumentException e)
         {

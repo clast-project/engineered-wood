@@ -159,7 +159,7 @@ internal sealed class MetadataBuilder
             throw new CommitValidationException(e.Message, e);
         }
         // Java's Schema constructor checks these for any schema, including one built in code.
-        Wrap(() => SchemaIdentifierFields.Validate(schema));
+        Wrap(() => SchemaChecks.Validate(schema));
 
         AddSchemaInternal(schema, Math.Max(_lastColumnId, TableMetadata.ComputeMaxFieldId(schema)));
     }
@@ -870,7 +870,13 @@ internal sealed class MetadataBuilder
             return aNull && bNull;
         if (type is NestedType)
             return a!.Value.GetRawText() == b!.Value.GetRawText();
-        return SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value));
+        if (!SingleValueJson.Parse(type, a!.Value).Equals(SingleValueJson.Parse(type, b!.Value)))
+            return false;
+        // Java compares a float or double default with Float.equals or Double.equals, which tell 0.0 from -0.0; .NET's
+        // Equals does not.
+        return type is not (FloatType or DoubleType) ||
+               a.Value.ValueKind != JsonValueKind.Number || b.Value.ValueKind != JsonValueKind.Number ||
+               BitConverter.DoubleToInt64Bits(a.Value.GetDouble()) < 0 == BitConverter.DoubleToInt64Bits(b.Value.GetDouble()) < 0;
     }
 
     private static bool SameType(IcebergType a, IcebergType b) => (a, b) switch

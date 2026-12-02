@@ -236,6 +236,16 @@ public class RestModelOracle {
     parseUpdate("identifier field in a map", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,"
         + "'identifier-field-ids':[2],'fields':[{'id':1,'name':'m','required':true,'type':{'type':'map','key-id':2,"
         + "'key':'int','value-id':3,'value-required':true,'value':'int'}}]}}");
+    parseUpdate("add-schema with two fields sharing an id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'a','required':true,'type':'long'},{'id':1,'name':'b','required':true,'type':'long'}]}}");
+    parseUpdate("add-schema with a nested field reusing its parent's id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'s','required':true,'type':{'type':'struct','fields':[{'id':1,'name':'x','required':true,'type':'long'}]}}]}}");
+    parseUpdate("add-schema with a nested field reusing a sibling's id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'a','required':true,'type':'long'},{'id':2,'name':'s','required':true,'type':{'type':'struct','fields':[{'id':1,'name':'x','required':true,'type':'long'}]}}]}}");
+    parseUpdate("add-schema with a list element reusing the list's id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'l','required':true,'type':{'type':'list','element-id':1,'element-required':true,'element':'long'}}]}}");
+    parseUpdate("add-schema with a struct in a list sharing an id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'l','required':true,'type':{'type':'list','element-id':2,'element-required':true,'element':{'type':'struct','fields':[{'id':3,'name':'x','required':true,'type':'long'},{'id':3,'name':'z','required':true,'type':'long'}]}}}]}}");
+    parseUpdate("add-schema with a map value reusing the key's id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'fields':[{'id':1,'name':'m','required':true,'type':{'type':'map','key-id':2,'key':'int','value-id':3,'value-required':true,'value':{'type':'struct','fields':[{'id':2,'name':'y','required':true,'type':'long'}]}}}]}}");
+    parseUpdate("identifier field sharing its parent's id", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'identifier-field-ids':[1],'fields':[{'id':1,'name':'s','required':true,'type':{'type':'struct','fields':[{'id':1,'name':'x','required':true,'type':'long'}]}}]}}");
+    parseUpdate("identifier field sharing an id with another field", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'identifier-field-ids':[1],'fields':[{'id':1,'name':'a','required':true,'type':'long'},{'id':1,'name':'b','required':true,'type':'long'}]}}");
+    parseUpdate("identifier field a variant", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'identifier-field-ids':[1],'fields':[{'id':1,'name':'v','required':true,'type':'variant'}]}}");
+    parseUpdate("identifier field a geometry", "{'action':'add-schema','schema':{'type':'struct','schema-id':2,'identifier-field-ids':[1],'fields':[{'id':1,'name':'g','required':true,'type':'geometry'}]}}");
     parseUpdate("add-snapshot without snapshot-id", "{'action':'add-snapshot','snapshot':{'sequence-number':3,"
         + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
     parseUpdate("add-snapshot without timestamp-ms", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
@@ -435,6 +445,9 @@ public class RestModelOracle {
         + SCHEMA_DEFAULTS.replace("'write-default':'a'", "'write-default':'\\u0061'") + "},{'action':'set-current-schema','schema-id':-1}");
     apply("add-schema identical but for a float default's spelling", "v3-defaults", "", "{'action':'add-schema','schema':"
         + SCHEMA_DEFAULTS.replace("'write-default':1.0", "'write-default':1") + "},{'action':'set-current-schema','schema-id':-1}");
+    apply("add-schema identical but for a float default's sign", "v3-defaults", "", "{'action':'add-schema','schema':"
+        + SCHEMA_DEFAULTS.replace("'write-default':1.0", "'write-default':0.0") + "},{'action':'add-schema','schema':" + SCHEMA_DEFAULTS.replace("'write-default':1.0", "'write-default':-0.0")
+        + "},{'action':'set-current-schema','schema-id':-1}");
     apply("add-schema with a different default", "v3-defaults", "", "{'action':'add-schema','schema':"
         + SCHEMA_DEFAULTS.replace("'write-default':'a'", "'write-default':'b'") + "},{'action':'set-current-schema','schema-id':-1}");
 
