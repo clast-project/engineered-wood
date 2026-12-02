@@ -198,12 +198,12 @@ public class RestCatalogTests
     {
         foreach (var value in new[] { "two", "2.0", " 2", "" })
         {
-            var e = await Assert.ThrowsAsync<ArgumentException>(() => RestCatalog.ConnectAsync(new RestCatalogOptions
+            var e = await Assert.ThrowsAsync<ArgumentException>(async () => TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions
             {
                 Uri = new Uri("http://catalog.test/"),
                 HttpMessageHandler = new Handler(),
                 Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = value },
-            }));
+            })));
             Assert.Equal($"For input string: \"{value}\"", e.Message);
         }
     }
