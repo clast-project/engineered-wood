@@ -738,6 +738,42 @@ manifest EW rewrote. Remaining gaps:
     - **No metrics-config check.** Java's `UpdateProperties` also checks the `write.metadata.metrics.*`
       properties against the schema, and refuses a column the schema does not have. `PropertiesUpdate` stores
       them as given, and the data writer ignores a value it cannot parse, as Java's writers do.
+- **Partition evolution follows Iceberg Java 1.12 (#1067).** `PartitionSpecUpdate` is a port of Java's
+  `BaseUpdatePartitionSpec`, checked against `TestData/partition-evolution/PartitionEvolutionOracle.java`
+  (`PartitionEvolutionTests`).
+  - **Names.** A field added without a name gets Java's: the source column's (dotted) name for `identity`, else
+    `col_bucket_N`, `col_trunc_W`, `col_year`/`_month`/`_day`/`_hour`.
+  - **Removal.** From v2 a removed field leaves the spec. In v1 it becomes `void`, and a `void` field whose name a
+    new field takes is renamed `name_<field id>`.
+  - **Ids.** From v2, a field matching an earlier spec's source and transform (and name, if one is given) is that
+    field again, with its id and old name. A spec matching one of the table's (source, transform and name per
+    field, field ids aside) reuses that spec's id. An unpartitioned table's `last-partition-id` is 999, so the
+    first partition field is 1000.
+  - **Also:** `RenameField`, `RemoveField` by source and transform, `AddNonDefaultSpec`, and Java's refusals with
+    its messages.
+  - **Compatibility.** Every spec `PartitionSpecUpdate` applies goes through Java's `checkCompatibility`: each
+    field's source must be in the schema (a `void` field's may be gone), primitive, and of a type the transform
+    takes. `SchemaUpdate` refuses to drop a column the default spec partitions by; remove the partition field
+    first, as in Java.
+  - **The corpus.** Every Spark corpus table whose spec evolved replays to Spark's exact specs
+    (`Corpus/SparkPartitionEvolutionReplayTests`). EW rebuilds each one and writes its rows under each spec, and
+    Spark, pyiceberg, DuckDB and iceberg-go read them back (`Interop/IcebergPartitionEvolutionInteropTests`).
+    The iceberg-go and iceberg-rust corpora have no evolved specs.
+  - **Deviations from Java:**
+    - **No case-insensitive mode.** Names match case-sensitively, Java's default.
+    - **One recycled field among several.** When several earlier fields match, the latest spec's is recycled.
+      Java picks one from a hash set.
+    - **v1 metadata with only `schema` and `partition-spec`** (as older writers wrote it) loads as Java loads it:
+      one schema and spec 0, field ids from 1000 where absent. Java also loads v1 metadata without a `table-uuid`;
+      EW refuses it.
+    - **Loading a spec that no longer fits.** Java refuses to load a table whose default spec partitions by a
+      column the schema lacks. EW loads it, and refuses to update its spec or drop more columns.
+  - **iceberg-go v0.8.0-rc0 cannot open a file under an escaped partition path.** EW, like Java, escapes a
+    partition value in the path (a truncated binary's base64 `=` is `%3D`), and iceberg-go decodes it. It fails
+    on Spark's own tables the same way. `IcebergPartitionEvolutionInteropTests` pins it.
+- **v1 metadata is written as Java writes it (#1067).** The current schema as `schema` and the default spec's
+  fields as `partition-spec`, and no `last-sequence-number` or snapshot `sequence-number`. pyiceberg refuses v1
+  metadata without `schema`, and iceberg-go refuses v1 metadata with sequence numbers.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
   Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
   `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a
@@ -848,10 +884,6 @@ Parquet data files and their records.
 **Row-level operations.** No MERGE / UPDATE / DELETE. `RowDelta` takes
 pre-built delete-file records; it does not produce position or equality
 deletes.
-
-**Partition transforms.** `Transform.cs` declares `Identity`, `Void`,
-`Bucket`, `Truncate`, `Year`, `Month`, `Day` and `Hour`, but none can be
-applied to a value, so partition values cannot be derived from data.
 
 **Puffin files.** Statistics and V3 deletion-vector sidecars are not
 implemented.

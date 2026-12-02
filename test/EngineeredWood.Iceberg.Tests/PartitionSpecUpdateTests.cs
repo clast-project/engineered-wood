@@ -71,19 +71,22 @@ public class PartitionSpecUpdateTests : IDisposable
         Assert.Equal("id_bucket", spec.Fields[0].Name);
     }
 
+    // The Java rules (names, removal, field-id recycling, spec reuse, refusals) are checked case by case against
+    // Iceberg Java in PartitionEvolutionTests; these are worked examples.
+
     [Fact]
-    public void AddField_AssignsNewFieldId()
+    public void AddField_AssignsNewFieldId_FromJavas1000()
     {
         var metadata = CreateTable();
-        Assert.Equal(0, metadata.LastPartitionId);
+        Assert.Equal(999, metadata.LastPartitionId);
 
         var updated = new PartitionSpecUpdate(metadata)
             .AddField("id", Transform.Bucket(16))
             .Apply();
 
         var spec = updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId);
-        Assert.Equal(1, spec.Fields[0].FieldId);
-        Assert.Equal(1, updated.LastPartitionId);
+        Assert.Equal((1000, "id_bucket_16"), (spec.Fields[0].FieldId, spec.Fields[0].Name));
+        Assert.Equal(1000, updated.LastPartitionId);
     }
 
     [Fact]
@@ -97,10 +100,8 @@ public class PartitionSpecUpdateTests : IDisposable
             .Apply();
 
         var spec = updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId);
-        Assert.Equal(2, spec.Fields.Count);
-        Assert.Equal(1, spec.Fields[0].FieldId);
-        Assert.Equal(2, spec.Fields[1].FieldId);
-        Assert.Equal(2, updated.LastPartitionId);
+        Assert.Equal([(1000, "timestamp_day"), (1001, "region")], spec.Fields.Select(f => (f.FieldId, f.Name)));
+        Assert.Equal(1001, updated.LastPartitionId);
     }
 
     [Fact]
@@ -117,36 +118,37 @@ public class PartitionSpecUpdateTests : IDisposable
     // --- Remove ---
 
     [Fact]
-    public void RemoveField_ReplacesTransformWithVoid()
+    public void RemoveField_DropsTheField_FromV2()
     {
-        var spec = new PartitionSpec(0, [
-            new PartitionField(2, 1000, "ts_day", Transform.Day),
-        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "ts_day", Transform.Day)]);
         var metadata = CreateTable(spec);
 
-        var updated = new PartitionSpecUpdate(metadata)
-            .RemoveField("ts_day")
-            .Apply();
+        var updated = new PartitionSpecUpdate(metadata).RemoveField("ts_day").Apply();
 
-        var newSpec = updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId);
-        Assert.Single(newSpec.Fields);
-        Assert.IsType<VoidTransform>(newSpec.Fields[0].Transform);
-        Assert.Equal("ts_day", newSpec.Fields[0].Name);
-        Assert.Equal(1000, newSpec.Fields[0].FieldId); // field ID preserved
+        Assert.Empty(updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId).Fields);
+        Assert.Equal(1000, updated.LastPartitionId);
     }
 
     [Fact]
-    public void RemoveField_AlreadyVoid_Throws()
+    public void RemoveField_ReplacesTransformWithVoid_InV1()
     {
-        var spec = new PartitionSpec(0, [
-            new PartitionField(2, 1000, "ts_day", Transform.Void),
-        ]);
-        var metadata = CreateTable(spec);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "ts_day", Transform.Day)]);
+        var metadata = TableMetadata.Create(_schema, spec, location: Path.Combine(_tempDir, "table"), formatVersion: 1);
 
-        Assert.Throws<ArgumentException>(() =>
-            new PartitionSpecUpdate(metadata)
-                .RemoveField("ts_day")
-                .Apply());
+        var updated = new PartitionSpecUpdate(metadata).RemoveField("ts_day").Apply();
+
+        var field = Assert.Single(updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId).Fields);
+        Assert.IsType<VoidTransform>(field.Transform);
+        Assert.Equal((1000, "ts_day"), (field.FieldId, field.Name));
+    }
+
+    [Fact]
+    public void RemoveField_Missing_Throws()
+    {
+        var metadata = CreateTable(new PartitionSpec(0, [new PartitionField(2, 1000, "ts_day", Transform.Day)]));
+
+        var ex = Assert.Throws<ArgumentException>(() => new PartitionSpecUpdate(metadata).RemoveField("nope"));
+        Assert.StartsWith("Cannot find partition field to remove: nope", ex.Message);
     }
 
     // --- Combined add + remove ---
@@ -154,27 +156,18 @@ public class PartitionSpecUpdateTests : IDisposable
     [Fact]
     public void AddAndRemove_InOneEvolution()
     {
-        var spec = new PartitionSpec(0, [
-            new PartitionField(2, 1000, "ts_day", Transform.Day),
-        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "ts_day", Transform.Day)]);
         var metadata = CreateTable(spec);
 
-        // Switch from daily to hourly partitioning
+        // Switch from daily to hourly partitioning: the day field leaves the spec (v2), the hour field is new.
         var updated = new PartitionSpecUpdate(metadata)
             .RemoveField("ts_day")
             .AddField("timestamp", Transform.Hour)
             .Apply();
 
-        var newSpec = updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId);
-        Assert.Equal(2, newSpec.Fields.Count);
-
-        // Old field is voided
-        Assert.Equal("ts_day", newSpec.Fields[0].Name);
-        Assert.IsType<VoidTransform>(newSpec.Fields[0].Transform);
-
-        // New field added
-        Assert.Equal("timestamp_hour", newSpec.Fields[1].Name);
-        Assert.IsType<HourTransform>(newSpec.Fields[1].Transform);
+        var field = Assert.Single(updated.PartitionSpecs.First(s => s.SpecId == updated.DefaultSpecId).Fields);
+        Assert.Equal((1001, "timestamp_hour"), (field.FieldId, field.Name));
+        Assert.IsType<HourTransform>(field.Transform);
     }
 
     // --- Preserves history ---
@@ -213,40 +206,48 @@ public class PartitionSpecUpdateTests : IDisposable
     {
         var metadata = CreateTable();
 
-        // Step 1: partition by day
-        var v1 = new PartitionSpecUpdate(metadata)
-            .AddField("timestamp", Transform.Day)
-            .Apply();
-
-        // Step 2: also partition by region
-        var v2 = new PartitionSpecUpdate(v1)
-            .AddField("region", Transform.Identity)
-            .Apply();
-
-        // Step 3: switch day to hour, drop region
+        var v1 = new PartitionSpecUpdate(metadata).AddField("timestamp", Transform.Day).Apply();
+        var v2 = new PartitionSpecUpdate(v1).AddField("region", Transform.Identity).Apply();
         var v3 = new PartitionSpecUpdate(v2)
             .RemoveField("timestamp_day")
-            .RemoveField("region_identity")
+            .RemoveField("region")
             .AddField("timestamp", Transform.Hour)
             .Apply();
 
         Assert.Equal(4, v3.PartitionSpecs.Count); // original + 3 evolutions
         Assert.Equal(3, v3.DefaultSpecId);
+        var finalField = Assert.Single(v3.PartitionSpecs.First(s => s.SpecId == v3.DefaultSpecId).Fields);
+        Assert.Equal((1002, "timestamp_hour"), (finalField.FieldId, finalField.Name));
+        Assert.Equal(1002, v3.LastPartitionId);
 
-        var finalSpec = v3.PartitionSpecs.First(s => s.SpecId == v3.DefaultSpecId);
-        // voided day, carried + voided region, new hour
-        Assert.Equal(3, finalSpec.Fields.Count);
-        Assert.IsType<VoidTransform>(finalSpec.Fields[0].Transform);
-        Assert.IsType<VoidTransform>(finalSpec.Fields[1].Transform);
-        Assert.IsType<HourTransform>(finalSpec.Fields[2].Transform);
+        // Removing hour leaves no field: that is spec 0 again. Adding day back recycles its field id and name, and
+        // the spec it then equals (1) is reused. No spec is added either time.
+        var unpartitioned = new PartitionSpecUpdate(v3).RemoveField("timestamp_hour").Apply();
+        Assert.Equal(0, unpartitioned.DefaultSpecId);
+        var v4 = new PartitionSpecUpdate(unpartitioned).AddField("timestamp", Transform.Day).Apply();
+        Assert.Equal(1, v4.DefaultSpecId);
+        Assert.Equal(4, v4.PartitionSpecs.Count);
+        Assert.Equal(1002, v4.LastPartitionId);
+    }
 
-        // Each evolution allocates new field IDs — they're never reused for different fields
-        Assert.Equal(3, v3.LastPartitionId);
-        // Verify the 3 distinct field IDs map to 3 different source columns/transforms
-        var finalFields = finalSpec.Fields;
-        Assert.Equal(1, finalFields[0].FieldId); // carried from step 1
-        Assert.Equal(2, finalFields[1].FieldId); // carried from step 2
-        Assert.Equal(3, finalFields[2].FieldId); // new in step 3
+    // --- A spec the schema no longer fits (only metadata can give one) ---
+
+    [Fact]
+    public void Apply_RefusesASpecWhoseSourceIsGone_OrWhoseTransformNoLongerFits()
+    {
+        // Java refuses to update (and to load) a table whose default spec partitions by a column the schema lacks,
+        // or by a transform its source type does not take: its spec builder checks every field.
+        var missing = CreateTable(new PartitionSpec(0, [new PartitionField(99, 1000, "gone", Transform.Identity)]));
+        var ex = Assert.Throws<ArgumentException>(() => new PartitionSpecUpdate(missing).AddField("id", Transform.Bucket(2)).Apply());
+        Assert.Equal("Cannot find source column for partition field: 1000: gone: identity(99)", ex.Message);
+
+        var misfit = CreateTable(new PartitionSpec(0, [new PartitionField(4, 1000, "amount_bucket", Transform.Bucket(4))]));
+        ex = Assert.Throws<ArgumentException>(() => new PartitionSpecUpdate(misfit).AddField("id", Transform.Bucket(2)).Apply());
+        Assert.Equal("Invalid source type double for transform: bucket[4]", ex.Message);
+
+        // A void field may outlive its source, as a v1 table's removed field does.
+        var voided = CreateTable(new PartitionSpec(0, [new PartitionField(99, 1000, "gone", Transform.Void)]));
+        Assert.NotSame(voided, new PartitionSpecUpdate(voided).AddField("id", Transform.Bucket(2)).Apply());
     }
 
     // --- JSON round-trip ---

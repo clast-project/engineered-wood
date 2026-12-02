@@ -272,6 +272,8 @@ public sealed class SchemaUpdate
     /// column has a default that is not a value of its type.</exception>
     /// <exception cref="InvalidOperationException">The new schema has a type or a non-null <c>initial-default</c>
     /// the table's format version does not allow.</exception>
+    /// <exception cref="ArgumentException">The new schema no longer has a column the default partition spec uses
+    /// (Java: "Cannot find source column for partition field").</exception>
     public TableMetadata Apply()
     {
         var fields = new List<NestedField>();
@@ -335,6 +337,10 @@ public sealed class SchemaUpdate
         }
 
         SchemaDefaults.CheckCompatibility(newSchema, _metadata.FormatVersion);
+        // As Java's builder checks the default spec against a schema it adds: a column the spec partitions by cannot
+        // be dropped (remove the partition field first; a v1 void field's source may go).
+        PartitionSpecUpdate.ThrowIfIncompatible(
+            _metadata.PartitionSpecs.First(s => s.SpecId == _metadata.DefaultSpecId).Fields, newSchema);
 
         var schemas = _metadata.Schemas.ToList();
         schemas.Add(newSchema);

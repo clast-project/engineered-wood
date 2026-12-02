@@ -55,6 +55,11 @@ internal static class IcebergSpark
     public static JsonElement Describe(string warehouse, string scenario) =>
         Driver.Invoke("describe", new { warehouse, scenario });
 
+    /// <summary>What Spark reads of the target table now, pruning by <paramref name="predicates"/> instead of the
+    /// scenario's own.</summary>
+    public static JsonElement Describe(string warehouse, string scenario, IReadOnlyList<string> predicates) =>
+        Driver.Invoke("describe", new { warehouse, scenario, predicates });
+
     /// <summary>Spark commits the scenario's next change to the target, then rewrites its manifests; returns what it
     /// reads after each.</summary>
     public static JsonElement CommitOnTop(string warehouse, string scenario) =>
