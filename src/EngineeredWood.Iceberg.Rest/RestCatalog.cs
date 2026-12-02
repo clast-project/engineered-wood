@@ -43,9 +43,20 @@ public sealed class RestCatalog : ICatalog, IDisposable
         "POST /v1/{prefix}/transactions/commit",
     ];
 
+    private const string ListNamespacesEndpoint = "GET /v1/{prefix}/namespaces";
+    private const string CreateNamespaceEndpoint = "POST /v1/{prefix}/namespaces";
+    private const string LoadNamespaceEndpoint = "GET /v1/{prefix}/namespaces/{namespace}";
     private const string NamespaceExistsEndpoint = "HEAD /v1/{prefix}/namespaces/{namespace}";
-    private const string TableExistsEndpoint = "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+    private const string DropNamespaceEndpoint = "DELETE /v1/{prefix}/namespaces/{namespace}";
+    private const string UpdateNamespaceEndpoint = "POST /v1/{prefix}/namespaces/{namespace}/properties";
     private const string ListTablesEndpoint = "GET /v1/{prefix}/namespaces/{namespace}/tables";
+    private const string CreateTableEndpoint = "POST /v1/{prefix}/namespaces/{namespace}/tables";
+    private const string LoadTableEndpoint = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+    private const string TableExistsEndpoint = "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+    private const string UpdateTableEndpoint = "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+    private const string DropTableEndpoint = "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+    private const string RenameTableEndpoint = "POST /v1/{prefix}/tables/rename";
+    private const string RegisterTableEndpoint = "POST /v1/{prefix}/namespaces/{namespace}/register";
 
     private readonly RestHttp _http;
     private readonly RestPaths _paths;
@@ -152,6 +163,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task<IReadOnlyList<Namespace>> ListNamespacesAsync(Namespace? parent = null, CancellationToken ct = default)
     {
+        Require(ListNamespacesEndpoint);
         var result = new List<Namespace>();
         await foreach (var page in PagesAsync(_paths.Namespaces(),
                            parent is null || parent.IsEmpty ? [] : [Pair("parent", string.Join(_paths.DecodedSeparator, parent.Levels))],
@@ -165,6 +177,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     public async Task CreateNamespaceAsync(Namespace ns, IReadOnlyDictionary<string, string>? properties = null, CancellationToken ct = default)
     {
         if (ns is null) throw new ArgumentNullException(nameof(ns));
+        Require(CreateNamespaceEndpoint);
         var body = new JsonObject { ["namespace"] = Levels(ns), ["properties"] = Strings(properties) };
         var response = await SendAsync(HttpMethod.Post, _paths.Namespaces(), null, body, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
@@ -174,6 +187,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task<IReadOnlyDictionary<string, string>> GetNamespacePropertiesAsync(Namespace ns, CancellationToken ct = default)
     {
+        Require(LoadNamespaceEndpoint);
         var response = await SendAsync(HttpMethod.Get, _paths.Namespace(ns), null, null, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
             throw NamespaceHandler(response, ns);
@@ -187,6 +201,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
         Namespace ns, IReadOnlyList<string>? removals = null, IReadOnlyDictionary<string, string>? updates = null,
         CancellationToken ct = default)
     {
+        Require(UpdateNamespaceEndpoint);
         var body = new JsonObject
         {
             ["removals"] = new JsonArray((removals ?? []).Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()),
@@ -200,6 +215,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task DropNamespaceAsync(Namespace ns, CancellationToken ct = default)
     {
+        Require(DropNamespaceEndpoint);
         var response = await SendAsync(HttpMethod.Delete, _paths.Namespace(ns), null, null, ct).ConfigureAwait(false);
         if (response.IsSuccess)
             return;
@@ -209,7 +225,10 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task<bool> NamespaceExistsAsync(Namespace ns, CancellationToken ct = default)
     {
+        // Without HEAD, Java's client loads the namespace.
         var method = _endpoints.Contains(NamespaceExistsEndpoint) ? HttpMethod.Head : HttpMethod.Get;
+        if (method == HttpMethod.Get)
+            Require(LoadNamespaceEndpoint);
         var response = await SendAsync(method, _paths.Namespace(ns), null, null, ct).ConfigureAwait(false);
         if (response.IsSuccess)
             return true;
@@ -243,6 +262,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     {
         if (identifier is null) throw new ArgumentNullException(nameof(identifier));
         if (schema is null) throw new ArgumentNullException(nameof(schema));
+        Require(CreateTableEndpoint);
         var body = new JsonObject
         {
             ["name"] = identifier.Name,
@@ -270,6 +290,9 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default)
     {
+        // Java's client takes a server that cannot load tables as having none.
+        if (!_endpoints.Contains(LoadTableEndpoint))
+            throw new NoSuchTableException(identifier);
         var response = await SendAsync(HttpMethod.Get, _paths.Table(identifier), [Pair("snapshots", "all")], null, ct)
             .ConfigureAwait(false);
         if (!response.IsSuccess)
@@ -283,6 +306,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <exception cref="NoSuchNamespaceException">The namespace does not exist.</exception>
     public async Task<Table> RegisterTableAsync(TableIdentifier identifier, string metadataLocation, CancellationToken ct = default)
     {
+        Require(RegisterTableEndpoint);
         var body = new JsonObject { ["name"] = identifier.Name, ["metadata-location"] = metadataLocation };
         var response = await SendAsync(HttpMethod.Post, _paths.Register(identifier.Namespace), null, body, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
@@ -295,6 +319,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// as <see cref="ICatalog"/> says.</remarks>
     public async Task DropTableAsync(TableIdentifier identifier, bool purge = false, CancellationToken ct = default)
     {
+        Require(DropTableEndpoint);
         var query = purge ? new[] { Pair("purgeRequested", "true") } : null;
         var response = await SendAsync(HttpMethod.Delete, _paths.Table(identifier), query, null, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
@@ -304,17 +329,22 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     public async Task RenameTableAsync(TableIdentifier from, TableIdentifier to, CancellationToken ct = default)
     {
+        Require(RenameTableEndpoint);
         var body = new JsonObject { ["source"] = IdentifierNode(from), ["destination"] = IdentifierNode(to) };
         var response = await SendAsync(HttpMethod.Post, _paths.Rename(), null, body, ct).ConfigureAwait(false);
         if (response.IsSuccess)
             return;
-        var error = TableHandler(response, from.Namespace, from);
+        // A missing source is a missing table, so the namespace a rename finds missing is the destination's.
+        var error = TableHandler(response, to.Namespace, from);
         throw error is TableAlreadyExistsException ? new TableAlreadyExistsException(to) : error;
     }
 
     /// <inheritdoc/>
     public async Task<bool> TableExistsAsync(TableIdentifier identifier, CancellationToken ct = default)
     {
+        // Without HEAD, Java's client loads the table, and a server that cannot has none.
+        if (!_endpoints.Contains(TableExistsEndpoint) && !_endpoints.Contains(LoadTableEndpoint))
+            return false;
         RestResponse response = _endpoints.Contains(TableExistsEndpoint)
             ? await SendAsync(HttpMethod.Head, _paths.Table(identifier), null, null, ct).ConfigureAwait(false)
             : await SendAsync(HttpMethod.Get, _paths.Table(identifier), [Pair("snapshots", "all")], null, ct).ConfigureAwait(false);
@@ -340,6 +370,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
         var commit = TableCommit.Diff(baseTable.Metadata, newMetadata);
         if (commit.Updates.Count == 0)
             return baseTable;
+        Require(UpdateTableEndpoint);
 
         var body = JsonNode.Parse(IcebergJsonSerializer.Serialize(commit))!;
         RestResponse response;
@@ -399,7 +430,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
                     return null;
             }
         }
-        if (added is null || (main is not null && main != added))
+        if (added is null || (main is not null && main != added) || !_endpoints.Contains(LoadTableEndpoint))
             return null;
 
         try
@@ -418,6 +449,14 @@ public sealed class RestCatalog : ICatalog, IDisposable
     }
 
     // ----- Requests -----
+
+    /// <summary>Java's <c>Endpoint.check</c>: an operation the server's configuration does not list is refused here,
+    /// not sent.</summary>
+    private void Require(string endpoint)
+    {
+        if (!_endpoints.Contains(endpoint))
+            throw new NotSupportedException($"Server does not support endpoint: {endpoint}");
+    }
 
     private Task<RestResponse> SendAsync(
         HttpMethod method, string path, IEnumerable<KeyValuePair<string, string>>? query, JsonNode? body, CancellationToken ct)

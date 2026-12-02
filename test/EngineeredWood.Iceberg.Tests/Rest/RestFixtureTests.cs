@@ -55,6 +55,11 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
         Assert.False(await catalog.TableExistsAsync(id));
         Assert.Equal(table.Metadata.TableUuid, (await catalog.LoadTableAsync(renamed)).Metadata.TableUuid);
         await Assert.ThrowsAsync<NamespaceNotEmptyException>(() => catalog.DropNamespaceAsync(ns));
+        // Into a namespace that does not exist: that namespace is the missing one.
+        var nowhere = new Namespace(["nowhere_" + ns.Levels[0]]);
+        var missing = await Assert.ThrowsAsync<NoSuchNamespaceException>(() =>
+            catalog.RenameTableAsync(renamed, new TableIdentifier(nowhere, "u")));
+        Assert.Equal(nowhere, missing.Namespace);
 
         await catalog.DropTableAsync(renamed);
         await Assert.ThrowsAsync<NoSuchTableException>(() => catalog.LoadTableAsync(renamed));

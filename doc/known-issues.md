@@ -869,6 +869,10 @@ manifest EW rewrote. Remaining gaps:
     commit whose connection fails once the request could have reached the server is reconciled like a `5xx` or else
     `CommitStateUnknownException` (Java's client reports a plain `RESTException`, which a caller could retry into a
     second write).
+  - **Every table is loaded whole.** `snapshot-loading-mode=refs` is not honoured: Java's client then loads the other
+    snapshots lazily when it needs them, and EW's `TableMetadata` has no such step, so a table loaded with only its
+    refs' snapshots would look like a table that has lost its history. An operation whose endpoint the configuration
+    does not list is refused without a request, as Java's client refuses it.
   - **Not yet:** auth (a token, OAuth2 client credentials and refresh, table tokens) and per-table storage from the
     load response (#1069, next); stage-create, replace and multi-table transactions; views; scan planning;
     `/credentials` (#989).

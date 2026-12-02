@@ -45,6 +45,61 @@ public class RestCatalogTests
         Assert.DoesNotContain(handler.Requests, r => r.Path.EndsWith("/tables", StringComparison.Ordinal));
     }
 
+    /// <summary>An operation whose endpoint the configuration does not list is refused without a request, with Java's
+    /// message (TestData/rest-client's probe: a drop on such a server is "Server does not support endpoint: ...").
+    /// Without the load endpoint, a table does not exist.</summary>
+    [Fact]
+    public async Task AnOperationTheServerDoesNotList_IsRefusedHere()
+    {
+        var handler = new Handler(config: """
+            {"defaults":{},"overrides":{},"endpoints":["GET /v1/{prefix}/namespaces","POST /v1/{prefix}/namespaces",
+             "GET /v1/{prefix}/namespaces/{namespace}","POST /v1/{prefix}/namespaces/{namespace}/tables"]}
+            """);
+        using var catalog = await Connect(handler);
+        int connected = handler.Requests.Count;
+
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => catalog.DropTableAsync(Id));
+        Assert.Equal("Server does not support endpoint: DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}", e.Message);
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.DropNamespaceAsync(Id.Namespace));
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.RenameTableAsync(Id, new TableIdentifier(Id.Namespace, "u")));
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.UpdateNamespacePropertiesAsync(Id.Namespace, ["k"]));
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.Rest.RegisterTableAsync(Id, "file:/t/metadata/v1.json"));
+        await Assert.ThrowsAsync<NoSuchTableException>(() => catalog.LoadTableAsync(Id));
+        Assert.False(await catalog.TableExistsAsync(Id));
+        var loaded = Loaded();
+        await Assert.ThrowsAsync<NotSupportedException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"),
+            loaded with { Properties = loaded.Properties.Concat([new KeyValuePair<string, string>("k", "v")]).ToDictionary(p => p.Key, p => p.Value) }));
+        Assert.Equal(connected, handler.Requests.Count);
+
+        // What it does list goes through.
+        Assert.True(await catalog.NamespaceExistsAsync(Id.Namespace));
+    }
+
+    /// <summary>Java reconciles by reloading the table; a server that cannot load tables leaves the outcome unknown,
+    /// with no reload sent.</summary>
+    [Fact]
+    public async Task AFailedAppend_OnAServerThatCannotLoadTables_StaysUnknown()
+    {
+        var handler = new Handler((r, _) => r.Method == HttpMethod.Post ? Respond(502, "{}") : null, config: """
+            {"defaults":{},"overrides":{},"endpoints":["POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"]}
+            """);
+        using var catalog = await Connect(handler);
+        var loaded = Loaded();
+        var snapshot = new Snapshot(42, null, 1, loaded.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
+            new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
+        var appended = loaded with
+        {
+            Snapshots = [snapshot],
+            CurrentSnapshotId = 42,
+            Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(42) },
+            LastSequenceNumber = 1,
+            SnapshotLog = [new SnapshotLogEntry(snapshot.TimestampMs, 42)],
+        };
+
+        await Assert.ThrowsAsync<CommitStateUnknownException>(() => catalog.CommitTableAsync(new Table(Id, loaded, "m0"), appended));
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "GET" && r.Path.EndsWith("/tables/t", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TheConfigurationsUri_TakesOver()
     {
