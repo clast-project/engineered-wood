@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Serialization;
 
@@ -133,7 +134,7 @@ public sealed partial record TableCommit
             }
             else
             {
-                if (!string.Equals(current.TableUuid, updated.TableUuid, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(current.TableUuid, updated.TableUuid, StringComparison.Ordinal))
                     _updates.Add(new TableUpdate.AssignUuid(updated.TableUuid));
                 if (current.FormatVersion != updated.FormatVersion)
                     _updates.Add(new TableUpdate.UpgradeFormatVersion(updated.FormatVersion));
@@ -178,7 +179,8 @@ public sealed partial record TableCommit
                 _updates.Add(new TableUpdate.SetDefaultSortOrder(
                     updated.DefaultSortOrderId == orderIds.LastAdded ? TableUpdate.LastAdded : updated.DefaultSortOrderId));
 
-            if (current?.Location != updated.Location)
+            // A server strips a location's trailing slashes (Java's LocationUtil), so only another location is a change.
+            if (current is null || MetadataBuilder.StripTrailingSlash(current.Location) != MetadataBuilder.StripTrailingSlash(updated.Location))
                 _updates.Add(new TableUpdate.SetLocation(updated.Location));
             Properties();
             EncryptionKeys(added: true);
@@ -191,6 +193,9 @@ public sealed partial record TableCommit
             // No update carries stats-fields, a create's included.
             if (Json(NonEmpty(current?.StatsFields)) != Json(NonEmpty(updated.StatsFields)))
                 throw Inexpressible("its stats-fields changed");
+            // Nor properties this library does not model: a server keeps the base's.
+            if (Extensions(current?.AdditionalProperties) != Extensions(updated.AdditionalProperties))
+                throw Inexpressible("its unmodeled top-level properties changed");
             return _updates;
         }
 
@@ -215,7 +220,8 @@ public sealed partial record TableCommit
 
         private void Schemas()
         {
-            var schemas = Added(current?.Schemas, updated.Schemas, s => s.SchemaId, MetadataBuilder.SameSchema, "schema");
+            // A kept schema compares whole, properties this library does not model included: no update changes one.
+            var schemas = Added(current?.Schemas, updated.Schemas, s => s.SchemaId, (a, b) => Json(a) == Json(b), "schema");
             // Java's builder: an identical schema's id, or the next after the current one and every other.
             var known = new List<Schema>(current?.Schemas ?? []);
             int next = known.Aggregate(current?.CurrentSchemaId ?? 0, (n, s) => s.SchemaId >= n ? s.SchemaId + 1 : n);
@@ -416,17 +422,18 @@ public sealed partial record TableCommit
                 _updates.Add(new TableUpdate.RemoveSchemas(removedSchemas));
         }
 
-        /// <summary>The table's refs, with <c>main</c> at the current snapshot when it lists none (as a v1 table's
-        /// metadata may not).</summary>
+        /// <summary>The table's refs, with <c>main</c> at the current snapshot when they do not list it (a v1 table's
+        /// metadata may list no refs, and a branch or tag added to it then stands alone).</summary>
         private static IReadOnlyDictionary<string, SnapshotRef> Refs(TableMetadata? metadata)
         {
             if (metadata is null)
                 return new Dictionary<string, SnapshotRef>();
-            if (metadata.Refs.Count > 0)
+            if (metadata.Refs.ContainsKey(SnapshotRefs.MainBranch) || metadata.CurrentSnapshotId is not { } id || id < 0)
                 return metadata.Refs;
-            return metadata.CurrentSnapshotId is { } id && id >= 0
-                ? new Dictionary<string, SnapshotRef> { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(id) }
-                : new Dictionary<string, SnapshotRef>();
+            var refs = new Dictionary<string, SnapshotRef>(StringComparer.Ordinal) { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(id) };
+            foreach (var (name, reference) in metadata.Refs)
+                refs[name] = reference;
+            return refs;
         }
 
         /// <summary>Each snapshot's entries (a table from elsewhere may list several), in the order the snapshots are
@@ -455,6 +462,11 @@ public sealed partial record TableCommit
             JsonArray a => new JsonArray(a.Select(Sorted).ToArray()),
             _ => node?.DeepClone(),
         };
+
+        /// <summary>Unmodeled properties as text that compares equal for equal JSON, whatever the key order.</summary>
+        private static string Extensions(IDictionary<string, JsonElement>? properties) =>
+            properties is null ? "" : string.Join(",", properties.OrderBy(p => p.Key, StringComparer.Ordinal)
+                .Select(p => p.Key + "=" + Sorted(JsonNode.Parse(p.Value.GetRawText()))?.ToJsonString()));
 
         private static ArgumentException Inexpressible(string what) =>
             new($"Cannot express this change as Iceberg table updates: {what}.", nameof(updated));

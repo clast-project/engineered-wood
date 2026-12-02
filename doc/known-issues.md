@@ -824,13 +824,24 @@ manifest EW rewrote. Remaining gaps:
       schema, spec, sort order, snapshot or encryption key changed under an id it keeps; a schema, spec or sort order
       added under an id the server would not give it (it takes the next id, or an identical item's); a sort order
       removed; a current snapshot that is not `main`'s; a snapshot left with several statistics files that changed
-      (setting one replaces them all); or `stats-fields` set or changed, a create's included.
+      (setting one replaces them all); `stats-fields` set or changed, a create's included; or a change to properties
+      this library does not model (unknown keys at the top level, on a schema or its fields), which no update carries.
+    - What the server normalizes is not a change: a location that differs only in trailing slashes, which the server
+      strips; and `main` absent from a table's refs, read as a branch at the current snapshot (a v1 table may list no
+      refs, and a branch added to it then stands alone).
   - **Producers that differed from Java's builder (found by the round trip and review).** `SchemaUpdate` gave a new
     id to a schema identical to one the table has; it now reuses that id (dropping a column just added makes the
     earlier schema current again, and a change that changes nothing commits nothing). `SnapshotRefs.SetBranch` moved
     `main` without a snapshot-log entry and rewrote a ref set the same way. `ExpireSnapshots` kept the snapshot-log
     history before an expired snapshot, which Java drops. `TimeTravel.Rollback` and `CherryPick` moved
-    `current-snapshot-id` and left `main` where it was; they now move `main`, keeping its retention.
+    `current-snapshot-id` and left `main` where it was; they now move `main`, keeping its retention, and
+    `CherryPick` logs the snapshot at its own timestamp. `ExpireSnapshots` ignored refs, so it could expire a tag's or
+    branch's snapshot and leave the ref dangling; it now keeps every ref's snapshot and refuses to expire one by id
+    ("Cannot expire {id}. Still referenced by refs: [...]"), as Java's `RemoveSnapshots` does, the current snapshot
+    (`main`'s) included, where it used to skip it silently.
+  - **Expiry does not age out refs or apply a branch's retention.** Java's `RemoveSnapshots` removes a ref older than
+    its `max-ref-age-ms` and keeps a branch's ancestors per its `min-snapshots-to-keep` / `max-snapshot-age-ms`; EW's
+    `ExpireSnapshots` keeps each ref's snapshot only, by its own age and count rules.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for

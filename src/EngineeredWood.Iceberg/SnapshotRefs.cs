@@ -32,7 +32,7 @@ public static class SnapshotRefs
 
         // As Java's TableMetadata.Builder sets a ref: the same ref again is no change.
         var branch = SnapshotRef.Branch(snapshotId, minSnapshotsToKeep, maxSnapshotAgeMs);
-        if (metadata.Refs.TryGetValue(name, out var existing) && existing == branch)
+        if (TableRequirement.FindRef(metadata, name) is { } existing && existing == branch)
             return metadata;
 
         var refs = metadata.Refs.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);

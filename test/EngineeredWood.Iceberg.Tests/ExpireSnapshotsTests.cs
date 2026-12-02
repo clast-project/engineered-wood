@@ -85,13 +85,17 @@ public class ExpireSnapshotsTests : IDisposable
     {
         var metadata = await CreateTableWithSnapshotsAsync(1);
 
+        // Not by age, and not by id: main holds it, so Java refuses.
         var result = await new ExpireSnapshots()
-            .ExpireSnapshotId(metadata.CurrentSnapshotId!.Value)
+            .ExpireOlderThan(long.MaxValue)
             .ApplyAsync(metadata, TestResolvers.For(_fs));
-
-        // Current snapshot should not be expired
         Assert.Single(result.Metadata.Snapshots);
         Assert.Equal(metadata.CurrentSnapshotId, result.Metadata.CurrentSnapshotId);
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots()
+            .ExpireSnapshotId(metadata.CurrentSnapshotId!.Value)
+            .ApplyAsync(metadata, TestResolvers.For(_fs)));
+        Assert.Equal($"Cannot expire {metadata.CurrentSnapshotId}. Still referenced by refs: [main]", ex.Message);
     }
 
     [Fact]

@@ -413,6 +413,77 @@ public class TableCommitDiffTests
         Assert.Equal([new TableUpdate.SetLocation("file:/u")], TableCommit.Diff(both, both with { Location = "file:/u" }).Updates);
     }
 
+    [Fact]
+    public void Diff_ComparesTheUuidAsTheServerDoes()
+    {
+        var md = Table();
+        var upper = md with { TableUuid = md.TableUuid.ToUpperInvariant() };
+        Assert.NotEqual(md.TableUuid, upper.TableUuid);
+
+        Assert.Equal([new TableUpdate.AssignUuid(upper.TableUuid)], TableCommit.Diff(md, upper).Updates);
+        CommitRoundTrip.Check(md, upper);
+    }
+
+    [Fact]
+    public void Diff_SetsARefOnATableThatListsNone()
+    {
+        // A v1 table may list no refs: main is implied at its current snapshot, also once a branch stands beside it.
+        var md = Table(refs: new Dictionary<string, SnapshotRef>());
+        Assert.Same(md, SnapshotRefs.SetBranch(md, SnapshotRefs.MainBranch, 2));
+
+        var branched = SnapshotRefs.SetBranch(md, "b1", 1);
+        Assert.Equal([new TableUpdate.SetSnapshotRef("b1", SnapshotRef.Branch(1))], TableCommit.Diff(md, branched).Updates);
+        CommitRoundTrip.Check(md, branched);
+    }
+
+    [Fact]
+    public void Diff_StripsALocationsTrailingSlashAsTheServerDoes()
+    {
+        var md = Table();
+
+        Assert.Empty(TableCommit.Diff(md, md with { Location = "file:/t/" }).Updates);
+        Assert.Equal([new TableUpdate.SetLocation("file:/u/")], TableCommit.Diff(md, md with { Location = "file:/u/" }).Updates);
+        CommitRoundTrip.Check(md, md with { Location = "file:/u/" });
+    }
+
+    [Theory]
+    [InlineData("top level")]
+    [InlineData("schema")]
+    [InlineData("schema field")]
+    [InlineData("sort field")]
+    public void Diff_RefusesAChangeToPropertiesItDoesNotModel(string where)
+    {
+        var json = JsonNode.Parse(IcebergJsonSerializer.Serialize(Table() with
+        {
+            SortOrders = [SortOrder.Unsorted, new SortOrder(1, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+        }))!;
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(json.ToJsonString());
+        var target = where switch
+        {
+            "top level" => json,
+            "schema" => json["schemas"]![0]!,
+            "schema field" => json["schemas"]![0]!["fields"]![0]!,
+            _ => json["sort-orders"]![1]!["fields"]![0]!,
+        };
+        target["x-extra"] = 1;
+        var changed = IcebergJsonSerializer.Deserialize<TableMetadata>(json.ToJsonString());
+
+        // No update carries them, so a server would keep the old values.
+        var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, changed));
+        Assert.StartsWith("Cannot express this change as Iceberg table updates: ", ex.Message);
+    }
+
+    [Fact]
+    public async Task ExpireSnapshots_KeepsEveryRefsSnapshot_AsJavaDoes()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2), ["t1"] = SnapshotRef.Tag(1) });
+
+        var result = await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).ApplyAsync(md);
+        Assert.Same(md, result.Metadata);
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(1).ApplyAsync(md));
+        Assert.Equal("Cannot expire 1. Still referenced by refs: [t1]", ex.Message);
+    }
+
     private static TableMetadata Table(IReadOnlyDictionary<string, SnapshotRef>? refs = null)
     {
         var md = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]), location: "file:/t");

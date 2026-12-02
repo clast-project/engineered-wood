@@ -818,7 +818,7 @@ internal sealed class MetadataBuilder
 
     /// <summary>Java's <c>LocationUtil.stripTrailingSlash</c>: trailing <c>/</c>s go, but not those of a bare
     /// <c>scheme://</c>.</summary>
-    private static string StripTrailingSlash(string location)
+    internal static string StripTrailingSlash(string location)
     {
         var result = location;
         while (result.EndsWith("/", StringComparison.Ordinal) && !result.EndsWith("://", StringComparison.Ordinal))

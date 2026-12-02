@@ -474,7 +474,7 @@ public class AbsoluteLocationTests : IDisposable
             ParentSnapshotId = first.SnapshotId,
             ManifestList = "file:/" + first.ManifestList.Substring("file:///".Length),
         };
-        md = md with { Snapshots = [first, respelled], CurrentSnapshotId = respelled.SnapshotId };
+        md = SnapshotRefs.SetBranch(md with { Snapshots = [first, respelled] }, SnapshotRefs.MainBranch, respelled.SnapshotId);
 
         var result = await new ExpireSnapshots().ExpireSnapshotId(first.SnapshotId).ApplyAsync(md, resolver);
 

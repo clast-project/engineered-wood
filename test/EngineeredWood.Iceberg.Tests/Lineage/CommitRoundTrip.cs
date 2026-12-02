@@ -38,16 +38,23 @@ internal static class CommitRoundTrip
         var json = JsonNode.Parse(IcebergJsonSerializer.Serialize(metadata))!.AsObject();
         foreach (var key in Derived)
             json.Remove(key);
+        // The server strips a location's trailing slashes.
+        json["location"] = MetadataBuilder.StripTrailingSlash(metadata.Location);
 
         // One table written two ways: no statistics as an empty list or none, no current snapshot as -1 or none, and
-        // a current snapshot with no refs, which Java (and this library) reads as a main branch at it.
+        // a current snapshot with no main ref, which this library reads as a main branch at it (a server builds it
+        // out when it changes the refs).
         foreach (var key in new[] { "statistics", "partition-statistics" })
             if (json[key] is JsonArray { Count: 0 })
                 json.Remove(key);
         if (json["current-snapshot-id"] is JsonValue current && current.GetValue<long>() == -1)
             json.Remove("current-snapshot-id");
-        if (json["current-snapshot-id"] is JsonValue id && json["refs"] is not JsonObject { Count: > 0 })
-            json["refs"] = new JsonObject { ["main"] = new JsonObject { ["snapshot-id"] = id.GetValue<long>(), ["type"] = "branch" } };
+        if (json["current-snapshot-id"] is JsonValue id && json["refs"]?["main"] is null)
+        {
+            var refs = json["refs"] as JsonObject ?? [];
+            refs["main"] = new JsonObject { ["snapshot-id"] = id.GetValue<long>(), ["type"] = "branch" };
+            json["refs"] = refs;
+        }
 
         // Lists keyed by an id, which some writers keep in a hash map's order (iceberg-rust's snapshots and schemas):
         // the order means nothing, and a server appends what it adds.
