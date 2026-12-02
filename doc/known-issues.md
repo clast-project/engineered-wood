@@ -847,6 +847,33 @@ manifest EW rewrote. Remaining gaps:
     `ExpireSnapshots` keeps each ref's snapshot only, by its own age and count rules.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
+- **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069), without auth so far.**
+  `EngineeredWood.Iceberg.Rest.RestCatalog` is an `ICatalog`: the `v1/config` handshake (`defaults` < client
+  properties < `overrides`, the `endpoints` it lists or Java's defaults), RFC 3986 paths with the `%1F` separator,
+  pagination, Java's error handlers, `header.*` properties, `Idempotency-Key`s (UUIDv7) when the configuration offers
+  them, and Java's HTTP retries (a `429`, or a `503` with `Retry-After`, always; a `5xx` or `408` only for an
+  idempotent or keyed request; 1 s doubling to 64 s). It is checked against transcripts of Java's own client
+  (`TestData/rest-client`) and against Java's own REST server (`RESTCatalogServer`, the REST tier), with pyiceberg
+  and DuckDB writing to the same catalog.
+  - **A commit sends `Diff` of the base and new metadata, and the server applies it to the table as it stands.** A
+    commit on an older version still succeeds where its requirements hold (a property change on a table another
+    writer appended to), and the table returned is the server's. A `409` is `CommitFailedException`; a `5xx` is
+    `CommitStateUnknownException` (new in `EngineeredWood.Iceberg`), except that a commit adding one snapshot to `main`
+    is reloaded and counts as done when the snapshot is there, as Java 1.12 does. Where an attempt fails with a `5xx`
+    and its retry is refused with a `409`, the first may have been written: Java's client calls that a failure and
+    its snapshot producer finds its snapshot on the retry; EW reconciles it the same way, and otherwise reports the
+    state unknown rather than a failure a caller would retry.
+  - **Deviations from Java's client:** dropping a table or namespace that does not exist throws, as `ICatalog` says
+    (Java's answers `false`); creating a table in a missing namespace is `NoSuchNamespaceException` (Java's, given a
+    `404` without a type, `NoSuchTableException`); requests say `X-Client-Version: EngineeredWood <version>`.
+  - **Not yet:** auth (a token, OAuth2 client credentials and refresh, table tokens) and per-table storage from the
+    load response (#1069, next); stage-create, replace and multi-table transactions; views; scan planning;
+    `/credentials` (#989).
+  - **The server makes a new table's metadata.** Iceberg Java's server gives the schema, spec and sort order fresh
+    ids, as its `newTableMetadata` does; the `Table` `CreateTableAsync` returns has them.
+- **`current-snapshot-id` of `-1` is no current snapshot.** Iceberg Java writes `-1` for a v1 or v2 table with no
+  snapshots (its REST server's new tables have it) and reads it as none. EW kept the `-1`, so a producer appending
+  to such a table failed ("names no snapshot"); it now reads it as none, found by the REST tier.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
   Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
   `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a
@@ -961,8 +988,9 @@ deletes.
 **Puffin files.** Statistics and V3 deletion-vector sidecars are not
 implemented.
 
-**Catalogs.** Only `FileSystemCatalog` and `InMemoryCatalog`. No REST, Glue,
-Hive, JDBC, Nessie, Polaris or Snowflake Open Catalog.
+**Catalogs.** `FileSystemCatalog`, `InMemoryCatalog` and an Iceberg REST client
+(`EngineeredWood.Iceberg.Rest`, without auth so far; see above). No Glue, Hive or
+JDBC catalog of its own.
 
 **Delete files are not applied.** `TableScan` attaches to each
 `FileScanTask` the deletes that apply to its data file (by sequence number,

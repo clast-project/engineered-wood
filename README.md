@@ -58,6 +58,7 @@ Two goals, equally important:
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
 | `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin (metadata only) | Core, Avro, Expressions, TableFormat |
 | `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
+| `EngineeredWood.Iceberg.Rest` | Iceberg REST catalog client, as Iceberg Java's `RESTCatalog` speaks the protocol (in progress) | Iceberg |
 
 ## Parquet
 
