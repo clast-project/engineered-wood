@@ -449,6 +449,9 @@ internal sealed class InteropDriver
             ? new[] { exe }
             : new[] { "python3", "python" };
         string? timedOut = null;
+        // Why each interpreter that ran was refused, so a failing probe says what went wrong (a missing package, an
+        // extension download that failed) instead of only that it failed.
+        var failures = new List<string>();
         foreach (string candidate in candidates)
         {
             try
@@ -484,12 +487,13 @@ internal sealed class InteropDriver
                 }
 
                 string stdout = Drain(stdoutTask);
-                Drain(stderrTask);
+                string stderr = Drain(stderrTask);
                 if (p.ExitCode == 0)
                 {
                     string version = JsonDocument.Parse(stdout).RootElement.GetProperty("v").GetString()!;
                     return (candidate, version, null);
                 }
+                failures.Add($"{candidate} exited {p.ExitCode}: {LastLines(stderr, 6)}");
             }
             catch
             {
@@ -497,8 +501,18 @@ internal sealed class InteropDriver
             }
         }
 
-        return (null, null, timedOut is not null
-            ? $"no python interpreter satisfying `{probeExpression}` ({timedOut})"
+        if (timedOut is not null)
+            failures.Add(timedOut);
+        return (null, null, failures.Count > 0
+            ? $"no python interpreter satisfying `{probeExpression}` ({string.Join("; ", failures)})"
             : $"no python interpreter satisfying `{probeExpression}` on PATH");
+    }
+
+    /// <summary>The last <paramref name="count"/> non-blank lines of <paramref name="text"/>, joined: the end of a
+    /// Python traceback, which names the error.</summary>
+    private static string LastLines(string text, int count)
+    {
+        var lines = text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Where(l => l.Trim().Length > 0).ToList();
+        return lines.Count == 0 ? "(no stderr)" : string.Join(" | ", lines.Skip(Math.Max(0, lines.Count - count)));
     }
 }

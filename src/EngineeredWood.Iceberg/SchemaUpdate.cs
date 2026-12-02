@@ -273,7 +273,8 @@ public sealed class SchemaUpdate
     /// <exception cref="InvalidOperationException">The new schema has a type or a non-null <c>initial-default</c>
     /// the table's format version does not allow.</exception>
     /// <exception cref="ArgumentException">The new schema no longer has a column the default partition spec uses
-    /// (Java: "Cannot find source column for partition field").</exception>
+    /// (Java: "Cannot find source column for partition field"), or an identifier field is not a required primitive
+    /// (not a float or a double) inside required structs only.</exception>
     public TableMetadata Apply()
     {
         var fields = new List<NestedField>();
@@ -336,6 +337,8 @@ public sealed class SchemaUpdate
             throw new ArgumentException(e.Message, e);
         }
 
+        // Java's Schema constructor refuses invalid identifier fields (an optional column, a float, ...).
+        SchemaChecks.Validate(newSchema);
         SchemaDefaults.CheckCompatibility(newSchema, _metadata.FormatVersion);
         // As Java's builder checks the default spec against a schema it adds: a column the spec partitions by cannot
         // be dropped (remove the partition field first; a v1 void field's source may go).

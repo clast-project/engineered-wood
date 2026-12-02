@@ -51,7 +51,9 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// the <c>format-version</c> property. When both are given they must agree.</param>
     /// <returns>A new <see cref="TableMetadata"/> instance.</returns>
     /// <exception cref="ArgumentException">The <c>format-version</c> property is not an integer, the version is not
-    /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree.</exception>
+    /// 1, 2 or 3, or <paramref name="formatVersion"/> and the property disagree; or an identifier field of the schema is
+    /// not a required primitive (not a float or a double) inside required structs only, as Java's <c>Schema</c>
+    /// requires.</exception>
     /// <exception cref="InvalidOperationException">The schema has a type or a non-null <c>initial-default</c> the
     /// format version does not allow (Iceberg Java's <c>Schema.checkCompatibility</c>).</exception>
     /// <exception cref="InvalidDataException">A field's default is not a value of its type.</exception>
@@ -73,6 +75,7 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         var version = formatVersion ?? fromProperty ?? DefaultFormatVersion;
         ThrowIfUnsupportedTarget(version, nameof(formatVersion));
         SchemaDefaults.Validate(schema);
+        SchemaChecks.Validate(schema);
         SchemaDefaults.CheckCompatibility(schema, version);
 
         var stored = new Dictionary<string, string>(StringComparer.Ordinal) { [ParquetCompressionCodecProperty] = "zstd" };
@@ -191,7 +194,8 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
                 $"{MaxSupportedFormatVersion}.");
     }
 
-    private static int ComputeMaxFieldId(Schema schema)
+    /// <summary>The highest field id anywhere in <paramref name="schema"/> (Java's <c>Schema.highestFieldId</c>), 0 for none.</summary>
+    internal static int ComputeMaxFieldId(Schema schema)
     {
         if (schema.Fields.Count == 0)
             return 0;
@@ -199,22 +203,17 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         return schema.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type));
     }
 
+    /// <summary>The highest id of a field and everything inside it. The field's own id counts too: a struct, list or
+    /// map field may have an id above its contents' (Java's <c>highestFieldId</c> indexes every field).</summary>
     private static int MaxFieldIdInType(int fieldId, IcebergType type)
     {
-        return type switch
+        return Math.Max(fieldId, type switch
         {
-            StructType s => s.Fields.Count > 0
-                ? s.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type))
-                : fieldId,
-            ListType l => Math.Max(l.ElementId, MaxFieldIdInType(l.ElementId, l.ElementType)),
-            MapType m => new[]
-            {
-                m.KeyId, m.ValueId,
-                MaxFieldIdInType(m.KeyId, m.KeyType),
-                MaxFieldIdInType(m.ValueId, m.ValueType)
-            }.Max(),
+            StructType s => s.Fields.Count > 0 ? s.Fields.Max(f => MaxFieldIdInType(f.Id, f.Type)) : fieldId,
+            ListType l => MaxFieldIdInType(l.ElementId, l.ElementType),
+            MapType m => Math.Max(MaxFieldIdInType(m.KeyId, m.KeyType), MaxFieldIdInType(m.ValueId, m.ValueType)),
             _ => fieldId,
-        };
+        });
     }
 
     /// <summary>The Iceberg format version (1, 2, or 3).</summary>
@@ -389,7 +388,29 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)
+        {
             SchemaDefaults.Validate(schema);
+            // Java's Schema constructor refuses invalid identifier fields, so its parser refuses the table (any schema).
+            try
+            {
+                SchemaChecks.Validate(schema);
+            }
+            catch (ArgumentException e)
+            {
+                throw new InvalidDataException(e.Message, e);
+            }
+        }
+
+        // v1's schema and partition-spec stand for the current schema and the default spec, and are written from them
+        // for v1. Kept as unmodelled properties, they would carry a stale copy into the table once it is upgraded. In
+        // v2 and v3 they are not those aliases, so like any other unmodelled property they are kept.
+        if (FormatVersion == 1 && AdditionalProperties is { } extra)
+        {
+            extra.Remove("schema");
+            extra.Remove("partition-spec");
+            if (extra.Count == 0)
+                AdditionalProperties = null;
+        }
     }
 
     // Writing is checked too: metadata built with `with { FormatVersion = 4 }` would otherwise be written as a

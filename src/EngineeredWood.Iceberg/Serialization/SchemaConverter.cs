@@ -16,7 +16,10 @@ internal sealed class SchemaConverter : JsonConverter<Schema>
         using var doc = JsonDocument.ParseValue(ref reader);
         var root = doc.RootElement;
 
-        var schemaId = root.GetProperty("schema-id").GetInt32();
+        // Optional, as in Java's SchemaParser, which reads a schema without one as schema 0.
+        var schemaId = root.TryGetProperty("schema-id", out var idElement) && idElement.ValueKind != JsonValueKind.Null
+            ? idElement.GetInt32()
+            : 0;
         var fields = root.GetProperty("fields").Deserialize(options.TypeInfo<List<NestedField>>())!;
 
         IReadOnlyList<int>? identifierFieldIds = null;

@@ -71,14 +71,22 @@ public class TableAlreadyExistsException : Exception
 /// </summary>
 public class CommitFailedException : Exception
 {
-    /// <summary>The table whose commit failed.</summary>
-    public TableIdentifier Identifier { get; }
+    /// <summary>The table whose commit failed, or <see langword="null"/> when the failure was found without naming one
+    /// (a <see cref="TableRequirement"/> that does not hold).</summary>
+    public TableIdentifier? Identifier { get; }
 
     /// <summary>Creates the exception for <paramref name="identifier"/>.</summary>
     public CommitFailedException(TableIdentifier identifier, string message)
         : base($"Commit to {identifier} failed: {message}")
     {
         Identifier = identifier;
+    }
+
+    /// <summary>Creates the exception with <paramref name="message"/> as it is, for a failure not tied to a named
+    /// table, as Iceberg Java's <c>CommitFailedException</c> is.</summary>
+    public CommitFailedException(string message)
+        : base(message)
+    {
     }
 }
 
@@ -92,6 +100,12 @@ public class CommitValidationException : Exception
     /// <summary>Creates the exception with the given message.</summary>
     public CommitValidationException(string message)
         : base(message)
+    {
+    }
+
+    /// <summary>Creates the exception with the given message and the exception that caused it.</summary>
+    public CommitValidationException(string message, Exception? innerException)
+        : base(message, innerException)
     {
     }
 }

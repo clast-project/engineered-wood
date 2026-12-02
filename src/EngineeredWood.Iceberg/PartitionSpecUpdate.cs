@@ -217,7 +217,7 @@ public sealed class PartitionSpecUpdate
         }
 
         fields.AddRange(_adds);
-        ValidateNames(fields);
+        ValidateNames(fields, _schema);
         ThrowIfIncompatible(fields, _schema);
 
         // Java's TableMetadata.Builder reuses the first spec this one is compatible with (same source, transform and
@@ -246,14 +246,14 @@ public sealed class PartitionSpecUpdate
     /// longer in the schema (a v1 void field whose column was dropped, and another later took its name), as Java
     /// skips it.
     /// </summary>
-    private void ValidateNames(IEnumerable<PartitionField> fields)
+    internal static void ValidateNames(IEnumerable<PartitionField> fields, Schema schema)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in fields)
         {
             if (field.Name.Length == 0)
                 throw new ArgumentException("Invalid column name: (empty)");
-            if (FindField(field.Name) is { } column && column.Id != field.SourceId && HasField(field.SourceId))
+            if (FindField(schema, field.Name) is { } column && column.Id != field.SourceId && HasField(schema, field.SourceId))
                 throw new ArgumentException(
                     $"Cannot create identity partition sourced from different field in schema: {field.Name}");
             if (!names.Add(field.Name))
@@ -280,10 +280,10 @@ public sealed class PartitionSpecUpdate
                 continue;
             if (source.Type is NestedType)
                 throw new ArgumentException(
-                    $"Cannot partition by non-primitive source field: {IcebergLiterals.TypeName(source.Type)}");
+                    $"Cannot partition by non-primitive source field: {IcebergLiterals.JavaTypeText(source.Type)}");
             if (!field.Transform.CanTransform(source.Type))
                 throw new ArgumentException(
-                    $"Invalid source type {IcebergLiterals.TypeName(source.Type)} for transform: {TransformText(field.Transform)}");
+                    $"Invalid source type {IcebergLiterals.JavaTypeText(source.Type)} for transform: {TransformText(field.Transform)}");
         }
 
         static NestedField? FindById(IReadOnlyList<NestedField> fields, int id)
@@ -299,7 +299,9 @@ public sealed class PartitionSpecUpdate
         }
     }
 
-    private static bool Compatible(IReadOnlyList<PartitionField> a, IReadOnlyList<PartitionField> b)
+    /// <summary>Java's <c>PartitionSpec.compatibleWith</c>: the same source, transform and name, field by field (field ids
+    /// aside).</summary>
+    internal static bool Compatible(IReadOnlyList<PartitionField> a, IReadOnlyList<PartitionField> b)
     {
         if (a.Count != b.Count)
             return false;
@@ -342,7 +344,7 @@ public sealed class PartitionSpecUpdate
     /// </summary>
     private int Resolve(string sourceColumn, Transform transform)
     {
-        var field = FindField(sourceColumn)
+        var field = FindField(_schema, sourceColumn)
             ?? throw new ArgumentException($"Cannot find field '{sourceColumn}' in struct: {_schema.AsStruct()}");
         if (field.Type is NestedType)
             throw new ArgumentException(
@@ -354,9 +356,9 @@ public sealed class PartitionSpecUpdate
     }
 
     /// <summary>Whether the schema has a field of this id, at any depth.</summary>
-    private bool HasField(int id)
+    private static bool HasField(Schema schema, int id)
     {
-        return Has(_schema.Fields);
+        return Has(schema.Fields);
 
         bool Has(IReadOnlyList<NestedField> fields) => fields.Any(f => f.Id == id || f.Type switch
         {
@@ -368,9 +370,9 @@ public sealed class PartitionSpecUpdate
     }
 
     /// <summary>A schema field by its full dotted name, through structs.</summary>
-    private NestedField? FindField(string dottedName)
+    private static NestedField? FindField(Schema schema, string dottedName)
     {
-        return Walk(_schema.Fields, "").FirstOrDefault(f => f.Name == dottedName).Field;
+        return Walk(schema.Fields, "").FirstOrDefault(f => f.Name == dottedName).Field;
 
         static IEnumerable<(NestedField? Field, string Name)> Walk(IReadOnlyList<NestedField> fields, string prefix)
         {
@@ -402,10 +404,10 @@ public sealed class PartitionSpecUpdate
     private static bool IsTimeTransform(Transform transform) =>
         transform is YearTransform or MonthTransform or DayTransform or HourTransform;
 
-    private static string TransformText(Transform transform) => TransformConverter.Format(transform);
+    internal static string TransformText(Transform transform) => TransformConverter.Format(transform);
 
     /// <summary>A partition field as Java's <c>PartitionField.toString</c> writes it, for messages.</summary>
-    private static string JavaField(PartitionField field) =>
+    internal static string JavaField(PartitionField field) =>
         $"{field.FieldId}: {field.Name}: {TransformText(field.Transform)}({field.SourceId})";
 
     /// <summary>A term as Java's <c>toString</c> writes it, for messages.</summary>
