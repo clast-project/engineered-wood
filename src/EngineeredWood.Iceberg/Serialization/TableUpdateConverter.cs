@@ -109,6 +109,8 @@ internal sealed class TableUpdateConverter : JsonConverter<TableUpdate>
                 ? "A snapshot with an embedded manifests list (v1) is not supported; it needs a manifest-list."
                 : "Cannot parse missing list: manifests");
         }
+        // Present, it must be a string: a null one would commit a snapshot no reader can open.
+        GetString(node, "manifest-list");
 
         var snapshot = node.Deserialize(options.TypeInfo<Snapshot>())
             ?? throw new JsonException("Cannot parse missing field: snapshot");

@@ -242,7 +242,15 @@ public class RestModelOracle {
         + "'parent-snapshot-id':1001,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
     parseUpdate("add-snapshot without manifest-list", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
         + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'schema-id':1}}");
-    parseUpdate("add-snapshot without summary", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+    parseUpdate("add-snapshot with a null manifest-list", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'manifest-list':null,'schema-id':1}}");
+    parseUpdate("add-snapshot with a numeric manifest-list", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'manifest-list':5,'schema-id':1}}");
+    parseUpdate("add-snapshot with a null snapshot-id", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':null,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
+    parseUpdate("add-snapshot with a null timestamp-ms", "{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
+        + "'parent-snapshot-id':1001,'timestamp-ms':null,'summary':{'operation':'append'},'manifest-list':'file:/m.avro','schema-id':1}}");
+    parseUpdate("add-snapshot without summary","{'action':'add-snapshot','snapshot':{'sequence-number':3,'snapshot-id':1002,"
         + "'parent-snapshot-id':1001,'timestamp-ms':1700000003000,'manifest-list':'file:/m.avro','schema-id':1}}");
     parseUpdate("set-current-schema", "{'action':'set-current-schema','schema-id':-1}");
     parseUpdate("add-spec", "{'action':'add-spec','spec':" + SPEC_NEW + "}");

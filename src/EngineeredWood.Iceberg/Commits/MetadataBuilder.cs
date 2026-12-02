@@ -363,6 +363,9 @@ internal sealed class MetadataBuilder
             throw Invalid("Attempting to add a snapshot before a partition spec is added");
         if (_sortOrders.Count == 0)
             throw Invalid("Attempting to add a snapshot before a sort order is added");
+        // Java cannot build a snapshot without one (its parser refuses a null manifest-list); one built in code here can.
+        if (string.IsNullOrEmpty(snapshot.ManifestList))
+            throw Invalid($"Cannot add snapshot {snapshot.SnapshotId} without a manifest list");
         if (_snapshots.Any(s => s.SnapshotId == snapshot.SnapshotId))
             throw Invalid($"Snapshot already exists for id: {snapshot.SnapshotId}");
         if (_formatVersion != 1 && snapshot.SequenceNumber <= _lastSequenceNumber && snapshot.ParentSnapshotId is not null)

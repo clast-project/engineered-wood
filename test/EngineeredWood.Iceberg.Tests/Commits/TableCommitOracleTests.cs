@@ -301,6 +301,19 @@ public class TableCommitOracleTests
     }
 
     [Fact]
+    public void AddSnapshot_BuiltInCode_NeedsAManifestList()
+    {
+        // The parser refuses a null manifest-list, as Java's does; a snapshot built in code is checked when applied.
+        var b = Root.Value.GetProperty("bases").GetProperty("v2");
+        var md = IcebergJsonSerializer.Deserialize<TableMetadata>(b.GetProperty("metadata").GetRawText());
+        var snapshot = new Snapshot(1002, 1001, 3, 1700000003000, null!, new Dictionary<string, string> { ["operation"] = "append" });
+        var commit = new TableCommit([], [new TableUpdate.AddSnapshot(snapshot)]);
+
+        var ex = Assert.Throws<CommitValidationException>(() => commit.Apply(md, null, () => Now));
+        Assert.Equal("Cannot add snapshot 1002 without a manifest list", ex.Message);
+    }
+
+    [Fact]
     public void Commit_WithoutCreateNeedsATable()
     {
         var commit = new TableCommit([], [new TableUpdate.SetLocation("file:/t")]);
