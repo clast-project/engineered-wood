@@ -824,8 +824,11 @@ manifest EW rewrote. Remaining gaps:
       schema, spec, sort order, snapshot or encryption key changed under an id it keeps; a schema, spec or sort order
       added under an id the server would not give it (it takes the next id, or an identical item's); a sort order
       removed; a current snapshot that is not `main`'s; a snapshot left with several statistics files that changed
-      (setting one replaces them all); `stats-fields` set or changed, a create's included; or a change to properties
-      this library does not model (unknown keys at the top level, on a schema or its fields), which no update carries.
+      (setting one replaces them all, in any order); `stats-fields` set or changed, a create's included; a change to
+      properties this library does not model (unknown keys at the top level, on a schema or its fields), which no
+      update carries; a lower format version; a ref to a snapshot the table does not have, or statistics kept for a
+      snapshot the change removes (removing a snapshot removes both); or a spec or sort order on a column neither the
+      current schema nor the new one has (added and dropped within the commit).
     - What the server normalizes is not a change: a location that differs only in trailing slashes, which the server
       strips; and `main` absent from a table's refs, read as a branch at the current snapshot (a v1 table may list no
       refs, and a branch added to it then stands alone).

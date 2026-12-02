@@ -136,6 +136,8 @@ public sealed partial record TableCommit
             {
                 if (!string.Equals(current.TableUuid, updated.TableUuid, StringComparison.Ordinal))
                     _updates.Add(new TableUpdate.AssignUuid(updated.TableUuid));
+                if (updated.FormatVersion < current.FormatVersion)
+                    throw Inexpressible($"its format version went down from {current.FormatVersion} to {updated.FormatVersion}");
                 if (current.FormatVersion != updated.FormatVersion)
                     _updates.Add(new TableUpdate.UpgradeFormatVersion(updated.FormatVersion));
             }
@@ -146,17 +148,32 @@ public sealed partial record TableCommit
             if (currentSnapshot != main)
                 throw Inexpressible(
                     $"its current snapshot ({currentSnapshot?.ToString() ?? "none"}) is not main's ({main?.ToString() ?? "none"})");
+            // A ref is to a snapshot the table has: removing a snapshot removes its refs.
+            var snapshotIds = new HashSet<long>(updated.Snapshots.Select(s => s.SnapshotId));
+            foreach (var (name, reference) in Refs(updated))
+                if (!snapshotIds.Contains(reference.SnapshotId))
+                    throw Inexpressible($"ref {name} is to snapshot {reference.SnapshotId}, which the table does not have");
 
             // A spec or sort order this commit adds on a column it also drops goes before the schema change, while the
             // column is there to bind it to, as a transaction that made them in that order sent them.
             var schema = updated.Schemas.FirstOrDefault(s => s.SchemaId == updated.CurrentSchemaId);
+            var baseSchema = current?.Schemas.FirstOrDefault(s => s.SchemaId == current.CurrentSchemaId);
             bool Binds(int sourceId) => schema is null || MetadataBuilder.FindType(schema, sourceId) is not null;
+            bool BindsBefore(int sourceId) => baseSchema is not null && MetadataBuilder.FindType(baseSchema, sourceId) is not null;
             var specs = Added(current?.PartitionSpecs, updated.PartitionSpecs, s => s.SpecId,
                 (a, b) => Json(a) == Json(b), "partition spec");
             var orders = Added(current?.SortOrders, updated.SortOrders, o => o.OrderId,
                 (a, b) => Json(a) == Json(b), "sort order");
             var earlySpecs = specs.Where(s => s.Fields.Any(f => f.Transform is not VoidTransform && !Binds(f.SourceId))).ToList();
             var earlyOrders = orders.Where(o => o.Fields.Any(f => !Binds(f.SourceId))).ToList();
+            // One on a column that neither schema has (added and dropped within the commit) would need the schema
+            // between them, which the metadata may not keep.
+            foreach (var spec in earlySpecs)
+                if (spec.Fields.FirstOrDefault(f => f.Transform is not VoidTransform && !BindsBefore(f.SourceId)) is { } field)
+                    throw Inexpressible($"partition spec {spec.SpecId} is on field {field.SourceId}, which neither the current schema nor the new one has");
+            foreach (var order in earlyOrders)
+                if (order.Fields.FirstOrDefault(f => !BindsBefore(f.SourceId)) is { } field)
+                    throw Inexpressible($"sort order {order.OrderId} is on field {field.SourceId}, which neither the current schema nor the new one has");
 
             var specIds = new SpecIds(current);
             var orderIds = new OrderIds(current);
@@ -375,7 +392,9 @@ public sealed partial record TableCommit
             var after = BySnapshot(afterList, snapshotId);
             foreach (var (id, files) in after)
             {
-                if (before.TryGetValue(id, out var old) && old.Select(Json).SequenceEqual(files.Select(Json)))
+                // In any order: a server keeps them by snapshot.
+                if (before.TryGetValue(id, out var old) &&
+                    old.Select(Json).OrderBy(j => j, StringComparer.Ordinal).SequenceEqual(files.Select(Json).OrderBy(j => j, StringComparer.Ordinal)))
                     continue;
                 if (files.Count > 1)
                     throw Inexpressible($"snapshot {id} has {files.Count} {what} files");
@@ -399,10 +418,13 @@ public sealed partial record TableCommit
                 var id = snapshot.SnapshotId;
                 if (kept.Contains(id))
                     continue;
+                // Removing a snapshot removes its statistics.
+                if (statistics.ContainsKey(id) || partitionStatistics.ContainsKey(id))
+                    throw Inexpressible($"snapshot {id} is removed but its statistics are kept");
                 _updates.Add(new TableUpdate.RemoveSnapshots([id]));
-                if (current.Statistics?.Any(s => s.SnapshotId == id) == true && !statistics.ContainsKey(id))
+                if (current.Statistics?.Any(s => s.SnapshotId == id) == true)
                     _updates.Add(new TableUpdate.RemoveStatistics(id));
-                if (current.PartitionStatistics?.Any(s => s.SnapshotId == id) == true && !partitionStatistics.ContainsKey(id))
+                if (current.PartitionStatistics?.Any(s => s.SnapshotId == id) == true)
                     _updates.Add(new TableUpdate.RemovePartitionStatistics(id));
             }
         }

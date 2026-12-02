@@ -407,7 +407,8 @@ public class TableCommitDiffTests
         var one = both with { Statistics = [a] };
         Assert.Equal([new TableUpdate.SetStatistics(a)], TableCommit.Diff(both, one).Updates);
         CommitRoundTrip.Check(both, one);
-        // Two files cannot be set, but two left as they were need no update.
+        // Two files cannot be set, but two left as they were need no update, in either order.
+        Assert.Empty(TableCommit.Diff(both, both with { Statistics = [b, a] }).Updates);
         Assert.Contains("snapshot 2 has 2 statistics files",
             Assert.Throws<ArgumentException>(() => TableCommit.Diff(both, both with { Statistics = [a, c] })).Message);
         Assert.Equal([new TableUpdate.SetLocation("file:/u")], TableCommit.Diff(both, both with { Location = "file:/u" }).Updates);
@@ -486,6 +487,46 @@ public class TableCommitDiffTests
         var noRefs = Table(refs: new Dictionary<string, SnapshotRef>());
         ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(2).ApplyAsync(noRefs));
         Assert.Equal("Cannot expire 2. Still referenced by refs: [main]", ex.Message);
+    }
+
+    [Fact]
+    public void Diff_RefusesWhatTheUpdatesCannotReach()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2), ["t1"] = SnapshotRef.Tag(1) });
+        string Refusal(TableMetadata updated) => Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, updated)).Message;
+
+        // upgrade-format-version only upgrades.
+        Assert.Contains("its format version went down from 2 to 1", Refusal(md with { FormatVersion = 1 }));
+        // remove-snapshots takes the snapshot's refs and statistics with it.
+        Assert.Contains("ref t1 is to snapshot 1, which the table does not have",
+            Refusal(md with { Snapshots = [md.Snapshots[1]] }));
+        var withStatistics = md with
+        {
+            Refs = new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2) },
+            Statistics = [new StatisticsFile(1, "file:/t/metadata/a.stats", 10, 5, [])],
+        };
+        Assert.Contains("snapshot 1 is removed but its statistics are kept",
+            Assert.Throws<ArgumentException>(() => TableCommit.Diff(withStatistics, withStatistics with { Snapshots = [md.Snapshots[1]] })).Message);
+
+        // A spec or sort order on a column added and dropped within the commit: neither schema binds it.
+        var x = new NestedField(2, "x", IcebergType.Long, false);
+        var transient = md with
+        {
+            Schemas = [md.Schemas[0], md.Schemas[0] with { SchemaId = 1, Fields = [.. md.Schemas[0].Fields, x] }, md.Schemas[0] with { SchemaId = 2, Fields = [.. md.Schemas[0].Fields, x with { Id = 3, Name = "y" }] }],
+            CurrentSchemaId = 2,
+            LastColumnId = 3,
+        };
+        Assert.Contains("partition spec 1 is on field 2, which neither the current schema nor the new one has",
+            Refusal(transient with
+            {
+                PartitionSpecs = [.. md.PartitionSpecs, new PartitionSpec(1, [new PartitionField(2, 1000, "x", Transform.Identity)])],
+                LastPartitionId = 1000,
+            }));
+        Assert.Contains("sort order 1 is on field 2, which neither the current schema nor the new one has",
+            Refusal(transient with
+            {
+                SortOrders = [.. md.SortOrders, new SortOrder(1, [new SortField(2, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)])],
+            }));
     }
 
     private static TableMetadata Table(IReadOnlyDictionary<string, SnapshotRef>? refs = null)
