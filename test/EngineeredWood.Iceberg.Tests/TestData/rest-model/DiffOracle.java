@@ -215,6 +215,17 @@ public class DiffOracle {
     step("v3 append", ops, () -> t.newFastAppend().appendFile(file(t, "f", 7, "cat=f")).commit());
     step("second v3 append", ops, () -> t.newFastAppend().appendFile(file(t, "g", 2, "cat=g")).commit());
     step("set location", ops, () -> t.updateLocation().setLocation("file:/w/t2").commit());
+    step("two appends in one transaction", ops, () -> {
+      Transaction txn = t.newTransaction();
+      txn.newFastAppend().appendFile(file(txn.table(), "h", 1, "cat=h")).commit();
+      txn.newFastAppend().appendFile(file(txn.table(), "i", 1, "cat=i")).commit();
+      txn.commitTransaction();
+    });
+    long parent = t.currentSnapshot().parentId();
+    step("create a short-lived tag", ops, () -> t.manageSnapshots().createTag("old", parent).setMaxRefAgeMs("old", 1L).commit());
+    Thread.sleep(20);
+    step("expire an aged-out tag and its snapshot", ops,
+        () -> t.expireSnapshots().expireOlderThan(System.currentTimeMillis() + 1000).retainLast(1).cleanExpiredFiles(false).commit());
 
     ObjectNode root = JsonUtil.mapper().createObjectNode();
     root.put("generator", "DiffOracle.java");

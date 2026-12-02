@@ -285,10 +285,9 @@ public sealed partial record TableCommit
                 if (Changed(name, reference) && set.Add(name))
                     _updates.Add(new TableUpdate.SetSnapshotRef(name, reference));
 
-            // A ref to a snapshot this commit removes goes with it (remove-snapshots drops the refs to it).
-            var kept = new HashSet<long>(updated.Snapshots.Select(s => s.SnapshotId));
-            foreach (var (name, reference) in refsBefore)
-                if (!refsAfter.ContainsKey(name) && kept.Contains(reference.SnapshotId))
+            // Before the snapshots go: Java's expiry removes an aged-out ref, then the snapshot it held.
+            foreach (var (name, _) in refsBefore)
+                if (!refsAfter.ContainsKey(name))
                     _updates.Add(new TableUpdate.RemoveSnapshotRef(name));
 
             bool Changed(string name, SnapshotRef reference) =>

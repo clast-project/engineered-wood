@@ -808,8 +808,26 @@ manifest EW rewrote. Remaining gaps:
     create whose updates change nothing is refused (Java's builds no metadata); an `add-snapshot` with v1's embedded
     `manifests` list instead of a `manifest-list` is refused; some refusals have EW's own message where Java's
     is a `NullPointerException` or names the transform's type only.
+  - **`TableCommit.Diff(current, updated)` sends what Java's client sends.** EW's producers return whole metadata,
+    so `Diff` works out the updates Java would have recorded for the same change, and the requirements Java's
+    `UpdateRequirements.forUpdateTable` derives from them (`[assert-create]` for a create). It is checked against
+    `TestData/rest-model/DiffOracle.java`, Java's own operations from create to expiry
+    (`Commits/TableCommitDiffTests`). Every commit the tests' catalogs take, and each version of each Spark,
+    iceberg-go and iceberg-rust corpus table, must also round-trip: `Apply(current, Diff(current, updated))` is
+    `updated`, apart from what the server derives.
+    - Updates come in one fixed order: uuid and version; schemas, specs and sort orders, each made current by `-1`
+      when it is the last added; location; properties; new snapshots, each followed by the refs at it; other refs;
+      statistics; removals. Java sends a transaction's updates in the order its operations ran, which the metadata
+      does not record, so the order there can differ from Java's. The updates are the same.
+    - A change no update can carry is refused (`ArgumentException`): a schema, spec, sort order, snapshot or
+      encryption key changed under an id it keeps, a sort order removed, or `stats-fields` changed.
+  - **Producers that differed from Java's builder (found by the round trip).** `SchemaUpdate` gave a new id to a
+    schema identical to one the table has; it now reuses that id (dropping a column just added makes the earlier
+    schema current again, and a change that changes nothing commits nothing). `SnapshotRefs.SetBranch` moved `main`
+    without a snapshot-log entry and rewrote a ref set the same way. `ExpireSnapshots` kept the snapshot-log history
+    before an expired snapshot, which Java drops.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
-    their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `TableCommit`s.
+    their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The data writer writes booleans PLAIN (#1067).** Iceberg Java's vectorized reader (Spark's default for
   Iceberg tables) refuses RLE booleans, which EW's Parquet writer writes by default; `IcebergDataFileWriter` sets
   `ParquetWriteOptions.BooleanEncoding = Plain`, as Java's writer writes them. Before this, Spark could not read a

@@ -285,7 +285,9 @@ columns and time travel. Pruning counts are reported and tested.
     independent track that can start as soon as Phase 0 item 2 lands.
     *Done so far:* the commit model (#1068): `TableRequirement`, `TableUpdate` and `TableCommit` read and write the
     REST JSON as Java does, and `TableCommit.Apply` does what Java's REST server does with a commit, checked against a
-    Java oracle. Still to come: `Diff` (whole-metadata changes as requirements and updates), then the client (#1069).
+    Java oracle. `TableCommit.Diff` turns a whole-metadata change into the updates and requirements Java's client
+    sends, checked against Java's own operations, and every test commit and corpus version round-trips through it.
+    Still to come: the client (#1069).
 
 **Exit:** Spark, pyiceberg and DuckDB read EW-appended v3 tables row-identically, including `_row_id`. Spark can
 then commit on top of EW's commits, and EW on top of Spark's. Lineage invariants are checked by a validator

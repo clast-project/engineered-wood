@@ -31,6 +31,11 @@ public class TableCommitDiffTests
     /// its operations ran, which the metadata does not record, so Diff uses its own order.</summary>
     private static readonly HashSet<string> OrderDivergences = ["append and set a property in one transaction"];
 
+    /// <summary>Cases where Java also moves a ref through a snapshot the same commit adds after it (each operation of
+    /// a transaction moves the branch). The metadata shows only where the ref ends, so Diff sets it there once; Java's
+    /// server leaves the intermediate snapshot out of the log, so the table is the same.</summary>
+    private static readonly HashSet<string> IntermediateRefDivergences = ["two appends in one transaction"];
+
     public static TheoryData<string> Cases()
     {
         var data = new TheoryData<string>();
@@ -55,6 +60,20 @@ public class TableCommitDiffTests
         var requirements = commit.Requirements.Select(r => Canonical(IcebergJsonSerializer.Serialize(r))).ToList();
         var javaUpdates = c.GetProperty("updates").EnumerateArray().Select(u => Canonical(u.GetRawText())).ToList();
         var javaRequirements = c.GetProperty("requirements").EnumerateArray().Select(r => Canonical(r.GetRawText())).ToList();
+
+        if (IntermediateRefDivergences.Contains(name))
+        {
+            var final = c.GetProperty("updates").EnumerateArray()
+                .Where(u => u.GetProperty("action").GetString() == "set-snapshot-ref")
+                .GroupBy(u => u.GetProperty("ref-name").GetString())
+                .ToDictionary(g => g.Key!, g => g.Last().GetProperty("snapshot-id").GetInt64());
+            var kept = c.GetProperty("updates").EnumerateArray()
+                .Where(u => u.GetProperty("action").GetString() != "set-snapshot-ref" ||
+                            final[u.GetProperty("ref-name").GetString()!] == u.GetProperty("snapshot-id").GetInt64())
+                .Select(u => Canonical(u.GetRawText())).ToList();
+            Assert.NotEqual(javaUpdates, kept);
+            javaUpdates = kept;
+        }
 
         if (OrderDivergences.Contains(name))
         {
@@ -172,6 +191,7 @@ public class TableCommitDiffTests
             new TableUpdate.SetSnapshotRef("new", SnapshotRef.Branch(2)),
             new TableUpdate.AddSchema(md.Schemas[0]),
             new TableUpdate.AddSchema(md.Schemas[0]),
+            new TableUpdate.SetCurrentSchema(0),
             new TableUpdate.RemoveSchemas([7]),
             new TableUpdate.RemovePartitionSpecs([7]),
             new TableUpdate.SetDefaultSpec(0),
@@ -203,6 +223,19 @@ public class TableCommitDiffTests
 
         var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, renamed));
         Assert.StartsWith("Cannot express this change as Iceberg table updates: schema 0 changed.", ex.Message);
+    }
+
+    [Fact]
+    public void Diff_RefusesASnapshotChangedUnderItsId()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2) });
+        var relabelled = md with
+        {
+            Snapshots = [md.Snapshots[0], md.Snapshots[1] with { Summary = new Dictionary<string, string> { ["operation"] = "replace" } }],
+        };
+
+        var ex = Assert.Throws<ArgumentException>(() => TableCommit.Diff(md, relabelled));
+        Assert.StartsWith("Cannot express this change as Iceberg table updates: snapshot 2 changed.", ex.Message);
     }
 
     private static TableMetadata Table(IReadOnlyDictionary<string, SnapshotRef>? refs = null)
