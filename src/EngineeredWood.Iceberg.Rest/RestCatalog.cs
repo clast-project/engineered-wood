@@ -15,8 +15,8 @@ namespace EngineeredWood.Iceberg.Rest;
 /// based on an older version still succeeds when its requirements hold (a property change on a table another writer
 /// appended to), and the committed metadata is then the server's, not exactly the metadata passed in. A
 /// <c>409</c> is a <see cref="CommitFailedException"/>; a <c>5xx</c> leaves the outcome unknown
-/// (<see cref="CommitStateUnknownException"/>), except that a commit adding one snapshot to <c>main</c> is reloaded
-/// and counts as done if the snapshot is there, as Java's 1.12 client does.</para>
+/// (<see cref="CommitStateUnknownException"/>), except that a commit that only adds one snapshot (moving <c>main</c>
+/// to it, or no ref at all) is reloaded and counts as done if the snapshot is there, as Java's 1.12 client does.</para>
 /// <para>The server writes the table's metadata files; data and manifest files are written by the caller, under the
 /// table's location, as with any catalog. Each <see cref="Table"/> this catalog returns has a
 /// <see cref="Table.Resolver"/> of its own, whose fallback is <see cref="RestCatalogOptions.StorageResolver"/>; the
@@ -452,8 +452,9 @@ public sealed class RestCatalog : ICatalog, IDisposable
     }
 
     /// <summary>
-    /// Iceberg Java 1.12's <c>reconcileOnSimpleUpdate</c>: when the commit only added a snapshot (and set
-    /// <c>main</c> to it), reload the table, and if the snapshot is there the commit was written.
+    /// Iceberg Java 1.12's <c>reconcileOnSimpleUpdate</c>: when the commit only added a snapshot, and moved
+    /// <c>main</c> to it or no ref at all (<c>expectedSnapshotIdIfSnapshotAddOnly</c> accepts both), reload the table,
+    /// and if the snapshot is there the commit was written.
     /// </summary>
     private async Task<Table?> ReconcileAsync(
         Table baseTable, TableState state, IReadOnlyList<TableUpdate> updates, CancellationToken ct)

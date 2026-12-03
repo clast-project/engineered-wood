@@ -67,6 +67,23 @@ public class RestAuthTests
     }
 
     [Fact]
+    public async Task ARefreshWithoutExpiresIn_IsTheLast_EvenForAJwt()
+    {
+        // Java's AuthSession.refresh returns the next schedule from expires_in only, so a JWT whose response omits it
+        // is refreshed once and then left to its exp, as in Java.
+        var clock = new TestAuthClock();
+        var server = new FakeServer { JwtLifetimeSeconds = 3600, Now = () => clock.Now };
+        using var catalog = await ConnectAsync(server, new() { ["credential"] = Credential }, clock);
+        await clock.ScheduledAsync(); // from the first JWT's exp
+        Assert.Equal(TimeSpan.FromSeconds(3300), clock.RefreshWaits.Single());
+        await clock.FireAndWaitAsync();
+        Assert.Equal(2, server.Issued.Count);
+        Assert.False(clock.HasUnawaitedSchedule);
+        await catalog.ListNamespacesAsync();
+        Assert.Equal("Bearer " + server.Issued[1], server.Requests.Last().Authorization);
+    }
+
+    [Fact]
     public async Task AnOpaqueTokenIsNeverTakenAsExpired_SoItsRefreshBearsIt()
     {
         // Java knows a token has expired only from a JWT's exp: token-expires-in-ms schedules the refresh, but the
@@ -389,6 +406,25 @@ public class RestAuthTests
         Assert.Equal(["POST", "GET"], lastTwo.Select(r => r.Method));
         Assert.All(lastTwo, r => Assert.Equal("Bearer table-tok", r.Authorization));
         Assert.Same(table.Resolver, reconciled.Resolver);
+    }
+
+    [Fact]
+    public async Task AFailedCommitThatOnlyAddsASnapshot_WithNoRef_IsReconciled()
+    {
+        // Java's expectedSnapshotIdIfSnapshotAddOnly accepts an add-snapshot with no set-snapshot-ref for main.
+        var server = new FakeServer { CommitStatus = 503 };
+        using var catalog = await ConnectAsync(server, new(), new TestAuthClock());
+        var table = await catalog.LoadTableAsync(new TableIdentifier(new Namespace(["e"]), "t"));
+        var snapshot = new Snapshot(42, null, 1, table.Metadata.LastUpdatedMs + 1, "file:/t/metadata/snap-42.avro",
+            new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0);
+        var added = table.Metadata with { Snapshots = [snapshot], LastSequenceNumber = 1 };
+        var commit = TableCommit.Diff(table.Metadata, added);
+        Assert.Equal(["add-snapshot"], commit.Updates.Select(u => u.GetType().Name == "AddSnapshot" ? "add-snapshot" : u.GetType().Name));
+
+        var reconciled = await catalog.CommitTableAsync(table, added);
+        Assert.Contains(reconciled.Metadata.Snapshots, s => s.SnapshotId == 42);
+        Assert.Null(reconciled.Metadata.CurrentSnapshotId);
+        Assert.Equal("GET", server.Requests.Last().Method);
     }
 
     [Fact]

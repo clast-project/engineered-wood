@@ -865,7 +865,8 @@ manifest EW rewrote. Remaining gaps:
     min(10%, 5 min) by an RFC 8693 token exchange bearing it, or a new `client_credentials` request with
     `token-exchange-enabled=false`; a JWT already expired is exchanged with the credential (HTTP basic) instead. A
     refresh is tried six times (100 ms apart, doubling); if all fail, the session keeps its token and stops
-    refreshing. A `401` is never answered by re-authenticating. A table whose load response `config` holds a `token`
+    refreshing. A refresh whose response has no `expires_in` is the last one, even when the new token is a JWT with
+    an `exp`: Java's `AuthSession.refresh` reschedules only from `expires_in`. A `401` is never answered by re-authenticating. A table whose load response `config` holds a `token`
     (or a token under a token-type key, exchanged with the catalog's token as actor) commits with it; such sessions
     are shared by token and dropped `auth.session-timeout-ms` (1 h) after the last load that used them. As in Java,
     whose table operations keep the session they were loaded with, a `Table` keeps its session after it is dropped;
@@ -886,8 +887,9 @@ manifest EW rewrote. Remaining gaps:
   - **A commit sends `Diff` of the base and new metadata, and the server applies it to the table as it stands.** A
     commit on an older version still succeeds where its requirements hold (a property change on a table another
     writer appended to), and the table returned is the server's. A `409` is `CommitFailedException`; a `5xx` is
-    `CommitStateUnknownException` (new in `EngineeredWood.Iceberg`), except that a commit adding one snapshot to `main`
-    is reloaded and counts as done when the snapshot is there, as Java 1.12 does. Where an attempt fails with a `5xx`
+    `CommitStateUnknownException` (new in `EngineeredWood.Iceberg`), except that a commit that only adds one snapshot
+    (moving `main` to it, or no ref at all, as Java's `expectedSnapshotIdIfSnapshotAddOnly` allows) is reloaded and
+    counts as done when the snapshot is there, as Java 1.12 does. Where an attempt fails with a `5xx`
     and its retry is refused with a `409`, the first may have been written: Java's client calls that a failure and
     its snapshot producer finds its snapshot on the retry; EW reconciles it the same way, and otherwise reports the
     state unknown rather than a failure a caller would retry.

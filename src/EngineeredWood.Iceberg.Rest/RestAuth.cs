@@ -606,7 +606,8 @@ internal sealed class OAuth2Session : RestAuthSession
     /// <summary>
     /// Java's <c>refresh</c>: up to six attempts, 100 ms apart and doubling (plus up to 10%). Returns the new token's
     /// <c>expires_in</c>, or <see langword="null"/> when there is nothing to refresh, refreshing is off, the response has
-    /// no <c>expires_in</c>, or every attempt failed (the session then keeps its token).
+    /// no <c>expires_in</c> (even when the new token is a JWT with an <c>exp</c>: Java reschedules only from
+    /// <c>expires_in</c>), or every attempt failed (the session then keeps its token).
     /// </summary>
     public async Task<int?> RefreshAsync(CancellationToken ct)
     {
