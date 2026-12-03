@@ -73,7 +73,11 @@ internal sealed class RowDeltaValidation(IReadOnlyList<DataFile> addedDeletes) :
             await validator.ValidateNoNewDeleteFilesAsync(filter, ct).ConfigureAwait(false);
         }
 
-        // A data file the change removes may not be one its new deletes were computed against.
+        // A data file the change removes may not be one its new deletes were computed against. Java runs this check
+        // (validateNoConflictingFileAndPositionDeletes) unconditionally, but against the locations given to
+        // validateDataFilesExist only, not the data files delete files reference: with none given it never fires, and
+        // giving any makes this validation active. So Java, and EW, commit a change that removes a data file and adds a
+        // deletion vector for it when nothing was asked for (oracle: rd-remove-referenced at level none).
         var referencedAndRemoved = removed.Select(r => r.File.FilePath).Where(ReferencedDataFiles.Contains).ToList();
         if (referencedAndRemoved.Count > 0)
             throw new CommitValidationException(
