@@ -97,7 +97,7 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
     // The audit's probe: declared UTC, written America/New_York, read back UTC.
     [Theory]
     [MemberData(nameof(WritesAndWhens))]
-    public async Task TheBatchsZone_WinsOverTheDeclarations(Write write, When when)
+    public async Task TheZoneOfTheBatch_WinsOverTheDeclaredZone(Write write, When when)
     {
         string path = await WriteAsync(Zoned("UTC"), when, write, Batch(Zoned("America/New_York"), 3));
 
@@ -110,7 +110,7 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
     // metadata, and the Parquet field id, which comes from the batch's field metadata, agrees with it.
     [Theory]
     [MemberData(nameof(WritesAndWhens))]
-    public async Task TheBatchsMetadata_WinsOverTheDeclarations(Write write, When when)
+    public async Task TheMetadataOfTheBatch_WinsOverTheDeclaredMetadata(Write write, When when)
     {
         var declared = Zoned("UTC",
             new Dictionary<string, string> { ["PARQUET:field_id"] = "1", ["origin"] = "declared" },
