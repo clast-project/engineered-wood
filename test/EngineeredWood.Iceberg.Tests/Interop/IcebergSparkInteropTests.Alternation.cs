@@ -49,7 +49,7 @@ public sealed partial class IcebergSparkInteropTests
         Directory.CreateDirectory(_warehouse);
         var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
         await catalog.CreateNamespaceAsync(Alternating.Namespace);
-        var properties = new Dictionary<string, string>(TestCatalogs.FormatVersion(formatVersion));
+        var properties = TestCatalogs.FormatVersion(formatVersion).ToDictionary(kv => kv.Key, kv => kv.Value);
         if (v3)
         {
             properties["write.delete.mode"] = "merge-on-read";
