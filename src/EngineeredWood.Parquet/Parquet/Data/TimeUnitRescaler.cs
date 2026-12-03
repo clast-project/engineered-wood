@@ -26,7 +26,11 @@ namespace EngineeredWood.Parquet.Data;
 ///
 /// <para>Both directions recurse into structs, lists, fixed-size lists and maps, because such a
 /// column can sit at any depth — a map KEY of <c>timestamp[s]</c> is one of the shapes that found
-/// this.</para>
+/// this. The write direction also recurses into run-end encoded values and extension storage, as
+/// <see cref="ByteArrayLayoutNormalizer"/> does: the schema converter looks through both, so a
+/// second-precision column inside either reached it unrescaled and was refused (sibling-divergence
+/// audit finding #8). A rescaled extension is unwrapped to its storage, for the reason
+/// <c>UnwrapRescaled</c> gives.</para>
 /// </remarks>
 internal static class TimeUnitRescaler
 {
@@ -40,8 +44,38 @@ internal static class TimeUnitRescaler
     {
         TimestampType { Unit: TimeUnit.Second } ts => new TimestampType(TimeUnit.Millisecond, ts.Timezone),
         Time32Type { Unit: TimeUnit.Second } => new Time32Type(TimeUnit.Millisecond),
+        ExtensionType extension => RewriteType(extension.StorageType, SecondsToMillis) is var storage
+            && !ReferenceEquals(storage, extension.StorageType)
+                ? UnwrapRescaled(extension, storage)
+                : null,
         _ => null,
     };
+
+    /// <summary>
+    /// What an extension whose storage had to be rescaled is written as: the rescaled storage, without the extension.
+    /// </summary>
+    /// <remarks>
+    /// An Arrow <see cref="ExtensionType"/> fixes its storage type when it is constructed, and Apache.Arrow has no
+    /// general way to make the same extension over another storage: only an <c>ExtensionTypeRegistry</c>
+    /// definition can, and the writer has none. Unwrapping loses nothing in the file, which is why
+    /// <see cref="ByteArrayLayoutNormalizer"/> does the same: an extension the writer does not annotate is written as
+    /// its bare storage either way, and the caller's declared type, extension and all, still reaches
+    /// <c>ARROW:schema</c>, which is captured before this runs. An extension the writer annotates (UUID, VARIANT) would
+    /// lose its annotation, so it is refused instead; neither has a temporal storage, so that takes a custom type
+    /// reusing one of their names.
+    /// </remarks>
+    private static T UnwrapRescaled<T>(ExtensionType extension, T rescaled)
+    {
+        if (ArrowToSchemaConverter.AnnotatesExtension(extension))
+        {
+            throw new NotSupportedException(
+                $"Extension type '{extension.Name}' over storage '{extension.StorageType.Name}' cannot be written: "
+                + "Parquet has no second-precision unit, and rescaling the storage to milliseconds would drop the "
+                + "extension's Parquet annotation.");
+        }
+
+        return rescaled;
+    }
 
     /// <summary>
     /// Applies <paramref name="leaf"/> to every type in the tree, rebuilding only the containers
@@ -84,6 +118,14 @@ internal static class TimeUnitRescaler
             {
                 var value = RewriteField(fixedType.ValueField, leaf);
                 return value is null ? type : new FixedSizeListType(value, fixedType.ListSize);
+            }
+
+            case RunEndEncodedType reeType:
+            {
+                var values = RewriteType(reeType.ValuesDataType, leaf);
+                return ReferenceEquals(values, reeType.ValuesDataType)
+                    ? type
+                    : new RunEndEncodedType(reeType.RunEndsDataType, values);
             }
 
             default:
@@ -129,6 +171,26 @@ internal static class TimeUnitRescaler
             case Time32Type { Unit: TimeUnit.Second }:
                 return new Time32Array(Scaled32(
                     array, new Time32Type(TimeUnit.Millisecond)));
+
+            // Children are [run ends, values]; only the values are rescaled, so the runs are kept.
+            case RunEndEncodedType reeType:
+            {
+                var data = array.Data;
+                var original = Apache.Arrow.ArrowArrayFactory.BuildArray(data.Children[1]);
+                var values = ToParquetUnits(original);
+                if (ReferenceEquals(values, original))
+                    return array;
+                return Apache.Arrow.ArrowArrayFactory.BuildArray(new ArrayData(
+                    new RunEndEncodedType(reeType.RunEndsDataType, values.Data.DataType), data.Length,
+                    data.NullCount, data.Offset, data.Buffers, [data.Children[0], values.Data], data.Dictionary));
+            }
+
+            case ExtensionType extension:
+            {
+                var storage = ((ExtensionArray)array).Storage;
+                var rescaled = ToParquetUnits(storage);
+                return ReferenceEquals(rescaled, storage) ? array : UnwrapRescaled(extension, rescaled);
+            }
 
             default:
                 return Containers(array, target: null, (child, _) => ToParquetUnits(child));
