@@ -23,6 +23,9 @@ def _connect():
     import duckdb
 
     con = duckdb.connect()
+    # No progress bar: DuckDB draws it on stdout, where it only clutters what a failure reports. A SET, since
+    # DuckDB 2.0 refuses this option in connect(config=...).
+    con.execute("SET enable_progress_bar=false")
     # INSTALL is a no-op once the extension is in DuckDB's extension directory.
     con.execute("INSTALL iceberg")
     con.execute("LOAD iceberg")
