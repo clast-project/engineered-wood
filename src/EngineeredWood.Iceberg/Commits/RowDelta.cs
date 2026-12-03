@@ -51,6 +51,8 @@ public sealed class RowDelta : SnapshotProducer
 {
     private readonly List<DataFile> _addedRows = [];
     private readonly List<DataFile> _addedDeletes = [];
+    // The deletion vectors among _addedDeletes, by the data file each applies to: at most one each.
+    private readonly Dictionary<string, DataFile> _addedDvsByDataFile = new(StringComparer.Ordinal);
     private readonly List<DataFile> _removed = [];
     private readonly RowDeltaValidation _validation;
     private bool _removesRows;
@@ -97,12 +99,15 @@ public sealed class RowDelta : SnapshotProducer
         ValidateNewFile(file, nameof(file));
         if (file.Content == FileContent.Data)
             throw new ArgumentException($"Expected a delete file but got data content: {file.FilePath}", nameof(file));
-        if (IsDeletionVector(file)
-            && _addedDeletes.FirstOrDefault(d => IsDeletionVector(d) && d.ReferencedDataFile == file.ReferencedDataFile) is { } other)
-            throw new ArgumentException(
-                $"Cannot add two deletion vectors for {file.ReferencedDataFile} ({ConflictValidator.DvDescription(other)} " +
-                $"and {ConflictValidator.DvDescription(file)}): a data file has at most one, so merge them first.",
-                nameof(file));
+        if (IsDeletionVector(file))
+        {
+            if (_addedDvsByDataFile.TryGetValue(file.ReferencedDataFile!, out var other))
+                throw new ArgumentException(
+                    $"Cannot add two deletion vectors for {file.ReferencedDataFile} ({ConflictValidator.DvDescription(other)} " +
+                    $"and {ConflictValidator.DvDescription(file)}): a data file has at most one, so merge them first.",
+                    nameof(file));
+            _addedDvsByDataFile.Add(file.ReferencedDataFile!, file);
+        }
         _addedDeletes.Add(file);
         return this;
     }
