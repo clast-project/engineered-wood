@@ -36,8 +36,29 @@ internal static class RowGroupSchemaCheck
     /// </summary>
     public static void EnsureWritable(RecordBatch batch)
     {
+        EnsureUniqueTopLevelNames(batch.Schema);
         var fields = batch.Schema.FieldsList;
         CheckChildren(fields, fields, i => batch.Column(i), prefix: null, AllSlots, firstBatch: true);
+    }
+
+    /// <summary>
+    /// Refuses a schema with two top-level columns of the same name. A Parquet column chunk is identified by its
+    /// <c>path_in_schema</c>, and the per-column write options by their dotted path, so two such columns could not be
+    /// told apart: an option for one would apply to both, a read selecting the name gets both, and pyarrow's
+    /// <c>read_table</c> refuses the file outright.
+    /// </summary>
+    public static void EnsureUniqueTopLevelNames(Apache.Arrow.Schema schema)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in schema.FieldsList)
+        {
+            if (!seen.Add(field.Name))
+            {
+                throw new ArgumentException(
+                    $"The schema has more than one top-level column named '{field.Name}'. A Parquet file identifies " +
+                    "a column by its path, so each top-level column needs a distinct name.");
+            }
+        }
     }
 
     /// <summary>

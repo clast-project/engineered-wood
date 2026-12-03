@@ -37,6 +37,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     private readonly ParquetWriteOptions _options;
     private readonly ParquetFileAssembler _assembler;
     private IReadOnlyList<SchemaElement>? _parquetSchema;
+    private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
     private Apache.Arrow.Schema? _declaredSchema;
     private bool _closed;
@@ -72,7 +73,8 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     /// <exception cref="ArgumentException">
     /// The batch holds a null in a column that is required: a non-nullable field or a map key in the first batch,
     /// or a column the first batch made required in a later one. Or a batch after the first differs from it in
-    /// column names, order or types; field metadata may differ.
+    /// column names, order or types; field metadata may differ. Or the first batch has two top-level columns of the
+    /// same name.
     /// </exception>
     public async ValueTask AppendAsync(
         RecordBatch batch,
@@ -111,6 +113,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
                 _declaredSchema ??= declared;
                 _arrowSchema = batch.Schema;
                 _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
+                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
                 await _assembler.WriteHeaderAsync(cancellationToken).ConfigureAwait(false);
             }
             else
@@ -390,7 +393,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
                 continue;
             }
 
-            var element = FindLeafElement(_parquetSchema!, field.Name);
+            var element = ArrowToSchemaConverter.FlatLeafElement(_topLevelElements!, c, field);
 
             // Encoders dispatch on the storage type, not the ExtensionType
             // wrapper (which they don't recognise). Strip the extension here;
@@ -829,16 +832,6 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
             state.LevelCount);
 
         return WriteLeaf(state, array, defLevels, repLevels, _options);
-    }
-
-    private static SchemaElement FindLeafElement(IReadOnlyList<SchemaElement> schema, string fieldName)
-    {
-        for (int i = 1; i < schema.Count; i++)
-        {
-            if (schema[i].Name == fieldName)
-                return schema[i];
-        }
-        throw new InvalidOperationException($"Schema element not found for field '{fieldName}'.");
     }
 
     // ───── Buffered column state ─────

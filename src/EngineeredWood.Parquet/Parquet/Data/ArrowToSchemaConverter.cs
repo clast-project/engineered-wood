@@ -35,6 +35,50 @@ internal static class ArrowToSchemaConverter
         return elements;
     }
 
+    /// <summary>
+    /// The root's children in a pre-order schema such as <see cref="Convert"/> returns: element <c>i</c> describes
+    /// top-level field <c>i</c>. Each child's subtree is skipped by its <c>NumChildren</c>, so a nested element that
+    /// shares a top-level field's name is never mistaken for it.
+    /// </summary>
+    internal static SchemaElement[] TopLevelElements(IReadOnlyList<SchemaElement> schema)
+    {
+        int count = schema.Count == 0 ? 0 : schema[0].NumChildren ?? 0;
+        var topLevel = new SchemaElement[count];
+        int next = 1;
+        for (int i = 0; i < count; i++)
+        {
+            topLevel[i] = schema[next];
+            next = SkipSubtree(schema, next);
+        }
+        return topLevel;
+    }
+
+    /// <summary>The index just past the subtree rooted at <paramref name="index"/>.</summary>
+    private static int SkipSubtree(IReadOnlyList<SchemaElement> schema, int index)
+    {
+        int children = schema[index].NumChildren ?? 0;
+        index++;
+        for (int c = 0; c < children; c++)
+            index = SkipSubtree(schema, index);
+        return index;
+    }
+
+    /// <summary>
+    /// The schema element of flat top-level field <paramref name="column"/>, taken from
+    /// <see cref="TopLevelElements"/> by position, never by name.
+    /// </summary>
+    internal static SchemaElement FlatLeafElement(SchemaElement[] topLevel, int column, Field field)
+    {
+        if ((uint)column < (uint)topLevel.Length
+            && topLevel[column] is { Type: not null } element
+            && string.Equals(element.Name, field.Name, StringComparison.Ordinal))
+        {
+            return element;
+        }
+
+        throw new InvalidOperationException($"Schema element not found for field '{field.Name}'.");
+    }
+
     private static void AddField(
         List<SchemaElement> elements, Field field, string parentPath, ParquetWriteOptions? options)
     {
