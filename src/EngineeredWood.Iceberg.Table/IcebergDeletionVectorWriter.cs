@@ -99,7 +99,11 @@ public sealed class IcebergDeletionVectorWriter
     /// delete files are checked against the snapshot's, not relied on.
     /// </param>
     /// <param name="positions">The rows' positions in the file, each below its record count.</param>
-    /// <exception cref="ArgumentException">The task's file is not a data file.</exception>
+    /// <exception cref="ArgumentException">
+    /// The task's file is not a data file, or an earlier call for the same file gave it another spec or data sequence
+    /// number (the tasks were planned on different snapshots). Calls may list different delete files: plans with
+    /// different filters may each leave off a different one.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">A position is negative or not below the file's record count.</exception>
     /// <exception cref="InvalidOperationException">The writer has completed.</exception>
     public void Delete(FileScanTask task, IEnumerable<long> positions)
@@ -120,6 +124,17 @@ public sealed class IcebergDeletionVectorWriter
             _pending.Add(file.FilePath, pending);
             _order.Add(pending);
         }
+        else if (task.SpecId != pending.Task.SpecId || task.DataSequenceNumber != pending.Task.DataSequenceNumber)
+        {
+            // One snapshot gives a data file one spec and one data sequence number; tasks that disagree were planned
+            // on different snapshots, and the DV would be indexed by whichever came first.
+            throw new ArgumentException(
+                $"'{file.FilePath}' was given before with spec {pending.Task.SpecId} and data sequence number " +
+                $"{pending.Task.DataSequenceNumber}; this task has spec {task.SpecId} and {task.DataSequenceNumber}. " +
+                "Plan every task on the snapshot the writer reads.",
+                nameof(task));
+        }
+
         foreach (var delete in task.Deletes)
         {
             if (delete.File.Content == FileContent.PositionDeletes)

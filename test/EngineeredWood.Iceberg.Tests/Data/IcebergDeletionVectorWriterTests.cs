@@ -186,14 +186,18 @@ public sealed class IcebergDeletionVectorWriterTests : IDisposable
 
         var writer = new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver);
         writer.Delete(task, 5);
+        // A plan of the same snapshot that lists the delete file is accepted beside the one that left it off.
+        var unfiltered = (await TasksAsync(table)).Single();
+        Assert.Single(unfiltered.Deletes);
+        writer.Delete(unfiltered, 6);
         var result = await writer.CompleteAsync();
 
         var dv = Assert.Single(result.DeleteFiles);
         var merged = await DeletionVectors.ReadAsync(dv, data.FilePath, _catalog.Resolver, default);
-        Assert.Equal([1L, 5L], merged.ToArray());
+        Assert.Equal([1L, 5L, 6L], merged.ToArray());
         Assert.Equal(deletes.FilePath, Assert.Single(result.RewrittenDeleteFiles).FilePath);
         table = await CommitAsync(table, result);
-        Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i).Except([1L, 5]), await IdsAsync(table));
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i).Except([1L, 5, 6]), await IdsAsync(table));
     }
 
     /// <summary>A writer of an older snapshot merges that snapshot's deletes, not the current one's.</summary>
@@ -243,6 +247,9 @@ public sealed class IcebergDeletionVectorWriterTests : IDisposable
         Assert.Throws<ArgumentException>(() => new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver, snapshotId: 12345));
 
         writer.Delete(task, 0);
+        // A later task for the file with another spec or data sequence number was planned on another snapshot.
+        Assert.Throws<ArgumentException>(() => writer.Delete(task with { SpecId = task.SpecId + 1 }, 1));
+        Assert.Throws<ArgumentException>(() => writer.Delete(task with { DataSequenceNumber = task.DataSequenceNumber + 1 }, 1));
         await writer.CompleteAsync();
         int puffins = Directory.EnumerateFiles(_warehouse, "*.puffin", SearchOption.AllDirectories).Count();
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer.CompleteAsync());
