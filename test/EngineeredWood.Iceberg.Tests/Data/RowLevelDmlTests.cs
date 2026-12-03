@@ -241,6 +241,37 @@ public sealed class RowLevelDmlTests : IDisposable
         var branch = metadata with { CurrentSnapshotId = metadata.Refs["b"].SnapshotId };
         Assert.Equal(update ? ["1:v1", "2:v2", "10:x", "11:v11"] : ["1:v1", "2:v2", "11:v11"],
             await RowLevelRows.ReadAsync(branch, _catalog.Resolver, lineage: false));
+        if (update)
+            return;
+
+        // A DELETE of the branch's whole file takes the metadata-only path, on the branch too.
+        var whole = await table.DeleteAsync(IcebergExpressions.GreaterThanOrEqual("id", 10L), branch: "b");
+        Assert.Null(whole.RowsAffected);
+        metadata = whole.Table.Metadata;
+        Assert.Equal(whole.SnapshotId, metadata.Refs["b"].SnapshotId);
+        Assert.Equal(["1:v1", "2:v2"], await RowsAsync(whole.Table, lineage: false));
+        Assert.Equal(["1:v1", "2:v2"], await RowLevelRows.ReadAsync(
+            metadata with { CurrentSnapshotId = metadata.Refs["b"].SnapshotId }, _catalog.Resolver, lineage: false));
+    }
+
+    [Fact]
+    public async Task ANestedValueIsNotStoredInAStringColumn()
+    {
+        // Spark refuses array<string> to string (INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST), though it casts
+        // an atomic value of any type to a string.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "v", IcebergType.String, false),
+            new NestedField(3, "tags", new ListType(4, IcebergType.String, false), false),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(2));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        var error = await Assert.ThrowsAsync<ArgumentException>(
+            () => table.UpdateAsync(Eq("id", 1), [("v", new UnboundReference("tags"))]));
+        Assert.Contains("CANNOT_SAFELY_CAST", error.Message);
+        await table.UpdateAsync(Eq("id", 1), [("v", new UnboundReference("id"))]);
     }
 
     [Theory]
