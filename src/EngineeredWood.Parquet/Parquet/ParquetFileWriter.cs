@@ -21,7 +21,14 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     private IReadOnlyList<SchemaElement>? _parquetSchema;
     private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
+    /// <summary>The schema <see cref="DeclareSchema"/> was given: the footer's only when no batch's schema is captured.</summary>
     private Apache.Arrow.Schema? _declaredSchema;
+
+    /// <summary>
+    /// The schema of the batch <see cref="_arrowSchema"/> was captured from, as the caller declared it: before
+    /// rescaling, layout normalization and shredding. What <c>ARROW:schema</c> records once there is one.
+    /// </summary>
+    private Apache.Arrow.Schema? _batchSchema;
     private Dictionary<string, ShredSchema?>? _variantShredDecisions;
     private bool _closed;
     private bool _disposed;
@@ -83,9 +90,10 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// keeps its columns instead of producing a file whose footer declares an empty schema.
     /// </summary>
     /// <remarks>
-    /// This is a footer fallback only. The moment a row group is written, the schema captured from
-    /// that batch — after any variant shredding, which changes column types — wins and this
-    /// declaration is ignored. It therefore cannot desynchronize the footer from the encoded data.
+    /// This is a footer fallback only. The moment the schema is captured from a batch (the first one written, even
+    /// an empty one), that batch's schema wins and this declaration is ignored, in the Parquet schema and in
+    /// <c>ARROW:schema</c> both, whether it was made before the batch or after. It therefore cannot desynchronize
+    /// the footer from the encoded data, nor <c>ARROW:schema</c> from the Parquet schema.
     /// </remarks>
     /// <param name="schema">The Arrow schema the empty file should declare.</param>
     /// <exception cref="ArgumentException">The schema has two top-level columns of the same name.</exception>
@@ -424,7 +432,11 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         // It can refuse a batch, so the declared schema is kept only once it has succeeded: a refused first batch
         // must not leave its schema behind for the footer's ARROW:schema.
         batch = Data.ByteArrayLayoutNormalizer.ToOffsetLayout(batch);
-        _declaredSchema ??= declared;
+        // Until a batch's schema is captured, the batch being prepared is the one it will be captured from: the capture
+        // (ShredAndCheck) follows its PrepareBatch in every path. A declaration never stood in for it here: ARROW:schema
+        // kept DeclareSchema's zone while the Parquet schema followed the batch (sibling-divergence audit finding #7).
+        if (_arrowSchema is null)
+            _batchSchema = declared;
 
         // Variant shredding, if enabled, changes each shredded column's storage TYPE — so the layout
         // has to be decided before the schema is captured, and from the same batch. Decided once and
@@ -445,9 +457,12 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
 
         if (_arrowSchema is null)
         {
+            // Converted before anything is captured: a batch the converter refuses leaves the writer as it was, rather
+            // than with an Arrow schema and no Parquet schema to go with it.
+            var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
+            _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
+            _parquetSchema = parquetSchema;
             _arrowSchema = batch.Schema;
-            _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
-            _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
         }
         else
         {
@@ -1113,7 +1128,8 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         // returning as if the file were finished (#938 review).
         try
         {
-            await _assembler.WriteFooterAsync(_parquetSchema, _declaredSchema, cancellationToken)
+            await _assembler.WriteFooterAsync(
+                    _parquetSchema, _arrowSchema is null ? _declaredSchema : _batchSchema, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)

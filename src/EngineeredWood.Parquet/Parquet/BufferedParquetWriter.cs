@@ -110,10 +110,13 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
                 // As in ParquetFileWriter: a null in a required column would be written as a value. Checked before
                 // anything is captured or written, so a refused first batch leaves the writer as it was.
                 RowGroupSchemaCheck.EnsureWritable(batch);
-                _declaredSchema ??= declared;
+                // Converted before anything is captured, so a batch the converter refuses leaves nothing behind: its
+                // schema kept for ARROW:schema used to stay there over the next batch's (sibling-divergence audit #7).
+                var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
+                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
+                _parquetSchema = parquetSchema;
                 _arrowSchema = batch.Schema;
-                _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
-                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
+                _declaredSchema = declared;
                 await _assembler.WriteHeaderAsync(cancellationToken).ConfigureAwait(false);
             }
             else
