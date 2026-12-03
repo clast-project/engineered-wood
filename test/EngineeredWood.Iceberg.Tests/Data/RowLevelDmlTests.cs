@@ -216,6 +216,100 @@ public sealed class RowLevelDmlTests : IDisposable
         Assert.Equal(("delete", "1", "2"), (summary["operation"], summary["deleted-data-files"], summary["deleted-records"]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABranchIsReadAndChangedAndMainIsNot(bool update)
+    {
+        var table = await CreateAsync(3, null, [1, 2]);
+        // The branch is created from main's head, with a file main does not have.
+        await table.AppendAsync([RowLevelRows.Batch([(10, "v10", null), (11, "v11", null)])], branch: "b");
+
+        var filter = Eq("id", 10);
+        var result = update
+            ? await table.UpdateAsync(filter, [("v", Lit("x"))], RowDeleteMode.CopyOnWrite, branch: "b")
+            : await table.DeleteAsync(filter, RowDeleteMode.DeletionVector, branch: "b");
+        Assert.Equal(1L, result.RowsAffected);
+        var metadata = result.Table.Metadata;
+        Assert.Equal(result.SnapshotId, metadata.Refs["b"].SnapshotId);
+        Assert.NotEqual(result.SnapshotId, metadata.CurrentSnapshotId);
+        Assert.Equal(["1:v1", "2:v2"], await RowsAsync(result.Table, lineage: false));
+        var branch = metadata with { CurrentSnapshotId = metadata.Refs["b"].SnapshotId };
+        Assert.Equal(update ? ["1:v1", "2:v2", "10:x", "11:v11"] : ["1:v1", "2:v2", "11:v11"],
+            await RowLevelRows.ReadAsync(branch, _catalog.Resolver, lineage: false));
+    }
+
+    [Theory]
+    [InlineData(false, RowDeleteMode.CopyOnWrite)]
+    [InlineData(false, RowDeleteMode.DeletionVector)]
+    [InlineData(true, RowDeleteMode.CopyOnWrite)]
+    [InlineData(true, RowDeleteMode.DeletionVector)]
+    public async Task TheIsolationLevelIsTheTablesUnlessACallAsksForOne(bool update, RowDeleteMode mode)
+    {
+        // The command's own property is snapshot; the other command's is serializable, and must not be read.
+        string own = update ? "write.update.isolation-level" : "write.delete.isolation-level";
+        string other = update ? "write.delete.isolation-level" : "write.update.isolation-level";
+        var table = await CreateAsync(3, new Dictionary<string, string> { [own] = "SNAPSHOT", [other] = "serializable" }, [1, 2, 3]);
+
+        // A rival appends a row the filter matches: snapshot isolation does not look at new data, serializable does.
+        async Task<IcebergRowLevelResult> RunAsync(IsolationLevel? level)
+        {
+            var racing = new Commits.SnapshotProducerTests.RacingCatalog(_catalog,
+                inner => new IcebergTable(inner, _id, _catalog.Resolver).AppendAsync([RowLevelRows.Batch([(2, "new", null)])]));
+            var raced = new IcebergTable(racing, _id, _catalog.Resolver);
+            return update
+                ? await raced.UpdateAsync(Eq("id", 2), [("v", Lit("x"))], mode, level)
+                : await raced.DeleteAsync(Eq("id", 2), mode, level);
+        }
+
+        await RunAsync(null);
+        await Assert.ThrowsAsync<CommitValidationException>(() => RunAsync(IsolationLevel.Serializable));
+    }
+
+    [Fact]
+    public async Task AFixedColumnIsCopiedAndAssignedAsItsOwnType()
+    {
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "f", IcebergType.Fixed(3), false),
+            new NestedField(3, "g", IcebergType.Fixed(3), false),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        var type = new Apache.Arrow.Types.FixedSizeBinaryType(3);
+        IArrowArray Fixed(params byte[][] values)
+        {
+            var data = values.SelectMany(v => v).ToArray();
+            return new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(type, values.Length, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(data)]));
+        }
+        await table.AppendAsync([new RecordBatch(new Apache.Arrow.Schema(
+            [new Field("id", Apache.Arrow.Types.Int64Type.Default, true), new Field("f", type, true), new Field("g", type, true)], null),
+            [new Int64Array.Builder().Append(1).Append(2).Build(), Fixed([1, 1, 1], [2, 2, 2]), Fixed([7, 7, 7], [8, 8, 8])], 2)]);
+
+        // f takes g's value (read as binary by the evaluator, stored back as fixed); row 1 is copied as it was.
+        var result = await table.UpdateAsync(Eq("id", 2), [("f", new UnboundReference("g"))], RowDeleteMode.CopyOnWrite);
+        Assert.Equal(1L, result.RowsAffected);
+        var plan = await new TableScan(result.Table.Metadata, _catalog.Resolver).PlanFilesAsync();
+        var rows = new List<string>();
+        await foreach (var batch in new IcebergTableReader(result.Table.Metadata, _catalog.Resolver).ReadAsync(plan))
+        {
+            using (batch)
+            {
+                var ids = (Int64Array)batch.Column("id");
+                var f = (Apache.Arrow.Arrays.FixedSizeBinaryArray)batch.Column("f");
+                for (int i = 0; i < batch.Length; i++)
+                    rows.Add($"{ids.GetValue(i)}:{string.Join(",", f.GetBytes(i).ToArray())}");
+            }
+        }
+        Assert.Equal(["1:1,1,1", "2:8,8,8"], rows.OrderBy(r => r));
+
+        // A binary value of another width does not fit.
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1),
+            [("f", new LiteralExpression(LiteralValue.Of(new byte[] { 1, 2 })))]));
+    }
+
     // ── Assignments ──
 
     [Theory]
