@@ -108,6 +108,38 @@ public sealed class IcebergPositionDeleteWriterTests : IDisposable
     }
 
     /// <summary>
+    /// A <c>write.delete.parquet.*</c> property overrides its <c>write.parquet.*</c> one for delete files, and an invalid
+    /// one is reported under its own name, not the data property's (#1113 review).
+    /// </summary>
+    [Fact]
+    public async Task DeleteParquetPropertiesOverrideAndAreReportedByTheirOwnName()
+    {
+        var table = await CreateAsync(2, PartitionSpec.Unpartitioned, 5);
+        var properties = table.Metadata.Properties.ToDictionary(kv => kv.Key, kv => kv.Value);
+        properties["write.parquet.compression-codec"] = "zstd";
+        properties["write.delete.parquet.compression-codec"] = "snappy";
+        var writer = new IcebergPositionDeleteWriter(table.Metadata with { Properties = properties }, _catalog.Resolver);
+        writer.Delete((await TasksAsync(table)).Single(), 2);
+        var d = Assert.Single((await writer.CompleteAsync()).DeleteFiles);
+        using (var reader = new ParquetFileReader(await _fs.OpenReadAsync(d.FilePath), ownsFile: true))
+        {
+            var footer = await reader.ReadMetadataAsync();
+            Assert.All(footer.RowGroups.SelectMany(g => g.Columns), c => Assert.Equal(EngineeredWood.Compression.CompressionCodec.Snappy, c.MetaData!.Codec));
+        }
+
+        properties["write.delete.parquet.compression-codec"] = "bad";
+        var codec = Assert.Throws<NotSupportedException>(() =>
+            new IcebergPositionDeleteWriter(table.Metadata with { Properties = properties }, _catalog.Resolver));
+        Assert.StartsWith("write.delete.parquet.compression-codec is 'bad'", codec.Message);
+
+        properties["write.delete.parquet.compression-codec"] = "snappy";
+        properties["write.delete.parquet.page-size-bytes"] = "-1";
+        var size = Assert.Throws<ArgumentException>(() =>
+            new IcebergPositionDeleteWriter(table.Metadata with { Properties = properties }, _catalog.Resolver));
+        Assert.StartsWith("write.delete.parquet.page-size-bytes is '-1'", size.Message);
+    }
+
+    /// <summary>
     /// Spark puts a delete file in its data file's partition directory (Java's
     /// <c>OutputFileFactory.newOutputFile(spec, partition)</c>), and records the data file's partition.
     /// </summary>
