@@ -19,6 +19,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     private readonly ParquetWriteOptions _options;
     private readonly ParquetFileAssembler _assembler;
     private IReadOnlyList<SchemaElement>? _parquetSchema;
+    private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
     private Apache.Arrow.Schema? _declaredSchema;
     private Dictionary<string, ShredSchema?>? _variantShredDecisions;
@@ -87,6 +88,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// declaration is ignored. It therefore cannot desynchronize the footer from the encoded data.
     /// </remarks>
     /// <param name="schema">The Arrow schema the empty file should declare.</param>
+    /// <exception cref="ArgumentException">The schema has two top-level columns of the same name.</exception>
     public void DeclareSchema(Apache.Arrow.Schema schema)
     {
 #if NET8_0_OR_GREATER
@@ -99,6 +101,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         if (_closed)
             throw new InvalidOperationException("Writer has been closed.");
 
+        RowGroupSchemaCheck.EnsureUniqueTopLevelNames(schema);
         _declaredSchema = schema;
     }
 
@@ -115,7 +118,8 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// <exception cref="ArgumentException">
     /// The batch holds a null, at any depth, in a column that is required: a non-nullable field or a map key in the
     /// first batch, or a column the first batch made required in a later one. Or a batch after the first differs
-    /// from it in column names, order or types at any depth; field metadata and list/map child names may differ.
+    /// from it in column names, order or types at any depth; field metadata and list/map child names may differ. Or
+    /// the first batch has two top-level columns of the same name.
     /// </exception>
     public async ValueTask WriteRowGroupAsync(
         RecordBatch batch,
@@ -443,6 +447,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         {
             _arrowSchema = batch.Schema;
             _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
+            _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
         }
         else
         {
@@ -534,16 +539,16 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         {
             // Flat: resolve physical type from schema
             var leafWriters = writers[slot] ??= new ColumnChunkWriter?[1];
-            var writer = leafWriters[0] ??= NewFlatWriter(field, bloomFilterExpectedValues);
+            var writer = leafWriters[0] ??= NewFlatWriter(column, field, bloomFilterExpectedValues);
             writer.AppendFlat(array);
             if (detach)
                 writer.Detach();
         }
     }
 
-    private ColumnChunkWriter NewFlatWriter(Field field, long? bloomFilterExpectedValues)
+    private ColumnChunkWriter NewFlatWriter(int column, Field field, long? bloomFilterExpectedValues)
     {
-        var element = FindLeafElement(_parquetSchema!, field.Name);
+        var element = ArrowToSchemaConverter.FlatLeafElement(_topLevelElements!, column, field);
         return new ColumnChunkWriter(
             new[] { field.Name }, element.Type!.Value, element.TypeLength ?? 0,
             maxDefLevel: field.IsNullable ? 1 : 0, maxRepLevel: 0, _options, bloomFilterExpectedValues);
@@ -1173,21 +1178,4 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
             or Apache.Arrow.ExtensionType { StorageType: Apache.Arrow.Types.ListType }
             or Apache.Arrow.ExtensionType { StorageType: Apache.Arrow.Types.FixedSizeListType }
             or Apache.Arrow.ExtensionType { StorageType: Apache.Arrow.Types.MapType };
-
-    /// <summary>
-    /// Finds the first leaf SchemaElement matching the given top-level field name.
-    /// For flat columns, this is at index 1+ in the schema element list.
-    /// </summary>
-    private static SchemaElement FindLeafElement(IReadOnlyList<SchemaElement> schema, string fieldName)
-    {
-        // Walk schema elements (index 0 is root "schema"); find matching name
-        for (int i = 1; i < schema.Count; i++)
-        {
-            if (schema[i].Name == fieldName)
-                return schema[i];
-        }
-
-        throw new InvalidOperationException(
-            $"Schema element not found for field '{fieldName}'.");
-    }
 }
