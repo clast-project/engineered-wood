@@ -766,20 +766,17 @@ internal static class MembershipPredicateEvaluator
     /// INT32 stores 5.00 as 500, so probing <c>d = 5</c> with the bytes of 5 would report 5.00 absent and
     /// prune a row group that matches; a UUID, FLOAT16 or TIMESTAMP compared to an integer or string
     /// literal is the same shape. Declining costs a pruning opportunity and nothing else. Files that
-    /// carry only the legacy <c>converted_type</c> are judged by it.
+    /// carry only the legacy <c>converted_type</c> are judged by the logical type it stands for
+    /// (<see cref="SchemaAnnotations.EffectiveLogicalType"/>); one with no logical equivalent, such as
+    /// INTERVAL, is not plain.
     /// </remarks>
     internal static bool StoresPlainValues(SchemaElement element)
     {
-        if (element.LogicalType is { } logical)
-        {
-            return logical is LogicalType.StringType or LogicalType.EnumType or LogicalType.JsonType
-                or LogicalType.BsonType or LogicalType.IntType;
-        }
+        if (SchemaAnnotations.EffectiveLogicalType(element) is not { } logical)
+            return element.ConvertedType is null;
 
-        return element.ConvertedType is null or ConvertedType.Utf8 or ConvertedType.Enum
-            or ConvertedType.Json or ConvertedType.Bson
-            or ConvertedType.Uint8 or ConvertedType.Uint16 or ConvertedType.Uint32 or ConvertedType.Uint64
-            or ConvertedType.Int8 or ConvertedType.Int16 or ConvertedType.Int32 or ConvertedType.Int64;
+        return logical is LogicalType.StringType or LogicalType.EnumType or LogicalType.JsonType
+            or LogicalType.BsonType or LogicalType.IntType;
     }
 
     /// <summary>Ticks (100 ns) from .NET's epoch (0001-01-01) to the Unix epoch.</summary>
@@ -800,7 +797,8 @@ internal static class MembershipPredicateEvaluator
     /// </remarks>
     private static object? TemporalToObject(LiteralValue v, ColumnDescriptor desc)
     {
-        var logical = desc.SchemaElement.LogicalType;
+        // A converted-only DATE, TIME_* or TIMESTAMP_* stores the same values as the logical type it stands for.
+        var logical = desc.EffectiveLogicalType;
 
         switch (v.Type)
         {

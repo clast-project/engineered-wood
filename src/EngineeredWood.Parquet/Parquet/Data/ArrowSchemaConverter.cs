@@ -258,10 +258,10 @@ internal static class ArrowSchemaConverter
                 return ApplyOutputKind(result, kind);
         }
 
-        if (element.ConvertedType.HasValue)
+        if (SchemaAnnotations.FromConvertedType(element) is { } derived)
         {
             var desc = BuildTempDescriptor(node);
-            var result = FromConvertedType(element.ConvertedType.Value, desc, options);
+            var result = FromLogicalType(derived, desc, options);
             if (result != null)
                 return ApplyOutputKind(result, kind);
         }
@@ -297,10 +297,12 @@ internal static class ArrowSchemaConverter
                 return arrowType;
         }
 
-        // Second: check ConvertedType
-        if (element.ConvertedType.HasValue)
+        // Second: the logical type the legacy ConvertedType stands for. Mapping it through FromLogicalType, rather
+        // than a table of its own, keeps the values a converted-only column reads as and the bounds its statistics
+        // decode to (ParquetStatisticsAccessor, which uses the same derivation) from drifting apart.
+        if (SchemaAnnotations.FromConvertedType(element) is { } derived)
         {
-            var arrowType = FromConvertedType(element.ConvertedType.Value, column, options);
+            var arrowType = FromLogicalType(derived, column, options);
             if (arrowType != null)
                 return arrowType;
         }
@@ -372,47 +374,6 @@ internal static class ArrowSchemaConverter
         options?.StoredInt32Columns is { } columns
         && column.PhysicalType == PhysicalType.Int32
         && columns.Contains(column.SchemaElement);
-
-    private static IArrowType? FromConvertedType(
-        ConvertedType convertedType, ColumnDescriptor column, ParquetReadOptions? options)
-    {
-        return convertedType switch
-        {
-            ConvertedType.Utf8 => Apache.Arrow.Types.StringType.Default,
-            ConvertedType.Date => Date32Type.Default,
-            // "UTC", not TimeZoneInfo.Utc, for the same reason as the logical-type path above: the
-            // TimeZoneInfo overload renders the "+00:00" offset. A file old enough to carry only a
-            // converted type is exactly the kind this matters for, since it was written by a tool
-            // whose output is still being read by everything else.
-            // Guarded on INT64 for the same reason as the logical-type arm: these hand back an Arrow
-            // TimestampType, whose buffer is read as int64. TIMESTAMP_MILLIS / TIMESTAMP_MICROS are
-            // INT64-only converted types, so a file carrying one on another width is malformed — and
-            // reading it as raw bytes beats decoding a plausible-looking wrong date.
-            ConvertedType.TimestampMillis when column.PhysicalType == PhysicalType.Int64
-                => new TimestampType(Apache.Arrow.Types.TimeUnit.Millisecond, "UTC"),
-            ConvertedType.TimestampMicros when column.PhysicalType == PhysicalType.Int64
-                => new TimestampType(Apache.Arrow.Types.TimeUnit.Microsecond, "UTC"),
-            ConvertedType.TimeMillis => new Time32Type(Apache.Arrow.Types.TimeUnit.Millisecond),
-            ConvertedType.TimeMicros => new Time64Type(Apache.Arrow.Types.TimeUnit.Microsecond),
-            ConvertedType.Int8 or ConvertedType.Int16 when ReadsStoredInt32(column, options) => Int32Type.Default,
-            ConvertedType.Int8 => Int8Type.Default,
-            ConvertedType.Int16 => Int16Type.Default,
-            ConvertedType.Int32 => Int32Type.Default,
-            ConvertedType.Int64 => Int64Type.Default,
-            ConvertedType.Uint8 => UInt8Type.Default,
-            ConvertedType.Uint16 => UInt16Type.Default,
-            ConvertedType.Uint32 => UInt32Type.Default,
-            ConvertedType.Uint64 => UInt64Type.Default,
-            ConvertedType.Enum => Apache.Arrow.Types.StringType.Default,
-            ConvertedType.Json => Apache.Arrow.Types.StringType.Default,
-            ConvertedType.Decimal => MakeDecimalType(
-                column.SchemaElement.Precision ?? 0,
-                column.SchemaElement.Scale ?? 0,
-                column.PhysicalType,
-                options),
-            _ => null, // fall through to PhysicalType
-        };
-    }
 
     private const int MaxDecimal256Precision = 76;
 

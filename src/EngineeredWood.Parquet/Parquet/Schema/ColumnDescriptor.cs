@@ -46,6 +46,27 @@ public sealed class ColumnDescriptor
     /// </summary>
     public ColumnOrder ColumnOrder { get; internal init; } = ColumnOrder.TypeDefined;
 
+    /// <summary>
+    /// The logical type the column's values and bounds are read by: <see cref="SchemaElement"/>'s
+    /// <c>LogicalType</c>, or the one its legacy <c>ConvertedType</c> stands for. See
+    /// <see cref="SchemaAnnotations.EffectiveLogicalType"/>.
+    /// </summary>
+    internal LogicalType? EffectiveLogicalType
+    {
+        get
+        {
+            // One reference, so a racing reader sees either the sentinel or the value; both threads compute the same.
+            var cached = _effectiveLogicalType;
+            if (ReferenceEquals(cached, NotComputed))
+                _effectiveLogicalType = cached = SchemaAnnotations.EffectiveLogicalType(SchemaElement);
+            return cached;
+        }
+    }
+
+    private static readonly LogicalType NotComputed = new LogicalType.UnknownLogicalType(-1);
+
+    private LogicalType? _effectiveLogicalType = NotComputed;
+
     internal ColumnDescriptor WithColumnOrder(ColumnOrder order) => new()
     {
         Path = Path,

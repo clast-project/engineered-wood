@@ -59,6 +59,86 @@ internal static class SchemaAnnotations
         };
     }
 
+    /// <summary>
+    /// The logical type <paramref name="element"/> is read by: its own <c>logical_type</c>, or else the one its
+    /// legacy <c>converted_type</c> stands for, or null when it has neither (or a converted type with no logical
+    /// equivalent, such as INTERVAL).
+    /// </summary>
+    /// <remarks>
+    /// <para>Everything that interprets a leaf's values or bounds must agree on this: the Arrow mapping, the
+    /// statistics and page-index decoders, Bloom filter probes. Each used to consult <c>logical_type</c>, and only
+    /// some fell back to <c>converted_type</c>, each in its own way. So a converted-only column (parquet-mr before
+    /// 1.11, Spark 2.x, older EngineeredWood extension columns) read back as DECIMAL or UINT_32 while its statistics
+    /// decoded as the bare signed integer, and pruned row groups that held matching rows.</para>
+    ///
+    /// <para>This does not rewrite <see cref="SchemaElement.LogicalType"/>: a caller can still tell a column
+    /// written with a logical type from one with only the legacy annotation, which matters where the two are
+    /// read differently (Iceberg's projection lets the table decide a converted-only TIMESTAMP's zone).</para>
+    /// </remarks>
+    public static LogicalType? EffectiveLogicalType(SchemaElement element) =>
+        element.LogicalType ?? FromConvertedType(element);
+
+    /// <summary>
+    /// The logical type a leaf's <c>converted_type</c> stands for, per the backward-compatibility table in
+    /// parquet-format's LogicalTypes.md; null for none, or for one with no logical equivalent.
+    /// </summary>
+    /// <remarks>
+    /// TIME_* and TIMESTAMP_* are <c>isAdjustedToUTC = true</c>, as the spec says and as the Arrow mapping has
+    /// always read a converted-only TIMESTAMP (a "UTC" timestamp). INTERVAL has no logical type and keeps none:
+    /// its 12 bytes are three unsigned little-endian integers that no single order sorts, so it has no bounds.
+    /// Group annotations (LIST, MAP, MAP_KEY_VALUE) are not derived: only leaves have bounds.
+    /// </remarks>
+    internal static LogicalType? FromConvertedType(SchemaElement element)
+    {
+        // A converted type the spec does not allow on this physical type (TIMESTAMP_MICROS on FLBA(12), DECIMAL wider
+        // than its storage) stands for nothing. Honoured drops one from a file's schema already; this also covers a
+        // descriptor built by hand and handed to ArrowSchemaConverter.ToArrowType.
+        if (element.ConvertedType is not { } converted || element.Type is null || !IsValid(converted, element))
+            return null;
+
+        return converted switch
+        {
+            ConvertedType.Utf8 => DerivedString,
+            ConvertedType.Enum => DerivedEnum,
+            ConvertedType.Json => DerivedJson,
+            ConvertedType.Bson => DerivedBson,
+            ConvertedType.Date => DerivedDate,
+            ConvertedType.Int8 => DerivedInt8,
+            ConvertedType.Int16 => DerivedInt16,
+            ConvertedType.Int32 => DerivedInt32,
+            ConvertedType.Int64 => DerivedInt64,
+            ConvertedType.Uint8 => DerivedUInt8,
+            ConvertedType.Uint16 => DerivedUInt16,
+            ConvertedType.Uint32 => DerivedUInt32,
+            ConvertedType.Uint64 => DerivedUInt64,
+            ConvertedType.TimeMillis => DerivedTimeMillis,
+            ConvertedType.TimeMicros => DerivedTimeMicros,
+            ConvertedType.TimestampMillis => DerivedTimestampMillis,
+            ConvertedType.TimestampMicros => DerivedTimestampMicros,
+            ConvertedType.Decimal when element.Precision is { } precision
+                => new LogicalType.DecimalType(element.Scale ?? 0, precision),
+            _ => null,
+        };
+    }
+
+    private static readonly LogicalType DerivedString = new LogicalType.StringType();
+    private static readonly LogicalType DerivedEnum = new LogicalType.EnumType();
+    private static readonly LogicalType DerivedJson = new LogicalType.JsonType();
+    private static readonly LogicalType DerivedBson = new LogicalType.BsonType();
+    private static readonly LogicalType DerivedDate = new LogicalType.DateType();
+    private static readonly LogicalType DerivedInt8 = new LogicalType.IntType(8, true);
+    private static readonly LogicalType DerivedInt16 = new LogicalType.IntType(16, true);
+    private static readonly LogicalType DerivedInt32 = new LogicalType.IntType(32, true);
+    private static readonly LogicalType DerivedInt64 = new LogicalType.IntType(64, true);
+    private static readonly LogicalType DerivedUInt8 = new LogicalType.IntType(8, false);
+    private static readonly LogicalType DerivedUInt16 = new LogicalType.IntType(16, false);
+    private static readonly LogicalType DerivedUInt32 = new LogicalType.IntType(32, false);
+    private static readonly LogicalType DerivedUInt64 = new LogicalType.IntType(64, false);
+    private static readonly LogicalType DerivedTimeMillis = new LogicalType.TimeType(true, TimeUnit.Millis);
+    private static readonly LogicalType DerivedTimeMicros = new LogicalType.TimeType(true, TimeUnit.Micros);
+    private static readonly LogicalType DerivedTimestampMillis = new LogicalType.TimestampType(true, TimeUnit.Millis);
+    private static readonly LogicalType DerivedTimestampMicros = new LogicalType.TimestampType(true, TimeUnit.Micros);
+
     /// <summary>Whether <paramref name="logical"/> may annotate <paramref name="element"/> (LogicalTypes.md).</summary>
     internal static bool IsValid(LogicalType logical, SchemaElement element)
     {
