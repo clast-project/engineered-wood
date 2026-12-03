@@ -55,8 +55,7 @@ public sealed class OverwriteFiles : SnapshotProducer
     // A filter that folds to false deletes nothing and is no filter at all, as Java treats alwaysFalse(): the change
     // is then an append, and the conflict checks read every row rather than none.
     private protected override Predicate? DeleteFilter => _filter is FalsePredicate ? null : _filter;
-    private protected override OverwriteValidation? Validation =>
-        _validation.ChecksHistory || _validation.AddedFilesMatchOverwriteFilter ? _validation : null;
+    private protected override CommitValidation? Validation => _validation.IsActive ? _validation : null;
 
     /// <summary>Adds a data file. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
     /// the change is bound to (see <c>BasedOn</c>).</summary>

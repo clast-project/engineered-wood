@@ -4,11 +4,13 @@
 // Generates conflict-vectors.json: what Iceberg Java's OverwriteFiles and DeleteFiles do when another writer commits
 // between the snapshot a change was planned against and its commit, under each isolation level. EngineeredWood's
 // producers replay the same scenarios (Commits/ConflictMatrixTests) and must commit or refuse exactly as Java does,
-// with the same snapshot summary and the same live files.
+// with the same snapshot summary and the same live files. With the argument "rowdelta" it generates
+// rowdelta-vectors.json instead: the same for Java's RowDelta (see rowDeltaMain).
 //
 // Run with JDK 17+ and the Iceberg runtime jar the corpus is generated with:
 //
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" ConflictOracle.java > conflict-vectors.json
+//   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" ConflictOracle.java rowdelta > rowdelta-vectors.json
 //
 // (slf4j-api from the same Ivy cache; use ':' in place of ';' outside Windows.)
 //
@@ -46,6 +48,7 @@ import org.apache.iceberg.ManifestReader;
 import org.apache.iceberg.Metrics;
 import org.apache.iceberg.OverwriteFiles;
 import org.apache.iceberg.PartitionSpec;
+import org.apache.iceberg.RowDelta;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
@@ -79,6 +82,10 @@ public class ConflictOracle {
     catalog = new InMemoryCatalog();
     catalog.initialize("mem", Map.of(CatalogProperties.WAREHOUSE_LOCATION, "file:/warehouse"));
     catalog.createNamespace(Namespace.of("db"));
+    if (args.length > 0 && args[0].equals("rowdelta")) {
+      rowDeltaMain();
+      return;
+    }
 
     List<String> out = new ArrayList<>();
     for (int version : new int[] {2, 3}) {
@@ -123,7 +130,7 @@ public class ConflictOracle {
       }
       table.refresh();
       long before = table.currentSnapshot().snapshotId();
-      operation(table, special == null ? operation : specialOperation(special), isolation, start);
+      operation(table, special == null ? operation : specialOperation(special), isolation, start, version);
       table.refresh();
       outcome = table.currentSnapshot().snapshotId() == before ? "unchanged" : "committed";
     } catch (Exception e) {
@@ -152,6 +159,120 @@ public class ConflictOracle {
     return sb.append("}").toString();
   }
 
+  // ── RowDelta (#1105) ──
+  //
+  // The change under test is a RowDelta planned against S0, with the validation Spark's merge-on-read write
+  // (SparkPositionDeltaWrite.PositionDeltaBatchWrite.commit) asks for. Its "isolation" is the Spark command and level:
+  //   - none:                  no validation asked for (validateAddedDVs and the removed-vs-referenced check still run);
+  //   - delete-snapshot:       validateFromSnapshot(S0) + conflictDetectionFilter + validateDataFilesExist(referenced);
+  //   - delete-serializable:   delete-snapshot + validateNoConflictingDataFiles();
+  //   - update-snapshot:       delete-snapshot + validateDeletedFiles() + validateNoConflictingDeleteFiles()
+  //                            (Spark's UPDATE and MERGE);
+  //   - update-serializable:   update-snapshot + validateNoConflictingDataFiles().
+  // The change's own delete files are named x-* (dvx-f1.puffin in v3, posx-f1.parquet in v2), so they differ from the
+  // concurrent writer's.
+
+  static final String[] ROW_DELTA_OPERATIONS = {
+    "rowdelta-dv-f1", "rowdelta-dv-f1-cdf-p1", "rowdelta-dv-f3-cdf-p1", "rowdelta-update-f1", "rowdelta-remove-f1",
+    "rowdelta-eqdel-p1",
+  };
+  static final String[] ROW_DELTA_LEVELS = {
+    "none", "delete-snapshot", "delete-serializable", "update-snapshot", "update-serializable",
+  };
+  static final String[] ROW_DELTA_SPECIALS = {
+    "rd-replace-dv", "rd-replace-dv-concurrent", "rd-start-expired", "rd-intermediate-expired", "rd-start-not-ancestor",
+    "rd-no-start-snapshot", "rd-concurrent-replace", "rd-remove-referenced", "rd-two-dvs-narrow-filter",
+    "rd-dv-then-delete",
+  };
+
+  static void rowDeltaMain() {
+    List<String> out = new ArrayList<>();
+    for (int version : new int[] {2, 3}) {
+      for (String concurrent : CONCURRENT) {
+        for (String operation : ROW_DELTA_OPERATIONS) {
+          for (String level : ROW_DELTA_LEVELS) {
+            out.add(run(version, concurrent, operation, level, null));
+          }
+        }
+      }
+      for (String special : ROW_DELTA_SPECIALS) {
+        for (String level : ROW_DELTA_LEVELS) {
+          out.add(run(version, "special", special, level, special));
+        }
+      }
+    }
+    System.out.println("[\n" + String.join(",\n", out) + "\n]");
+  }
+
+  static void rowDelta(Table table, String name, String level, Long start, int version) {
+    RowDelta op = table.newRowDelta();
+    Expression cdf = null;
+    List<String> referenced = new ArrayList<>();
+    switch (name) {
+      case "rowdelta-dv-f1" -> {
+        op.addDeletes(positionDelete(version, "x", "f1", 1));
+        referenced.add(path("f1"));
+      }
+      case "rowdelta-dv-f1-cdf-p1" -> {
+        op.addDeletes(positionDelete(version, "x", "f1", 1));
+        referenced.add(path("f1"));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-dv-f3-cdf-p1" -> {
+        // The filter (p = 1) does not cover the partition the delete is for (p = 2): apache/iceberg#15966.
+        op.addDeletes(positionDelete(version, "x", "f3", 2));
+        referenced.add(path("f3"));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-update-f1" -> {
+        // A merge-on-read UPDATE: deletes rows of f1 and writes their new versions.
+        op.addDeletes(positionDelete(version, "x", "f1", 1)).addRows(data("u1", 1, 2, 3, 4));
+        referenced.add(path("f1"));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-remove-f1" -> {
+        // A row delta that replaces a whole data file (not something Spark's merge-on-read writes, but RowDelta allows it).
+        op.removeRows(f1()).addRows(r1());
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-eqdel-p1" -> {
+        op.addDeletes(equalityDelete("eqx", 1));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-replace-dv-f1" -> {
+        // Replaces f1's delete file (committed at the start) with one that holds its positions and more, as a
+        // DV writer does.
+        op.addDeletes(positionDelete(version, "y", "f1", 1)).removeDeletes(positionDelete(version, "f1", 1));
+        referenced.add(path("f1"));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-remove-referenced" -> {
+        op.removeRows(f1()).addRows(r1()).addDeletes(positionDelete(version, "x", "f1", 1));
+        referenced.add(path("f1"));
+        cdf = Expressions.equal("p", 1);
+      }
+      case "rowdelta-dv-f1-f3-cdf-p1" -> {
+        op.addDeletes(positionDelete(version, "x", "f1", 1)).addDeletes(positionDelete(version, "x", "f3", 2));
+        referenced.add(path("f1"));
+        referenced.add(path("f3"));
+        cdf = Expressions.equal("p", 1);
+      }
+      default -> throw new IllegalArgumentException(name);
+    }
+    if (!level.equals("none")) {
+      if (start != null) op.validateFromSnapshot(start);
+      if (cdf != null) op.conflictDetectionFilter(cdf);
+      op.validateDataFilesExist(referenced);
+      if (level.startsWith("update")) op.validateDeletedFiles().validateNoConflictingDeleteFiles();
+      if (level.endsWith("serializable")) op.validateNoConflictingDataFiles();
+    }
+    op.commit();
+  }
+
+  static String path(String dataFile) {
+    return DATA + dataFile + ".parquet";
+  }
+
   // ── What the other writer commits after S0 ──
 
   static void concurrent(Table table, String name, int version) {
@@ -174,7 +295,11 @@ public class ConflictOracle {
 
   // ── The change under test, planned against S0 ──
 
-  static void operation(Table table, String name, String isolation, Long start) {
+  static void operation(Table table, String name, String isolation, Long start, int version) {
+    if (name.startsWith("rowdelta")) {
+      rowDelta(table, name, isolation, start, version);
+      return;
+    }
     switch (name) {
       case "overwrite-files" -> overwrite(table.newOverwrite().deleteFile(f1()).addFile(r1()), isolation, start, null);
       case "overwrite-files-filtered" ->
@@ -231,20 +356,20 @@ public class ConflictOracle {
   /** Sets up a special scenario's history; returns the snapshot the change validates from. */
   static Long special(Table table, String name, int version, long s0) {
     switch (name) {
-      case "start-expired" -> {
+      case "start-expired", "rd-start-expired" -> {
         // The starting snapshot is gone, but its child (the first snapshot after it) is kept.
         table.newFastAppend().appendFile(data("n2", 2, 3, 200, 202)).commit();
         table.expireSnapshots().expireSnapshotId(s0).cleanExpiredFiles(false).commit();
         return s0;
       }
-      case "intermediate-expired" -> {
+      case "intermediate-expired", "rd-intermediate-expired" -> {
         table.newFastAppend().appendFile(data("n2", 2, 3, 200, 202)).commit();
         long middle = table.currentSnapshot().snapshotId();
         table.newFastAppend().appendFile(data("n3", 2, 3, 300, 302)).commit();
         table.expireSnapshots().expireSnapshotId(middle).cleanExpiredFiles(false).commit();
         return s0;
       }
-      case "start-not-ancestor" -> {
+      case "start-not-ancestor", "rd-start-not-ancestor" -> {
         // The change was planned against S1, which was rolled back; the head descends from S0 instead.
         table.newFastAppend().appendFile(data("n2", 2, 3, 200, 202)).commit();
         long s1 = table.currentSnapshot().snapshotId();
@@ -252,9 +377,42 @@ public class ConflictOracle {
         table.newFastAppend().appendFile(data("n3", 2, 3, 300, 302)).commit();
         return s1;
       }
-      case "no-start-snapshot" -> {
+      case "no-start-snapshot", "rd-no-start-snapshot" -> {
         // Validation with no starting snapshot checks the whole history, back to the table's first snapshot.
         return null;
+      }
+      case "rd-replace-dv" -> {
+        // f1 has a delete file (a DV in v3) at the start.
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
+        table.refresh();
+        return table.currentSnapshot().snapshotId();
+      }
+      case "rd-replace-dv-concurrent" -> {
+        // f1 has a delete file at the start; another writer then replaces it, as the change under test also does.
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
+        table.refresh();
+        long start = table.currentSnapshot().snapshotId();
+        // Java refuses to replace a DV without a starting snapshot (it finds the old one in the whole history).
+        table.newRowDelta().addDeletes(positionDelete(version, "c", "f1", 1)).removeDeletes(positionDelete(version, "f1", 1))
+            .validateFromSnapshot(start).commit();
+        return start;
+      }
+      case "rd-concurrent-replace" -> {
+        // A compaction (operation "replace") rewrites f1, which the change adds a delete for.
+        table.newRewrite().deleteFile(f1()).addFile(data("f1c", 1, 10, 1, 10)).commit();
+        return s0;
+      }
+      case "rd-dv-then-delete" -> {
+        // Another writer adds a delete for f1, then a third deletes f1 (and with it, in v3, the DV): the change's
+        // delete for f1 conflicts with a DV the table no longer holds.
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
+        table.newDelete().deleteFile(f1()).commit();
+        return s0;
+      }
+      case "rd-two-dvs-narrow-filter" -> {
+        // Another writer adds a delete for f3 (p = 2); the change adds deletes for f1 and f3 with the filter p = 1.
+        table.newRowDelta().addDeletes(positionDelete(version, "f3", 2)).commit();
+        return s0;
       }
       case "dangling-delete" -> {
         // f1 has a delete file (a DV in v3) when the change removes f1.
@@ -329,6 +487,11 @@ public class ConflictOracle {
       case "overwrite-filter-and-file" -> "overwrite-filter-p2-and-f1";
       case "named-file-outside-conflict-filter" -> "overwrite-files-cdf-p2";
       case "overwrite-filter-always-false" -> "overwrite-filter-false";
+      case "rd-replace-dv", "rd-replace-dv-concurrent" -> "rowdelta-replace-dv-f1";
+      case "rd-start-expired", "rd-intermediate-expired", "rd-start-not-ancestor", "rd-no-start-snapshot",
+          "rd-concurrent-replace", "rd-dv-then-delete" -> "rowdelta-dv-f1";
+      case "rd-remove-referenced" -> "rowdelta-remove-referenced";
+      case "rd-two-dvs-narrow-filter" -> "rowdelta-dv-f1-f3-cdf-p1";
       default -> throw new IllegalArgumentException(name);
     };
   }
@@ -355,15 +518,20 @@ public class ConflictOracle {
 
   /** Two deleted positions of the named data file: a deletion vector in v3, a Parquet position delete in v2. */
   static DeleteFile positionDelete(int version, String dataFile, int p) {
+    return positionDelete(version, "", dataFile, p);
+  }
+
+  /** As above, named dv{prefix}-{dataFile}.puffin or pos{prefix}-{dataFile}.parquet. */
+  static DeleteFile positionDelete(int version, String prefix, String dataFile, int p) {
     var builder = FileMetadata.deleteFileBuilder(SPEC).ofPositionDeletes()
         .withPartitionPath("p=" + p)
         .withRecordCount(2)
         .withReferencedDataFile(DATA + dataFile + ".parquet");
     if (version >= 3) {
-      return builder.withPath(DATA + "dv-" + dataFile + ".puffin").withFormat(FileFormat.PUFFIN)
+      return builder.withPath(DATA + "dv" + prefix + "-" + dataFile + ".puffin").withFormat(FileFormat.PUFFIN)
           .withFileSizeInBytes(500).withContentOffset(4).withContentSizeInBytes(44).build();
     }
-    return builder.withPath(DATA + "pos-" + dataFile + ".parquet").withFormat(FileFormat.PARQUET)
+    return builder.withPath(DATA + "pos" + prefix + "-" + dataFile + ".parquet").withFormat(FileFormat.PARQUET)
         .withFileSizeInBytes(600).build();
   }
 

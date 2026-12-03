@@ -48,7 +48,7 @@ public sealed class DeleteFiles : SnapshotProducer
     // A filter that folds to false deletes nothing and is no filter at all, as Java treats alwaysFalse(): the change
     // is then an append, and the conflict checks read every row rather than none.
     private protected override Predicate? DeleteFilter => _filter is FalsePredicate ? null : _filter;
-    private protected override OverwriteValidation? Validation => _validation.ChecksHistory ? _validation : null;
+    private protected override CommitValidation? Validation => _validation.IsActive ? _validation : null;
 
     /// <summary>Removes a data file the table holds, matched by its location.</summary>
     public DeleteFiles DeleteFile(DataFile file)

@@ -14,6 +14,8 @@ namespace EngineeredWood.Iceberg;
 ///   <item><see cref="Serializable"/>: also, no other writer may have added a data file that may hold a row the change
 ///   reads (<c>validateNoConflictingData</c>).</item>
 /// </list>
+/// <para><see cref="RowDelta.WithIsolation"/> turns on a row delta's checks as Spark does for a merge-on-read command
+/// (see there).</para>
 /// <para>Spark's defaults for <c>write.delete.isolation-level</c>, <c>write.update.isolation-level</c> and
 /// <c>write.merge.isolation-level</c> are all <see cref="Serializable"/>.</para>
 /// </summary>
