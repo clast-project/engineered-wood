@@ -41,6 +41,30 @@ public class DeletionVectorBlobTests
         Assert.Equal(bitmap, decoded);
     }
 
+    /// <summary>
+    /// Each Java blob is what <see cref="DeletionVectorBlob.Encode(RoaringPositionBitmap)"/> writes for its positions
+    /// alone, built as the DV writers build a bitmap: Java checks byte equality against its own serializer.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(JavaBlobs))]
+    public void JavasBlobsAreWhatEncodeWritesForTheirPositions(string name)
+    {
+        byte[] blob = Read(name);
+        var positions = DeletionVectorBlob.Decode(blob.ToArray()).ToArray();
+
+        var rebuilt = RoaringPositionBitmapBuilder.Build(null, positions, null);
+
+        Assert.Equal(blob, DeletionVectorBlob.Encode(rebuilt));
+        Assert.Equal(blob.Length, DeletionVectorBlob.EncodedLength(rebuilt));
+    }
+
+    [Fact]
+    public void EncodeRefusesATooSmallDestination()
+    {
+        var bitmap = RoaringPositionBitmap.FromPositions([1, 2, 3]);
+        Assert.Throws<ArgumentException>(() => DeletionVectorBlob.Encode(bitmap, new byte[DeletionVectorBlob.EncodedLength(bitmap) - 1]));
+    }
+
     [Fact]
     public void ADamagedBlobIsRefused()
     {

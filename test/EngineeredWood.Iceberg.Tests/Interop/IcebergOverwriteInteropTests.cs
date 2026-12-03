@@ -5,7 +5,7 @@ using Apache.Arrow;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Lineage;
-using EngineeredWood.Iceberg.Tests.Puffin;
+using EngineeredWood.Iceberg.Tests.Data;
 using EngineeredWood.Iceberg.Tests.Writing;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
@@ -127,9 +127,8 @@ public sealed class IcebergOverwriteInteropTests : IDisposable
     {
         var ids = await IdsAsync(fs, file.FilePath);
         long[] positions = [0, ids.Count - 1];
-        string dvPath = file.FilePath.Substring(0, file.FilePath.LastIndexOf('/')) + $"/ew-{Guid.NewGuid():N}-deletes.puffin";
-        var dv = await TestDeletionVectors.WriteAsync(fs, dvPath, file, positions);
         var table = await catalog.LoadTableAsync(id);
+        var dv = await TestDeletionVectors.WriteAsync(table.Metadata, catalog.Resolver, file, positions);
         await new RowDelta(catalog.Resolver).BasedOn(table.Metadata).AddDeletes(dv).CommitAsync(catalog, id);
         return positions.Select(p => ids[(int)p]).ToArray();
     }

@@ -56,7 +56,7 @@ Two goals, equally important:
 | `EngineeredWood.Lance` | Lance file reader and writer (v2.0–v2.2) | Core |
 | `EngineeredWood.Lance.Table` | Lance datasets: manifests, fragments, time travel, delete/update | Lance, Expressions.Arrow |
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
-| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin (metadata only) | Core, Avro, Expressions, TableFormat |
+| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin read and write | Core, Avro, Expressions, TableFormat |
 | `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
 | `EngineeredWood.Iceberg.Rest` | Iceberg REST catalog client, as Iceberg Java's `RESTCatalog` speaks the protocol, with its OAuth2 and token auth | Iceberg |
 
@@ -173,7 +173,8 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
   partition values, name mapping, `initial-default`s and promoted types, and keeps only the rows each task's
   residual filter matches. It applies v3 deletion vectors and v2 Parquet position- and equality-delete files. It
-  refuses what it can't read yet: variant columns.
+  refuses what it can't read yet: variant columns. `IcebergDeletionVectorWriter` writes v3 deletion vectors,
+  merging in each data file's earlier DV or file-scoped position deletes, as Iceberg Java does.
 
 ## Usage
 

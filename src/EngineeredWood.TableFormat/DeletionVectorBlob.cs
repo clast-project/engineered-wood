@@ -30,6 +30,45 @@ internal static class DeletionVectorBlob
     private const int MagicSize = 4;
     private const int CrcSize = 4;
 
+    /// <summary>The size of the blob that stores <paramref name="bitmap"/>.</summary>
+    /// <exception cref="ArgumentException">The bitmap is too large for a blob's 4-byte length.</exception>
+    internal static int EncodedLength(RoaringPositionBitmap bitmap)
+    {
+        if (bitmap is null)
+            throw new ArgumentNullException(nameof(bitmap));
+        if (bitmap.SerializedLength > int.MaxValue - Overhead)
+            throw new ArgumentException(
+                $"A {bitmap.SerializedLength}-byte bitmap does not fit in a deletion vector blob.", nameof(bitmap));
+        return Overhead + bitmap.SerializedLength;
+    }
+
+    /// <summary>The blob storing <paramref name="bitmap"/>: length, magic, bitmap and checksum.</summary>
+    internal static byte[] Encode(RoaringPositionBitmap bitmap)
+    {
+        var blob = new byte[EncodedLength(bitmap)];
+        Encode(bitmap, blob);
+        return blob;
+    }
+
+    /// <summary>
+    /// Writes the blob storing <paramref name="bitmap"/> to the start of <paramref name="destination"/>, which must
+    /// hold at least <see cref="EncodedLength"/> bytes.
+    /// </summary>
+    internal static void Encode(RoaringPositionBitmap bitmap, Span<byte> destination)
+    {
+        int size = EncodedLength(bitmap);
+        if (destination.Length < size)
+            throw new ArgumentException(
+                $"The blob needs {size} bytes; the destination holds {destination.Length}.", nameof(destination));
+
+        int length = MagicSize + bitmap.SerializedLength;
+        BinaryPrimitives.WriteInt32BigEndian(destination, length);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(LengthSize), Magic);
+        bitmap.WriteTo(destination.Slice(LengthSize + MagicSize));
+        BinaryPrimitives.WriteUInt32BigEndian(
+            destination.Slice(LengthSize + length), Crc32.HashToUInt32(destination.Slice(LengthSize, length)));
+    }
+
     /// <summary>
     /// The rows the blob <paramref name="blob"/> deletes. Takes ownership of <paramref name="blob"/>: the bitmap is
     /// read in place, so it must not change afterwards.
