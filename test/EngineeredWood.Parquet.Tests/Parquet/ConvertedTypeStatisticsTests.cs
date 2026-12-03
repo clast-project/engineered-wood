@@ -436,6 +436,43 @@ public class ConvertedTypeStatisticsTests : IDisposable
     }
 #endif
 
+    // ───── INTERVAL ─────
+
+    /// <summary>
+    /// INTERVAL's sort order is undefined, and readers must ignore any min/max a writer left (LogicalTypes.md). It
+    /// derives no logical type, but that alone used to send it to the FIXED_LEN_BYTE_ARRAY default, which decoded
+    /// its bytes as a bound. Its column order is now undefined, which the chunk and page-index decoders both refuse.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IntervalColumn_HasNoBounds(bool pageIndex)
+    {
+        string path = await WriteMatrixFileAsync(pageIndex, strip: true);
+
+        await using (var file = new LocalRandomAccessFile(path))
+        await using (var reader = new ParquetFileReader(file, ownsFile: false))
+        {
+            var schema = await reader.GetSchemaAsync();
+            var interval = schema.Columns[schema.FindLeaf("interval")];
+            Assert.Equal(ColumnOrder.Undefined, interval.ColumnOrder);
+            Assert.Equal(ColumnOrder.TypeDefined, schema.Columns[schema.FindLeaf("dec128")].ColumnOrder);
+        }
+
+        var (min, max) = await BoundsAsync(path, "interval");
+        Assert.Null(min);
+        Assert.Null(max);
+
+        // A literal outside every value's bytes would prune by a raw-byte bound; with none, nothing is pruned.
+        var above = LiteralValue.Of(Enumerable.Repeat((byte)0xFF, 12).ToArray());
+        foreach (var predicate in new Predicate[] { Ex.GreaterThan("interval", above), Ex.Equal("interval", above) })
+        {
+            Assert.All((await CandidateRowGroupsAsync(path, predicate)).Cast<bool>(), Assert.True);
+            for (int g = 0; g < Rows / RowsPerGroup; g++)
+                Assert.Equal(RowsPerGroup, (await CandidateRowRangesAsync(path, g, predicate)).Sum(r => r.Length));
+        }
+    }
+
     // ───── What a converted type derives ─────
 
     [Theory]

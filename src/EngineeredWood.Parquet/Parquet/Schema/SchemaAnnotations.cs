@@ -85,7 +85,8 @@ internal static class SchemaAnnotations
     /// <remarks>
     /// TIME_* and TIMESTAMP_* are <c>isAdjustedToUTC = true</c>, as the spec says and as the Arrow mapping has
     /// always read a converted-only TIMESTAMP (a "UTC" timestamp). INTERVAL has no logical type and keeps none:
-    /// its 12 bytes are three unsigned little-endian integers that no single order sorts, so it has no bounds.
+    /// its 12 bytes are three unsigned little-endian integers that no single order sorts, and the spec leaves its
+    /// order undefined, so <see cref="SchemaDescriptor"/> gives it <see cref="ColumnOrder.Undefined"/> and no bounds.
     /// Group annotations (LIST, MAP, MAP_KEY_VALUE) are not derived: only leaves have bounds.
     /// </remarks>
     internal static LogicalType? FromConvertedType(SchemaElement element)

@@ -56,12 +56,17 @@ public sealed class SchemaDescriptor
 
     /// <summary>
     /// <paramref name="declared"/>, unless the reader cannot use it: a column whose type annotation was
-    /// ignored has no known order (parquet-format 2.14, GH-606), IEEE 754 total order applies only
-    /// to FLOAT, DOUBLE and FLOAT16, and INT96 timestamp order only to INT96.
+    /// ignored has no known order (parquet-format 2.14, GH-606), nor has INTERVAL, IEEE 754 total order
+    /// applies only to FLOAT, DOUBLE and FLOAT16, and INT96 timestamp order only to INT96.
     /// </summary>
     private static ColumnOrder EffectiveOrder(ColumnDescriptor column, ColumnOrder declared)
     {
         if (column.SchemaNode.AnnotationIgnored)
+            return ColumnOrder.Undefined;
+
+        // INTERVAL's sort order is undefined, and a reader must ignore any min/max it finds (LogicalTypes.md). It
+        // has no logical type, so without this its bounds would decode as the raw FIXED_LEN_BYTE_ARRAY bytes.
+        if (column.SchemaElement.ConvertedType == ConvertedType.Interval)
             return ColumnOrder.Undefined;
 
         if (declared == ColumnOrder.Ieee754TotalOrder

@@ -41,8 +41,8 @@ public sealed class ColumnDescriptor
     /// The order this column's min/max statistics and page-index bounds are in, as the reader honours
     /// it: the file's <c>column_orders</c> entry, or <see cref="ColumnOrder.TypeDefined"/> when the
     /// file has none. <see cref="ColumnOrder.Undefined"/> — an order this reader does not recognize,
-    /// one the spec does not allow on this column's type, or a column whose type annotation was
-    /// ignored — means the bounds are not used.
+    /// one the spec does not allow on this column's type, a column whose type annotation was
+    /// ignored, or an INTERVAL, whose order the spec leaves undefined — means the bounds are not used.
     /// </summary>
     public ColumnOrder ColumnOrder { get; internal init; } = ColumnOrder.TypeDefined;
 
