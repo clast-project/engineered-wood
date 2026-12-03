@@ -274,6 +274,34 @@ public class RestAuthTests
     }
 
     [Fact]
+    public async Task ASessionLinksToTheManager_OnlyWhileItHasARefreshScheduled()
+    {
+        var clock = new TestAuthClock();
+        using var http = new RestHttp(null, null);
+        using var manager = new OAuth2Manager(http, clock.Clock);
+        var config = AuthConfig.From(new Dictionary<string, string>(), clock.Clock);
+
+        // A session that never refreshes (an init or parent session) never links.
+        Assert.False(new OAuth2Session(manager, config, "t").HoldsRefreshSource);
+
+        var refreshing = new OAuth2Session(manager, config, "t");
+        refreshing.Schedule(clock.Now + 60_000);
+        Assert.True(refreshing.HoldsRefreshSource);
+        await clock.ScheduledAsync();
+
+        // Disposing cancels the waiting refresh and releases the link; again is harmless, and nothing reschedules.
+        refreshing.Dispose();
+        Assert.False(refreshing.HoldsRefreshSource);
+        for (int i = 0; i < 100 && clock.Cancelled == 0; i++)
+            await Task.Delay(10);
+        Assert.Equal(1, clock.Cancelled);
+        refreshing.Dispose();
+        refreshing.Schedule(clock.Now + 60_000);
+        Assert.False(refreshing.HoldsRefreshSource);
+        Assert.Equal("Bearer t", refreshing.Authorization);
+    }
+
+    [Fact]
     public async Task ATableSessionUnusedForTheTimeout_IsDropped()
     {
         var clock = new TestAuthClock();

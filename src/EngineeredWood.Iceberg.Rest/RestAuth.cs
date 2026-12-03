@@ -539,8 +539,13 @@ internal sealed record TokenResponse(string AccessToken, string TokenType, strin
 internal sealed class OAuth2Session : RestAuthSession
 {
     private readonly OAuth2Manager _manager;
-    private readonly CancellationTokenSource _stop;
     private readonly object _lock = new();
+
+    /// <summary>Stops this session's refreshes: linked to the manager's, so disposing the catalog stops them too.
+    /// Made when a refresh is first scheduled, so a session that never refreshes (an init or parent session) never
+    /// links to the manager, and disposed with the session, which removes the link.</summary>
+    private CancellationTokenSource? _stop;
+    private bool _disposed;
     private volatile State _state;
 
     private sealed record State(string? Token, string TokenType, AuthConfig Config);
@@ -549,7 +554,12 @@ internal sealed class OAuth2Session : RestAuthSession
     {
         _manager = manager;
         _state = new State(token, tokenType, config);
-        _stop = CancellationTokenSource.CreateLinkedTokenSource(manager.Closed);
+    }
+
+    /// <summary>Whether the session holds a cancellation source linked to the manager's; for tests.</summary>
+    internal bool HoldsRefreshSource
+    {
+        get { lock (_lock) return _stop is not null; }
     }
 
     public string? Token => _state.Token;
@@ -568,7 +578,14 @@ internal sealed class OAuth2Session : RestAuthSession
         long expiresIn = expiresAtMillis - clock.NowMillis();
         long window = Math.Min(expiresIn / 10, 300_000);
         long wait = Math.Max(expiresIn - window, 10);
-        var stop = _stop.Token;
+        CancellationToken stop;
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
+            _stop ??= CancellationTokenSource.CreateLinkedTokenSource(_manager.Closed);
+            stop = _stop.Token;
+        }
         _ = Task.Run(async () =>
         {
             try
@@ -659,5 +676,23 @@ internal sealed class OAuth2Session : RestAuthSession
         return await _manager.FetchTokenAsync(null, credential, state.Config, ct).ConfigureAwait(false);
     }
 
-    public override void Dispose() => _stop.Cancel();
+    /// <summary>Stops refreshing; the session keeps its token, as a closed Java session does.</summary>
+    public override void Dispose()
+    {
+        CancellationTokenSource? stop;
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            stop = _stop;
+            _stop = null;
+        }
+        if (stop is null)
+            return;
+        // Cancelled before disposed: a refresh still waiting sees the cancellation, and a cancelled token stays safe to
+        // read after its source is disposed.
+        stop.Cancel();
+        stop.Dispose();
+    }
 }
