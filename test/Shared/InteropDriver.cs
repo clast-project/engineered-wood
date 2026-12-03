@@ -488,16 +488,33 @@ internal sealed class InteropDriver
 
                 string stdout = Drain(stdoutTask);
                 string stderr = Drain(stderrTask);
-                if (p.ExitCode == 0)
+                if (p.ExitCode != 0)
                 {
-                    string version = JsonDocument.Parse(stdout).RootElement.GetProperty("v").GetString()!;
+                    failures.Add($"{candidate} exited {p.ExitCode}: {LastLines(stderr, 6)}");
+                    continue;
+                }
+
+                // The version object is the probe's LAST line: what the probe's own imports print goes before it.
+                // DuckDB, for one, draws its progress bar on stdout once a statement runs past 2 s, and a cold
+                // INSTALL of an extension reports progress, so a slow download put a progress bar ahead of the
+                // JSON and refused the whole tier (#1093).
+                string versionLine = LastLines(stdout, 1);
+                try
+                {
+                    string version = JsonDocument.Parse(versionLine).RootElement.GetProperty("v").GetString()!;
                     return (candidate, version, null);
                 }
-                failures.Add($"{candidate} exited {p.ExitCode}: {LastLines(stderr, 6)}");
+                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+                {
+                    failures.Add($"{candidate} exited 0 but printed no version ({ex.GetType().Name}): stdout ends "
+                        + $"`{Tail(versionLine, 300)}`");
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                // Try the next interpreter name.
+                // Usually an interpreter name that is not on PATH; say so rather than dropping it, since a probe that
+                // fails with no reason at all is how #1093 hid its cause.
+                failures.Add($"{candidate}: {ex.GetType().Name}: {ex.Message}");
             }
         }
 
@@ -509,10 +526,11 @@ internal sealed class InteropDriver
     }
 
     /// <summary>The last <paramref name="count"/> non-blank lines of <paramref name="text"/>, joined: the end of a
-    /// Python traceback, which names the error.</summary>
+    /// Python traceback, which names the error. A bare <c>\r</c> ends a line too, so each redraw of a progress bar
+    /// is a line of its own.</summary>
     private static string LastLines(string text, int count)
     {
         var lines = text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Where(l => l.Trim().Length > 0).ToList();
-        return lines.Count == 0 ? "(no stderr)" : string.Join(" | ", lines.Skip(Math.Max(0, lines.Count - count)));
+        return lines.Count == 0 ? "(no output)" : string.Join(" | ", lines.Skip(Math.Max(0, lines.Count - count)));
     }
 }
