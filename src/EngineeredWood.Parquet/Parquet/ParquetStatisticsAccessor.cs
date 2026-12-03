@@ -427,54 +427,10 @@ public sealed class ParquetStatisticsAccessor
     /// </remarks>
     private static LiteralValue? DecodeUtf8Bound(byte[] bytes, bool isMax)
     {
-        int valid = ValidUtf8PrefixLength(bytes);
+        int valid = Data.PageIndexTruncation.ValidUtf8PrefixLength(bytes);
         if (valid == bytes.Length)
             return LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes));
         return isMax ? null : (LiteralValue?)LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes, 0, valid));
-    }
-
-    /// <summary>
-    /// The length of the longest prefix of <paramref name="bytes"/> that is valid UTF-8 and ends on a code
-    /// point boundary.
-    /// </summary>
-    internal static int ValidUtf8PrefixLength(ReadOnlySpan<byte> bytes)
-    {
-        int i = 0;
-        while (i < bytes.Length)
-        {
-            byte b = bytes[i];
-            if (b < 0x80)
-            {
-                i++;
-                continue;
-            }
-
-            // A lead byte gives the sequence's length and the least code point that length may encode.
-            int length, min;
-            if (b is >= 0xC2 and <= 0xDF) { length = 2; min = 0x80; }
-            else if (b is >= 0xE0 and <= 0xEF) { length = 3; min = 0x800; }
-            else if (b is >= 0xF0 and <= 0xF4) { length = 4; min = 0x10000; }
-            else return i;
-
-            if (i + length > bytes.Length)
-                return i;
-
-            int codePoint = b & (0xFF >> (length + 1));
-            for (int k = 1; k < length; k++)
-            {
-                byte c = bytes[i + k];
-                if ((c & 0xC0) != 0x80)
-                    return i;
-                codePoint = (codePoint << 6) | (c & 0x3F);
-            }
-
-            // Overlong forms, surrogates and values past U+10FFFF are not UTF-8.
-            if (codePoint < min || codePoint is >= 0xD800 and <= 0xDFFF || codePoint > 0x10FFFF)
-                return i;
-            i += length;
-        }
-
-        return i;
     }
 
     private static LiteralValue? DecodeFixedLenByteArray(

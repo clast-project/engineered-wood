@@ -367,7 +367,53 @@ public class Utf8StatisticsTruncationTests : IDisposable
     [InlineData(new byte[] { 0x61, 0x80 }, 1)]                // stray continuation
     [InlineData(new byte[] { 0x61, 0xC3, 0x00, 0x00 }, 1)]    // zero fill after a lead byte
     public void ValidUtf8PrefixLength_StopsAtTheFirstBadSequence(byte[] bytes, int expected) =>
-        Assert.Equal(expected, ParquetStatisticsAccessor.ValidUtf8PrefixLength(bytes));
+        Assert.Equal(expected, PageIndexTruncation.ValidUtf8PrefixLength(bytes));
+
+    // The truncator's contract, over random values: each bound holds, fits the limit unless kept whole, stays UTF-8
+    // for UTF-8 input, and the span overloads (which the chunk statistics use) match the array ones byte for byte.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheTruncator_KeepsItsContract(bool utf8)
+    {
+        var random = new Random(1095);
+        int[] codePoints = [0x61, 0x7F, 0xE9, 0x7FF, 0x800, 0x20AC, 0xD7FF, 0xE000, 0xFFFD, 0xFFFF, 0x10000, 0x1F600, 0x10FFFF];
+        for (int round = 0; round < 5_000; round++)
+        {
+            byte[] value;
+            if (utf8)
+            {
+                var text = new System.Text.StringBuilder();
+                int count = random.Next(0, 40);
+                for (int i = 0; i < count; i++)
+                    text.Append(char.ConvertFromUtf32(codePoints[random.Next(codePoints.Length)]));
+                value = System.Text.Encoding.UTF8.GetBytes(text.ToString());
+            }
+            else
+            {
+                value = new byte[random.Next(0, 100)];
+                random.NextBytes(value);
+                if (random.Next(4) == 0)
+                    value.AsSpan(random.Next(value.Length + 1)).Fill(0xFF);
+            }
+
+            byte[] min = PageIndexTruncation.TruncateMin(value, Limit, utf8);
+            byte[] max = PageIndexTruncation.TruncateMax(value, Limit, utf8);
+            Assert.Equal(min, PageIndexTruncation.TruncateMin((ReadOnlySpan<byte>)value, Limit, utf8));
+            Assert.Equal(max, PageIndexTruncation.TruncateMax((ReadOnlySpan<byte>)value, Limit, utf8, out bool exact));
+            Assert.Equal(max.AsSpan().SequenceEqual(value), exact);
+
+            Assert.True(min.AsSpan().SequenceCompareTo(value) <= 0);
+            Assert.True(max.AsSpan().SequenceCompareTo(value) >= 0);
+            Assert.True(min.Length <= Limit);
+            Assert.True(max.Length <= Limit || exact);
+            if (utf8)
+            {
+                AssertValidUtf8(min);
+                AssertValidUtf8(max);
+            }
+        }
+    }
 
     // ── Ordering: Parquet orders UTF-8 by bytes; .NET's ordinal order is UTF-16 code units, and the two disagree
     //    between a supplementary character (surrogates) and U+E000..U+FFFF. ──

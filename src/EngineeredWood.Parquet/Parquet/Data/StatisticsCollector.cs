@@ -1244,21 +1244,10 @@ internal static class StatisticsCollector
     private static (byte[]?, byte[]?, bool, bool) TruncateBinaryStats(
         ReadOnlySpan<byte> minValue, ReadOnlySpan<byte> maxValue, bool utf8)
     {
-        bool minExact = minValue.Length <= MaxBinaryStatLength;
-        byte[] minBytes = minExact
-            ? minValue.ToArray()
-            : PageIndexTruncation.TruncateMin(minValue.ToArray(), MaxBinaryStatLength, utf8);
-
-        byte[] maxBytes = maxValue.ToArray();
-        bool maxExact = true;
-        if (maxBytes.Length > MaxBinaryStatLength)
-        {
-            byte[] shortened = PageIndexTruncation.TruncateMax(maxBytes, MaxBinaryStatLength, utf8);
-            maxExact = ReferenceEquals(shortened, maxBytes);
-            maxBytes = shortened;
-        }
-
-        return (minBytes, maxBytes, minExact, maxExact);
+        // The span overloads copy out only the bounds: an extremum can be megabytes long.
+        byte[] minBytes = PageIndexTruncation.TruncateMin(minValue, MaxBinaryStatLength, utf8);
+        byte[] maxBytes = PageIndexTruncation.TruncateMax(maxValue, MaxBinaryStatLength, utf8, out bool maxExact);
+        return (minBytes, maxBytes, minValue.Length <= MaxBinaryStatLength, maxExact);
     }
 
     private static Comparison<int> Int32Comparison(StatisticsOrder order) =>
