@@ -37,6 +37,10 @@ internal static class StatisticsCollector
     /// and a <c>nan_count</c> is always recorded for FLOAT/DOUBLE columns.
     /// </param>
     /// <param name="order">How the values are ordered; see <see cref="StatisticsOrders.For"/>.</param>
+    /// <param name="utf8">
+    /// Whether BYTE_ARRAY values are UTF-8, so that a bound too long to keep is shortened on code points; see
+    /// <see cref="TruncateBinaryStats"/>.
+    /// </param>
     public static Statistics Compute(
         IArrowArray array,
         PhysicalType physicalType,
@@ -45,7 +49,8 @@ internal static class StatisticsCollector
         int nonNullCount,
         int rowCount,
         bool floatingPointTotalOrder = false,
-        StatisticsOrder order = StatisticsOrder.Default)
+        StatisticsOrder order = StatisticsOrder.Default,
+        bool utf8 = false)
     {
         long nullCount = rowCount - nonNullCount;
         bool isFloatingPoint = IsFloatingPoint(physicalType, order);
@@ -88,7 +93,7 @@ internal static class StatisticsCollector
             PhysicalType.Boolean => WithExact(ComputeBooleanMinMax(array, defLevels, 0, array.Length)),
             PhysicalType.Int32 => WithExact(ComputeInt32MinMax(array, defLevels, order, 0, array.Length)),
             PhysicalType.Int64 => WithExact(ComputeInt64MinMax(array, defLevels, order, 0, array.Length)),
-            PhysicalType.ByteArray => ComputeByteArrayMinMaxTruncated(array, defLevels),
+            PhysicalType.ByteArray => ComputeByteArrayMinMaxTruncated(array, defLevels, utf8),
             PhysicalType.FixedLenByteArray
                 => WithExact(ComputeFlbaMinMax(array, defLevels, typeLength, order, 0, array.Length)),
             _ => (null, null, true, true),
@@ -211,6 +216,7 @@ internal static class StatisticsCollector
     /// <param name="minNaN">The smallest NaN in IEEE 754 total order, for an all-NaN chunk under total order.</param>
     /// <param name="maxNaN">The largest NaN in IEEE 754 total order, likewise.</param>
     /// <param name="nanCount">NaN values in the chunk, for FLOAT/DOUBLE.</param>
+    /// <param name="utf8">Whether BYTE_ARRAY values are UTF-8; see <see cref="Compute"/>.</param>
     /// <remarks>
     /// Mirrors <see cref="Compute"/> field for field, including the 64-byte BYTE_ARRAY truncation and
     /// the exactness flags; tests hold the two to byte-identical output. Call only for a chunk with at
@@ -225,6 +231,7 @@ internal static class StatisticsCollector
         long nanCount,
         long nullCount,
         bool floatingPointTotalOrder,
+        bool utf8,
         StatisticsOrder order = StatisticsOrder.Default)
     {
         if (IsFloatingPoint(physicalType, order))
@@ -249,7 +256,7 @@ internal static class StatisticsCollector
         }
 
         var (minBytes, maxBytes, minExact, maxExact) = physicalType == PhysicalType.ByteArray && min is not null
-            ? TruncateBinaryStats(min, max!)
+            ? TruncateBinaryStats(min, max!, utf8)
             : (min, max, true, true);
 
         return new Statistics
@@ -317,6 +324,7 @@ internal static class StatisticsCollector
         PhysicalType physicalType,
         int typeLength,
         long nullCount,
+        bool utf8,
         StatisticsOrder order = StatisticsOrder.Default)
     {
         if (dictCount == 0)
@@ -324,7 +332,7 @@ internal static class StatisticsCollector
 
         var (minBytes, maxBytes, minExact, maxExact) = physicalType switch
         {
-            PhysicalType.ByteArray => ComputeByteArrayMinMaxFromDict(dictPageData, dictCount),
+            PhysicalType.ByteArray => ComputeByteArrayMinMaxFromDict(dictPageData, dictCount, utf8),
             PhysicalType.FixedLenByteArray
                 => ComputeFlbaMinMaxFromDict(dictPageData, dictCount, typeLength, order),
             _ => ComputeFixedMinMaxFromDict(dictPageData, dictCount, physicalType, typeLength, order),
@@ -512,7 +520,7 @@ internal static class StatisticsCollector
     // ── Dict entry statistics ──
 
     private static (byte[]?, byte[]?, bool, bool) ComputeByteArrayMinMaxFromDict(
-        byte[] dictPage, int dictCount)
+        byte[] dictPage, int dictCount, bool utf8)
     {
         // PLAIN-encoded ByteArray dict: 4-byte LE length prefix + data per entry
         int pos = 0;
@@ -548,7 +556,7 @@ internal static class StatisticsCollector
             pos = dataOffset + len;
         }
 
-        return TruncateBinaryStats(span.Slice(minOffset, minLen), span.Slice(maxOffset, maxLen));
+        return TruncateBinaryStats(span.Slice(minOffset, minLen), span.Slice(maxOffset, maxLen), utf8);
     }
 
     private static (byte[]?, byte[]?, bool, bool) ComputeFlbaMinMaxFromDict(
@@ -1124,7 +1132,7 @@ internal static class StatisticsCollector
     }
 
     private static (byte[]?, byte[]?, bool, bool) ComputeByteArrayMinMaxTruncated(
-        IArrowArray array, int[]? defLevels)
+        IArrowArray array, int[]? defLevels, bool utf8)
     {
         var data = array.Data;
         ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
@@ -1135,7 +1143,8 @@ internal static class StatisticsCollector
 
         return TruncateBinaryStats(
             rawData.Slice(offsets[minIdx], offsets[minIdx + 1] - offsets[minIdx]),
-            rawData.Slice(offsets[maxIdx], offsets[maxIdx + 1] - offsets[maxIdx]));
+            rawData.Slice(offsets[maxIdx], offsets[maxIdx + 1] - offsets[maxIdx]),
+            utf8);
     }
 
     /// <summary>Positions of the least and greatest values in the range, or -1 if all are null.</summary>
@@ -1223,64 +1232,22 @@ internal static class StatisticsCollector
     // ── Truncation helpers ──
 
     /// <summary>
-    /// Truncates binary min/max to <see cref="MaxBinaryStatLength"/> bytes.
-    /// Min is truncated by taking the prefix.
-    /// Max is truncated by taking the prefix and incrementing the last byte
-    /// to maintain the upper-bound guarantee.
+    /// Shortens BYTE_ARRAY bounds to at most <see cref="MaxBinaryStatLength"/> bytes, by the rule a page index
+    /// uses (<see cref="PageIndexTruncation"/>), so the two never disagree about a value.
     /// </summary>
+    /// <remarks>
+    /// A minimum becomes a prefix and a maximum a prefix with its last unit incremented, the rest dropped. For
+    /// UTF-8 the unit is a code point: a cut never splits a character, so the bound stays valid UTF-8 and a
+    /// reader decoding it as text gets a bound rather than a replacement character. A maximum that cannot be
+    /// shortened (every unit at its largest) is kept in full, and is then exact.
+    /// </remarks>
     private static (byte[]?, byte[]?, bool, bool) TruncateBinaryStats(
-        ReadOnlySpan<byte> minValue, ReadOnlySpan<byte> maxValue)
+        ReadOnlySpan<byte> minValue, ReadOnlySpan<byte> maxValue, bool utf8)
     {
-        byte[] minBytes;
-        bool minExact;
-        if (minValue.Length <= MaxBinaryStatLength)
-        {
-            minBytes = minValue.ToArray();
-            minExact = true;
-        }
-        else
-        {
-            minBytes = minValue[..MaxBinaryStatLength].ToArray();
-            minExact = false;
-        }
-
-        byte[] maxBytes;
-        bool maxExact;
-        if (maxValue.Length <= MaxBinaryStatLength)
-        {
-            maxBytes = maxValue.ToArray();
-            maxExact = true;
-        }
-        else
-        {
-            maxBytes = TruncateMax(maxValue);
-            maxExact = false;
-        }
-
-        return (minBytes, maxBytes, minExact, maxExact);
-    }
-
-    /// <summary>
-    /// Truncates a max value by taking a prefix and incrementing the last byte.
-    /// If the last byte is 0xFF, walks backwards to find an incrementable byte.
-    /// Falls back to the full value if all bytes are 0xFF.
-    /// </summary>
-    private static byte[] TruncateMax(ReadOnlySpan<byte> value)
-    {
-        var result = value[..MaxBinaryStatLength].ToArray();
-        for (int i = result.Length - 1; i >= 0; i--)
-        {
-            if (result[i] < 0xFF)
-            {
-                result[i]++;
-                // Zero out bytes after the incremented position
-                for (int j = i + 1; j < result.Length; j++)
-                    result[j] = 0;
-                return result;
-            }
-        }
-        // All 0xFF in prefix — can't increment, return full value
-        return value.ToArray();
+        // The span overloads copy out only the bounds: an extremum can be megabytes long.
+        byte[] minBytes = PageIndexTruncation.TruncateMin(minValue, MaxBinaryStatLength, utf8);
+        byte[] maxBytes = PageIndexTruncation.TruncateMax(maxValue, MaxBinaryStatLength, utf8, out bool maxExact);
+        return (minBytes, maxBytes, minValue.Length <= MaxBinaryStatLength, maxExact);
     }
 
     private static Comparison<int> Int32Comparison(StatisticsOrder order) =>

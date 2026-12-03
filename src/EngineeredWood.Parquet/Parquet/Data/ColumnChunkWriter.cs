@@ -150,6 +150,12 @@ internal sealed class ColumnChunkWriter
 
     private StatisticsOrder _statisticsOrder;
 
+    /// <summary>
+    /// Whether the BYTE_ARRAY values are UTF-8, so that a bound is shortened on code points. Read off the Arrow
+    /// type with <see cref="_statisticsOrder"/>; the chunk statistics and the page index both follow it.
+    /// </summary>
+    private bool _utf8;
+
     /// <summary>The values' Arrow type as they reach the file, after the rewrites in <see cref="Append"/>.</summary>
     private IArrowType? _writtenType;
 
@@ -672,10 +678,11 @@ internal sealed class ColumnChunkWriter
         {
             // Read off the Arrow type before the rewrites below replace it with the bytes that reach the file.
             _statisticsOrder = StatisticsOrders.For(ValueType(array), physicalType, extendedTimestamp);
+            _utf8 = IsUtf8(ValueType(array));
 
             // Null when page indexes are off, which is what keeps every page loop below free of their cost.
             _pageIndex = options.WritePageIndex
-                ? NewPageIndexCollector(ValueType(array), physicalType, typeLength, _statisticsOrder, _pathInSchema, options)
+                ? NewPageIndexCollector(physicalType, typeLength, _statisticsOrder, _utf8, _pathInSchema, options)
                 : null;
             BeginStatistics();
             _dictionary = DictionaryEncoder.DictionaryBuilder.Create(physicalType, typeLength, options);
@@ -930,7 +937,7 @@ internal sealed class ColumnChunkWriter
         {
             _scannedBounds = new BoundsFold(
                 _physicalType, _statisticsOrder,
-                _options.FloatingPointOrder == FloatingPointColumnOrder.Ieee754TotalOrder);
+                _options.FloatingPointOrder == FloatingPointColumnOrder.Ieee754TotalOrder, _utf8);
         }
     }
 
@@ -977,8 +984,9 @@ internal sealed class ColumnChunkWriter
         _statisticsOrder = StatisticsOrders.For(
             arrowType, _physicalType,
             _physicalType == PhysicalType.FixedLenByteArray && _options.IsExtendedTimestampColumn(_pathInSchema));
+        _utf8 = IsUtf8(arrowType);
         _pageIndex = _options.WritePageIndex
-            ? NewPageIndexCollector(arrowType, _physicalType, _typeLength, _statisticsOrder, _pathInSchema, _options)
+            ? NewPageIndexCollector(_physicalType, _typeLength, _statisticsOrder, _utf8, _pathInSchema, _options)
             : null;
         _writtenType = arrowType;
         _prebuiltDictionary = dictResult;
@@ -1258,7 +1266,7 @@ internal sealed class ColumnChunkWriter
                         _prebuiltDictionary!.Value, physicalType, nullCount, floatingPointTotalOrder)
                     : StatisticsCollector.ComputeFromDictEntries(
                         _prebuiltDictionary?.DictionaryPageData ?? _dictionary!.ToPage(), DictionaryCount,
-                        physicalType, _typeLength, nullCount, _statisticsOrder);
+                        physicalType, _typeLength, nullCount, _utf8, _statisticsOrder);
             }
             else if (_nonNullCount == 0)
             {
@@ -2054,15 +2062,22 @@ internal sealed class ColumnChunkWriter
     /// written regardless.
     /// </summary>
     private static PageIndexCollector NewPageIndexCollector(
-        Apache.Arrow.Types.IArrowType valueType, PhysicalType physicalType, int typeLength,
-        StatisticsOrder order, IReadOnlyList<string> pathInSchema, ParquetWriteOptions options) =>
+        PhysicalType physicalType, int typeLength, StatisticsOrder order, bool utf8,
+        IReadOnlyList<string> pathInSchema, ParquetWriteOptions options) =>
         new(physicalType, typeLength, order,
             floatingPointTotalOrder: options.FloatingPointOrder == FloatingPointColumnOrder.Ieee754TotalOrder,
             truncateLength: options.PageIndexTruncateLength,
-            utf8: valueType is StringType or LargeStringType or StringViewType,
+            utf8: utf8,
             writeColumnIndex: options.GetWriteStatistics(pathInSchema)
                 && physicalType != PhysicalType.Int96,
             recordsUnencodedBytes: RecordsUnencodedBytes(physicalType, options));
+
+    /// <summary>
+    /// Whether a column's values are UTF-8 text: the Arrow string types, which the schema annotates STRING. Their
+    /// bounds are shortened on code points, by the chunk statistics and the page index alike.
+    /// </summary>
+    private static bool IsUtf8(IArrowType valueType) =>
+        valueType is StringType or LargeStringType or StringViewType;
 
     /// <summary>
     /// Whether a chunk records its BYTE_ARRAY value bytes (SizeStatistics' unencoded_byte_array_data_bytes, #890):

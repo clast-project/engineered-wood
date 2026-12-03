@@ -308,7 +308,7 @@ public sealed class ParquetStatisticsAccessor
             PhysicalType.Int64 => DecodeInt64(bytes, logical, isMax),
             PhysicalType.Float => DecodeFloat(bytes),
             PhysicalType.Double => DecodeDouble(bytes),
-            PhysicalType.ByteArray => DecodeByteArray(bytes, logical),
+            PhysicalType.ByteArray => DecodeByteArray(bytes, logical, isMax),
             PhysicalType.FixedLenByteArray => DecodeFixedLenByteArray(desc, bytes, logical, isMax),
             // DecodeLowerBound and DecodeUpperBound route INT96 to Int96Bound, which needs both ends.
             PhysicalType.Int96 => null,
@@ -395,18 +395,42 @@ public sealed class ParquetStatisticsAccessor
         }
     }
 
-    private static LiteralValue? DecodeByteArray(byte[] bytes, LogicalType? logical)
+    private static LiteralValue? DecodeByteArray(byte[] bytes, LogicalType? logical, bool isMax)
     {
         return logical switch
         {
             LogicalType.StringType
                 or LogicalType.JsonType
-                or LogicalType.EnumType =>
-                LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes)),
+                or LogicalType.EnumType => DecodeUtf8Bound(bytes, isMax),
             LogicalType.DecimalType d =>
                 LiteralValue.HighPrecisionDecimalOf(BigEndianToBigInteger(bytes), d.Scale),
             _ => LiteralValue.Of(bytes),
         };
+    }
+
+    /// <summary>
+    /// Decodes a UTF-8 bound as text, when doing so keeps it a bound.
+    /// </summary>
+    /// <remarks>
+    /// <para>A writer that truncates at a byte count rather than on code points (EngineeredWood's own chunk
+    /// statistics until December 2026, and others) can leave a bound that is not valid UTF-8:
+    /// a minimum cut inside a character, or a maximum whose incremented byte is a lead or continuation
+    /// byte, followed by zero fill. Decoding such bytes leniently turns the bad sequence into U+FFFD, which
+    /// sorts above most of what it replaced, so a minimum moves UP past the values it stood for and a
+    /// matching row group is pruned.</para>
+    ///
+    /// <para>A minimum keeps its longest valid prefix: in byte order a prefix is no greater than the
+    /// bytes it came from, so it is still a lower bound, only a looser one. A maximum has no such cheap
+    /// rescue (dropping the bad bytes moves it down; rounding up depends on which byte was incremented),
+    /// so an invalid one is no upper bound at all. Losing a bound only costs pruning; a wrong one costs
+    /// rows.</para>
+    /// </remarks>
+    private static LiteralValue? DecodeUtf8Bound(byte[] bytes, bool isMax)
+    {
+        int valid = Data.PageIndexTruncation.ValidUtf8PrefixLength(bytes);
+        if (valid == bytes.Length)
+            return LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes));
+        return isMax ? null : (LiteralValue?)LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes, 0, valid));
     }
 
     private static LiteralValue? DecodeFixedLenByteArray(
