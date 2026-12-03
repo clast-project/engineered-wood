@@ -254,6 +254,107 @@ public sealed class RowLevelDmlTests : IDisposable
             metadata with { CurrentSnapshotId = metadata.Refs["b"].SnapshotId }, _catalog.Resolver, lineage: false));
     }
 
+    [Theory]
+    [InlineData(RowDeleteMode.CopyOnWrite)]
+    [InlineData(RowDeleteMode.DeletionVector)]
+    public async Task ClockWordsAreReadOnceForTheWholeOperation(RowDeleteMode mode)
+    {
+        // Three files, so the values and the filter are evaluated three times. Each operation pins its instant at
+        // 2001: a word it resolved names 2001, one left to the evaluator's per-batch fold names today.
+        var table = await CreateTwoFilesAsync(3, null, [1, 2], [3, 4]);
+        await table.AppendAsync([RowLevelRows.Batch([(5, "v5", null)])]);
+        var now = new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero);
+        Expression Now() => new FunctionCall("cast", [new LiteralExpression(LiteralValue.Of("now")), Lit("TIMESTAMP")]);
+
+        RowLevelOperation.TestNow.Value = now;
+        try
+        {
+            var updated = await table.UpdateAsync(IcebergExpressions.GreaterThanOrEqual("id", 1L),
+                [("v", new FunctionCall("cast", [Now(), Lit("STRING")]))], mode);
+            Assert.Equal(5L, updated.RowsAffected);
+            var values = (await RowsAsync(updated.Table, lineage: false)).Select(r => r.Substring(r.IndexOf(':') + 1)).ToList();
+            Assert.Single(values.Distinct());
+            Assert.StartsWith("2001-02-03", values[0]);
+
+            // The filter too: before 2010 at the pinned instant, so ids 1 and 3 go.
+            var before2010 = new ComparisonPredicate(Now(), ComparisonOperator.LessThan,
+                new FunctionCall("cast", [Lit("2010-01-01 00:00:00"), Lit("TIMESTAMP")]));
+            var deleted = await table.DeleteAsync(IcebergExpressions.And(before2010,
+                IcebergExpressions.Or(Eq("id", 1), Eq("id", 3))), mode);
+            Assert.Equal(2L, deleted.RowsAffected);
+        }
+        finally
+        {
+            RowLevelOperation.TestNow.Value = null;
+        }
+    }
+
+    [Theory]
+    [InlineData(RowDeleteMode.CopyOnWrite)]
+    [InlineData(RowDeleteMode.DeletionVector)]
+    public async Task AStructColumnTakesAStructOfItsType(RowDeleteMode mode)
+    {
+        // s and t have one shape (field ids aside); u names its first field differently. Each holds a fixed field,
+        // which the evaluator sees as binary.
+        NestedField Struct(int id, string name, int first, string firstName) => new(id, name,
+            new StructType([new NestedField(first, firstName, IcebergType.Int, false), new NestedField(first + 1, "f", IcebergType.Fixed(2), false)]), false);
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, false),
+            Struct(2, "s", 10, "a"), Struct(3, "t", 20, "a"), Struct(4, "u", 30, "b"),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        var fixedType = new Apache.Arrow.Types.FixedSizeBinaryType(2);
+        StructArray StructOf(string firstName, int[] ints, byte[][] bytes)
+        {
+            var type = new Apache.Arrow.Types.StructType(
+                [new Field(firstName, Apache.Arrow.Types.Int32Type.Default, true), new Field("f", fixedType, true)]);
+            var f = new Apache.Arrow.Arrays.FixedSizeBinaryArray(new ArrayData(
+                fixedType, bytes.Length, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes.SelectMany(b => b).ToArray())]));
+            return new StructArray(type, ints.Length, [new Int32Array.Builder().AppendRange(ints).Build(), f], ArrowBuffer.Empty, 0);
+        }
+        var s = StructOf("a", [1, 2], [[1, 1], [2, 2]]);
+        var t = StructOf("a", [7, 8], [[7, 7], [8, 8]]);
+        var u = StructOf("b", [9, 9], [[9, 9], [9, 9]]);
+        await table.AppendAsync([new RecordBatch(new Apache.Arrow.Schema(
+        [
+            new Field("id", Apache.Arrow.Types.Int64Type.Default, true),
+            new Field("s", s.Data.DataType, true), new Field("t", t.Data.DataType, true), new Field("u", u.Data.DataType, true),
+        ], null), [new Int64Array.Builder().Append(1).Append(2).Build(), s, t, u], 2)]);
+
+        async Task<List<string>> SAsync(Table at)
+        {
+            var plan = await new TableScan(at.Metadata, _catalog.Resolver).PlanFilesAsync();
+            var rows = new List<string>();
+            await foreach (var batch in new IcebergTableReader(at.Metadata, _catalog.Resolver).ReadAsync(plan))
+            {
+                using (batch)
+                {
+                    var ids = (Int64Array)batch.Column("id");
+                    var st = (StructArray)batch.Column("s");
+                    var a = (Int32Array)st.Fields[0];
+                    var f = (Apache.Arrow.Arrays.FixedSizeBinaryArray)st.Fields[1];
+                    for (int i = 0; i < batch.Length; i++)
+                        rows.Add(st.IsNull(i) ? $"{ids.GetValue(i)}:null" : $"{ids.GetValue(i)}:{a.GetValue(i)},{string.Join(".", f.GetBytes(i).ToArray())}");
+                }
+            }
+            return [.. rows.OrderBy(r => r, StringComparer.Ordinal)];
+        }
+
+        var same = await table.UpdateAsync(Eq("id", 2), [("s", new UnboundReference("s"))], mode);
+        Assert.Equal(["1:1,1.1", "2:2,2.2"], await SAsync(same.Table));
+        var other = await table.UpdateAsync(Eq("id", 1), [("s", new UnboundReference("t"))], mode);
+        Assert.Equal(["1:7,7.7", "2:2,2.2"], await SAsync(other.Table));
+        var cleared = await table.UpdateAsync(Eq("id", 2), [("s", new LiteralExpression(LiteralValue.Null))], mode);
+        Assert.Equal(["1:7,7.7", "2:null"], await SAsync(cleared.Table));
+
+        // A struct of another shape, or anything but a column or NULL, is refused, even when nothing matches.
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 99), [("s", new UnboundReference("u"))], mode));
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 99), [("s", Lit("x"))], mode));
+    }
+
     [Fact]
     public async Task ANestedValueIsNotStoredInAStringColumn()
     {

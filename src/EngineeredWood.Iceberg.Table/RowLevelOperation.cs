@@ -36,11 +36,24 @@ internal static class RowLevelOperation
     // Spark's rules, as the reader evaluates a residual.
     private static readonly ArrowRowEvaluator Evaluator = new(new SparkFunctionRegistry());
 
+    /// <summary>A test's instant for the clock words of the operations in this async flow; the wall clock when null.</summary>
+    internal static readonly AsyncLocal<DateTimeOffset?> TestNow = new();
+
     public static async Task<IcebergRowLevelResult> RunAsync(
         ICatalog catalog, TableIdentifier identifier, StorageResolver resolver, RowLevelCommand command,
         Predicate filter, IReadOnlyList<ColumnAssignment> assignments, RowDeleteMode? mode, IsolationLevel? isolation,
         string? branch, CommitRetryOptions? retry, CancellationToken cancellationToken)
     {
+        // Clock words (CAST('now' AS TIMESTAMP) and the like) name one instant for the whole operation, as Spark
+        // resolves them once per query: the evaluator would otherwise fold them per batch, so values stored in
+        // different files, and the rows the filter matches in each, would see different instants. The resolved filter
+        // is also the commit's conflict-detection filter.
+        var now = TestNow.Value ?? DateTimeOffset.UtcNow;
+        filter = SparkClockWords.Resolve(filter, now);
+        assignments = assignments
+            .Select(a => a is null ? a! : new ColumnAssignment(a.Column, SparkClockWords.Resolve(a.Value, now)))
+            .ToList();
+
         var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
         var metadata = table.Metadata;
         var chosenMode = Mode(metadata, command, mode);
@@ -422,6 +435,8 @@ internal static class RowLevelOperation
                         "are compared case-sensitively).", nameof(assignments));
                 if (!seen.Add(column.Id))
                     throw new ArgumentException($"UPDATE assigns column '{column.Name}' more than once.", nameof(assignments));
+                if (column.Type is NestedType)
+                    CheckNested(tableSchema, column, assignment.Value);
                 assigned.Add((column, assignment.Value));
             }
             _assigned = assigned;
@@ -432,6 +447,53 @@ internal static class RowLevelOperation
             using var empty = Empty(tableSchema);
             using var checkedEmpty = Apply(empty, positionColumn: -1);
         }
+
+        /// <summary>
+        /// A struct, list or map column takes NULL or a column of the same type (field ids aside): the evaluator
+        /// builds no nested values, and a struct it reads is positional (<see cref="ResidualEvaluation.View"/>), so
+        /// only a type known to be the column's own can be mapped back to it field by field.
+        /// </summary>
+        private static void CheckNested(Schema schema, NestedField column, Expression value)
+        {
+            if (value is LiteralExpression { Value.IsNull: true })
+                return;
+            if (value is UnboundReference reference)
+            {
+                var source = ResidualEvaluation.Field(reference.NameParts, schema.AsStruct());
+                if (source is null || SameShape(source.Type, column.Type))
+                    return; // an unknown name is reported when the values are bound
+                throw new ArgumentException(
+                    $"UPDATE cannot store column '{reference.Name}', of type {Describe(source.Type)}, in column " +
+                    $"'{column.Name}', of type {Describe(column.Type)}: Spark refuses it " +
+                    "(INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST).", "assignments");
+            }
+            throw new ArgumentException(
+                $"UPDATE's value for '{column.Name}', of type {Describe(column.Type)}, is {value}: a nested column can " +
+                "only be assigned NULL or a column of its own type.", "assignments");
+        }
+
+        /// <summary>Whether two Iceberg types are the same, names and optionality included, field ids not.</summary>
+        private static bool SameShape(IcebergType a, IcebergType b) => (a, b) switch
+        {
+            (StructType s, StructType t) => s.Fields.Count == t.Fields.Count && s.Fields.Zip(t.Fields, (f, g) =>
+                f.Name == g.Name && f.IsRequired == g.IsRequired && SameShape(f.Type, g.Type)).All(same => same),
+            (ListType s, ListType t) => s.ElementRequired == t.ElementRequired && SameShape(s.ElementType, t.ElementType),
+            (MapType s, MapType t) => s.ValueRequired == t.ValueRequired && SameShape(s.KeyType, t.KeyType)
+                && SameShape(s.ValueType, t.ValueType),
+            (NestedType, _) or (_, NestedType) => false,
+            _ => a == b,
+        };
+
+        /// <summary>The type as an error message names it, Iceberg's spelling where it has one.</summary>
+        private static string Describe(IcebergType type) => type switch
+        {
+            StructType s => $"struct<{string.Join(", ", s.Fields.Select(f => $"{f.Name}: {Describe(f.Type)}"))}>",
+            ListType l => $"list<{Describe(l.ElementType)}>",
+            MapType m => $"map<{Describe(m.KeyType)}, {Describe(m.ValueType)}>",
+            FixedType f => $"fixed[{f.Length}]",
+            DecimalType d => $"decimal({d.Precision}, {d.Scale})",
+            _ => type.GetType().Name.Replace("Type", "").ToLowerInvariant(),
+        };
 
         /// <summary>Resolves the values against <paramref name="readSchema"/>, the rows they are computed over.</summary>
         public void Bind(Schema readSchema)
@@ -483,7 +545,7 @@ internal static class RowLevelOperation
                     IArrowArray stored;
                     try
                     {
-                        stored = Store(computed, column);
+                        stored = Store(computed, column, rows.Schema.GetFieldByIndex(index).DataType);
                     }
                     catch
                     {
@@ -541,14 +603,15 @@ internal static class RowLevelOperation
         /// timestamp column. Anything else is refused, as Spark refuses it with
         /// <c>INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST</c>.
         /// </summary>
-        private static IArrowArray Store(IArrowArray value, NestedField column)
+        private static IArrowArray Store(IArrowArray value, NestedField column, A.IArrowType target)
         {
-            var target = IcebergArrowSchema.ToArrowType(column.Type);
             var source = value.Data.DataType;
             if (source.TypeId == A.ArrowTypeId.Null)
                 return ArrowCompute.MakeNullArray(target, value.Length);
             if (SameType(source, target))
                 return value;
+            if (column.Type is StructType && source is A.StructType)
+                return Unview(value, column.Type, target);
             // The evaluator sees a fixed or uuid column as binary (ResidualEvaluation.View); its own values go back.
             if (target is A.FixedSizeBinaryType fixedType && source is A.BinaryType)
                 return ToFixed((BinaryArray)value, fixedType, column);
@@ -619,7 +682,7 @@ internal static class RowLevelOperation
             };
         }
 
-        private static IArrowArray ToFixed(BinaryArray value, A.FixedSizeBinaryType type, NestedField column)
+        private static IArrowArray ToFixed(BinaryArray value, A.FixedSizeBinaryType type, NestedField? column)
         {
             int width = type.ByteWidth;
             var values = new byte[checked(value.Length * width)];
@@ -635,14 +698,57 @@ internal static class RowLevelOperation
                 var bytes = value.GetBytes(i);
                 if (bytes.Length != width)
                     throw new ArgumentException(
-                        $"UPDATE cannot store a {bytes.Length}-byte value in column '{column.Name}', of type " +
-                        $"{column.Type}, which holds {width} bytes.", "assignments");
+                        $"UPDATE cannot store a {bytes.Length}-byte value in column '{column?.Name}', of type " +
+                        $"{column?.Type}, which holds {width} bytes.", "assignments");
                 bytes.CopyTo(values.AsSpan(i * width));
                 validity[i / 8] |= (byte)(1 << (i % 8));
             }
             return ArrowArrayFactory.BuildArray(new ArrayData(
                 type, value.Length, nulls, 0,
                 [nulls == 0 ? ArrowBuffer.Empty : new ArrowBuffer(validity), new ArrowBuffer(values)]));
+        }
+
+        /// <summary>
+        /// A struct column's value as the evaluator read it (positional field names, and fixed or uuid fields as
+        /// binary: <see cref="ResidualEvaluation.View"/>) as a new array of the column's own type,
+        /// <paramref name="target"/>. <see cref="CheckNested"/> has made sure it is a column of that type.
+        /// </summary>
+        private static IArrowArray Unview(IArrowArray value, IcebergType type, A.IArrowType target)
+        {
+            // The mapped array shares the view's buffers, which the batch it was read from owns; a copy is this
+            // method's own.
+            var mapped = ArrowArrayFactory.BuildArray(UnviewData(value.Data, type, target));
+            var batch = new RecordBatch(new Apache.Arrow.Schema([new Field("v", target, true)], null), [mapped], value.Length);
+            using var copy = ArrowCompute.Take(batch, batch.Schema, Enumerable.Range(0, value.Length).ToList());
+            var column = copy.Column(0);
+            var owned = Share(column);
+            if (!SameType(owned.Data.DataType, target))
+            {
+                owned.Dispose();
+                throw new NotSupportedException(
+                    $"UPDATE cannot yet store a struct value in a column of type {target}.");
+            }
+            return owned;
+        }
+
+        private static ArrayData UnviewData(ArrayData data, IcebergType type, A.IArrowType target)
+        {
+            switch (type)
+            {
+                case StructType { Fields.Count: > 0 } st when target is A.StructType ts && data.DataType is A.StructType:
+                {
+                    // Children are unsliced; the parent's offset still applies to them.
+                    var children = new ArrayData[data.Children.Length];
+                    for (int i = 0; i < children.Length; i++)
+                        children[i] = UnviewData(data.Children[i], st.Fields[i].Type, ts.Fields[i].DataType);
+                    return new ArrayData(ts, data.Length, data.NullCount, data.Offset, data.Buffers, children);
+                }
+                case FixedType or UuidType when target is A.FixedSizeBinaryType fixedType && data.DataType is A.BinaryType:
+                    // Copied out of the binary view, whatever its offsets, at the child's own positions.
+                    return ToFixed((BinaryArray)ArrowArrayFactory.BuildArray(data), fixedType, null).Data;
+                default:
+                    return data;
+            }
         }
 
         /// <summary>Whether two Arrow types are the same, field names and nullability included, field metadata not.</summary>
