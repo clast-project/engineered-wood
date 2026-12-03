@@ -11,6 +11,7 @@ using EngineeredWood.DeltaLake.Table.ChangeDataFeed;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -214,7 +215,7 @@ public class CdfChangeFileCountTests : IDisposable
             WhenMatched =
             [
                 MergeAction.Delete.When(Ex.Equal(UnboundReference.FromParts(["source", "category"]), Ex.Lit("c1"))),
-                MergeAction.UpdateSet(new MergeAssignment("value", Ex.Lit("x"))),
+                MergeAction.UpdateSet(new ColumnAssignment("value", Ex.Lit("x"))),
             ],
         });
 

@@ -6,6 +6,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 

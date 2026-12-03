@@ -6,6 +6,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -154,7 +155,7 @@ public class ClockWordsOnceTests : IDisposable
                 WhenMatched =
                 [
                     // Before Now: moved to Now + 2 days, a value whose clock word is read at the same instant.
-                    MergeAction.UpdateSet(new MergeAssignment("ts",
+                    MergeAction.UpdateSet(new ColumnAssignment("ts",
                         SparkSqlParser.ParseExpression("CAST('tomorrow' AS TIMESTAMP)")))
                         .When(SparkSqlParser.ParsePredicate("target.ts < CAST('now' AS TIMESTAMP)")),
                 ],

@@ -4,6 +4,7 @@
 using Apache.Arrow;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Schema;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table;
 

@@ -8,6 +8,7 @@ using Apache.Arrow.Scalars.Variant;
 using Apache.Arrow.Types;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 

@@ -106,6 +106,13 @@ public abstract class SnapshotProducer
     /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
     private protected abstract void ValidateInputs();
 
+    /// <summary>
+    /// Whether a change that adds and removes nothing commits, as an empty snapshot, rather than being refused as a
+    /// mistake. Java commits one; Spark's row-level DELETE and UPDATE do when they match no row, and so does
+    /// <c>IcebergTable</c>'s.
+    /// </summary>
+    internal bool CommitsEmptyChange { get; set; }
+
     /// <summary>The data files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
 
@@ -187,7 +194,8 @@ public abstract class SnapshotProducer
         if (current is null) throw new ArgumentNullException(nameof(current));
 
         // Refuse before writing anything.
-        ValidateInputs();
+        if (!CommitsEmptyChange)
+            ValidateInputs();
         _applied = true;
         // A change is for one table: a name that now holds another (dropped and re-created) does not get its files.
         _tableUuid ??= current.TableUuid;

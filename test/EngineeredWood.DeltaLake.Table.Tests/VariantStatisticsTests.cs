@@ -14,6 +14,7 @@ using EngineeredWood.DeltaLake.Table.Stats;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
+using EngineeredWood.TableFormat;
 using ParquetLogicalType = EngineeredWood.Parquet.Metadata.LogicalType;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;

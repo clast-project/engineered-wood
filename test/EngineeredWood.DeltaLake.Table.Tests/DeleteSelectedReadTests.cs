@@ -8,6 +8,7 @@ using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 using X = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;

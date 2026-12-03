@@ -15,6 +15,7 @@ using EngineeredWood.Encodings;
 using EngineeredWood.IO;
 using EngineeredWood.Parquet;
 using EngineeredWood.Scans;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table;
 

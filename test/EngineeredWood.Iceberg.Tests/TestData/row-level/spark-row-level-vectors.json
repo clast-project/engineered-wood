@@ -1,0 +1,3060 @@
+{
+ "spark": "4.1.2",
+ "iceberg": "1.12.0",
+ "scenarios": [
+  {
+   "format_version": 2,
+   "mode": "copy-on-write",
+   "command": "DELETE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "2"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "0",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "1"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "1",
+      "manifests-created": "1",
+      "manifests-kept": "0",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "0",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "0"
+     },
+     "next_row_id": null,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "format_version": 2,
+   "mode": "copy-on-write",
+   "command": "UPDATE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "6",
+      "manifests-created": "2",
+      "manifests-kept": "1",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3!"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "6",
+      "manifests-created": "2",
+      "manifests-kept": "1",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1!"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3!"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 2,
+   "mode": "merge-on-read",
+   "command": "DELETE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "2",
+      "added-position-delete-files": "2",
+      "added-position-deletes": "4",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "4",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "5",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "6",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "format_version": 2,
+   "mode": "merge-on-read",
+   "command": "UPDATE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "2",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "4",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "2",
+      "total-records": "10"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "2",
+      "added-position-delete-files": "2",
+      "added-position-deletes": "4",
+      "added-records": "4",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "5",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "5",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "6",
+      "total-records": "14"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "2",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "3",
+      "manifests-kept": "6",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "6",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "7",
+      "total-records": "15"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3!"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "3",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "3",
+      "manifests-kept": "8",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "removed-delete-files": "1",
+      "removed-position-delete-files": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "7",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "8",
+      "total-records": "16"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1!"
+      },
+      {
+       "id": 2,
+       "v": "v2!"
+      },
+      {
+       "id": 3,
+       "v": "v3!"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11!"
+      },
+      {
+       "id": 20,
+       "v": "v20!"
+      },
+      {
+       "id": 21,
+       "v": "v21!"
+      },
+      {
+       "id": 22,
+       "v": "v22!"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "copy-on-write",
+   "command": "DELETE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "2"
+     },
+     "next_row_id": 10,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "0",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "1"
+     },
+     "next_row_id": 11,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "1",
+      "manifests-created": "1",
+      "manifests-kept": "0",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "0",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "0"
+     },
+     "next_row_id": 11,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "copy-on-write",
+   "command": "UPDATE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 10,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 16,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "6",
+      "manifests-created": "2",
+      "manifests-kept": "1",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 22,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3!",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 8
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "6",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "6",
+      "manifests-created": "2",
+      "manifests-kept": "1",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 28,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1!",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 9
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3!",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 8
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "merge-on-read",
+   "command": "DELETE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "delete",
+     "summary": {
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "4",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "4",
+      "total-records": "6"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "removed-delete-files": "1",
+      "removed-dvs": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "5",
+      "total-records": "6"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "1",
+      "operation": "delete",
+      "removed-delete-files": "1",
+      "removed-dvs": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "2",
+      "total-delete-files": "2",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "6",
+      "total-records": "6"
+     },
+     "next_row_id": 8,
+     "rows": []
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "merge-on-read",
+   "command": "UPDATE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing-by-stats-only",
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-file-B",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "2",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "4",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "2",
+      "total-records": "10"
+     },
+     "next_row_id": 10,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "whole-C-and-part-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "4",
+      "added-records": "4",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "5",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "total-data-files": "5",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "6",
+      "total-records": "14"
+     },
+     "next_row_id": 14,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "part-of-A-again",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "2",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "3",
+      "manifests-kept": "6",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "removed-delete-files": "1",
+      "removed-dvs": "1",
+      "removed-position-deletes": "1",
+      "total-data-files": "6",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "7",
+      "total-records": "15"
+     },
+     "next_row_id": 15,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3!",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 8
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "rest-of-A",
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "3",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "3",
+      "manifests-kept": "8",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "removed-delete-files": "1",
+      "removed-dvs": "1",
+      "removed-position-deletes": "2",
+      "total-data-files": "7",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "8",
+      "total-records": "16"
+     },
+     "next_row_id": 16,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1!",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 9
+      },
+      {
+       "id": 2,
+       "v": "v2!",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3!",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 8
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 11,
+       "v": "v11!",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 20,
+       "v": "v20!",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 21,
+       "v": "v21!",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 22,
+       "v": "v22!",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

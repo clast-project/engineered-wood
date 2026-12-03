@@ -1,6 +1,8 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.TableFormat;
+
 namespace EngineeredWood.DeltaLake.Table;
 
 /// <summary>What a <see cref="MergeAction"/> does to the row its clause applies to.</summary>
@@ -17,11 +19,14 @@ public enum MergeActionKind
 }
 
 /// <summary>
-/// One assignment of an <see cref="MergeAction.UpdateSet"/> or <see cref="MergeAction.InsertValues"/>: the table
-/// column <see cref="Column"/> gets the value of <see cref="Value"/>.
+/// A clause of a MERGE: the action it takes and an optional condition (<see cref="When"/>); see
+/// <see cref="MergeOptions"/>. Built from the static members, which correspond to Spark's <c>UPDATE SET *</c>,
+/// <c>UPDATE SET c = source.c, ...</c>, <c>UPDATE SET c = expression, ...</c>, <c>DELETE</c>, <c>INSERT *</c>,
+/// <c>INSERT (c, ...) VALUES (source.c, ...)</c> and <c>INSERT (c, ...) VALUES (expression, ...)</c>.
 /// </summary>
 /// <remarks>
-/// <para>The value names the target row's columns as <c>target.c</c> and the source row's as <c>source.c</c>,
+/// <para>An assignment (<see cref="ColumnAssignment"/>) names a top-level column, compared ignoring case as Spark
+/// does. Its value names the target row's columns as <c>target.c</c> and the source row's as <c>source.c</c>,
 /// as a clause condition does (see <see cref="MergeOptions"/>). An insert sees only the source row, and a
 /// not-matched-by-source update only the target row. Every assignment of an action reads the row as it was
 /// before the action: <c>SET a = b, b = a</c> swaps them.</para>
@@ -30,41 +35,10 @@ public enum MergeActionKind
 /// the column cannot hold is <c>DELTA_CAST_OVERFLOW_IN_TABLE_WRITE</c>. A <c>timestamp_ntz</c>, struct, array or
 /// map column takes only a value already of its type.</para>
 /// </remarks>
-public sealed class MergeAssignment
-{
-    /// <summary>Assigns <paramref name="value"/> to the table column <paramref name="column"/>.</summary>
-    public MergeAssignment(string column, Expressions.Expression value)
-    {
-        if (string.IsNullOrEmpty(column))
-            throw new ArgumentException("A column name cannot be null or empty.", nameof(column));
-        Column = column;
-        Value = value ?? throw new ArgumentNullException(nameof(value));
-    }
-
-    /// <summary>The table column assigned: a top-level column, by name, compared ignoring case as Spark does.</summary>
-    public string Column { get; }
-
-    /// <summary>The value assigned to it.</summary>
-    public Expressions.Expression Value { get; }
-
-    /// <summary>Lets an assignment be written as a tuple: <c>("count", expression)</c>.</summary>
-    public static implicit operator MergeAssignment((string Column, Expressions.Expression Value) assignment) =>
-        new(assignment.Column, assignment.Value);
-
-    /// <inheritdoc/>
-    public override string ToString() => $"{Column} = {Value}";
-}
-
-/// <summary>
-/// A clause of a MERGE: the action it takes and an optional condition (<see cref="When"/>); see
-/// <see cref="MergeOptions"/>. Built from the static members, which correspond to Spark's <c>UPDATE SET *</c>,
-/// <c>UPDATE SET c = source.c, ...</c>, <c>UPDATE SET c = expression, ...</c>, <c>DELETE</c>, <c>INSERT *</c>,
-/// <c>INSERT (c, ...) VALUES (source.c, ...)</c> and <c>INSERT (c, ...) VALUES (expression, ...)</c>.
-/// </summary>
 public sealed class MergeAction
 {
     private MergeAction(
-        MergeActionKind kind, IReadOnlyList<string>? columns, IReadOnlyList<MergeAssignment>? assignments,
+        MergeActionKind kind, IReadOnlyList<string>? columns, IReadOnlyList<ColumnAssignment>? assignments,
         Expressions.Predicate? condition)
     {
         Kind = kind;
@@ -82,7 +56,7 @@ public sealed class MergeAction
 
     /// <summary>For an <see cref="UpdateSet"/> or <see cref="InsertValues"/>, its assignments, in order; null
     /// otherwise.</summary>
-    public IReadOnlyList<MergeAssignment>? Assignments { get; }
+    public IReadOnlyList<ColumnAssignment>? Assignments { get; }
 
     /// <summary>The condition that must be TRUE for this clause to apply, or null for an unconditional clause.
     /// Set with <see cref="When"/>.</summary>
@@ -121,9 +95,9 @@ public sealed class MergeAction
     /// <summary>
     /// Sets each assignment's column to its value (<c>UPDATE SET c = expression, ...</c>); the other columns keep
     /// the target row's values. A matched update's values may read both rows, a not-matched-by-source update's only
-    /// the target row. See <see cref="MergeAssignment"/>.
+    /// the target row. See <see cref="ColumnAssignment"/>.
     /// </summary>
-    public static MergeAction UpdateSet(params MergeAssignment[] assignments) =>
+    public static MergeAction UpdateSet(params ColumnAssignment[] assignments) =>
         new(MergeActionKind.Update, null, CheckAssignments(assignments, "An update must set",
             "DELTA_CONFLICT_SET_COLUMN: the update sets"), null);
 
@@ -147,9 +121,9 @@ public sealed class MergeAction
     /// <summary>
     /// Inserts a row whose columns are the assignments' values (<c>INSERT (c, ...) VALUES (expression, ...)</c>),
     /// which may read only the source row. The other columns are written as an append writes a column it omits:
-    /// NULL, or the generated or identity value. See <see cref="MergeAssignment"/>.
+    /// NULL, or the generated or identity value. See <see cref="ColumnAssignment"/>.
     /// </summary>
-    public static MergeAction InsertValues(params MergeAssignment[] assignments) =>
+    public static MergeAction InsertValues(params ColumnAssignment[] assignments) =>
         new(MergeActionKind.Insert, null, CheckAssignments(assignments, "An insert must write",
             "DELTA_DUPLICATE_COLUMNS_ON_INSERT: the insert writes"), null);
 
@@ -170,7 +144,7 @@ public sealed class MergeAction
     }
 
     // Column names compare ignoring case, as Spark resolves them: SET a = 1, A = 2 sets one column twice.
-    private static MergeAssignment[] CheckAssignments(MergeAssignment[] assignments, string what, string twice)
+    private static ColumnAssignment[] CheckAssignments(ColumnAssignment[] assignments, string what, string twice)
     {
         if (assignments is null)
             throw new ArgumentNullException(nameof(assignments));
@@ -208,7 +182,7 @@ public sealed class MergeAction
 /// (a matched or not-matched-by-source target row is kept as it is, an unmatched source row is not inserted).
 /// As in Spark, only the last clause of a kind may be unconditional.</para>
 ///
-/// <para><b>Conditions and values.</b> A condition, or an assigned value (<see cref="MergeAssignment"/>), names
+/// <para><b>Conditions and values.</b> A condition, or an assigned value (<see cref="ColumnAssignment"/>), names
 /// the target row's columns as <c>target.c</c> and the source row's as <c>source.c</c> (references with those two
 /// parts, as <see cref="Expressions.UnboundReference.FromParts"/> builds them or the SQL parser parses
 /// <c>source.c</c>). A column name only one side has may also be written bare. A not-matched clause sees only the

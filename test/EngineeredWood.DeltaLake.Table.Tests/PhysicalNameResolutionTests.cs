@@ -12,6 +12,7 @@ using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.DeltaLake.Snapshot;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using ArrowStructType = Apache.Arrow.Types.StructType;
 using DeltaStructType = EngineeredWood.DeltaLake.Schema.StructType;
 using Ex = EngineeredWood.Expressions.Expressions;

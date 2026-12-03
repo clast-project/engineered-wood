@@ -7,6 +7,7 @@ using EngineeredWood.Arrow;
 using EngineeredWood.DeltaLake.ChangeDataFeed;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 

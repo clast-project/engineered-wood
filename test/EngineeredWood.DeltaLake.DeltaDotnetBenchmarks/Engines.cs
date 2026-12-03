@@ -9,6 +9,7 @@ using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO;
+using EngineeredWood.TableFormat;
 using DdRestoreOptions = DeltaLake.Table.RestoreOptions;
 using DdSaveMode = DeltaLake.Table.SaveMode;
 using EwDeltaTable = EngineeredWood.DeltaLake.Table.DeltaTable;
