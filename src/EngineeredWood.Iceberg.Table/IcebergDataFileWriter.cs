@@ -284,6 +284,24 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
                 "An earlier write failed, and may have discarded rows of open files; dispose the writer.", _fault);
     }
 
+    /// <summary>
+    /// The Parquet writer's options for delete files: each <c>write.delete.parquet.*</c> property, else its
+    /// <c>write.parquet.*</c> one, as Iceberg Java's <c>Parquet.DeleteWriteBuilder</c> falls back.
+    /// </summary>
+    internal static ParquetWriteOptions DeleteParquetOptions(IReadOnlyDictionary<string, string> properties)
+    {
+        const string deletePrefix = "write.delete.parquet.";
+        var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in properties)
+            merged[property.Key] = property.Value;
+        foreach (var property in properties)
+        {
+            if (property.Key.StartsWith(deletePrefix, StringComparison.Ordinal))
+                merged["write.parquet." + property.Key.Substring(deletePrefix.Length)] = property.Value;
+        }
+        return ParquetOptions(merged);
+    }
+
     /// <summary>The Parquet writer's options under the table's <c>write.parquet.*</c> properties.</summary>
     private static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties)
     {

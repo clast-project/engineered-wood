@@ -88,6 +88,75 @@ public sealed partial class IcebergSparkInteropTests
         IcebergSpark.CommitOnTop(_warehouse, scenario);
     }
 
+    /// <summary>
+    /// EW deletes two more rows from a data file of Spark's v2 table that Spark already deleted from (#1104), with
+    /// <see cref="IcebergPositionDeleteWriter"/>. The file has Spark's file-scoped position deletes; EW's one file holds
+    /// their rows and the two new ones, in the same partition directory as Spark's, and the commit removes Spark's.
+    /// Spark reads every row it read before but the two, lists EW's file as the data file's only delete file, with no
+    /// <c>referenced_data_file</c>, and commits on top.
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsEwsPositionDeletesMergedWithItsOwn()
+    {
+        const string scenario = "v2_posdel";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var fs = new LocationFileSystem(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        Assert.Equal(2, target.Metadata.FormatVersion);
+
+        var plan = await new TableScan(target.Metadata, catalog.Resolver).PlanFilesAsync();
+        var task = plan.Tasks.Where(t => t.Deletes.Count > 0).OrderBy(t => t.File.FilePath, StringComparer.Ordinal).First();
+        string dataPath = task.File.FilePath;
+        var sparkDeletes = task.Deletes.Select(d => d.File).ToList();
+        // Spark's default granularity is file: each of its delete files names this data file by its file_path bounds.
+        Assert.All(sparkDeletes, d => Assert.Null(d.ReferencedDataFile));
+        Assert.All(sparkDeletes, d => Assert.Equal(dataPath, Planning.DeleteIndex.ReferencedDataFile(d)));
+        // Compared resolved: the table location spells file:///C:/..., while Spark's Hadoop file system records the
+        // files it writes as file:/C:/....
+        string Directory(string path)
+        {
+            string resolved = catalog.Resolver.Resolve(path).Path;
+            return resolved.Substring(0, resolved.LastIndexOf('/'));
+        }
+        Assert.Contains("/part=", Directory(dataPath));
+        Assert.All(sparkDeletes, d => Assert.Equal(Directory(dataPath), Directory(d.FilePath)));
+
+        var ids = await IdsByPositionAsync(fs, dataPath);
+        var existing = await PositionDeletes.ReadAsync(sparkDeletes, dataPath, catalog.Resolver, default);
+        long alreadyDeleted = existing!.Count;
+        Assert.True(alreadyDeleted > 0);
+        long[] positions = Enumerable.Range(0, ids.Count).Select(p => (long)p).Where(p => !existing.Contains(p)).Take(2).ToArray();
+        var deletedIds = positions.Select(p => ids[(int)p]).ToHashSet();
+
+        var writer = new IcebergPositionDeleteWriter(target.Metadata, catalog.Resolver);
+        writer.Delete(task, positions);
+        var result = await writer.CompleteAsync();
+        var mine = Assert.Single(result.DeleteFiles);
+        Assert.Equal(alreadyDeleted + 2, mine.RecordCount);
+        Assert.Equal(Directory(dataPath), Directory(mine.FilePath));
+        Assert.Equal(sparkDeletes.Select(d => d.FilePath).OrderBy(p => p), result.RewrittenDeleteFiles.Select(d => d.FilePath).OrderBy(p => p));
+
+        var delta = new RowDelta(catalog.Resolver).BasedOn(target.Metadata).AddDeletes(mine);
+        foreach (var old in result.RewrittenDeleteFiles)
+            delta.RemoveDeletes(old);
+        await delta.CommitAsync(catalog, Target);
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        AssertSameRows(Items(before, "rows").Where(r => !deletedIds.Contains(r.GetProperty("id").GetInt64())), Items(after, "rows"));
+        var deleteFiles = Items(after, "files").Where(f => f.GetProperty("content").GetInt32() == 1).ToList();
+        var sparkSees = Assert.Single(deleteFiles, f => f.GetProperty("file_path").GetString() == mine.FilePath);
+        Assert.Equal(mine.RecordCount, sparkSees.GetProperty("record_count").GetInt64());
+        Assert.True(!sparkSees.TryGetProperty("referenced_data_file", out var referenced)
+            || referenced.ValueKind == System.Text.Json.JsonValueKind.Null);
+        Assert.DoesNotContain(deleteFiles, f => sparkDeletes.Any(d => d.FilePath == f.GetProperty("file_path").GetString()));
+
+        IcebergSpark.CommitOnTop(_warehouse, scenario);
+    }
+
     private static async Task<List<long>> IdsByPositionAsync(ITableFileSystem fs, string path)
     {
         var ids = new List<long>();
