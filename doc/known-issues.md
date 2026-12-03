@@ -1003,7 +1003,10 @@ manifest EW rewrote. Remaining gaps:
   - **Assignment typing is Spark's ANSI store assignment**: a number to any numeric column (overflow
     throws `OverflowException`), any primitive to a string, a date or timestamp to a date or
     timestamp; anything else is refused when the call starts, even if no row matches.
-  - **Limits:** no MERGE yet; no nested-field assignment; a value cannot yet be stored in a
+  - **Clock words** (`CAST('now' AS TIMESTAMP)` and the like) are read once per operation, as Spark reads
+    them once per query, for the filter and every assigned value.
+  - **Limits:** no MERGE yet; only top-level columns are assigned, and a struct, list or map column
+    takes only NULL or a column of its own type (field ids aside); a value cannot yet be stored in a
     `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
     equality deletes are applied but never written.
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
