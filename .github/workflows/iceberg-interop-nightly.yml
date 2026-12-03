@@ -10,9 +10,13 @@ on:
   workflow_dispatch:
   # Validated on any PR that changes this job or its driver, so the first proof an edit works is not
   # a failing nightly. That includes the shared runner, which owns the probe and the serve protocol.
+  # Also on any PR that changes the REST client: Spark is the only reference engine its Spark case
+  # (Rest/RestInteropTests.cs) exercises it against, and the per-commit REST tier runs pyiceberg and
+  # DuckDB only.
   pull_request:
     paths:
       - '.github/workflows/iceberg-interop-nightly.yml'
+      - 'src/EngineeredWood.Iceberg.Rest/**'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/iceberg_spark_driver.py'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/IcebergSpark*.cs'
       - 'test/EngineeredWood.Iceberg.Tests/Rest/RestFixture.cs'
