@@ -19,7 +19,7 @@ namespace EngineeredWood.Iceberg;
 /// <para>The history must reach the starting snapshot: an expired snapshot between it and the head, or a start that
 /// is not an ancestor of the head, is refused. The starting snapshot itself may have been expired, so long as the
 /// first snapshot after it is still there. With no starting snapshot, the whole history is checked.</para>
-/// <para>These are the checks Java's overwrite and delete use. Row-level changes (#956) add their own on top.</para>
+/// <para>These are the checks Java's overwrite, delete and row delta use.</para>
 /// </summary>
 internal sealed class ConflictValidator
 {
@@ -27,6 +27,9 @@ internal sealed class ConflictValidator
     private static readonly HashSet<string> AddedFilesOperations = new(StringComparer.Ordinal) { "append", "overwrite" };
     private static readonly HashSet<string> DeletedFilesOperations = new(StringComparer.Ordinal) { "overwrite", "replace", "delete" };
     private static readonly HashSet<string> AddedDeleteFilesOperations = new(StringComparer.Ordinal) { "overwrite", "delete" };
+    private static readonly HashSet<string> DataFilesExistOperations = new(StringComparer.Ordinal) { "overwrite", "replace", "delete" };
+    private static readonly HashSet<string> DataFilesExistSkipDeleteOperations = new(StringComparer.Ordinal) { "overwrite", "replace" };
+    private static readonly HashSet<string> AddedDVsOperations = new(StringComparer.Ordinal) { "overwrite", "delete", "replace" };
 
     private readonly ITableFileSystem _fs;
     private readonly TableMetadata _current;
@@ -44,6 +47,78 @@ internal sealed class ConflictValidator
         _parent = parent;
         _startingSnapshotId = startingSnapshotId;
     }
+
+    /// <summary>Whether the branch has a snapshot: with none, there is no history to check.</summary>
+    public bool HasParent => _parent is not null;
+
+    /// <summary>
+    /// <c>BaseRowDelta.validate</c>'s precheck: the starting snapshot must be the branch head or one of its ancestors
+    /// that the table still holds. An expired start is refused, where the overwrite checks accept one whose first
+    /// child is kept. Java throws <c>IllegalArgumentException</c>; this throws <see cref="CommitValidationException"/>,
+    /// which is final in the same way.
+    /// </summary>
+    public void ThrowIfStartNotAncestor()
+    {
+        if (_parent is null || _startingSnapshotId is not { } start)
+            return;
+        for (var snapshot = _parent; snapshot is not null;
+             snapshot = snapshot.ParentSnapshotId is { } parentId
+                 ? _current.Snapshots.FirstOrDefault(s => s.SnapshotId == parentId)
+                 : null)
+        {
+            if (snapshot.SnapshotId == start)
+                return;
+        }
+        throw new CommitValidationException(
+            $"Snapshot {Format(start)} is not an ancestor of {Format(_parent.SnapshotId)}");
+    }
+
+    /// <summary>
+    /// Java's <c>validateDataFilesExist</c>: refuses when a snapshot since the start removed one of
+    /// <paramref name="locations"/>, as an <c>overwrite</c> or <c>replace</c>, or with
+    /// <paramref name="includeDeletes"/> (<c>validateDeletedFiles</c>) as a <c>delete</c> too. A removed file that
+    /// cannot hold a row matching <paramref name="filter"/> does not count.
+    /// </summary>
+    public async ValueTask ValidateDataFilesExistAsync(
+        HashSet<string> locations, bool includeDeletes, Predicate filter, CancellationToken ct)
+    {
+        var operations = includeDeletes ? DataFilesExistOperations : DataFilesExistSkipDeleteOperations;
+        var removed = await DataEntriesAsync(operations, ManifestEntryStatus.Deleted, filter, ct).ConfigureAwait(false);
+        var missing = removed.Where(f => locations.Contains(f.FilePath)).ToList();
+        if (missing.Count > 0)
+            throw new CommitValidationException($"Cannot commit, missing data files: {Paths(missing)}");
+    }
+
+    /// <summary>
+    /// Java's <c>validateAddedDVs</c>, without its conflict filter: refuses when a snapshot since the start added a
+    /// deletion vector, still live in the manifest that added it, for one of <paramref name="dataFiles"/>, which the
+    /// change adds deletion vectors for. Java prunes by the conflict filter, and so misses a deletion vector outside it
+    /// (apache/iceberg#15966), leaving the data file with two: no scan can read that table.
+    /// </summary>
+    public async ValueTask ValidateAddedDVsAsync(HashSet<string> dataFiles, CancellationToken ct)
+    {
+        if (_parent is null || dataFiles.Count == 0)
+            return;
+        var history = await HistoryAsync(AddedDVsOperations, ManifestContent.Deletes, ct).ConfigureAwait(false);
+        foreach (var (snapshot, manifest) in history.Manifests)
+        {
+            if (manifest.AddedDataFilesCount == 0)
+                continue;
+            foreach (var entry in await ReadAsync(snapshot, manifest, null, ct).ConfigureAwait(false))
+            {
+                var file = entry.DataFile;
+                if (entry.Status != ManifestEntryStatus.Deleted && entry.SnapshotId is { } id && history.SnapshotIds.Contains(id)
+                    && SnapshotProducer.IsDeletionVector(file) && dataFiles.Contains(file.ReferencedDataFile!))
+                    throw new CommitValidationException(
+                        $"Found concurrently added DV for {file.ReferencedDataFile}: {DvDescription(file)}");
+            }
+        }
+    }
+
+    /// <summary>A deletion vector as Java's <c>ContentFileUtil.dvDesc</c> describes it.</summary>
+    internal static string DvDescription(DataFile dv) =>
+        $"DV{{location={dv.FilePath}, offset={dv.ContentOffset}, length={dv.ContentSizeInBytes}, " +
+        $"referencedDataFile={dv.ReferencedDataFile}}}";
 
     /// <summary>
     /// Java's <c>validateAddedDataFiles</c>: refuses when a snapshot since the start added a data file that may hold a

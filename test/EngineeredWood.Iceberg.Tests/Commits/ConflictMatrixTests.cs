@@ -21,7 +21,7 @@ namespace EngineeredWood.Iceberg.Tests.Commits;
 /// <para>One divergence is intended: EW refuses to remove a named file the table no longer holds at every level, where
 /// Java with no validation ignores it (and commits, say, a rewrite of a file a concurrent delete removed).</para>
 /// </summary>
-public class ConflictMatrixTests : IDisposable
+public partial class ConflictMatrixTests : IDisposable
 {
     private const string Data = "s3://bucket/db/t/data/";
     internal static readonly Schema TableSchema = new(0, [
@@ -54,19 +54,23 @@ public class ConflictMatrixTests : IDisposable
 
     // ── The vectors ──
 
-    private static readonly Lazy<List<JsonElement>> Vectors = new(() =>
+    private static readonly Lazy<List<JsonElement>> Vectors = new(() => Load("conflict-vectors.json"));
+
+    private static List<JsonElement> Load(string name)
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "conflicts", "conflict-vectors.json");
+        var path = Path.Combine(AppContext.BaseDirectory, "TestData", "conflicts", name);
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         return doc.RootElement.EnumerateArray().Select(e => e.Clone()).ToList();
-    });
+    }
 
-    public static TheoryData<int, string> Scenarios()
+    public static TheoryData<int, string> Scenarios() => ScenariosOf(Vectors.Value);
+
+    private static TheoryData<int, string> ScenariosOf(List<JsonElement> vectors)
     {
         var data = new TheoryData<int, string>();
-        for (int i = 0; i < Vectors.Value.Count; i++)
+        for (int i = 0; i < vectors.Count; i++)
         {
-            var v = Vectors.Value[i];
+            var v = vectors[i];
             data.Add(i, $"v{v.GetProperty("formatVersion").GetInt32()} {v.GetProperty("concurrent").GetString()} then " +
                 $"{v.GetProperty("operation").GetString()} ({v.GetProperty("isolation").GetString()})");
         }
@@ -92,13 +96,8 @@ public class ConflictMatrixTests : IDisposable
         string concurrent = v.GetProperty("concurrent").GetString()!;
         string operation = v.GetProperty("operation").GetString()!;
         string isolation = v.GetProperty("isolation").GetString()!;
-        string javaOutcome = v.GetProperty("outcome").GetString()!;
 
-        var catalog = TestCatalogs.FileSystem(_fs);
-        await catalog.CreateNamespaceAsync(_ns);
-        await catalog.CreateTableAsync(_id, TableSchema, Spec, properties: TestCatalogs.FormatVersion(version));
-        var table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
-        long s0 = table.Metadata.CurrentSnapshotId!.Value;
+        var (catalog, s0) = await CreateTableAsync(version);
 
         long? start = s0;
         Exception? error = null;
@@ -115,12 +114,39 @@ public class ConflictMatrixTests : IDisposable
             error = e;
         }
 
-        table = await catalog.LoadTableAsync(_id);
-        if (IntendedDivergence(concurrent, operation, isolation))
+        await AssertLikeJavaAsync(catalog, v, scenario, error,
+            IntendedDivergence(concurrent, operation, isolation) ? "missing" : null);
+    }
+
+    private async Task<(ValidatingFileSystemCatalog Catalog, long S0)> CreateTableAsync(int version)
+    {
+        var catalog = TestCatalogs.FileSystem(_fs);
+        await catalog.CreateNamespaceAsync(_ns);
+        await catalog.CreateTableAsync(_id, TableSchema, Spec, properties: TestCatalogs.FormatVersion(version));
+        var table = await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(catalog, _id);
+        return (catalog, table.Metadata.CurrentSnapshotId!.Value);
+    }
+
+    /// <summary>
+    /// Requires Java's outcome: the same kind of refusal, or the same summary and live files. Where EW diverges on
+    /// purpose, <paramref name="divergence"/> names what EW does instead: the kind of its refusal where Java committed,
+    /// or "committed" where Java refused.
+    /// </summary>
+    private async Task AssertLikeJavaAsync(ICatalog catalog, JsonElement v, string scenario, Exception? error, string? divergence)
+    {
+        string javaOutcome = v.GetProperty("outcome").GetString()!;
+        var table = await catalog.LoadTableAsync(_id);
+        if (divergence == "committed")
+        {
+            Assert.Equal("refused", javaOutcome);
+            Assert.True(error is null, $"{scenario}: expected EW to commit where Java refused: {error?.Message}");
+            return;
+        }
+        if (divergence is not null)
         {
             Assert.Equal("committed", javaOutcome);
-            Assert.True(error is not null, $"{scenario}: expected EW to refuse to remove a file the table no longer holds.");
-            Assert.Equal("missing", Kind(error!.Message));
+            Assert.True(error is not null, $"{scenario}: expected EW to refuse ({divergence}) where Java committed.");
+            Assert.Equal(divergence, Kind(error!.Message));
             return;
         }
 
@@ -162,6 +188,11 @@ public class ConflictMatrixTests : IDisposable
           || message.StartsWith("Cannot remove files the table does not contain", StringComparison.Ordinal) ? "missing"
         : message.StartsWith("Cannot delete file where some, but not all, rows match", StringComparison.Ordinal) ? "partial"
         : message.StartsWith("Cannot determine history", StringComparison.Ordinal) ? "history"
+        : message.StartsWith("Cannot commit, missing data files", StringComparison.Ordinal) ? "missing-data"
+        : message.StartsWith("Found concurrently added DV", StringComparison.Ordinal)
+          || message.StartsWith("Cannot add a deletion vector for", StringComparison.Ordinal) ? "dv"
+        : message.StartsWith("Cannot delete data files", StringComparison.Ordinal) ? "referenced-removed"
+        : message.StartsWith("Snapshot ", StringComparison.Ordinal) && message.Contains(" is not an ancestor of ") ? "not-ancestor"
         : "other: " + message;
 
     private static List<string> Names(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToList();
@@ -384,11 +415,14 @@ public class ConflictMatrixTests : IDisposable
     };
 
     /// <summary>Two deleted positions of the named data file: a deletion vector in v3, a Parquet position delete in v2.</summary>
-    internal static DataFile PositionDelete(int version, string dataFile, int p) => version >= 3
+    internal static DataFile PositionDelete(int version, string dataFile, int p) => PositionDelete(version, "", dataFile, p);
+
+    /// <summary>As above, named dv{prefix}-{dataFile}.puffin or pos{prefix}-{dataFile}.parquet.</summary>
+    internal static DataFile PositionDelete(int version, string prefix, string dataFile, int p) => version >= 3
         ? new()
         {
             Content = FileContent.PositionDeletes,
-            FilePath = Data + "dv-" + dataFile + ".puffin",
+            FilePath = Data + "dv" + prefix + "-" + dataFile + ".puffin",
             FileFormat = FileFormat.Puffin,
             RecordCount = 2,
             FileSizeInBytes = 500,
@@ -400,7 +434,7 @@ public class ConflictMatrixTests : IDisposable
         : new()
         {
             Content = FileContent.PositionDeletes,
-            FilePath = Data + "pos-" + dataFile + ".parquet",
+            FilePath = Data + "pos" + prefix + "-" + dataFile + ".parquet",
             FileFormat = FileFormat.Parquet,
             RecordCount = 2,
             FileSizeInBytes = 600,

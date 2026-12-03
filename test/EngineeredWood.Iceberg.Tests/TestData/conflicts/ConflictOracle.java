@@ -182,6 +182,7 @@ public class ConflictOracle {
   static final String[] ROW_DELTA_SPECIALS = {
     "rd-replace-dv", "rd-replace-dv-concurrent", "rd-start-expired", "rd-intermediate-expired", "rd-start-not-ancestor",
     "rd-no-start-snapshot", "rd-concurrent-replace", "rd-remove-referenced", "rd-two-dvs-narrow-filter",
+    "rd-dv-then-delete",
   };
 
   static void rowDeltaMain() {
@@ -391,12 +392,21 @@ public class ConflictOracle {
         table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
         table.refresh();
         long start = table.currentSnapshot().snapshotId();
-        table.newRowDelta().addDeletes(positionDelete(version, "c", "f1", 1)).removeDeletes(positionDelete(version, "f1", 1)).commit();
+        // Java refuses to replace a DV without a starting snapshot (it finds the old one in the whole history).
+        table.newRowDelta().addDeletes(positionDelete(version, "c", "f1", 1)).removeDeletes(positionDelete(version, "f1", 1))
+            .validateFromSnapshot(start).commit();
         return start;
       }
       case "rd-concurrent-replace" -> {
         // A compaction (operation "replace") rewrites f1, which the change adds a delete for.
         table.newRewrite().deleteFile(f1()).addFile(data("f1c", 1, 10, 1, 10)).commit();
+        return s0;
+      }
+      case "rd-dv-then-delete" -> {
+        // Another writer adds a delete for f1, then a third deletes f1 (and with it, in v3, the DV): the change's
+        // delete for f1 conflicts with a DV the table no longer holds.
+        table.newRowDelta().addDeletes(positionDelete(version, "f1", 1)).commit();
+        table.newDelete().deleteFile(f1()).commit();
         return s0;
       }
       case "rd-two-dvs-narrow-filter" -> {
@@ -479,7 +489,7 @@ public class ConflictOracle {
       case "overwrite-filter-always-false" -> "overwrite-filter-false";
       case "rd-replace-dv", "rd-replace-dv-concurrent" -> "rowdelta-replace-dv-f1";
       case "rd-start-expired", "rd-intermediate-expired", "rd-start-not-ancestor", "rd-no-start-snapshot",
-          "rd-concurrent-replace" -> "rowdelta-dv-f1";
+          "rd-concurrent-replace", "rd-dv-then-delete" -> "rowdelta-dv-f1";
       case "rd-remove-referenced" -> "rowdelta-remove-referenced";
       case "rd-two-dvs-narrow-filter" -> "rowdelta-dv-f1-f3-cdf-p1";
       default -> throw new IllegalArgumentException(name);

@@ -126,7 +126,7 @@ public abstract class SnapshotProducer
     private protected virtual Predicate? DeleteFilter => null;
 
     /// <summary>The conflict checks the change asked for, or null for none.</summary>
-    private protected virtual OverwriteValidation? Validation => null;
+    private protected virtual CommitValidation? Validation => null;
 
     /// <summary>
     /// Refuses to change what the change holds once it has been applied: an attempt's manifests are reused by the
@@ -452,6 +452,11 @@ public abstract class SnapshotProducer
     ///   <item>A delete file goes when the change names it, when the filter matches all of its rows, when it is a
     ///   deletion vector of a data file this commit removes, or (in a merging commit) when its data sequence number is
     ///   below every remaining data manifest's, so that it applies to nothing.</item>
+    ///   <item>A deletion vector the change adds is refused if the table would be left with another live one for the
+    ///   same data file: one the change neither removes nor drops. The spec allows one per data file, and a scan refuses
+    ///   a table with two. This checks the table rather than the history, so it needs no starting snapshot and no
+    ///   conflict filter; it reads every delete manifest with live files. (Java checks only the history since the
+    ///   start, pruned by the conflict filter: see <see cref="RowDeltaValidation"/>.)</item>
     ///   <item>A named file the table does not hold is refused: the change was planned against a state another
     ///   writer has since changed, and retrying cannot help.</item>
     /// </list>
@@ -551,6 +556,8 @@ public abstract class SnapshotProducer
         }
 
         // Delete manifests.
+        var dvTargets = new HashSet<string>(
+            AddedDeleteFiles.Where(IsDeletionVector).Select(d => d.ReferencedDataFile!), StringComparer.Ordinal);
         for (int i = 0; i < manifests.Count; i++)
         {
             var manifest = manifests[i];
@@ -559,7 +566,7 @@ public abstract class SnapshotProducer
             bool byFilter = filter is not null && filter.MayMatch(manifest);
             bool aged = minDataSequenceNumber is { } m && manifest.MinSequenceNumber < m;
             bool dangling = IsMerging && removedDataPaths.Count > 0;
-            if (namedDeletes.Count == 0 && !byFilter && !aged && !dangling)
+            if (namedDeletes.Count == 0 && !byFilter && !aged && !dangling && dvTargets.Count == 0)
                 continue;
 
             var read = await ReadForRewriteAsync(current, parent!, manifest, ct).ConfigureAwait(false);
@@ -588,6 +595,11 @@ public abstract class SnapshotProducer
                 }
                 if (drop)
                     drops.Drop(i, j);
+                else if (IsDeletionVector(file) && dvTargets.Contains(file.ReferencedDataFile!))
+                    throw new CommitValidationException(
+                        $"Cannot add a deletion vector for {file.ReferencedDataFile}: the table already holds one, " +
+                        $"{ConflictValidator.DvDescription(file)}, which the change does not remove. A data file has " +
+                        "at most one: merge the new deletes into it and remove it in the same change.");
             }
         }
 
@@ -815,6 +827,11 @@ public abstract class SnapshotProducer
         StorageLocation.Parse(metadata.Location).Combine("metadata").ToString();
 
     private const string DvKeySeparator = "\u0000";
+
+    /// <summary>Whether <paramref name="file"/> is a deletion vector (Java's <c>ContentFileUtil.isDV</c>: a Puffin
+    /// position delete), which applies to the one data file it references.</summary>
+    internal static bool IsDeletionVector(DataFile file) =>
+        file.Content == FileContent.PositionDeletes && file.FileFormat == FileFormat.Puffin && file.ReferencedDataFile is not null;
 
     /// <summary>
     /// How a change names a file to remove. Several deletion vectors can share one Puffin file, each at its own

@@ -12,14 +12,8 @@ namespace EngineeredWood.Iceberg;
 /// <see cref="DeleteFiles"/>, whose checks are an overwrite's with nothing added (as Spark's copy-on-write DELETE
 /// commits one).
 /// </summary>
-internal sealed class OverwriteValidation
+internal sealed class OverwriteValidation : CommitValidation
 {
-    /// <summary>The snapshot the change read (<c>validateFromSnapshot</c>); null checks the whole history.</summary>
-    public long? StartingSnapshotId { get; set; }
-
-    /// <summary>The rows the change read (<c>conflictDetectionFilter</c>).</summary>
-    public Predicate? ConflictDetectionFilter { get; set; }
-
     /// <summary><c>validateNoConflictingData</c>.</summary>
     public bool NoConflictingData { get; set; }
 
@@ -41,16 +35,9 @@ internal sealed class OverwriteValidation
     /// <summary>Whether a check reads the history since the starting snapshot.</summary>
     public bool ChecksHistory => NoConflictingData || NoConflictingDeletes;
 
-    /// <summary>
-    /// Runs the checks asked for, in Java's order.
-    /// </summary>
-    /// <param name="validator">Reads the history since the starting snapshot.</param>
-    /// <param name="rowFilter">The rows the change deletes by filter, bound to the table; null when it deletes none
-    /// that way.</param>
-    /// <param name="removed">The data files the change removes by name, as the table holds them.</param>
-    /// <param name="added">The data files the change adds, each under its spec.</param>
-    /// <param name="ct">Cancellation token.</param>
-    public async ValueTask ValidateAsync(
+    public override bool IsActive => ChecksHistory || AddedFilesMatchOverwriteFilter;
+
+    public override async ValueTask ValidateAsync(
         ConflictValidator validator, RowFilter? rowFilter, IReadOnlyList<TrackedFile> removed,
         IReadOnlyList<TrackedFile> added, CancellationToken ct)
     {
