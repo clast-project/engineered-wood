@@ -453,21 +453,31 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// </summary>
     private RecordBatch ShredAndCheck(RecordBatch batch)
     {
-        batch = ApplyVariantShredding(batch);
-
         if (_arrowSchema is null)
         {
             // Converted before anything is captured: a batch the converter refuses leaves the writer as it was, rather
-            // than with an Arrow schema and no Parquet schema to go with it.
-            var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
-            _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
-            _parquetSchema = parquetSchema;
-            _arrowSchema = batch.Schema;
+            // than with an Arrow schema and no Parquet schema to go with it. That includes the shredding decision
+            // PrepareBatch took from it: kept, it applied to the next first batch instead of one taken from that
+            // batch, and one taken from a batch with no variant column shredded nothing (#1101 review).
+            try
+            {
+                batch = ApplyVariantShredding(batch);
+                var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
+                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
+                _parquetSchema = parquetSchema;
+                _arrowSchema = batch.Schema;
+            }
+            catch
+            {
+                _variantShredDecisions = null;
+                throw;
+            }
         }
         else
         {
             // Every later row group is encoded against the captured schema, so one of another shape would be
             // written as silently wrong data. Checked before anything of this row group is written.
+            batch = ApplyVariantShredding(batch);
             RowGroupSchemaCheck.EnsureMatches(_arrowSchema, batch);
         }
 

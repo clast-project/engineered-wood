@@ -206,4 +206,57 @@ public class BufferedVariantShreddingTests : IDisposable
         Assert.Single(layouts);
         Assert.Contains("typed_value", layouts[0], StringComparison.Ordinal);
     }
+
+    // A first batch the schema converter refuses must not leave its shredding decision behind: decided from a batch
+    // with no variant column it is empty, and the variant batch written after it went out unshredded (#1101 review).
+    [Theory]
+    [InlineData(Writer.RowGroup, Shredding.Declared)]
+    [InlineData(Writer.RowGroup, Shredding.Inferred)]
+    [InlineData(Writer.Batch, Shredding.Declared)]
+    [InlineData(Writer.Batch, Shredding.Inferred)]
+    [InlineData(Writer.Buffered, Shredding.Declared)]
+    [InlineData(Writer.Buffered, Shredding.Inferred)]
+    public async Task ARefusedFirstBatch_LeavesNoShreddingDecisionBehind(Writer writer, Shredding shredding)
+    {
+        var refusedType = new Apache.Arrow.Types.LargeListType(Apache.Arrow.Types.Int32Type.Default);
+        var refused = new RecordBatch(
+            new Apache.Arrow.Schema([new Field("id", refusedType, true)], null),
+            [new LargeListArray(refusedType, 1, new ArrowBuffer.Builder<long>().Append(0).Append(1).Build(),
+                new Int32Array.Builder().Append(1).Build(), ArrowBuffer.Empty, 0, 0)],
+            1);
+        var batch = Batches()[0];
+
+        string path = Path.Combine(_tempDir, Guid.NewGuid().ToString("N") + ".parquet");
+        await using (var file = new LocalSequentialFile(path))
+        {
+            if (writer == Writer.Buffered)
+            {
+                await using var w = new BufferedParquetWriter(file, ownsFile: false, Options(shredding));
+                await Assert.ThrowsAsync<NotSupportedException>(async () => await w.AppendAsync(refused));
+                await w.AppendAsync(batch);
+                await w.CloseAsync();
+            }
+            else
+            {
+                await using var w = new ParquetFileWriter(file, ownsFile: false, Options(shredding));
+                if (writer == Writer.RowGroup)
+                {
+                    await Assert.ThrowsAsync<NotSupportedException>(async () => await w.WriteRowGroupAsync(refused));
+                    await w.WriteRowGroupAsync(batch);
+                }
+                else
+                {
+                    await Assert.ThrowsAsync<NotSupportedException>(async () => await w.WriteBatchAsync(refused));
+                    await w.WriteBatchAsync(batch);
+                }
+                await w.CloseAsync();
+            }
+        }
+
+        var (reference, referenceRows) = await ReadAsync(await WriteAsync(Writer.RowGroup, Options(shredding), [batch]));
+        var (meta, rows) = await ReadAsync(path);
+        Assert.Contains(meta.Schema, e => e.Name == "typed_value");
+        Assert.Equal(Layout(reference), Layout(meta));
+        Assert.Equal(referenceRows, rows);
+    }
 }
