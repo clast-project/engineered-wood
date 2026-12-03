@@ -359,7 +359,15 @@ public sealed class ParquetStatisticsAccessor
         {
             case LogicalType.DateType:
 #if NET6_0_OR_GREATER
-                return LiteralValue.Of(DateOnly.FromDayNumber(EpochDays + v));
+            {
+                // DATE is any signed INT32 day count; DateOnly holds years 1 to 9999. A bound outside that is no
+                // bound (as for TimestampLiteral): FromDayNumber would throw and fail the whole filtered read.
+                // Widened first: EpochDays + int.MaxValue overflows an int.
+                long dayNumber = (long)EpochDays + v;
+                return dayNumber >= 0 && dayNumber <= DateOnly.MaxValue.DayNumber
+                    ? (LiteralValue?)LiteralValue.Of(DateOnly.FromDayNumber((int)dayNumber))
+                    : null;
+            }
 #else
                 return LiteralValue.Of((long)v);
 #endif
@@ -369,7 +377,11 @@ public sealed class ParquetStatisticsAccessor
                 return LiteralValue.HighPrecisionDecimalOf(new BigInteger(v), d.Scale);
 #if NET6_0_OR_GREATER
             case LogicalType.TimeType t when t.Unit == TimeUnit.Millis:
-                return LiteralValue.Of(new TimeOnly(v * TimeSpan.TicksPerMillisecond));
+                // A time of day outside [0, 24h) is malformed, and a bound holding one is no bound; TimeOnly
+                // would throw on it.
+                return v >= 0 && v < MillisPerDay
+                    ? (LiteralValue?)LiteralValue.Of(new TimeOnly(v * TimeSpan.TicksPerMillisecond))
+                    : null;
 #endif
             default:
                 return LiteralValue.Of(v);
@@ -391,8 +403,15 @@ public sealed class ParquetStatisticsAccessor
                 return TimestampLiteral(new BigInteger(v), ts, isMax);
 #if NET6_0_OR_GREATER
             case LogicalType.TimeType t when t.Unit == TimeUnit.Micros:
-                return LiteralValue.Of(new TimeOnly(v * 10)); // micros → ticks (10 ticks per us), exact
+                // Range-checked before scaling, as for TIME_MILLIS; checking v * 10 could overflow.
+                return v >= 0 && v < MillisPerDay * 1000
+                    ? (LiteralValue?)LiteralValue.Of(new TimeOnly(v * 10)) // micros → ticks (10 ticks per us), exact
+                    : null;
             case LogicalType.TimeType t when t.Unit == TimeUnit.Nanos:
+                // Outside one day it is malformed and no bound. Clamping it, as the in-day case below does,
+                // would move a malformed maximum DOWN to the end of the day and prune the rows it stood for.
+                if (v < 0 || v >= MillisPerDay * 1_000_000)
+                    return null;
                 // 100 ns per tick, so this is the one TIME unit that cannot be exact. Round outward, then
                 // clamp: rounding the last nanoseconds of a day up would leave TimeOnly's range, and its
                 // maximum is still a sound outward bound.
@@ -528,6 +547,8 @@ public sealed class ParquetStatisticsAccessor
 
     /// <summary>Days from .NET epoch (0001-01-01) to Unix epoch (1970-01-01).</summary>
     private const int EpochDays = 719_162;
+
+    private const long MillisPerDay = 86_400_000;
 
     private static BigInteger BigEndianToBigInteger(byte[] bytes)
     {

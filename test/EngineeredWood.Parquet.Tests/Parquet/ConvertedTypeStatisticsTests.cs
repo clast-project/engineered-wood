@@ -335,6 +335,107 @@ public class ConvertedTypeStatisticsTests : IDisposable
             Assert.Equal(1, await CountMatchesAsync(path, Ex.Equal("x", value)));
     }
 
+#if NET6_0_OR_GREATER
+    // ───── Bounds .NET cannot represent ─────
+
+    /// <summary>Days from 1970-01-01 to one day before 0001-01-01 and one day after 9999-12-31.</summary>
+    private const int DayBeforeDateOnlyMin = -719_163;
+    private const int DayAfterDateOnlyMax = 2_932_897;
+
+    /// <summary>
+    /// A DATE is any signed INT32 count of days, but <see cref="DateOnly"/> covers years 1 to 9999. A bound outside
+    /// that range is no bound: decoding it used to throw from <see cref="DateOnly.FromDayNumber"/> and fail the
+    /// whole filtered read, though the row group also held a matching, representable date.
+    /// </summary>
+    [Theory]
+    [InlineData(DayBeforeDateOnlyMin, true)]
+    [InlineData(DayBeforeDateOnlyMin, false)]
+    [InlineData(DayAfterDateOnlyMax, true)]
+    [InlineData(DayAfterDateOnlyMax, false)]
+    [InlineData(int.MinValue, true)]
+    [InlineData(int.MaxValue, true)]
+    public async Task DateBoundOutsideDateOnly_IsNoBound_AndTheReadKeepsItsRows(int extremeDay, bool strip)
+    {
+        var bytes = new byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, extremeDay);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4), 0); // 1970-01-01
+        var date = new Date32Array(new ArrayData(Date32Type.Default, 2, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer(bytes)]));
+        string path = await WriteAsync(Columns(("d", date)), rowsPerGroup: 2, pageIndex: true);
+        if (strip)
+            StripToConvertedTypes(path);
+
+        var (min, max) = await BoundsAsync(path, "d");
+        Assert.Null(extremeDay < 0 ? min : max);
+
+        var epoch = LiteralValue.Of(new DateOnly(1970, 1, 1));
+        foreach (var predicate in new Predicate[] { Ex.Equal("d", epoch), Ex.GreaterThanOrEqual("d", epoch), Ex.LessThanOrEqual("d", epoch) })
+        {
+            Assert.All((await CandidateRowGroupsAsync(path, predicate)).Cast<bool>(), Assert.True);
+            Assert.Equal(2, (await ReadAllAsync(path, predicate, usePageIndex: true)).Sum(b => b.Length));
+        }
+    }
+
+    /// <summary>
+    /// A TIME value outside one day is malformed, and a bound holding one is no bound: <see cref="TimeOnly"/>'s
+    /// constructor used to throw on it and fail the read.
+    /// </summary>
+    [Theory]
+    [InlineData(-1L, true)]
+    [InlineData(-1L, false)]
+    [InlineData(86_400_000L, true)]
+    [InlineData(86_400_000L, false)]
+    public async Task TimeMillisBoundOutsideADay_IsNoBound_AndTheReadKeepsItsRows(long extremeMillis, bool strip)
+    {
+        var time = new Time32Array.Builder(new Time32Type(Apache.Arrow.Types.TimeUnit.Millisecond))
+            .Append((int)extremeMillis).Append(1000).Build();
+        await AssertTimeBoundDroppedAsync(time, extremeMillis < 0, strip, new TimeOnly(0, 0, 1));
+    }
+
+    [Theory]
+    [InlineData(-1L, true)]
+    [InlineData(86_400_000_000L, false)]
+    [InlineData(long.MaxValue, true)]
+    [InlineData(long.MinValue, false)]
+    public async Task TimeMicrosBoundOutsideADay_IsNoBound_AndTheReadKeepsItsRows(long extremeMicros, bool strip)
+    {
+        var time = new Time64Array.Builder(new Time64Type(Apache.Arrow.Types.TimeUnit.Microsecond))
+            .Append(extremeMicros).Append(1_000_000L).Build();
+        await AssertTimeBoundDroppedAsync(time, extremeMicros < 0, strip, new TimeOnly(0, 0, 1));
+    }
+
+    /// <summary>
+    /// TIME_NANOS (logical only; there is no converted type) used to CLAMP an out-of-day bound into the day, which
+    /// moves a malformed maximum down below the value it stood for. Now it is no bound, like the other units.
+    /// </summary>
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(86_400_000_000_000L)]
+    [InlineData(long.MaxValue)]
+    public async Task TimeNanosBoundOutsideADay_IsNoBound_AndTheReadKeepsItsRows(long extremeNanos)
+    {
+        var time = new Time64Array.Builder(new Time64Type(Apache.Arrow.Types.TimeUnit.Nanosecond))
+            .Append(extremeNanos).Append(1_000_000_000L).Build();
+        await AssertTimeBoundDroppedAsync(time, extremeNanos < 0, strip: false, new TimeOnly(0, 0, 1));
+    }
+
+    private async Task AssertTimeBoundDroppedAsync(IArrowArray time, bool extremeIsMin, bool strip, TimeOnly present)
+    {
+        string path = await WriteAsync(Columns(("t", time)), rowsPerGroup: 2, pageIndex: true);
+        if (strip)
+            StripToConvertedTypes(path);
+
+        var (min, max) = await BoundsAsync(path, "t");
+        Assert.Null(extremeIsMin ? min : max);
+
+        var literal = LiteralValue.Of(present);
+        foreach (var predicate in new Predicate[] { Ex.Equal("t", literal), Ex.GreaterThanOrEqual("t", literal), Ex.LessThanOrEqual("t", literal) })
+        {
+            Assert.All((await CandidateRowGroupsAsync(path, predicate)).Cast<bool>(), Assert.True);
+            Assert.Equal(2, (await ReadAllAsync(path, predicate, usePageIndex: true)).Sum(b => b.Length));
+        }
+    }
+#endif
+
     // ───── What a converted type derives ─────
 
     [Theory]
