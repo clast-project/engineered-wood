@@ -23,6 +23,20 @@ namespace EngineeredWood.Iceberg.Data;
 /// as is a column the schema does not have. New rows leave the row lineage columns out, for readers to inherit. A
 /// column's Arrow type must be the one <see cref="IcebergArrowSchema"/> reads its Iceberg type as: nothing is cast.
 /// Variant, geometry, geography and unknown columns are not written yet.</para>
+/// <para><b>Row lineage.</b> A writer created with <c>rowLineage</c> rewrites a v3 table's existing rows (a
+/// copy-on-write rewrite, or the rows a merge-on-read UPDATE or MERGE moves). Its batches may then also hold
+/// <c>_row_id</c> and <c>_last_updated_sequence_number</c> (<see cref="MetadataColumns"/>), matched like any column. Each
+/// file stores them as optional longs after the table's columns, as Iceberg Java's Spark writer does. Read the rows
+/// with both columns (<see cref="IcebergTableReader"/> fills in inherited values), then write:</para>
+/// <list type="bullet">
+/// <item>an unchanged row with both values as read;</item>
+/// <item>a modified row with its <c>_row_id</c> and a null <c>_last_updated_sequence_number</c>, which readers take to be the
+/// committing snapshot's;</item>
+/// <item>an inserted row with both null, so it inherits an id from the file's <c>first_row_id</c>.</item>
+/// </list>
+/// <para>A row with a sequence number but no <c>_row_id</c> is refused. Both columns get metrics under the table's
+/// default metrics mode, as Java builds its metrics config from the table. A file this writer adds takes ids for all
+/// its rows when committed, as in Java, so the snapshot's <c>added-rows</c> counts the rewritten rows too.</para>
 /// <para><b>Partitions.</b> Each row goes to a file of its partition under the table's default spec, whose transforms
 /// (identity, bucket, truncate, year, month, day, hour and void) are evaluated as Iceberg Java evaluates them. A
 /// partition's files go in the directory Java's <c>PartitionSpec.partitionToPath</c> names, under
@@ -78,13 +92,20 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     /// <param name="metadata">The table: its current schema, default partition spec, location and properties.</param>
     /// <param name="resolver">Resolves the absolute locations the files are written at.</param>
     /// <param name="maxOpenFiles">How many files may be open at once, one per partition being written.</param>
+    /// <param name="rowLineage">
+    /// Whether the rows carry their row lineage, <c>_row_id</c> and <c>_last_updated_sequence_number</c>: a rewrite of
+    /// a v3 table's existing rows. See the remarks.
+    /// </param>
     /// <exception cref="NotSupportedException">The table is encrypted, its default spec has a transform this writer
     /// cannot evaluate, its schema has a type it does not write yet, or a write property asks for what it does not
     /// do.</exception>
     /// <exception cref="ArgumentException">A partition field's source column is missing, nested in a list or a map, or
     /// does not take the field's transform, or a write property has a value that does not parse.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxOpenFiles"/> is not positive.</exception>
-    public IcebergDataFileWriter(TableMetadata metadata, StorageResolver resolver, int maxOpenFiles = DefaultMaxOpenFiles)
+    /// <exception cref="ArgumentException"><paramref name="rowLineage"/> is set for a table before format version 3,
+    /// which has no row lineage.</exception>
+    public IcebergDataFileWriter(
+        TableMetadata metadata, StorageResolver resolver, int maxOpenFiles = DefaultMaxOpenFiles, bool rowLineage = false)
     {
         _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
         if (resolver is null)
@@ -94,6 +115,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         _maxOpenFiles = maxOpenFiles;
         if (metadata.IsEncrypted)
             throw new NotSupportedException("The table is encrypted; this writer does not write encrypted data files.");
+        if (rowLineage && metadata.FormatVersion < 3)
+            throw new ArgumentException(
+                $"The table is format version {metadata.FormatVersion}; row lineage needs format version 3.", nameof(rowLineage));
 
         var schema = metadata.Schemas.FirstOrDefault(s => s.SchemaId == metadata.CurrentSchemaId)
             ?? throw new InvalidDataException($"The table's current schema {metadata.CurrentSchemaId} is not among its schemas.");
@@ -102,9 +126,10 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         var sortOrder = metadata.SortOrders.FirstOrDefault(o => o.OrderId == metadata.DefaultSortOrderId);
 
         _fs = new LocationFileSystem(resolver);
-        _schema = new WriteSchema(schema);
+        _schema = new WriteSchema(schema, rowLineage);
         _partitions = new PartitionKeys(metadata, schema, _spec);
-        _metrics = new FileMetrics(schema, MetricsConfig.From(metadata.Properties, schema, sortOrder));
+        // Modes come from the table's schema, as Java's MetricsConfig.forTable does; the lineage columns take the default.
+        _metrics = new FileMetrics(_schema.FileSchema, MetricsConfig.From(metadata.Properties, schema, sortOrder));
 
         var properties = metadata.Properties;
         _dataLocation = DataLocations.For(metadata);
