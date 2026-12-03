@@ -967,8 +967,26 @@ manifest EW rewrote. Remaining gaps:
     - **`DeleteFiles` can opt in to the overwrite checks.** Java's `DeleteFiles` has no
       isolation. The opt-in checks are the ones Java's `OverwriteFiles` runs when it adds
       nothing, which is how Spark commits a copy-on-write DELETE.
-  - **Not done yet.** `RowDelta`'s own checks (conflicting DVs, referenced files still present)
-    come with #956.
+- **`RowDelta` conflict validation follows Java's `BaseRowDelta` (#1105).**
+  - **Opt-in, as in Java.** `ValidateFromSnapshot`, `ConflictDetectionFilter`,
+    `ValidateDataFilesExist`, `ValidateDeletedFiles`, `ValidateNoConflictingDataFiles` and
+    `ValidateNoConflictingDeleteFiles`. `WithIsolation(level, RowLevelCommand)` turns them on as
+    Spark's merge-on-read write does: an UPDATE or MERGE also checks concurrent deletes, a DELETE
+    does not. `Commits/ConflictMatrixTests` replays `TestData/conflicts/rowdelta-vectors.json`
+    (`ConflictOracle.java rowdelta`).
+  - **An expired starting snapshot is refused**, as Java's `RowDelta` refuses it. `OverwriteFiles`
+    accepts one whose first child is kept, as Java's overwrite does.
+  - **Deviations from Java:**
+    - **One deletion vector per data file, checked against the table.** A DV is refused when the
+      table would be left with another for the same data file, with or without any option. Java
+      checks only the history, so without `validateFromSnapshot` it refuses to replace a DV, and
+      fails every DV commit once a snapshot has expired. EW commits both.
+    - **The conflict filter does not narrow the DV checks.** Java 1.12 prunes its concurrent-DV
+      check by the filter, and can commit two DVs for one data file, which no scan can read
+      (apache/iceberg#15966, apache/iceberg#17206).
+    - **Two DVs for one data file in one change are refused** when added. Java merges them.
+    - **A file to remove that the table no longer holds is refused at every level**, as for
+      overwrites. Java ignores it unless `validateDeletedFiles` is on.
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
   `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync`/`DeleteAsync` remove a data
   file only when its partition, or its column metrics, prove that every row matches.

@@ -322,6 +322,21 @@ public class RowDeltaRetryTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOlderDeletionVectorARivalCarriedIntoANewManifest_IsNoConflict()
+    {
+        // f1's and f2's DVs share a manifest. The rival removes f2's, rewriting the manifest, so f1's is an EXISTING
+        // entry of a manifest added since the start; it was added before the start, and the change replaces it.
+        var (catalog, _) = await CreateAsync();
+        var t = await new RowDelta(_resolver).AddDeletes(Dv("", "f1", 1)).AddDeletes(Dv("", "f2", 1)).CommitAsync(catalog, _id);
+        long start = t.Metadata.CurrentSnapshotId!.Value;
+        var delta = new RowDelta(_resolver).AddDeletes(Dv("y", "f1", 1)).RemoveDeletes(Dv("", "f1", 1))
+            .ValidateFromSnapshot(start).ValidateDataFilesExist([F1Path]).WithIsolation(IsolationLevel.Snapshot, RowLevelCommand.Delete);
+
+        await AssertCommitsOnRetryAsync(catalog, delta, Rival(() => new RowDelta(_resolver).RemoveDeletes(Dv("", "f2", 1))));
+        Assert.Equal(["dvy-f1.puffin"], await LiveDeletesAsync(catalog));
+    }
+
+    [Fact]
     public void TwoDeletionVectorsForOneDataFile_AreRefusedWhenAdded()
     {
         var delta = new RowDelta(_resolver).AddDeletes(Dv("x", "f1", 1));
