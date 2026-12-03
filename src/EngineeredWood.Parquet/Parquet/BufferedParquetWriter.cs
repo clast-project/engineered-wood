@@ -29,6 +29,11 @@ namespace EngineeredWood.Parquet;
 /// and each leaf buffers its definition and repetition levels beside its dictionary indices. A batch is never
 /// split across row groups, so a row group holds whole records.
 /// </para>
+/// <para>
+/// Variant columns are shredded by <see cref="ParquetWriteOptions.ShredVariants"/> and
+/// <see cref="ParquetWriteOptions.VariantShredSchemas"/> as <see cref="ParquetFileWriter"/> shreds them, with the layout
+/// decided once, from the first batch.
+/// </para>
 /// </remarks>
 public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
 {
@@ -40,6 +45,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
     private Apache.Arrow.Schema? _declaredSchema;
+    private Dictionary<string, Apache.Arrow.Operations.Shredding.ShredSchema?>? _variantShredDecisions;
     private bool _closed;
     private bool _disposed;
 
@@ -110,15 +116,27 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
                 // As in ParquetFileWriter: a null in a required column would be written as a value. Checked before
                 // anything is captured or written, so a refused first batch leaves the writer as it was.
                 RowGroupSchemaCheck.EnsureWritable(batch);
-                _declaredSchema ??= declared;
+
+                // As in ParquetFileWriter: the variant layout is decided once, from the first batch, and shredding
+                // changes the column types, so it comes before the schema is captured (sibling-divergence audit #10).
+                var decisions = VariantShredPlan.Decide(batch, _options);
+                batch = VariantShredPlan.Apply(batch, decisions);
+
+                // Converted before anything is captured, so a batch the converter refuses leaves nothing behind: its
+                // schema kept for ARROW:schema used to stay there over the next batch's (sibling-divergence audit #7).
+                var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
+                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
+                _parquetSchema = parquetSchema;
                 _arrowSchema = batch.Schema;
-                _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
-                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
+                _declaredSchema = declared;
+                _variantShredDecisions = decisions;
                 await _assembler.WriteHeaderAsync(cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                // As in ParquetFileWriter: later batches are encoded against the first one's schema.
+                // As in ParquetFileWriter: later batches are shredded by the first one's decisions, and encoded against
+                // its schema.
+                batch = VariantShredPlan.Apply(batch, _variantShredDecisions);
                 RowGroupSchemaCheck.EnsureMatches(_arrowSchema!, batch);
             }
 

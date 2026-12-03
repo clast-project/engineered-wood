@@ -21,7 +21,14 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     private IReadOnlyList<SchemaElement>? _parquetSchema;
     private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
+    /// <summary>The schema <see cref="DeclareSchema"/> was given: the footer's only when no batch's schema is captured.</summary>
     private Apache.Arrow.Schema? _declaredSchema;
+
+    /// <summary>
+    /// The schema of the batch <see cref="_arrowSchema"/> was captured from, as the caller declared it: before
+    /// rescaling, layout normalization and shredding. What <c>ARROW:schema</c> records once there is one.
+    /// </summary>
+    private Apache.Arrow.Schema? _batchSchema;
     private Dictionary<string, ShredSchema?>? _variantShredDecisions;
     private bool _closed;
     private bool _disposed;
@@ -83,9 +90,10 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// keeps its columns instead of producing a file whose footer declares an empty schema.
     /// </summary>
     /// <remarks>
-    /// This is a footer fallback only. The moment a row group is written, the schema captured from
-    /// that batch — after any variant shredding, which changes column types — wins and this
-    /// declaration is ignored. It therefore cannot desynchronize the footer from the encoded data.
+    /// This is a footer fallback only. The moment the schema is captured from a batch (the first one written, even
+    /// an empty one), that batch's schema wins and this declaration is ignored, in the Parquet schema and in
+    /// <c>ARROW:schema</c> both, whether it was made before the batch or after. It therefore cannot desynchronize
+    /// the footer from the encoded data, nor <c>ARROW:schema</c> from the Parquet schema.
     /// </remarks>
     /// <param name="schema">The Arrow schema the empty file should declare.</param>
     /// <exception cref="ArgumentException">The schema has two top-level columns of the same name.</exception>
@@ -424,7 +432,11 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         // It can refuse a batch, so the declared schema is kept only once it has succeeded: a refused first batch
         // must not leave its schema behind for the footer's ARROW:schema.
         batch = Data.ByteArrayLayoutNormalizer.ToOffsetLayout(batch);
-        _declaredSchema ??= declared;
+        // Until a batch's schema is captured, the batch being prepared is the one it will be captured from: the capture
+        // (ShredAndCheck) follows its PrepareBatch in every path. A declaration never stood in for it here: ARROW:schema
+        // kept DeclareSchema's zone while the Parquet schema followed the batch (sibling-divergence audit finding #7).
+        if (_arrowSchema is null)
+            _batchSchema = declared;
 
         // Variant shredding, if enabled, changes each shredded column's storage TYPE — so the layout
         // has to be decided before the schema is captured, and from the same batch. Decided once and
@@ -441,18 +453,31 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     /// </summary>
     private RecordBatch ShredAndCheck(RecordBatch batch)
     {
-        batch = ApplyVariantShredding(batch);
-
         if (_arrowSchema is null)
         {
-            _arrowSchema = batch.Schema;
-            _parquetSchema = ArrowToSchemaConverter.Convert(_arrowSchema, _options);
-            _topLevelElements = ArrowToSchemaConverter.TopLevelElements(_parquetSchema);
+            // Converted before anything is captured: a batch the converter refuses leaves the writer as it was, rather
+            // than with an Arrow schema and no Parquet schema to go with it. That includes the shredding decision
+            // PrepareBatch took from it: kept, it applied to the next first batch instead of one taken from that
+            // batch, and one taken from a batch with no variant column shredded nothing (#1101 review).
+            try
+            {
+                batch = ApplyVariantShredding(batch);
+                var parquetSchema = ArrowToSchemaConverter.Convert(batch.Schema, _options);
+                _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
+                _parquetSchema = parquetSchema;
+                _arrowSchema = batch.Schema;
+            }
+            catch
+            {
+                _variantShredDecisions = null;
+                throw;
+            }
         }
         else
         {
             // Every later row group is encoded against the captured schema, so one of another shape would be
             // written as silently wrong data. Checked before anything of this row group is written.
+            batch = ApplyVariantShredding(batch);
             RowGroupSchemaCheck.EnsureMatches(_arrowSchema, batch);
         }
 
@@ -806,81 +831,14 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Decides, once per file, which top-level variant columns are shredded and into what layout.
-    /// A null entry records a column deliberately left unshredded, so the decision is not re-taken on
-    /// every batch.
+    /// Decides, once per file, which top-level variant columns are shredded and into what layout: see
+    /// <see cref="VariantShredPlan.Decide"/>.
     /// </summary>
-    private void EnsureVariantShredDecisions(RecordBatch batch)
-    {
-        if (_options.ShredVariants is null && _options.VariantShredSchemas is null)
-            return; // shredding disabled
-        if (_variantShredDecisions is not null)
-            return; // already decided, from the first batch
+    private void EnsureVariantShredDecisions(RecordBatch batch) =>
+        _variantShredDecisions ??= VariantShredPlan.Decide(batch, _options);
 
-        var decisions = new Dictionary<string, ShredSchema?>(StringComparer.Ordinal);
-        for (int i = 0; i < batch.ColumnCount; i++)
-        {
-            if (batch.Column(i) is not VariantArray variant)
-                continue;
-
-            string name = batch.Schema.FieldsList[i].Name;
-            if (_options.VariantShredSchemas is not null
-                && _options.VariantShredSchemas.TryGetValue(name, out var declared))
-            {
-                decisions[name] = declared; // an explicit layout shreds even where inference would decline
-                continue;
-            }
-
-            decisions[name] = _options.ShredVariants is null
-                ? null
-                : VariantShredding.InferSchema(variant, _options.ShredVariants);
-        }
-
-        _variantShredDecisions = decisions;
-    }
-
-    /// <summary>
-    /// Replaces each variant column that has a shred layout with its shredded form, rebuilding the
-    /// batch's schema to match — the storage struct gains a <c>typed_value</c> child, so the Arrow
-    /// field type changes with it.
-    /// </summary>
-    private RecordBatch ApplyVariantShredding(RecordBatch batch)
-    {
-        if (_variantShredDecisions is null || _variantShredDecisions.Count == 0)
-            return batch;
-
-        IArrowArray[]? columns = null;
-        Field[]? fields = null;
-        for (int i = 0; i < batch.ColumnCount; i++)
-        {
-            if (batch.Column(i) is not VariantArray variant)
-                continue;
-
-            var field = batch.Schema.FieldsList[i];
-            if (!_variantShredDecisions.TryGetValue(field.Name, out var schema) || schema is null)
-                continue;
-
-            if (columns is null)
-            {
-                columns = new IArrowArray[batch.ColumnCount];
-                fields = new Field[batch.ColumnCount];
-                for (int j = 0; j < batch.ColumnCount; j++)
-                {
-                    columns[j] = batch.Column(j);
-                    fields[j] = batch.Schema.FieldsList[j];
-                }
-            }
-
-            var shredded = VariantShredding.Shred(variant, schema);
-            columns[i] = shredded;
-            fields![i] = new Field(field.Name, shredded.Data.DataType, field.IsNullable, field.Metadata);
-        }
-
-        return columns is null
-            ? batch
-            : new RecordBatch(
-                new Apache.Arrow.Schema(fields!, batch.Schema.Metadata), columns, batch.Length);
-    }
+    /// <summary>Shreds the batch's variant columns by the file's decisions: see <see cref="VariantShredPlan.Apply"/>.</summary>
+    private RecordBatch ApplyVariantShredding(RecordBatch batch) => VariantShredPlan.Apply(batch, _variantShredDecisions);
 
     /// <summary>
     /// Creates a zero-offset copy of a batch slice.
@@ -1113,7 +1071,8 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         // returning as if the file were finished (#938 review).
         try
         {
-            await _assembler.WriteFooterAsync(_parquetSchema, _declaredSchema, cancellationToken)
+            await _assembler.WriteFooterAsync(
+                    _parquetSchema, _arrowSchema is null ? _declaredSchema : _batchSchema, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception e)

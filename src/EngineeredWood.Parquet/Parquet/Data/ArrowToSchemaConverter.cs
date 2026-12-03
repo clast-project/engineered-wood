@@ -111,11 +111,20 @@ internal static class ArrowToSchemaConverter
 
             // ExtensionType over a nested storage type: emit the storage as a
             // group, with the matching Parquet logical-type annotation. The
-            // VARIANT extension takes this path; future extensions over List/
-            // Map (none defined yet) would as well.
+            // VARIANT extension takes this path.
             case ExtensionType ext when ext.StorageType is StructType extStruct:
                 AddStructField(elements, field.Name, repetition, extStruct, path, options, fieldId,
                     logicalType: GetExtensionLogicalType(ext));
+                return;
+
+            // Over a list, fixed-size list or map storage, the extension is written as that storage, as one over a
+            // flat storage is: no extension annotates any of them. Every writer already decomposes such a column as
+            // nested (ParquetFileWriter.IsNestedType, NestedLevelWriter), so only the schema refused it, as "type
+            // 'list' is not supported": while ext<list<large_string>> was written, because ByteArrayLayoutNormalizer
+            // unwraps the extension when it converts the strings (sibling-divergence audit finding #9).
+            case ExtensionType ext when ParquetFileWriter.IsNestedType(ext.StorageType):
+                AddField(elements, new Field(field.Name, ext.StorageType, field.IsNullable, field.Metadata),
+                    parentPath, options);
                 return;
         }
 
