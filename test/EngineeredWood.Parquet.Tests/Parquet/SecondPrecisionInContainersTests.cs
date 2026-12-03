@@ -49,7 +49,7 @@ public class SecondPrecisionInContainersTests : IDisposable
     private static readonly long?[] Seconds = [1_700_000_000, null, -86_400, 0, 1_700_000_000];
     private static readonly int?[] TimeSeconds = [0, null, 3_600, 86_399, 3_600];
 
-    private static readonly string[] Shapes = ["bare", "ree", "ext", "ext<struct>"];
+    private static readonly string[] Shapes = ["bare", "ree", "ext", "ext<struct>", "ext<ree>"];
 
     public static TheoryData<string, bool, Writer> Matrix()
     {
@@ -109,6 +109,11 @@ public class SecondPrecisionInContainersTests : IDisposable
                 var leaf = Leaf(time);
                 return new TagType(leaf.Data.DataType).CreateArray(leaf);
             }
+            case "ext<ree>":
+            {
+                var ree = Column("ree", time);
+                return new TagType(ree.Data.DataType).CreateArray(ree);
+            }
             case "ext<struct>":
             {
                 var leaf = Leaf(time);
@@ -126,7 +131,7 @@ public class SecondPrecisionInContainersTests : IDisposable
     {
         long?[] values = time ? [.. TimeSeconds.Select(v => (long?)v)] : Seconds;
         var millis = values.Select(v => v * 1000).ToList();
-        if (shape == "ree")
+        if (shape is "ree" or "ext<ree>")
             millis.Add(millis[^1]);
         return [.. millis];
     }
@@ -251,5 +256,27 @@ public class SecondPrecisionInContainersTests : IDisposable
         var error = await Assert.ThrowsAsync<NotSupportedException>(() => WriteAsync(writer, batch));
         Assert.Contains("annotation", error.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("was not rescaled", error.Message, StringComparison.Ordinal);
+    }
+
+    // The zone is restored from ARROW:schema through an extension and a run-end encoding at any unit, not only one the
+    // writer rescaled: the declared type is matched as the storage and values the file holds.
+    [Theory]
+    [InlineData(Writer.RowGroup)]
+    [InlineData(Writer.Batch)]
+    [InlineData(Writer.Buffered)]
+    public async Task AZone_UnderAnExtensionOfARunEndEncoding_IsRestored(Writer writer)
+    {
+        var type = new TimestampType(Apache.Arrow.Types.TimeUnit.Millisecond, Zone);
+        var values = new TimestampArray(new ArrayData(type, 2, 0, 0,
+            [ArrowBuffer.Empty, new ArrowBuffer.Builder<long>().Append(1_700_000_000_000).Append(0).Build()]));
+        var ree = new RunEndEncodedArray(new Int32Array.Builder().Append(2).Append(3).Build(), values);
+        foreach (var column in new IArrowArray[] { ree, new TagType(ree.Data.DataType).CreateArray(ree) })
+        {
+            var batch = new RecordBatch(
+                new Apache.Arrow.Schema([new Field("c", column.Data.DataType, nullable: true)], null), [column], column.Length);
+            var (schema, read) = await ReadAsync(await WriteAsync(writer, batch));
+            Assert.Equal(Zone, ((TimestampType)read.Data.DataType).Timezone);
+            Assert.Equal(Zone, ((TimestampType)schema.FieldsList[0].DataType).Timezone);
+        }
     }
 }

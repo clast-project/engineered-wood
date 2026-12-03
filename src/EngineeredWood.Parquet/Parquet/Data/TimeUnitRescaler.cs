@@ -245,6 +245,7 @@ internal static class TimeUnitRescaler
     /// <param name="declared">The originally declared Arrow type.</param>
     internal static IArrowType ToDeclaredUnits(IArrowType derived, IArrowType declared)
     {
+        declared = AsWritten(declared);
         switch (derived)
         {
             case TimestampType actual when declared is TimestampType target:
@@ -325,6 +326,7 @@ internal static class TimeUnitRescaler
     /// <param name="declared">The originally declared Arrow type.</param>
     internal static IArrowArray ToDeclaredUnits(IArrowArray array, IArrowType declared)
     {
+        declared = AsWritten(declared);
         switch (declared)
         {
             // The ZONE is restored and the unit deliberately is not. Restoring the zone costs
@@ -344,6 +346,34 @@ internal static class TimeUnitRescaler
                     declared,
                     (child, childTarget) =>
                         childTarget is null ? child : ToDeclaredUnits(child, childTarget));
+        }
+    }
+
+    /// <summary>
+    /// The declared type as the file holds it: an extension as its storage, and a run-end encoding as its values, at
+    /// the top of <paramref name="declared"/> (each level below is matched on its own way down).
+    /// </summary>
+    /// <remarks>
+    /// <c>ARROW:schema</c> records an extension as declared, and expands a run-end encoding only outside one, so an
+    /// extension over <c>run_end_encoded&lt;timestamp&gt;</c> was recorded as such and matched nothing the reader
+    /// assembles: its zone read back as UTC (#1101 review). Seeing through both here restores it for files already
+    /// written as well. What the reader returns is the storage and values either way, so nothing else is lost.
+    /// </remarks>
+    private static IArrowType AsWritten(IArrowType declared)
+    {
+        while (true)
+        {
+            switch (declared)
+            {
+                case ExtensionType extension:
+                    declared = extension.StorageType;
+                    continue;
+                case RunEndEncodedType ree:
+                    declared = ree.ValuesDataType;
+                    continue;
+                default:
+                    return declared;
+            }
         }
     }
 
