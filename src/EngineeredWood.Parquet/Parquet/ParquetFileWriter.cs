@@ -821,81 +821,14 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Decides, once per file, which top-level variant columns are shredded and into what layout.
-    /// A null entry records a column deliberately left unshredded, so the decision is not re-taken on
-    /// every batch.
+    /// Decides, once per file, which top-level variant columns are shredded and into what layout: see
+    /// <see cref="VariantShredPlan.Decide"/>.
     /// </summary>
-    private void EnsureVariantShredDecisions(RecordBatch batch)
-    {
-        if (_options.ShredVariants is null && _options.VariantShredSchemas is null)
-            return; // shredding disabled
-        if (_variantShredDecisions is not null)
-            return; // already decided, from the first batch
+    private void EnsureVariantShredDecisions(RecordBatch batch) =>
+        _variantShredDecisions ??= VariantShredPlan.Decide(batch, _options);
 
-        var decisions = new Dictionary<string, ShredSchema?>(StringComparer.Ordinal);
-        for (int i = 0; i < batch.ColumnCount; i++)
-        {
-            if (batch.Column(i) is not VariantArray variant)
-                continue;
-
-            string name = batch.Schema.FieldsList[i].Name;
-            if (_options.VariantShredSchemas is not null
-                && _options.VariantShredSchemas.TryGetValue(name, out var declared))
-            {
-                decisions[name] = declared; // an explicit layout shreds even where inference would decline
-                continue;
-            }
-
-            decisions[name] = _options.ShredVariants is null
-                ? null
-                : VariantShredding.InferSchema(variant, _options.ShredVariants);
-        }
-
-        _variantShredDecisions = decisions;
-    }
-
-    /// <summary>
-    /// Replaces each variant column that has a shred layout with its shredded form, rebuilding the
-    /// batch's schema to match — the storage struct gains a <c>typed_value</c> child, so the Arrow
-    /// field type changes with it.
-    /// </summary>
-    private RecordBatch ApplyVariantShredding(RecordBatch batch)
-    {
-        if (_variantShredDecisions is null || _variantShredDecisions.Count == 0)
-            return batch;
-
-        IArrowArray[]? columns = null;
-        Field[]? fields = null;
-        for (int i = 0; i < batch.ColumnCount; i++)
-        {
-            if (batch.Column(i) is not VariantArray variant)
-                continue;
-
-            var field = batch.Schema.FieldsList[i];
-            if (!_variantShredDecisions.TryGetValue(field.Name, out var schema) || schema is null)
-                continue;
-
-            if (columns is null)
-            {
-                columns = new IArrowArray[batch.ColumnCount];
-                fields = new Field[batch.ColumnCount];
-                for (int j = 0; j < batch.ColumnCount; j++)
-                {
-                    columns[j] = batch.Column(j);
-                    fields[j] = batch.Schema.FieldsList[j];
-                }
-            }
-
-            var shredded = VariantShredding.Shred(variant, schema);
-            columns[i] = shredded;
-            fields![i] = new Field(field.Name, shredded.Data.DataType, field.IsNullable, field.Metadata);
-        }
-
-        return columns is null
-            ? batch
-            : new RecordBatch(
-                new Apache.Arrow.Schema(fields!, batch.Schema.Metadata), columns, batch.Length);
-    }
+    /// <summary>Shreds the batch's variant columns by the file's decisions: see <see cref="VariantShredPlan.Apply"/>.</summary>
+    private RecordBatch ApplyVariantShredding(RecordBatch batch) => VariantShredPlan.Apply(batch, _variantShredDecisions);
 
     /// <summary>
     /// Creates a zero-offset copy of a batch slice.
