@@ -84,6 +84,71 @@ public class RestAuthTests
     }
 
     [Fact]
+    public async Task TheSystemClock_WaitsPastTaskDelaysLimit_InSteps()
+    {
+        // Task.Delay refuses a wait over int.MaxValue ms (about 24.8 days); a 90-day token's refresh must still wait.
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RestAuthClock.System.RefreshDelay(TimeSpan.FromDays(90), cancelled.Token));
+
+        var steps = new List<TimeSpan>();
+        await RestAuthClock.DelayInSteps(TimeSpan.FromDays(90), (step, _) =>
+        {
+            steps.Add(step);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        Assert.Equal(4, steps.Count);
+        Assert.All(steps, step => Assert.True(step <= RestAuthClock.MaxDelayStep));
+        Assert.Equal(TimeSpan.FromDays(90), steps.Aggregate(TimeSpan.Zero, (sum, step) => sum + step));
+
+        steps.Clear();
+        await RestAuthClock.DelayInSteps(TimeSpan.FromMilliseconds(10), (step, _) =>
+        {
+            steps.Add(step);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        Assert.Equal([TimeSpan.FromMilliseconds(10)], steps);
+    }
+
+    [Fact]
+    public async Task ALongLivedJwt_IsRefreshedBeforeItsExp()
+    {
+        var clock = new TestAuthClock();
+        var server = new FakeServer();
+        using var catalog = await ConnectAsync(server, new() { ["token"] = Jwt(clock.Now / 1000 + 90L * 24 * 3600) }, clock);
+        await clock.ScheduledAsync();
+        Assert.Equal(TimeSpan.FromDays(90) - TimeSpan.FromMinutes(5), clock.RefreshWaits.Single());
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue / 10)]
+    [InlineData(long.MaxValue)]
+    public async Task AJwtExpiringAtTheEndOfTime_IsScheduledForTheLongestWait(long exp)
+    {
+        // exp * 1000 would overflow: Java's TimeUnit.toMillis saturates, and so does EW, rather than wrapping into
+        // a time that has passed (or a wait TimeSpan cannot hold).
+        var clock = new TestAuthClock();
+        var server = new FakeServer();
+        using var catalog = await ConnectAsync(server, new() { ["token"] = Jwt(exp) }, clock);
+        await clock.ScheduledAsync();
+        Assert.Equal(TimeSpan.MaxValue, clock.RefreshWaits.Single());
+        Assert.Empty(server.TokenRequests);
+    }
+
+    [Fact]
+    public async Task AJwtExpiredBeforeTheEpoch_IsExpired()
+    {
+        var clock = new TestAuthClock();
+        var server = new FakeServer();
+        using var catalog = await ConnectAsync(server, new() { ["token"] = Jwt(-(long.MaxValue / 10)) }, clock);
+        await catalog.ListNamespacesAsync();
+        // Expired, and with no credential to refresh it with: kept as it is, and never scheduled.
+        Assert.False(clock.HasUnawaitedSchedule);
+        Assert.Empty(server.TokenRequests);
+    }
+
+    [Fact]
     public async Task AnOpaqueTokenIsNeverTakenAsExpired_SoItsRefreshBearsIt()
     {
         // Java knows a token has expired only from a JWT's exp: token-expires-in-ms schedules the refresh, but the

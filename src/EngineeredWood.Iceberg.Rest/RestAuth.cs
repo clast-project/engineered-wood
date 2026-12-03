@@ -30,7 +30,30 @@ internal sealed class FixedAuthSession(string? authorization) : RestAuthSession
 internal sealed class RestAuthClock
 {
     public static readonly RestAuthClock System = new(
-        () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (wait, ct) => Task.Delay(wait, ct), (wait, ct) => Task.Delay(wait, ct));
+        () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        (wait, ct) => DelayInSteps(wait, (step, c) => Task.Delay(step, c), ct),
+        (wait, ct) => Task.Delay(wait, ct));
+
+    /// <summary>The longest wait <see cref="Task.Delay(TimeSpan, CancellationToken)"/> takes on every target
+    /// (<see cref="int.MaxValue"/> ms, about 24.8 days).</summary>
+    internal static readonly TimeSpan MaxDelayStep = TimeSpan.FromMilliseconds(int.MaxValue);
+
+    /// <summary>
+    /// Waits <paramref name="wait"/> in steps of at most <see cref="MaxDelayStep"/>, so a token that lives longer than
+    /// <see cref="Task.Delay(TimeSpan, CancellationToken)"/> can wait (a 90-day JWT) is still refreshed, as Java's
+    /// scheduler, which takes any <c>long</c> delay, refreshes it. The steps add up to the whole wait.
+    /// </summary>
+    internal static async Task DelayInSteps(
+        TimeSpan wait, Func<TimeSpan, CancellationToken, Task> delay, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        while (wait > TimeSpan.Zero)
+        {
+            var step = wait < MaxDelayStep ? wait : MaxDelayStep;
+            await delay(step, ct).ConfigureAwait(false);
+            wait -= step;
+        }
+    }
 
     public RestAuthClock(
         Func<long> nowMillis, Func<TimeSpan, CancellationToken, Task> refreshDelay, Func<TimeSpan, CancellationToken, Task> retryDelay)
@@ -431,7 +454,11 @@ internal sealed class OAuth2Manager : RestAuthManager
             var payload = parts[1].Replace('-', '+').Replace('_', '/');
             payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
             var claims = JsonNode.Parse(Convert.FromBase64String(payload));
-            return claims?["exp"] is JsonValue exp && exp.TryGetValue<long>(out var seconds) ? seconds * 1000 : null;
+            if (claims?["exp"] is not JsonValue exp || !exp.TryGetValue<long>(out var seconds))
+                return null;
+            // Saturated, as Java's TimeUnit.toMillis saturates, rather than wrapping into a time that has passed. An
+            // exp before the epoch is taken as the epoch: expired either way, and subtracting now cannot overflow.
+            return seconds <= 0 ? 0 : seconds >= long.MaxValue / 1000 ? long.MaxValue : seconds * 1000;
         }
         catch (Exception e) when (e is FormatException or JsonException or InvalidOperationException or ArgumentException)
         {
@@ -590,7 +617,11 @@ internal sealed class OAuth2Session : RestAuthSession
         {
             try
             {
-                await clock.RefreshDelay(TimeSpan.FromMilliseconds(wait), stop).ConfigureAwait(false);
+                // A wait past TimeSpan's range (an exp near the end of time) is the longest TimeSpan, which is never reached.
+                var delay = wait >= TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond
+                    ? TimeSpan.MaxValue
+                    : TimeSpan.FromTicks(wait * TimeSpan.TicksPerMillisecond);
+                await clock.RefreshDelay(delay, stop).ConfigureAwait(false);
                 long start = clock.NowMillis();
                 var expiresInSeconds = await RefreshAsync(stop).ConfigureAwait(false);
                 if (expiresInSeconds is { } seconds && !stop.IsCancellationRequested)
