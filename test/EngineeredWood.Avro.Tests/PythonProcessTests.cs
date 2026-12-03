@@ -7,8 +7,22 @@ namespace EngineeredWood.Avro.Tests;
 /// The fastavro helpers read stdout to its end before their timed wait, so a Python that stalled hung the test
 /// run with no timeout, and a full stderr pipe could deadlock it. <see cref="PythonProcess"/> bounds both.
 /// </summary>
+/// <remarks>
+/// CI runs every test assembly at once, and on a starved Windows runner a Python process can take tens of seconds
+/// to start, to finish trivial work, or to go away after it is killed (#1092). So these tests check what happened,
+/// not how long it took: a timeout here guards against a hang, and is never the thing being tested.
+/// </remarks>
 public class PythonProcessTests
 {
+    /// <summary>
+    /// How long a killed interpreter may take to be gone. On a starved runner one took more than 10 s. The script
+    /// itself runs far longer, so a kill that missed is still caught rather than outlived.
+    /// </summary>
+    private const int ExitAfterKillMs = 120_000;
+
+    /// <summary>How long the overrunning script sleeps unless its id file is deleted first.</summary>
+    private const int OverrunScriptSeconds = 600;
+
     private static readonly Lazy<string?> Python = new(() =>
     {
         foreach (string candidate in new[] { "python3", "python" })
@@ -75,7 +89,7 @@ public class PythonProcessTests
             pid_file = sys.argv[1]
             with open(pid_file, "w") as f:
                 f.write(str(os.getpid()))
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + int(sys.argv[2])
             while os.path.exists(pid_file) and time.monotonic() < deadline:
                 time.sleep(0.1)
             """);
@@ -83,9 +97,10 @@ public class PythonProcessTests
         bool openedInTime = false;
         try
         {
-            var started = DateTime.UtcNow;
             // Long enough for the interpreter to start and write its id on a busy machine, far short of the sleep.
-            var run = Task.Run(() => PythonProcess.Run(Python.Value!, $"-I \"{script}\" \"{pidFile}\"", 10_000));
+            // If it does not, the attempt proves nothing and is repeated.
+            var run = Task.Run(() => PythonProcess.Run(
+                Python.Value!, $"-I \"{script}\" \"{pidFile}\" {OverrunScriptSeconds}", 20_000));
 
             while (!run.IsCompleted)
             {
@@ -99,14 +114,16 @@ public class PythonProcessTests
             // Checked after the open: while Run has not returned, its handle keeps the id from being reused.
             openedInTime = interpreter != null && !run.IsCompleted;
 
-            Assert.Throws<TimeoutException>(() => run.GetAwaiter().GetResult());
-            Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(60));
+            // A TimeoutException is thrown only when Run gave up waiting, so this needs no wall-clock check.
+            var timeout = Assert.Throws<TimeoutException>(() => run.GetAwaiter().GetResult());
+            Assert.DoesNotContain("killing it failed", timeout.Message);
 
             if (!openedInTime)
                 return false;
             Assert.True(
-                interpreter!.WaitForExit(10_000),
-                $"Python (pid {interpreter.Id}, {Describe(interpreter)}) is still running.");
+                interpreter!.WaitForExit(ExitAfterKillMs),
+                $"Python (pid {interpreter.Id}, {Describe(interpreter)}) is still running " +
+                $"{ExitAfterKillMs / 1000} s after the kill.");
             return true;
         }
         finally
@@ -199,6 +216,10 @@ public class PythonProcessTests
     /// Python exits but leaves a process it started holding its stdout. Waiting for the output used to give up
     /// after 5 s per pipe and return what it had, empty, as if the run had finished.
     /// </summary>
+    /// <remarks>
+    /// The child sleeps far longer than any wait here, and the test checks it is still running once Run has thrown:
+    /// that shows Run reported the open pipe instead of waiting for the child to let go of it, with no clock involved.
+    /// </remarks>
     [SkippableFact]
     public void OutputHeldOpenByAChild_IsReportedNotReturnedEmpty()
     {
@@ -209,7 +230,7 @@ public class PythonProcessTests
         string pidFile = Path.Combine(dir, "child.pid");
         File.WriteAllText(script, """
             import subprocess, sys
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdout=sys.stdout, stderr=sys.stderr)
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdout=sys.stdout, stderr=sys.stderr)
             with open(sys.argv[1], "w") as f:
                 f.write(str(child.pid))
             print("parent done", flush=True)
@@ -217,13 +238,11 @@ public class PythonProcessTests
         int? pid = null;
         try
         {
-            var started = DateTime.UtcNow;
             var e = Assert.Throws<IOException>(() =>
-                PythonProcess.Run(Python.Value!, $"-I \"{script}\" \"{pidFile}\"", 30_000));
+                PythonProcess.Run(Python.Value!, $"-I \"{script}\" \"{pidFile}\"", PythonProcess.ReadTimeoutMs));
             Assert.Contains("still open", e.Message);
-            // One grace period for both pipes, well inside the child's sleep.
-            Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(45));
             pid = int.Parse(File.ReadAllText(pidFile));
+            Assert.False(HasExited(pid.Value, TimeSpan.Zero), "The child exited before Run reported its open pipe.");
         }
         finally
         {

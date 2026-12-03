@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace EngineeredWood.Avro.Tests;
@@ -67,8 +68,10 @@ internal static class PythonProcess
 
         if (!p.WaitForExit(timeoutMs))
         {
-            KillTree(p);
-            throw new TimeoutException($"Python '{arguments}' did not finish in {timeoutMs / 1000} s.");
+            string? killFailure = KillTree(p);
+            throw new TimeoutException(
+                $"Python '{arguments}' did not finish in {timeoutMs / 1000} s" +
+                (killFailure == null ? "." : $", and killing it failed: {killFailure}"));
         }
 
         if (!Task.WaitAll(new Task[] { stdout, stderr }, DrainGraceMs))
@@ -81,8 +84,15 @@ internal static class PythonProcess
         return new Result(p.ExitCode, stdout.Result, stderr.Result);
     }
 
-    /// <summary>Kills the process and, where the runtime can, every process it started.</summary>
-    private static void KillTree(Process p)
+    /// <summary>
+    /// Kills the process and, where the runtime can, every process it started. Returns why the kill failed, or null
+    /// if it succeeded or the process had already exited.
+    /// </summary>
+    /// <remarks>
+    /// A failure is reported rather than swallowed: a kill that silently failed would leave the process running
+    /// behind a timeout that looks like any other.
+    /// </remarks>
+    private static string? KillTree(Process p)
     {
         try
         {
@@ -91,10 +101,25 @@ internal static class PythonProcess
 #else
             p.Kill(); // .NET Framework cannot enumerate a process's descendants
 #endif
+            return null;
         }
-        catch
+        catch (Exception ex)
         {
-            // already gone
+            if (ex is InvalidOperationException && HasExited(p))
+                return null; // exited between the timed wait and the kill
+            return $"{ex.GetType().Name}: {ex.Message}";
+        }
+    }
+
+    private static bool HasExited(Process p)
+    {
+        try
+        {
+            return p.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+            return false;
         }
     }
 }
