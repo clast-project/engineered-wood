@@ -1,0 +1,352 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using Apache.Arrow;
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Tests.Lineage;
+using EngineeredWood.IO;
+using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
+using IcebergExpressions = EngineeredWood.Iceberg.Expressions.Expressions;
+
+namespace EngineeredWood.Iceberg.Tests.Data;
+
+/// <summary>
+/// <see cref="IcebergTable.DeleteAsync"/> and <see cref="IcebergTable.UpdateAsync"/> beyond the Spark vectors
+/// (<see cref="RowLevelSparkVectorTests"/>): how the mode and isolation level are chosen, the cases Spark was probed
+/// on separately (#1107: a filter in the files' bounds that matches nothing, a row that moves partition, copy-on-write
+/// over a DV and over v2 position deletes), the delete files a filtered plan leaves off, and the assignments' rules.
+/// </summary>
+public sealed class RowLevelDmlTests : IDisposable
+{
+    private readonly string _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-rowdml-{Guid.NewGuid():N}");
+    private readonly ValidatingFileSystemCatalog _catalog;
+    private readonly TableIdentifier _id = new(Namespace.Of("db"), "t");
+
+    public RowLevelDmlTests()
+    {
+        Directory.CreateDirectory(_warehouse);
+        _catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_warehouse, recursive: true); } catch (IOException) { }
+    }
+
+    private static readonly RowDeleteMode[] Modes = [RowDeleteMode.CopyOnWrite, RowDeleteMode.DeletionVector];
+
+    public static TheoryData<int, RowDeleteMode> VersionsAndModes()
+    {
+        var data = new TheoryData<int, RowDeleteMode>();
+        foreach (int v in new[] { 2, 3 })
+            foreach (var mode in Modes)
+                data.Add(v, mode);
+        return data;
+    }
+
+    // ── Choosing the mode and the isolation level ──
+
+    [Fact]
+    public async Task TheModeIsTheTablesUnlessACallAsksForOne()
+    {
+        var table = await CreateAsync(3, new Dictionary<string, string> { ["write.delete.mode"] = "Merge-On-Read" }, [1, 2, 3]);
+        Assert.Equal(RowDeleteMode.DeletionVector, (await table.DeleteAsync(Eq("id", 1))).Mode);
+        Assert.Equal(RowDeleteMode.CopyOnWrite, (await table.DeleteAsync(Eq("id", 2), RowDeleteMode.CopyOnWrite)).Mode);
+        // write.update.mode is not set: an UPDATE copies on write.
+        Assert.Equal(RowDeleteMode.CopyOnWrite, (await table.UpdateAsync(Eq("id", 3), [("v", Lit("x"))])).Mode);
+    }
+
+    [Theory]
+    [InlineData("write.delete.mode", "rewrite")]
+    [InlineData("write.delete.isolation-level", "read-committed")]
+    public async Task AnUnknownPropertyValueIsRefused(string key, string value)
+    {
+        var table = await CreateAsync(3, new Dictionary<string, string> { [key] = value }, [1, 2, 3]);
+        int before = await SnapshotCountAsync();
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => table.DeleteAsync(Eq("id", 1)));
+        Assert.Contains(key, e.Message);
+        Assert.Equal(before, await SnapshotCountAsync());
+    }
+
+    [Fact]
+    public async Task MergeOnReadNeedsFormatVersion2_CopyOnWriteDoesNot()
+    {
+        var table = await CreateAsync(1, null, [1, 2, 3]);
+        int before = await SnapshotCountAsync();
+        await Assert.ThrowsAsync<NotSupportedException>(() => table.DeleteAsync(Eq("id", 2), RowDeleteMode.DeletionVector));
+        await Assert.ThrowsAsync<NotSupportedException>(
+            () => table.UpdateAsync(Eq("id", 2), [("v", Lit("x"))], RowDeleteMode.DeletionVector));
+        Assert.Equal(before, await SnapshotCountAsync());
+        Assert.Empty(Directory.EnumerateFiles(_warehouse, "*-deletes*", SearchOption.AllDirectories));
+
+        var deleted = await table.DeleteAsync(Eq("id", 2));
+        Assert.Equal((RowDeleteMode.CopyOnWrite, 1L), (deleted.Mode, deleted.RowsAffected));
+        Assert.Equal(["1:v1", "3:v3"], await RowsAsync(deleted.Table, lineage: false));
+    }
+
+    // ── Spark's edge cases ──
+
+    [Theory]
+    [MemberData(nameof(VersionsAndModes))]
+    public async Task AFilterInTheFilesBoundsThatMatchesNoRow_CommitsAnEmptyOverwrite(int formatVersion, RowDeleteMode mode)
+    {
+        var table = await CreateAsync(formatVersion, null, [1, 3]);
+        foreach (bool update in new[] { false, true })
+        {
+            int before = await SnapshotCountAsync();
+            var result = update
+                ? await table.UpdateAsync(Eq("id", 2), [("v", Lit("x"))], mode)
+                : await table.DeleteAsync(Eq("id", 2), mode);
+            Assert.Equal((0L, 0, 0), (result.RowsAffected, result.AddedDataFiles.Count, result.AddedDeleteFiles.Count));
+            Assert.Equal(before + 1, await SnapshotCountAsync());
+            var summary = Summary(result);
+            Assert.Equal(("overwrite", "0", "2"), (summary["operation"], summary["changed-partition-count"], summary["total-records"]));
+            Assert.Equal(["1:v1", "3:v3"], await RowsAsync(result.Table, lineage: false));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(VersionsAndModes))]
+    public async Task AnUpdateOfThePartitionColumnMovesTheRow(int formatVersion, RowDeleteMode mode)
+    {
+        var spec = new PartitionSpec(0, [new PartitionField(3, 1000, "p", Transform.Identity)]);
+        var table = await CreateAsync(formatVersion, null, [], spec);
+        await table.AppendAsync([RowLevelRows.Batch([(1, "a", 0), (2, "b", 0), (3, "c", 1)])]);
+
+        var result = await table.UpdateAsync(Eq("id", 1), [("p", new LiteralExpression(LiteralValue.Of(1)))], mode);
+        Assert.Equal(1L, result.RowsAffected);
+        Assert.Equal("2", Summary(result)["changed-partition-count"]);
+        var moved = Assert.Single(result.AddedDataFiles.Where(f => f.Partition!.Values.Any(v => Convert.ToInt64(v.Value) == 1)));
+        Assert.Equal(1L, moved.RecordCount);
+        var rows = await RowsAsync(result.Table, lineage: formatVersion >= 3);
+        long seq = result.Table.Metadata.LastSequenceNumber;
+        Assert.Equal(formatVersion >= 3
+            ? ["1:a p=1 [0," + seq + "]", "2:b p=0 [1,1]", "3:c p=1 [2,1]"]
+            : ["1:a p=1", "2:b p=0", "3:c p=1"], rows);
+    }
+
+    [Fact]
+    public async Task CopyOnWriteOverADeletionVector_RemovesTheDv()
+    {
+        var table = await CreateAsync(3, null, [1, 2, 3, 4]);
+        var first = await table.DeleteAsync(Eq("id", 1), RowDeleteMode.DeletionVector);
+        Assert.Single(first.AddedDeleteFiles);
+
+        var second = await table.DeleteAsync(Eq("id", 2), RowDeleteMode.CopyOnWrite);
+        var summary = Summary(second);
+        Assert.Equal(("overwrite", "1", "0"), (summary["operation"], summary["removed-dvs"], summary["total-delete-files"]));
+        Assert.Equal(["3:v3 [2,1]", "4:v4 [3,1]"], await RowsAsync(second.Table, lineage: true));
+    }
+
+    [Fact]
+    public async Task CopyOnWriteOverV2PositionDeletes_LeavesThemAndKeepsTheirRowsDeleted()
+    {
+        var table = await CreateAsync(2, null, [1, 2, 3, 4]);
+        await table.DeleteAsync(Eq("id", 1), RowDeleteMode.DeletionVector);
+
+        var second = await table.DeleteAsync(Eq("id", 2), RowDeleteMode.CopyOnWrite);
+        var summary = Summary(second);
+        Assert.Equal(("overwrite", "1", "1"), (summary["operation"], summary["deleted-data-files"], summary["total-delete-files"]));
+        Assert.Equal("2", summary["total-records"]);
+        Assert.Equal(["3:v3", "4:v4"], await RowsAsync(second.Table, lineage: false));
+    }
+
+    [Theory]
+    [MemberData(nameof(VersionsAndModes))]
+    public async Task EveryRowOfAFile_UnderMergeOnRead_IsDeletedButTheFileStays(int formatVersion, RowDeleteMode mode)
+    {
+        // A filter the metrics cannot prove for every row (a function of v) takes the row-level path.
+        var table = await CreateAsync(formatVersion, null, [1, 2]);
+        var filter = new ComparisonPredicate(
+            new FunctionCall("length", [new UnboundReference("v")]), ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(2)));
+        var result = await table.DeleteAsync(filter, mode);
+        Assert.Equal(2L, result.RowsAffected);
+        var summary = Summary(result);
+        if (mode == RowDeleteMode.CopyOnWrite)
+        {
+            Assert.Equal(("delete", "1"), (summary["operation"], summary["deleted-data-files"]));
+            Assert.Empty(result.AddedDataFiles);
+        }
+        else
+        {
+            Assert.Equal(("delete", "1", "2"), (summary["operation"], summary["total-data-files"], summary["total-position-deletes"]));
+            Assert.Equal(2L, Assert.Single(result.AddedDeleteFiles).RecordCount);
+        }
+        Assert.Empty(await RowsAsync(result.Table, lineage: false));
+    }
+
+    [Theory]
+    [MemberData(nameof(VersionsAndModes))]
+    public async Task ADeleteFileTheFilteredPlanLeavesOff_StillAppliesToTheRowsRead(int formatVersion, RowDeleteMode mode)
+    {
+        var table = await CreateAsync(formatVersion, null, [1, 2, 3, 5]);
+        var loaded = await table.LoadAsync();
+        var data = Assert.Single(await DataFilesAsync(loaded));
+        await new RowDelta(_catalog.Resolver).AddDeletes(await EqualityDeleteAsync(loaded, data, 5)).CommitAsync(_catalog, _id);
+        loaded = await table.LoadAsync();
+        // The plan for id = 2 rules the equality delete of id 5 out by its metrics.
+        var planned = Assert.Single((await new TableScan(loaded.Metadata, _catalog.Resolver).Filter(Eq("id", 2)).PlanFilesAsync()).Tasks);
+        Assert.Empty(planned.Deletes);
+
+        var result = await table.UpdateAsync(Eq("id", 2), [("v", Lit("x"))], mode);
+        Assert.Equal(1L, result.RowsAffected);
+        Assert.Equal(["1:v1", "2:x", "3:v3"], await RowsAsync(result.Table, lineage: false));
+        var deleted = await table.DeleteAsync(Eq("id", 3), mode);
+        Assert.Equal(["1:v1", "2:x"], await RowsAsync(deleted.Table, lineage: false));
+    }
+
+    [Fact]
+    public async Task TheMetadataOnlyPathRemovesWholeFilesWithoutReadingThem()
+    {
+        var table = await CreateTwoFilesAsync(3, new Dictionary<string, string> { ["write.delete.mode"] = "merge-on-read" }, [1, 2], [10, 11]);
+        var loaded = await table.LoadAsync();
+        // A file it would have to read is missing: the metadata-only path never opens it.
+        foreach (var file in await DataFilesAsync(loaded))
+            File.Delete(LocalPath(file.FilePath));
+
+        var result = await table.DeleteAsync(IcebergExpressions.GreaterThanOrEqual("id", 10L));
+        Assert.Null(result.RowsAffected);
+        Assert.Equal(RowDeleteMode.DeletionVector, result.Mode);
+        var summary = Summary(result);
+        Assert.Equal(("delete", "1", "2"), (summary["operation"], summary["deleted-data-files"], summary["deleted-records"]));
+    }
+
+    // ── Assignments ──
+
+    [Theory]
+    [MemberData(nameof(VersionsAndModes))]
+    public async Task AssignmentsReadTheRowAsItWasAndConvertAsSparkStoresThem(int formatVersion, RowDeleteMode mode)
+    {
+        var spec = PartitionSpec.Unpartitioned;
+        var table = await CreateAsync(formatVersion, null, [], spec, withP: true);
+        await table.AppendAsync([RowLevelRows.Batch([(1, "a", 10), (2, "b", 20)])]);
+
+        // id (long) takes p (int); p (int) takes id (long); v (string) takes id (long): each reads the row as it was.
+        var result = await table.UpdateAsync(Eq("id", 2),
+            [("id", new UnboundReference("p")), ("p", new UnboundReference("id")), ("v", new UnboundReference("id"))], mode);
+        Assert.Equal(["1:a p=10", "20:2 p=2"], await RowsAsync(result.Table, lineage: false));
+
+        // A null goes into any nullable column.
+        result = await table.UpdateAsync(Eq("id", 1), [("v", new LiteralExpression(LiteralValue.Null))], mode);
+        Assert.Equal(["1:null p=10", "20:2 p=2"], await RowsAsync(result.Table, lineage: false));
+    }
+
+    [Fact]
+    public async Task AMistypedAssignmentIsRefusedBeforeAnyRowIsRead_EvenWhenNothingMatches()
+    {
+        var table = await CreateAsync(3, null, [], PartitionSpec.Unpartitioned, withP: true);
+        await table.AppendAsync([RowLevelRows.Batch([(1, "a", 10)])]);
+        int before = await SnapshotCountAsync();
+
+        // Spark: INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST for a string into an int, and a boolean into a string is fine.
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 99), [("p", Lit("42"))]));
+        Assert.Contains("'p'", e.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 99),
+            [("p", new LiteralExpression(LiteralValue.Of(true)))]));
+        Assert.Equal(before, await SnapshotCountAsync());
+
+        var ok = await table.UpdateAsync(Eq("id", 1), [("v", new LiteralExpression(LiteralValue.Of(true)))]);
+        Assert.Equal(["1:true p=10"], await RowsAsync(ok.Table, lineage: false));
+    }
+
+    [Fact]
+    public async Task AValueTheColumnCannotHoldOverflows()
+    {
+        var table = await CreateAsync(3, null, [], PartitionSpec.Unpartitioned, withP: true);
+        await table.AppendAsync([RowLevelRows.Batch([(1, "a", 10)])]);
+        int before = await SnapshotCountAsync();
+        await Assert.ThrowsAsync<OverflowException>(
+            () => table.UpdateAsync(Eq("id", 1), [("p", new LiteralExpression(LiteralValue.Of(3_000_000_000L)))]));
+        Assert.Equal(before, await SnapshotCountAsync());
+    }
+
+    [Fact]
+    public async Task BadAssignmentsAreRefused()
+    {
+        var table = await CreateAsync(3, null, [1]);
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1), []));
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1), [("nope", Lit("x"))]));
+        // Column names are case-sensitive, as the filter's are.
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1), [("V", Lit("x"))]));
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1), [("v", Lit("x")), ("v", Lit("y"))]));
+        await Assert.ThrowsAsync<ArgumentException>(() => table.UpdateAsync(Eq("id", 1), [("v", new UnboundReference("nope"))]));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => table.UpdateAsync(Eq("id", 1), null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => table.DeleteAsync(null!));
+    }
+
+    // ── Helpers ──
+
+    private async Task<IcebergTable> CreateAsync(
+        int formatVersion, IReadOnlyDictionary<string, string>? properties, long[] ids, PartitionSpec? spec = null, bool withP = false) =>
+        await CreateFilesAsync(formatVersion, properties, ids.Length == 0 ? [] : [ids], spec, withP || spec is { Fields.Count: > 0 });
+
+    private Task<IcebergTable> CreateTwoFilesAsync(int formatVersion, IReadOnlyDictionary<string, string>? properties, long[] first, long[] second) =>
+        CreateFilesAsync(formatVersion, properties, [first, second], null, false);
+
+    private async Task<IcebergTable> CreateFilesAsync(
+        int formatVersion, IReadOnlyDictionary<string, string>? properties, long[][] files, PartitionSpec? spec, bool withP)
+    {
+        var all = new Dictionary<string, string>(TestCatalogs.FormatVersion(formatVersion));
+        foreach (var (k, v) in properties ?? new Dictionary<string, string>())
+            all[k] = v;
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(withP), spec ?? PartitionSpec.Unpartitioned, properties: all);
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        foreach (var ids in files)
+            await table.AppendAsync([RowLevelRows.Batch(ids.Select(i => (i, "v" + i, (int?)null)))]);
+        return table;
+    }
+
+    private async Task<int> SnapshotCountAsync() => (await _catalog.LoadTableAsync(_id)).Metadata.Snapshots.Count;
+
+    private Task<List<string>> RowsAsync(Table table, bool lineage) =>
+        RowLevelRows.ReadAsync(table.Metadata, _catalog.Resolver, lineage);
+
+    private static IReadOnlyDictionary<string, string> Summary(IcebergRowLevelResult result) =>
+        result.Table.Metadata.Snapshots.Single(s => s.SnapshotId == result.SnapshotId).Summary;
+
+    private async Task<List<DataFile>> DataFilesAsync(Table table) =>
+        (await new TableScan(table.Metadata, _catalog.Resolver).PlanFilesAsync()).Tasks.Select(t => t.File).ToList();
+
+    /// <summary>An equality-delete file of <c>id = <paramref name="id"/></c>, with the id's bounds as its metrics.</summary>
+    private async Task<DataFile> EqualityDeleteAsync(Table table, DataFile data, long id)
+    {
+        string location = data.FilePath.Substring(0, data.FilePath.LastIndexOf('/')) + $"/eq-{id}-deletes.parquet";
+        var batch = new RecordBatch(
+            new Apache.Arrow.Schema([new Field("id", Apache.Arrow.Types.Int64Type.Default, true,
+                [new KeyValuePair<string, string>("PARQUET:field_id", "1")])], null),
+            [new Int64Array.Builder().Append(id).Build()], 1);
+        var fs = new LocationFileSystem(_catalog.Resolver);
+        await using (var writer = new ParquetFileWriter(await fs.CreateAsync(location)))
+        {
+            await writer.WriteBatchAsync(batch);
+            await writer.CloseAsync();
+        }
+        byte[] bound = BitConverter.GetBytes(id);
+        return new DataFile
+        {
+            Content = FileContent.EqualityDeletes,
+            FilePath = location,
+            FileFormat = FileFormat.Parquet,
+            RecordCount = 1,
+            FileSizeInBytes = new FileInfo(LocalPath(location)).Length,
+            SpecId = data.SpecId,
+            Partition = data.Partition,
+            EqualityIds = [1],
+            LowerBounds = new Dictionary<int, byte[]> { [1] = bound },
+            UpperBounds = new Dictionary<int, byte[]> { [1] = bound },
+        };
+    }
+
+    private string LocalPath(string location) =>
+        Path.Combine(_warehouse, location.Substring(location.IndexOf("/db/", StringComparison.Ordinal) + 1));
+
+    private static Predicate Eq(string column, long value) => IcebergExpressions.Equal(column, value);
+
+    private static Expression Lit(string value) => new LiteralExpression(LiteralValue.Of(value));
+}
