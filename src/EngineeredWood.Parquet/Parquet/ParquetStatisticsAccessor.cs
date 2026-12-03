@@ -15,7 +15,8 @@ namespace EngineeredWood.Parquet;
 /// Adapts Parquet <see cref="RowGroup"/> metadata for the shared
 /// <see cref="StatisticsEvaluator"/>. Decodes raw min/max bytes from
 /// <see cref="Statistics"/> into typed <see cref="LiteralValue"/>s based on
-/// each column's physical and logical type.
+/// each column's physical and logical type (or the logical type its legacy
+/// <c>converted_type</c> stands for: <see cref="Schema.SchemaAnnotations.EffectiveLogicalType"/>).
 /// </summary>
 /// <remarks>
 /// Returns <c>null</c> for unknown columns, missing stats, a column whose
@@ -268,16 +269,24 @@ public sealed class ParquetStatisticsAccessor
         };
 
     /// <summary>
-    /// The legacy <c>min</c>/<c>max</c> fields used unsigned byte comparison,
-    /// which is correct only for signed numeric types. For other physical
-    /// types they are unsafe to use as a fallback when min_value/max_value
-    /// are absent.
+    /// The deprecated <c>min</c>/<c>max</c> fields, where their order is the column's own: INT32, INT64, FLOAT and
+    /// DOUBLE under any annotation but an unsigned integer.
     /// </summary>
+    /// <remarks>
+    /// parquet-mr wrote them by comparing values as Java does: signed integers, and BYTE_ARRAY /
+    /// FIXED_LEN_BYTE_ARRAY as signed bytes, which matches no logical type's order. It did the same for a UINT_8
+    /// to UINT_64 column (PARQUET-686), whose type-defined order is unsigned, so there a pair can be a signed
+    /// maximum below 2^31 beside a signed minimum at or above it, and decoding them unsigned would prune the
+    /// values in between. Every other annotation on INT32/INT64 (DATE, TIME, TIMESTAMP, DECIMAL, signed INT) is
+    /// ordered as the signed number it stores.
+    /// </remarks>
     internal static byte[]? FallbackBytes(ColumnDescriptor desc, byte[]? legacy)
     {
         if (legacy is null) return null;
         return desc.PhysicalType switch
         {
+            PhysicalType.Int32 or PhysicalType.Int64
+                when desc.EffectiveLogicalType is LogicalType.IntType { IsSigned: false } => null,
             PhysicalType.Int32 or PhysicalType.Int64
                 or PhysicalType.Float or PhysicalType.Double => legacy,
             // BYTE_ARRAY / FIXED_LEN_BYTE_ARRAY / BOOLEAN / INT96: legacy
@@ -298,7 +307,9 @@ public sealed class ParquetStatisticsAccessor
         if (desc.ColumnOrder == ColumnOrder.Undefined)
             return null;
 
-        var logical = desc.SchemaElement.LogicalType;
+        // The logical type, or the one a legacy converted_type stands for: the bounds of a converted-only DECIMAL
+        // or UINT_32 are the decimal's and the unsigned number's, as its values are (ArrowSchemaConverter).
+        var logical = desc.EffectiveLogicalType;
 
         return desc.PhysicalType switch
         {
@@ -348,7 +359,15 @@ public sealed class ParquetStatisticsAccessor
         {
             case LogicalType.DateType:
 #if NET6_0_OR_GREATER
-                return LiteralValue.Of(DateOnly.FromDayNumber(EpochDays + v));
+            {
+                // DATE is any signed INT32 day count; DateOnly holds years 1 to 9999. A bound outside that is no
+                // bound (as for TimestampLiteral): FromDayNumber would throw and fail the whole filtered read.
+                // Widened first: EpochDays + int.MaxValue overflows an int.
+                long dayNumber = (long)EpochDays + v;
+                return dayNumber >= 0 && dayNumber <= DateOnly.MaxValue.DayNumber
+                    ? (LiteralValue?)LiteralValue.Of(DateOnly.FromDayNumber((int)dayNumber))
+                    : null;
+            }
 #else
                 return LiteralValue.Of((long)v);
 #endif
@@ -358,7 +377,11 @@ public sealed class ParquetStatisticsAccessor
                 return LiteralValue.HighPrecisionDecimalOf(new BigInteger(v), d.Scale);
 #if NET6_0_OR_GREATER
             case LogicalType.TimeType t when t.Unit == TimeUnit.Millis:
-                return LiteralValue.Of(new TimeOnly(v * TimeSpan.TicksPerMillisecond));
+                // A time of day outside [0, 24h) is malformed, and a bound holding one is no bound; TimeOnly
+                // would throw on it.
+                return v >= 0 && v < MillisPerDay
+                    ? (LiteralValue?)LiteralValue.Of(new TimeOnly(v * TimeSpan.TicksPerMillisecond))
+                    : null;
 #endif
             default:
                 return LiteralValue.Of(v);
@@ -380,8 +403,15 @@ public sealed class ParquetStatisticsAccessor
                 return TimestampLiteral(new BigInteger(v), ts, isMax);
 #if NET6_0_OR_GREATER
             case LogicalType.TimeType t when t.Unit == TimeUnit.Micros:
-                return LiteralValue.Of(new TimeOnly(v * 10)); // micros → ticks (10 ticks per us), exact
+                // Range-checked before scaling, as for TIME_MILLIS; checking v * 10 could overflow.
+                return v >= 0 && v < MillisPerDay * 1000
+                    ? (LiteralValue?)LiteralValue.Of(new TimeOnly(v * 10)) // micros → ticks (10 ticks per us), exact
+                    : null;
             case LogicalType.TimeType t when t.Unit == TimeUnit.Nanos:
+                // Outside one day it is malformed and no bound. Clamping it, as the in-day case below does,
+                // would move a malformed maximum DOWN to the end of the day and prune the rows it stood for.
+                if (v < 0 || v >= MillisPerDay * 1_000_000)
+                    return null;
                 // 100 ns per tick, so this is the one TIME unit that cannot be exact. Round outward, then
                 // clamp: rounding the last nanoseconds of a day up would leave TimeOnly's range, and its
                 // maximum is still a sound outward bound.
@@ -517,6 +547,8 @@ public sealed class ParquetStatisticsAccessor
 
     /// <summary>Days from .NET epoch (0001-01-01) to Unix epoch (1970-01-01).</summary>
     private const int EpochDays = 719_162;
+
+    private const long MillisPerDay = 86_400_000;
 
     private static BigInteger BigEndianToBigInteger(byte[] bytes)
     {

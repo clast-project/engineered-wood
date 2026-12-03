@@ -41,10 +41,31 @@ public sealed class ColumnDescriptor
     /// The order this column's min/max statistics and page-index bounds are in, as the reader honours
     /// it: the file's <c>column_orders</c> entry, or <see cref="ColumnOrder.TypeDefined"/> when the
     /// file has none. <see cref="ColumnOrder.Undefined"/> — an order this reader does not recognize,
-    /// one the spec does not allow on this column's type, or a column whose type annotation was
-    /// ignored — means the bounds are not used.
+    /// one the spec does not allow on this column's type, a column whose type annotation was
+    /// ignored, or an INTERVAL, whose order the spec leaves undefined — means the bounds are not used.
     /// </summary>
     public ColumnOrder ColumnOrder { get; internal init; } = ColumnOrder.TypeDefined;
+
+    /// <summary>
+    /// The logical type the column's values and bounds are read by: <see cref="SchemaElement"/>'s
+    /// <c>LogicalType</c>, or the one its legacy <c>ConvertedType</c> stands for. See
+    /// <see cref="SchemaAnnotations.EffectiveLogicalType"/>.
+    /// </summary>
+    internal LogicalType? EffectiveLogicalType
+    {
+        get
+        {
+            // One reference, so a racing reader sees either the sentinel or the value; both threads compute the same.
+            var cached = _effectiveLogicalType;
+            if (ReferenceEquals(cached, NotComputed))
+                _effectiveLogicalType = cached = SchemaAnnotations.EffectiveLogicalType(SchemaElement);
+            return cached;
+        }
+    }
+
+    private static readonly LogicalType NotComputed = new LogicalType.UnknownLogicalType(-1);
+
+    private LogicalType? _effectiveLogicalType = NotComputed;
 
     internal ColumnDescriptor WithColumnOrder(ColumnOrder order) => new()
     {
