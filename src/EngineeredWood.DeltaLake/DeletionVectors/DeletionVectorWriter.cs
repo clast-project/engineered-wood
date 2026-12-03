@@ -4,6 +4,7 @@
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.Encodings;
 using EngineeredWood.IO;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.DeletionVectors;
 
@@ -37,12 +38,13 @@ public sealed class DeletionVectorWriter
     {
         if (deletedRows is null)
             throw new ArgumentNullException(nameof(deletedRows));
-        byte[] dvBlob = deletedRows.SerializedBytes();
+        // The size the threshold compares is the magic and the bitmap. Only an inline DV needs them as an array; a
+        // file-backed one is serialized once, straight into the file's bytes.
+        long size = (long)RoaringBitmapReader.MagicLength + deletedRows.SerializedLength;
+        if (size <= InlineThreshold)
+            return CreateInline(deletedRows.SerializedBytes(), deletedRows.Count);
 
-        if (dvBlob.Length <= InlineThreshold)
-            return CreateInline(dvBlob, deletedRows.Count);
-
-        return await CreateFileAsync(dvBlob, deletedRows.Count, cancellationToken)
+        return await CreateFileAsync(deletedRows, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -84,13 +86,13 @@ public sealed class DeletionVectorWriter
     }
 
     private async ValueTask<DeletionVector> CreateFileAsync(
-        byte[] dvBlob, long cardinality, CancellationToken cancellationToken)
+        RoaringPositionBitmap deletedRows, CancellationToken cancellationToken)
     {
         // Spec on-disk DV file (the shape Spark writes AND reads): stored in the TABLE ROOT (next to the
         // data files — NOT _delta_log/) as "deletion_vector_<uuid>.bin", where <uuid> is the CANONICAL
         // (big-endian) rendering of the same 16 bytes z85-encoded into pathOrInlineDv. File layout:
-        // <format version: 1 byte = 1><dataSize: 4-byte big-endian int><bitmap bytes><CRC-32 of the
-        // bitmap: 4-byte big-endian>, with the descriptor's offset pointing at the size field.
+        // <format version: 1 byte = 1><dataSize: 4-byte big-endian int><magic + bitmap><CRC-32 of the
+        // magic and bitmap: 4-byte big-endian>, with the descriptor's offset pointing at the size field.
         string uuid = Guid.NewGuid().ToString();
         string fileName = $"deletion_vector_{uuid}.bin";
 
@@ -102,22 +104,12 @@ public sealed class DeletionVectorWriter
             uuidBytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
         string encodedUuid = Base85.Encode(uuidBytes);
 
-        var crc = new System.IO.Hashing.Crc32();
-        crc.Append(dvBlob);
-        byte[] crcLe = crc.GetCurrentHash(); // System.IO.Hashing returns little-endian bytes
-
-        byte[] fileBytes = new byte[1 + 4 + dvBlob.Length + 4];
+        // The version byte, then the blob Iceberg's deletion-vector-v1 also stores: big-endian length, magic,
+        // bitmap, big-endian CRC-32.
+        int blobLength = DeletionVectorBlob.EncodedLength(deletedRows);
+        byte[] fileBytes = new byte[1 + blobLength];
         fileBytes[0] = 1; // format version
-        fileBytes[1] = (byte)(dvBlob.Length >> 24);
-        fileBytes[2] = (byte)(dvBlob.Length >> 16);
-        fileBytes[3] = (byte)(dvBlob.Length >> 8);
-        fileBytes[4] = (byte)dvBlob.Length;
-        Array.Copy(dvBlob, 0, fileBytes, 5, dvBlob.Length);
-        int tail = 5 + dvBlob.Length;
-        fileBytes[tail] = crcLe[3];
-        fileBytes[tail + 1] = crcLe[2];
-        fileBytes[tail + 2] = crcLe[1];
-        fileBytes[tail + 3] = crcLe[0];
+        DeletionVectorBlob.Encode(deletedRows, fileBytes.AsSpan(1));
 
         try
         {
@@ -138,8 +130,9 @@ public sealed class DeletionVectorWriter
             StorageType = "u",
             PathOrInlineDv = encodedUuid,
             Offset = 1,
-            SizeInBytes = dvBlob.Length,
-            Cardinality = cardinality,
+            // The descriptor counts the magic and the bitmap: the blob without its length and checksum.
+            SizeInBytes = blobLength - 8,
+            Cardinality = deletedRows.Count,
         };
     }
 }

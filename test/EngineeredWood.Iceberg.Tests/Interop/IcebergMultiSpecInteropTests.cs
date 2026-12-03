@@ -5,7 +5,7 @@ using Apache.Arrow;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Lineage;
-using EngineeredWood.Iceberg.Tests.Puffin;
+using EngineeredWood.Iceberg.Tests.Data;
 using EngineeredWood.Iceberg.Tests.Writing;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
@@ -73,8 +73,7 @@ public sealed class IcebergMultiSpecInteropTests : IDisposable
         Assert.Equal(0, victim.SpecId);
         var ids = await IdsAsync(fs, victim.FilePath);
         long[] positions = [0, ids.Count - 1];
-        string dvPath = victim.FilePath.Substring(0, victim.FilePath.LastIndexOf('/')) + $"/ew-{Guid.NewGuid():N}-deletes.puffin";
-        var dv = await TestDeletionVectors.WriteAsync(fs, dvPath, victim, positions);
+        var dv = await TestDeletionVectors.WriteAsync(table.Metadata, catalog.Resolver, victim, positions);
         table = await new RowDelta(catalog.Resolver).BasedOn(table.Metadata).AddDeletes(dv).CommitAsync(catalog, id);
         var deleted = positions.Select(p => ids[(int)p]).ToHashSet();
 

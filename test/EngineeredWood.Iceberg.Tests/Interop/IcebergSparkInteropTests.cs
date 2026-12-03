@@ -7,7 +7,7 @@ using System.Text.Json.Nodes;
 
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Manifest;
-using EngineeredWood.Iceberg.Tests.Puffin;
+using EngineeredWood.Iceberg.Tests.Data;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
@@ -219,8 +219,7 @@ public sealed partial class IcebergSparkInteropTests : IDisposable
         }
         long[] positions = [0, 2];
         var deletedIds = positions.Select(p => ids[(int)p]).ToHashSet();
-        string dvPath = victim.FilePath.Substring(0, victim.FilePath.LastIndexOf('/')) + $"/ew-{Guid.NewGuid():N}-deletes.puffin";
-        var dv = await TestDeletionVectors.WriteAsync(fs, dvPath, victim, positions);
+        var dv = await TestDeletionVectors.WriteAsync(target.Metadata, catalog.Resolver, victim, positions);
         Assert.Equal(0, dv.SpecId);
 
         var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);

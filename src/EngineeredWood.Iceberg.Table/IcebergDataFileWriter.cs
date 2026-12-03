@@ -107,13 +107,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         _metrics = new FileMetrics(schema, MetricsConfig.From(metadata.Properties, schema, sortOrder));
 
         var properties = metadata.Properties;
-        if (properties.TryGetValue("write.object-storage.enabled", out string? objectStorage)
-            && string.Equals(objectStorage, "true", StringComparison.OrdinalIgnoreCase))
-            throw new NotSupportedException(
-                "The table sets write.object-storage.enabled; this writer writes only the default data file layout.");
-        _dataLocation = (properties.TryGetValue("write.data.path", out string? dataPath) ? dataPath
-            : properties.TryGetValue("write.folder-storage.path", out string? folderPath) ? folderPath
-            : metadata.Location.TrimEnd('/') + "/data").TrimEnd('/');
+        _dataLocation = DataLocations.For(metadata);
         _targetFileSize = PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
         _options = ParquetOptions(properties);
     }
