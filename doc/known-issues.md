@@ -877,7 +877,8 @@ manifest EW rewrote. Remaining gaps:
     (`auth.txt`, `refresh.txt`, `misc.txt`) and an in-process fake token endpoint; the REST tier authenticates EW and
     Spark against Java's own token endpoint. *Not supported:* `sigv4` and `google` (refused), a custom
     `AuthManager`, Java's per-user `SessionCatalog` contexts, and `rest.client.user-agent`. When a refresh fails six
-    times, Java also tries one `client_credentials` request whose result it discards; EW does not send it.
+    times, Java also tries one `client_credentials` request whose result it discards; EW does not send it. A JWT
+    whose `exp` is before 1970 is taken as expired (Java's refresh arithmetic overflows on one far enough back).
   - **Each table has its own `StorageResolver`.** `Table.Resolver` (new) is, for a REST table, a resolver of its own
     whose fallback is `RestCatalogOptions.StorageResolver`, so a file system registered in it serves that table only;
     a commit's result keeps its base's. `StorageResolver` gains that fallback: its own registrations win over the
