@@ -284,10 +284,20 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
                 "An earlier write failed, and may have discarded rows of open files; dispose the writer.", _fault);
     }
 
-    /// <summary>The Parquet writer's options under the table's <c>write.parquet.*</c> properties.</summary>
-    private static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties)
+    /// <summary>
+    /// The Parquet writer's options for delete files: each <c>write.delete.parquet.*</c> property, else its
+    /// <c>write.parquet.*</c> one, as Iceberg Java's <c>Parquet.DeleteWriteBuilder</c> falls back.
+    /// </summary>
+    internal static ParquetWriteOptions DeleteParquetOptions(IReadOnlyDictionary<string, string> properties) =>
+        ParquetOptions(properties, deletes: true);
+
+    /// <summary>
+    /// The Parquet writer's options under the table's <c>write.parquet.*</c> properties, or for delete files its
+    /// <c>write.delete.parquet.*</c> ones first. An invalid value is reported under the property it came from.
+    /// </summary>
+    private static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties, bool deletes = false)
     {
-        string codecName = properties.TryGetValue("write.parquet.compression-codec", out string? c) ? c : "zstd";
+        string codecName = Lookup(properties, "compression-codec", deletes, out string codecKey) ?? "zstd";
         var codec = codecName.ToLowerInvariant() switch
         {
             "uncompressed" or "none" => CompressionCodec.Uncompressed,
@@ -298,24 +308,24 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             "lz4_raw" => CompressionCodec.Lz4,
             "zstd" => CompressionCodec.Zstd,
             _ => throw new NotSupportedException(
-                $"write.parquet.compression-codec is '{codecName}', which this writer does not write."),
+                $"{codecKey} is '{codecName}', which this writer does not write."),
         };
 
         int? level = null;
-        if (properties.TryGetValue("write.parquet.compression-level", out string? levelText))
+        if (Lookup(properties, "compression-level", deletes, out string levelKey) is { } levelText)
         {
             level = int.TryParse(levelText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsed)
                 ? parsed
-                : throw new ArgumentException($"write.parquet.compression-level is '{levelText}', not an integer.");
+                : throw new ArgumentException($"{levelKey} is '{levelText}', not an integer.");
         }
 
         return new ParquetWriteOptions
         {
             Compression = codec,
             CustomCompressionLevel = level,
-            RowGroupMaxBytes = PositiveLong(properties, "write.parquet.row-group-size-bytes", 128L * 1024 * 1024),
-            DataPageSize = checked((int)PositiveLong(properties, "write.parquet.page-size-bytes", 1024 * 1024)),
-            DictionaryPageSizeLimit = checked((int)PositiveLong(properties, "write.parquet.dict-size-bytes", 2 * 1024 * 1024)),
+            RowGroupMaxBytes = PositiveLong(properties, "row-group-size-bytes", deletes, 128L * 1024 * 1024),
+            DataPageSize = checked((int)PositiveLong(properties, "page-size-bytes", deletes, 1024 * 1024)),
+            DictionaryPageSizeLimit = checked((int)PositiveLong(properties, "dict-size-bytes", deletes, 2 * 1024 * 1024)),
             // Readers of an Iceberg table read its schema from the metadata and the field ids, not from an Arrow schema.
             WriteArrowSchema = false,
             // Iceberg Java's vectorized reader (Spark's default for Iceberg tables) refuses RLE booleans: "Cannot
@@ -324,14 +334,27 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         };
     }
 
-    private static long PositiveLong(IReadOnlyDictionary<string, string> properties, string key, long defaultValue)
+    /// <summary>
+    /// The value of <c>write.parquet.&lt;suffix&gt;</c>, or for delete files of <c>write.delete.parquet.&lt;suffix&gt;</c>
+    /// when set; <paramref name="key"/> is the property it came from (or would have).
+    /// </summary>
+    private static string? Lookup(IReadOnlyDictionary<string, string> properties, string suffix, bool deletes, out string key)
     {
-        if (!properties.TryGetValue(key, out string? text))
-            return defaultValue;
-        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) && value > 0
+        if (deletes && properties.TryGetValue(key = "write.delete.parquet." + suffix, out string? deleteValue))
+            return deleteValue;
+        return properties.TryGetValue(key = "write.parquet." + suffix, out string? value) ? value : null;
+    }
+
+    private static long PositiveLong(IReadOnlyDictionary<string, string> properties, string suffix, bool deletes, long defaultValue) =>
+        Lookup(properties, suffix, deletes, out string key) is { } text ? ParsePositiveLong(key, text) : defaultValue;
+
+    private static long PositiveLong(IReadOnlyDictionary<string, string> properties, string key, long defaultValue) =>
+        properties.TryGetValue(key, out string? text) ? ParsePositiveLong(key, text) : defaultValue;
+
+    private static long ParsePositiveLong(string key, string text) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long value) && value > 0
             ? value
             : throw new ArgumentException($"{key} is '{text}', not a positive integer.");
-    }
 
     /// <summary>The files of one partition: the rolling writer, and the bounds of its open file's values.</summary>
     private sealed class PartitionFiles

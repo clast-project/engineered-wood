@@ -175,6 +175,8 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
   residual filter matches. It applies v3 deletion vectors and v2 Parquet position- and equality-delete files. It
   refuses what it can't read yet: variant columns. `IcebergDeletionVectorWriter` writes v3 deletion vectors,
   merging in each data file's earlier DV or file-scoped position deletes, as Iceberg Java does.
+  `IcebergPositionDeleteWriter` writes v2 file-scoped Parquet position-delete files, one per data file, merging in
+  its earlier file-scoped ones, as Spark does at its default delete granularity.
 
 ## Usage
 
