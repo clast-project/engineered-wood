@@ -38,12 +38,13 @@ public sealed class DeletionVectorWriter
     {
         if (deletedRows is null)
             throw new ArgumentNullException(nameof(deletedRows));
-        byte[] dvBlob = deletedRows.SerializedBytes();
+        // The size the threshold compares is the magic and the bitmap. Only an inline DV needs them as an array; a
+        // file-backed one is serialized once, straight into the file's bytes.
+        long size = (long)RoaringBitmapReader.MagicLength + deletedRows.SerializedLength;
+        if (size <= InlineThreshold)
+            return CreateInline(deletedRows.SerializedBytes(), deletedRows.Count);
 
-        if (dvBlob.Length <= InlineThreshold)
-            return CreateInline(dvBlob, deletedRows.Count);
-
-        return await CreateFileAsync(deletedRows, dvBlob.Length, cancellationToken)
+        return await CreateFileAsync(deletedRows, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -85,7 +86,7 @@ public sealed class DeletionVectorWriter
     }
 
     private async ValueTask<DeletionVector> CreateFileAsync(
-        RoaringPositionBitmap deletedRows, int sizeInBytes, CancellationToken cancellationToken)
+        RoaringPositionBitmap deletedRows, CancellationToken cancellationToken)
     {
         // Spec on-disk DV file (the shape Spark writes AND reads): stored in the TABLE ROOT (next to the
         // data files — NOT _delta_log/) as "deletion_vector_<uuid>.bin", where <uuid> is the CANONICAL
@@ -105,7 +106,8 @@ public sealed class DeletionVectorWriter
 
         // The version byte, then the blob Iceberg's deletion-vector-v1 also stores: big-endian length, magic,
         // bitmap, big-endian CRC-32.
-        byte[] fileBytes = new byte[1 + DeletionVectorBlob.EncodedLength(deletedRows)];
+        int blobLength = DeletionVectorBlob.EncodedLength(deletedRows);
+        byte[] fileBytes = new byte[1 + blobLength];
         fileBytes[0] = 1; // format version
         DeletionVectorBlob.Encode(deletedRows, fileBytes.AsSpan(1));
 
@@ -128,7 +130,8 @@ public sealed class DeletionVectorWriter
             StorageType = "u",
             PathOrInlineDv = encodedUuid,
             Offset = 1,
-            SizeInBytes = sizeInBytes,
+            // The descriptor counts the magic and the bitmap: the blob without its length and checksum.
+            SizeInBytes = blobLength - 8,
             Cardinality = deletedRows.Count,
         };
     }
