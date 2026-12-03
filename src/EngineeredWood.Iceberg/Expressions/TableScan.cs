@@ -173,6 +173,28 @@ public sealed class TableScan
     }
 
     /// <summary>
+    /// Every live delete file of the scan's snapshot, indexed, with nothing pruned: the scan's filter is ignored and
+    /// no data manifest is read. A filtered plan may leave off a delete file whose metrics show it deletes no row the
+    /// filter matches, which is sound for reading but not for a writer that must carry every earlier delete of a file
+    /// forward. Null when the table has no snapshot.
+    /// </summary>
+    internal async ValueTask<DeleteIndex?> PlanDeletesAsync(CancellationToken ct = default)
+    {
+        var snapshot = _snapshotChosen ? _snapshot : _metadata.CurrentSnapshotOrNull();
+        _metadata.ThrowIfDataInaccessible(snapshot);
+        if (snapshot is null)
+            return null;
+        PartitionSpec? Spec(int id) => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id);
+        var scanSchema = new ScanSchema(_schema ?? CurrentSchema());
+        var walk = new Walk(TruePredicate.Instance, scanSchema.Accessor, null, new DeleteIndex(Spec, FieldLookup(_metadata.Schemas)))
+        {
+            DeletesOnly = true,
+        };
+        await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
+        return walk.Deletes;
+    }
+
+    /// <summary>
     /// Reads <paramref name="node"/> and every node below it: keeps the live data files the filter may match,
     /// and indexes the live delete files. The node itself is not counted; every node below it is a manifest of
     /// the scan report.
@@ -189,7 +211,7 @@ public sealed class TableScan
                 walk.TotalData++;
             else
                 walk.TotalDelete++;
-            if (!child.MayHaveLiveFiles)
+            if (!child.MayHaveLiveFiles || (isData && walk.DeletesOnly))
                 continue;
             if (child is ManifestNode manifest && walk.Partitions?.MayMatch(manifest.Entry) == false)
                 continue;
@@ -300,9 +322,14 @@ public sealed class TableScan
 
         public PartitionFilter? Partitions => partitions;
 
+        /// <summary>Whether only delete files are collected: data manifests are not read, and data files are ignored.</summary>
+        public bool DeletesOnly { get; init; }
+
         public void Add(TrackedFile file)
         {
             bool isData = file.File.Content == FileContent.Data;
+            if (isData && DeletesOnly)
+                return;
             if (partitions?.MayMatch(file) == false
                 || (filter is not TruePredicate
                     && StatisticsEvaluator.Evaluate(filter, isData ? file.File : DeleteMetrics(file.File), accessor)

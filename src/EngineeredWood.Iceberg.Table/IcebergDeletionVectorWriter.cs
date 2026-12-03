@@ -35,9 +35,13 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item>A DV's record has the data file's spec and partition, its location, the blob's offset and size, and the
 /// rows it deletes as its record count. It has no metrics.</item>
 /// </list>
-/// <para>The rows a data file already has deleted are read from its delete files at <see cref="CompleteAsync"/>.
-/// They are the ones its <see cref="FileScanTask"/> lists, so plan the scan on the snapshot the commit is based on.
-/// Equality deletes are left alone: a DV replaces only position deletes.</para>
+/// <para>The rows a data file already has deleted are read at <see cref="CompleteAsync"/>, from every position delete
+/// of the file in the writer's snapshot (the table's current one unless another is named), found by an unfiltered
+/// index of its delete manifests. A <see cref="FileScanTask"/> is not trusted for them: a filtered plan may leave off
+/// a position-delete file whose stored rows' metrics rule the filter out, and a DV built without it would bring its
+/// rows back. Plan the tasks on the same snapshot the writer reads and the commit is based on; a task listing a
+/// delete file that snapshot does not have is refused. Equality deletes are left alone: a DV replaces only position
+/// deletes.</para>
 /// <para>A v2 table takes position-delete files instead. Not thread-safe.</para>
 /// </remarks>
 public sealed class IcebergDeletionVectorWriter
@@ -48,6 +52,8 @@ public sealed class IcebergDeletionVectorWriter
     /// <summary>The field a DV blob lists: <c>_pos</c>, as Java's DV writer lists it.</summary>
     private const int RowPositionFieldId = int.MaxValue - 2;
 
+    private readonly TableMetadata _metadata;
+    private readonly long? _snapshotId;
     private readonly StorageResolver _resolver;
     private readonly ITableFileSystem _fs;
     private readonly string _dataLocation;
@@ -58,13 +64,20 @@ public sealed class IcebergDeletionVectorWriter
     /// <summary>Creates a writer of deletion vectors for <paramref name="metadata"/>'s table.</summary>
     /// <param name="metadata">The table: its format version, location and properties.</param>
     /// <param name="resolver">Resolves the locations the DVs are written at and the delete files they merge are read from.</param>
+    /// <param name="snapshotId">
+    /// The snapshot whose delete files the new DVs merge and supersede: the one the commit is based on, such as a
+    /// branch's head. Null for the table's current snapshot.
+    /// </param>
     /// <exception cref="NotSupportedException">
     /// The table is not v3 or later, is encrypted, or sets <c>write.object-storage.enabled</c>.
     /// </exception>
-    public IcebergDeletionVectorWriter(TableMetadata metadata, StorageResolver resolver)
+    /// <exception cref="ArgumentException">The table has no snapshot <paramref name="snapshotId"/>.</exception>
+    public IcebergDeletionVectorWriter(TableMetadata metadata, StorageResolver resolver, long? snapshotId = null)
     {
-        if (metadata is null)
-            throw new ArgumentNullException(nameof(metadata));
+        _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
+        _snapshotId = snapshotId;
+        if (snapshotId is { } id && !metadata.Snapshots.Any(s => s.SnapshotId == id))
+            throw new ArgumentException($"The table has no snapshot {id}.", nameof(snapshotId));
         _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
         if (metadata.FormatVersion < 3)
             throw new NotSupportedException(
@@ -82,13 +95,11 @@ public sealed class IcebergDeletionVectorWriter
 
     /// <summary>Deletes the rows at <paramref name="positions"/> (any order; duplicates count once) of the task's data file.</summary>
     /// <param name="task">
-    /// The data file, as the scan planned it: its delete files are the ones the new DV merges and supersedes. Every
-    /// call for one data file must list the same position deletes.
+    /// The data file, as a scan of the writer's snapshot planned it: its file, spec and data sequence number. Its
+    /// delete files are checked against the snapshot's, not relied on.
     /// </param>
     /// <param name="positions">The rows' positions in the file, each below its record count.</param>
-    /// <exception cref="ArgumentException">
-    /// The task's file is not a data file, or an earlier call for it listed other position deletes.
-    /// </exception>
+    /// <exception cref="ArgumentException">The task's file is not a data file.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A position is negative or not below the file's record count.</exception>
     /// <exception cref="InvalidOperationException">The writer has completed.</exception>
     public void Delete(FileScanTask task, IEnumerable<long> positions)
@@ -109,11 +120,10 @@ public sealed class IcebergDeletionVectorWriter
             _pending.Add(file.FilePath, pending);
             _order.Add(pending);
         }
-        else if (!SameKeys(pending.PositionDeletes, PositionDeletesOf(task)))
+        foreach (var delete in task.Deletes)
         {
-            throw new ArgumentException(
-                $"'{file.FilePath}' was given before with other position deletes; plan every call's task from one snapshot.",
-                nameof(task));
+            if (delete.File.Content == FileContent.PositionDeletes)
+                pending.Listed[Key(delete.File)] = delete.File;
         }
 
         foreach (long position in positions)
@@ -131,7 +141,8 @@ public sealed class IcebergDeletionVectorWriter
     /// </summary>
     /// <exception cref="InvalidDataException">A data file's delete files are not valid, or it has more than one DV,
     /// or a DV and position-delete files.</exception>
-    /// <exception cref="InvalidOperationException">The writer has completed.</exception>
+    /// <exception cref="InvalidOperationException">The writer has completed, or a task listed a position delete that
+    /// the writer's snapshot does not apply to its file (the task was planned on another snapshot).</exception>
     public async ValueTask<DeleteWriteResult> CompleteAsync(CancellationToken cancellationToken = default)
     {
         if (_completed)
@@ -141,6 +152,14 @@ public sealed class IcebergDeletionVectorWriter
         var deleting = _order.Where(p => p.Positions.Count > 0).ToList();
         if (deleting.Count == 0)
             return new DeleteWriteResult([], [], []);
+
+        var scan = new TableScan(_metadata, _resolver);
+        if (_snapshotId is { } id)
+            scan = scan.UseSnapshot(id);
+        var index = await scan.PlanDeletesAsync(cancellationToken).ConfigureAwait(false);
+        var deletesOf = new Dictionary<Pending, List<DataFile>>();
+        foreach (var pending in deleting)
+            deletesOf[pending] = PositionDeletesOf(index, pending);
 
         string location = $"{_dataLocation}/00000-0-{Guid.NewGuid()}-00001-deletes.puffin";
         var written = new List<(Pending Pending, PuffinBlob Blob, long Cardinality)>(deleting.Count);
@@ -153,7 +172,7 @@ public sealed class IcebergDeletionVectorWriter
             foreach (var pending in deleting)
             {
                 string path = pending.Task.File.FilePath;
-                var (existing, superseded) = await ExistingAsync(pending, cancellationToken).ConfigureAwait(false);
+                var (existing, superseded) = await ExistingAsync(path, deletesOf[pending], cancellationToken).ConfigureAwait(false);
                 var bitmap = RoaringPositionBitmapBuilder.Build(
                     existing, RoaringPositionBitmapBuilder.SortedDistinct(pending.Positions), null);
                 rewritten.AddRange(superseded);
@@ -200,10 +219,8 @@ public sealed class IcebergDeletionVectorWriter
     /// or its file-scoped position-delete files.
     /// </summary>
     private async ValueTask<(RoaringPositionBitmap? Existing, IReadOnlyList<DataFile> Superseded)> ExistingAsync(
-        Pending pending, CancellationToken cancellationToken)
+        string path, List<DataFile> deletes, CancellationToken cancellationToken)
     {
-        string path = pending.Task.File.FilePath;
-        var deletes = pending.PositionDeletes;
         var dvs = deletes.Where(DeletionVectors.IsDeletionVector).ToList();
         if (dvs.Count > 1)
             throw new InvalidDataException($"'{path}' has {dvs.Count} deletion vectors; a data file has at most one.");
@@ -221,12 +238,29 @@ public sealed class IcebergDeletionVectorWriter
         return (existing, deletes.Where(d => DeleteIndex.ReferencedDataFile(d) == path).ToList());
     }
 
-    private static List<DataFile> PositionDeletesOf(FileScanTask task) =>
-        task.Deletes.Select(d => d.File).Where(f => f.Content == FileContent.PositionDeletes).ToList();
-
-    private static bool SameKeys(IReadOnlyList<DataFile> a, IReadOnlyList<DataFile> b) =>
-        a.Count == b.Count
-        && a.Select(Key).OrderBy(k => k).SequenceEqual(b.Select(Key).OrderBy(k => k));
+    /// <summary>
+    /// Every position delete the snapshot applies to the pending data file, after checking that each one its tasks
+    /// listed is among them.
+    /// </summary>
+    private static List<DataFile> PositionDeletesOf(DeleteIndex? index, Pending pending)
+    {
+        var task = pending.Task;
+        var deletes = index is null
+            ? []
+            : index.For(new TrackedFile(task.File, task.SpecId, task.DataSequenceNumber))
+                .Select(d => d.File)
+                .Where(f => f.Content == FileContent.PositionDeletes)
+                .ToList();
+        var keys = new HashSet<string>(deletes.Select(Key), StringComparer.Ordinal);
+        foreach (var listed in pending.Listed)
+        {
+            if (!keys.Contains(listed.Key))
+                throw new InvalidOperationException(
+                    $"The task for '{task.File.FilePath}' lists position delete '{listed.Value.FilePath}', which the " +
+                    "writer's snapshot does not apply to it: plan the tasks on the snapshot the writer reads.");
+        }
+        return deletes;
+    }
 
     private static string Key(DataFile f) =>
         f.FilePath + "\0" + (f.ContentOffset?.ToString(CultureInfo.InvariantCulture) ?? "");
@@ -235,7 +269,8 @@ public sealed class IcebergDeletionVectorWriter
     {
         public FileScanTask Task { get; } = task;
 
-        public List<DataFile> PositionDeletes { get; } = PositionDeletesOf(task);
+        /// <summary>The position deletes the tasks for the file listed, by <see cref="Key"/>.</summary>
+        public Dictionary<string, DataFile> Listed { get; } = new(StringComparer.Ordinal);
 
         public List<long> Positions { get; } = new();
     }

@@ -159,6 +159,62 @@ public sealed class IcebergDeletionVectorWriterTests : IDisposable
         Assert.Equal(Enumerable.Range(0, 20).Select(i => (long)i).Except([0L, 1, 2, 9, 14]), await IdsAsync(table));
     }
 
+    /// <summary>
+    /// A filtered plan may leave off a position-delete file whose stored rows' metrics rule the filter out (#1112
+    /// review). The writer still takes that file's rows in, and supersedes it, so they stay deleted.
+    /// </summary>
+    [Fact]
+    public async Task DeletesAFilteredPlanLeftOffAreStillTakenIn()
+    {
+        var table = await CreateAsync(2, 10);
+        var data = (await TasksAsync(table)).Single().File;
+        // Deletes the row with id 1 (position 1), and carries that row's id bounds, as a file storing the deleted
+        // rows does.
+        var deletes = await WritePositionDeletesAsync("with-rows", data, [(data.FilePath, 1)], fileScoped: true);
+        deletes = deletes with
+        {
+            LowerBounds = WithIdBound(deletes.LowerBounds!),
+            UpperBounds = WithIdBound(deletes.UpperBounds!),
+        };
+        table = await new RowDelta(_catalog.Resolver).BasedOn(table.Metadata).AddDeletes(deletes).CommitAsync(_catalog, _id);
+        table = await _catalog.CommitTableAsync(table, TestCatalogs.UpgradedTo(table.Metadata, 3));
+
+        var filtered = await new TableScan(table.Metadata, _catalog.Resolver)
+            .Filter(EngineeredWood.Expressions.Expressions.Equal("id", 5L)).PlanFilesAsync();
+        var task = Assert.Single(filtered.Tasks);
+        Assert.Empty(task.Deletes); // the planner pruned the delete file by its id bounds
+
+        var writer = new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver);
+        writer.Delete(task, 5);
+        var result = await writer.CompleteAsync();
+
+        var dv = Assert.Single(result.DeleteFiles);
+        var merged = await DeletionVectors.ReadAsync(dv, data.FilePath, _catalog.Resolver, default);
+        Assert.Equal([1L, 5L], merged.ToArray());
+        Assert.Equal(deletes.FilePath, Assert.Single(result.RewrittenDeleteFiles).FilePath);
+        table = await CommitAsync(table, result);
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i).Except([1L, 5]), await IdsAsync(table));
+    }
+
+    /// <summary>A writer of an older snapshot merges that snapshot's deletes, not the current one's.</summary>
+    [Fact]
+    public async Task TheWritersSnapshotIsTheOneWhoseDeletesItMerges()
+    {
+        var table = await CreateAsync(3, 10);
+        long before = table.Metadata.CurrentSnapshotId!.Value;
+        var first = new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver);
+        first.Delete((await TasksAsync(table)).Single(), 2);
+        table = await CommitAsync(table, await first.CompleteAsync());
+
+        var older = (await new TableScan(table.Metadata, _catalog.Resolver).UseSnapshot(before).PlanFilesAsync()).Tasks.Single();
+        var writer = new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver, snapshotId: before);
+        writer.Delete(older, 3);
+        var result = await writer.CompleteAsync();
+
+        Assert.Equal(1, Assert.Single(result.DeleteFiles).RecordCount);
+        Assert.Empty(result.RewrittenDeleteFiles);
+    }
+
     [Fact]
     public async Task NothingDeletedWritesNothing()
     {
@@ -184,13 +240,20 @@ public sealed class IcebergDeletionVectorWriterTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => writer.Delete(task, -1));
         Assert.Throws<ArgumentException>(() => writer.Delete(task with { File = task.File with { Content = FileContent.PositionDeletes } }, 0));
 
-        writer.Delete(task, 0);
-        var dv = new DataFile { Content = FileContent.PositionDeletes, FilePath = "x.puffin", FileFormat = FileFormat.Puffin, RecordCount = 1, FileSizeInBytes = 1, ReferencedDataFile = task.File.FilePath, ContentOffset = 4, ContentSizeInBytes = 20 };
-        Assert.Throws<ArgumentException>(() => writer.Delete(task with { Deletes = [new ScanDeleteFile(dv, 0, 9)] }, 1));
+        Assert.Throws<ArgumentException>(() => new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver, snapshotId: 12345));
 
+        writer.Delete(task, 0);
         await writer.CompleteAsync();
+        int puffins = Directory.EnumerateFiles(_warehouse, "*.puffin", SearchOption.AllDirectories).Count();
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer.CompleteAsync());
         Assert.Throws<InvalidOperationException>(() => writer.Delete(task, 1));
+
+        // A task listing a delete file the writer's snapshot does not have was planned on another snapshot.
+        var dv = new DataFile { Content = FileContent.PositionDeletes, FilePath = "x.puffin", FileFormat = FileFormat.Puffin, RecordCount = 1, FileSizeInBytes = 1, ReferencedDataFile = task.File.FilePath, ContentOffset = 4, ContentSizeInBytes = 20 };
+        var other = new IcebergDeletionVectorWriter(table.Metadata, _catalog.Resolver);
+        other.Delete(task with { Deletes = [new ScanDeleteFile(dv, 0, 9)] }, 1);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await other.CompleteAsync());
+        Assert.Equal(puffins, Directory.EnumerateFiles(_warehouse, "*.puffin", SearchOption.AllDirectories).Count());
     }
 
     private async Task<Table> CreateAsync(int formatVersion, params int[] fileSizes)
@@ -278,6 +341,13 @@ public sealed class IcebergDeletionVectorWriterTests : IDisposable
             LowerBounds = fileScoped ? new Dictionary<int, byte[]> { [2147483546] = pathBytes } : null,
             UpperBounds = fileScoped ? new Dictionary<int, byte[]> { [2147483546] = pathBytes } : null,
         };
+    }
+
+    private static Dictionary<int, byte[]> WithIdBound(IReadOnlyDictionary<int, byte[]> bounds)
+    {
+        var result = bounds.ToDictionary(kv => kv.Key, kv => kv.Value);
+        result[1] = BitConverter.GetBytes(1L);
+        return result;
     }
 
     private string LocalPath(string location) =>
