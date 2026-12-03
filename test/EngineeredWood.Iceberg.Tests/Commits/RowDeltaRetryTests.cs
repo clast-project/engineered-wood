@@ -322,18 +322,75 @@ public class RowDeltaRetryTests : IDisposable
     }
 
     [Fact]
-    public async Task AnOlderDeletionVectorARivalCarriedIntoANewManifest_IsNoConflict()
+    public async Task AnOlderDeletionVectorARivalMergedIntoItsManifest_IsNoConflict()
     {
-        // f1's and f2's DVs share a manifest. The rival removes f2's, rewriting the manifest, so f1's is an EXISTING
-        // entry of a manifest added since the start; it was added before the start, and the change replaces it.
+        // The rival adds f2's DV in a manifest that also carries f1's, from before the start, as an EXISTING entry, as
+        // Java's manifest merging writes one. Only entries a snapshot since the start added conflict, so the change,
+        // which replaces f1's DV, commits.
         var (catalog, _) = await CreateAsync();
-        var t = await new RowDelta(_resolver).AddDeletes(Dv("", "f1", 1)).AddDeletes(Dv("", "f2", 1)).CommitAsync(catalog, _id);
+        var t = await new RowDelta(_resolver).AddDeletes(Dv("", "f1", 1)).CommitAsync(catalog, _id);
         long start = t.Metadata.CurrentSnapshotId!.Value;
         var delta = new RowDelta(_resolver).AddDeletes(Dv("y", "f1", 1)).RemoveDeletes(Dv("", "f1", 1))
             .ValidateFromSnapshot(start).ValidateDataFilesExist([F1Path]).WithIsolation(IsolationLevel.Snapshot, RowLevelCommand.Delete);
 
-        await AssertCommitsOnRetryAsync(catalog, delta, Rival(() => new RowDelta(_resolver).RemoveDeletes(Dv("", "f2", 1))));
-        Assert.Equal(["dvy-f1.puffin"], await LiveDeletesAsync(catalog));
+        await AssertCommitsOnRetryAsync(catalog, delta, inner => CommitMergedDeleteManifestAsync(inner, Dv("", "f2", 1)));
+        Assert.Equal(["dv-f2.puffin", "dvy-f1.puffin"], await LiveDeletesAsync(catalog));
+    }
+
+    /// <summary>
+    /// Commits <paramref name="dv"/> as Java does with manifest merging on: in one delete manifest with the table's
+    /// existing delete files, as EXISTING entries. EW never merges manifests, so the snapshot a <see cref="RowDelta"/>
+    /// writes is rewritten into that shape before it is committed.
+    /// </summary>
+    private async Task CommitMergedDeleteManifestAsync(ICatalog catalog, DataFile dv)
+    {
+        var before = await catalog.LoadTableAsync(_id);
+        var md = await new RowDelta(_resolver).AddDeletes(dv).ApplyAsync(before.Metadata);
+        var snapshot = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
+        var fs = new LocationFileSystem(_resolver);
+        var list = await ManifestIO.ReadSnapshotManifestListAsync(fs, md, snapshot, default);
+        var deletes = list.Where(m => m.Content == ManifestContent.Deletes).ToList();
+
+        var entries = new List<ManifestEntry>();
+        foreach (var manifest in deletes)
+        {
+            foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, md, snapshot, manifest, null, default))
+            {
+                entries.Add(entry.SnapshotId == snapshot.SnapshotId
+                    ? entry with { SequenceNumber = null, FileSequenceNumber = null }
+                    : entry with { Status = ManifestEntryStatus.Existing });
+            }
+        }
+        string path = $"{md.Location}/metadata/merged-{Guid.NewGuid():N}.avro";
+        long length = await ManifestIO.WriteManifestAsync(
+            fs, path, entries, ManifestWriteOptions.For(md, deletes[0].PartitionSpecId, ManifestContent.Deletes));
+        var merged = deletes[0] with
+        {
+            ManifestPath = path,
+            ManifestLength = length,
+            AddedSnapshotId = snapshot.SnapshotId,
+            SequenceNumber = snapshot.SequenceNumber,
+            MinSequenceNumber = entries.Min(e => e.SequenceNumber ?? snapshot.SequenceNumber),
+            AddedDataFilesCount = entries.Count(e => e.Status == ManifestEntryStatus.Added),
+            ExistingDataFilesCount = entries.Count(e => e.Status == ManifestEntryStatus.Existing),
+            DeletedDataFilesCount = 0,
+            AddedRowsCount = entries.Where(e => e.Status == ManifestEntryStatus.Added).Sum(e => e.DataFile.RecordCount),
+            ExistingRowsCount = entries.Where(e => e.Status == ManifestEntryStatus.Existing).Sum(e => e.DataFile.RecordCount),
+            DeletedRowsCount = 0,
+            Partitions = null,
+        };
+        string listPath = $"{md.Location}/metadata/snap-merged-{Guid.NewGuid():N}.avro";
+        await ManifestIO.WriteManifestListAsync(fs, listPath, [.. list.Where(m => m.Content == ManifestContent.Data), merged],
+            new ManifestListWriteOptions
+            {
+                FormatVersion = md.FormatVersion,
+                SnapshotId = snapshot.SnapshotId,
+                ParentSnapshotId = snapshot.ParentSnapshotId,
+                SequenceNumber = snapshot.SequenceNumber,
+                FirstRowId = snapshot.FirstRowId,
+            });
+        var snapshots = md.Snapshots.Select(s => s.SnapshotId == snapshot.SnapshotId ? s with { ManifestList = listPath } : s).ToList();
+        await catalog.CommitTableAsync(before, md with { Snapshots = snapshots });
     }
 
     [Fact]
