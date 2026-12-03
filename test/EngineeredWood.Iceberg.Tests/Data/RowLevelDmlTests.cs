@@ -420,7 +420,7 @@ public sealed class RowLevelDmlTests : IDisposable
     private async Task<IcebergTable> CreateFilesAsync(
         int formatVersion, IReadOnlyDictionary<string, string>? properties, long[][] files, PartitionSpec? spec, bool withP)
     {
-        var all = new Dictionary<string, string>(TestCatalogs.FormatVersion(formatVersion));
+        var all = TestCatalogs.FormatVersion(formatVersion).ToDictionary(kv => kv.Key, kv => kv.Value);
         foreach (var (k, v) in properties ?? new Dictionary<string, string>())
             all[k] = v;
         await _catalog.CreateNamespaceAsync(Namespace.Of("db"));

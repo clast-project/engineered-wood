@@ -54,11 +54,9 @@ public sealed class RowLevelSparkVectorTests : IDisposable
             && s.GetProperty("command").GetString() == command);
 
         // The mode comes from the table's properties, as Spark's does.
-        var properties = new Dictionary<string, string>(TestCatalogs.FormatVersion(formatVersion))
-        {
-            ["write.delete.mode"] = mode,
-            ["write.update.mode"] = mode,
-        };
+        var properties = TestCatalogs.FormatVersion(formatVersion).ToDictionary(kv => kv.Key, kv => kv.Value);
+        properties["write.delete.mode"] = mode;
+        properties["write.update.mode"] = mode;
         await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
         await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(), PartitionSpec.Unpartitioned, properties: properties);
         var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
