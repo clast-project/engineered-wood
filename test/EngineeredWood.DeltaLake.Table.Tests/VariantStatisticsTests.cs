@@ -418,18 +418,21 @@ public class VariantStatisticsTests : IDisposable
     }
 
     [Fact]
-    public async Task AStringBoundCutInsideACharacter_IsLeftOut()
+    public async Task AStringBoundPastTheFooterLimit_IsCutOnACodePoint()
     {
-        // 22 three-byte characters: the Parquet writer cuts its statistics at 64 bytes, inside the 22nd.
-        string euros = new('€', 22);
+        // 22 three-byte characters, 66 bytes. The Parquet writer's 64-byte statistics used to cut inside the 22nd, and
+        // that bound was left out (#676 review); they now cut on a code point, so both ends bound the value.
+        const char Euro = (char)0x20AC;
+        string euros = new(Euro, 22);
         var config = Enabled();
         config["delta.dataSkippingStringPrefixLength"] = "100";
         var stats = await WriteAndReadStatsAsync(
             Shredding(Fields(("s", ShredType.String), ("a", ShredType.Int64))), config,
             Obj(("s", VariantValue.FromString(euros)), ("a", VariantValue.FromInt64(1))));
 
-        var (min, _) = Bounds(stats);
-        Assert.Equal(["$['a']"], min.Keys);
+        var (min, max) = Bounds(stats);
+        Assert.Equal(JsonSerializer.Serialize(new string(Euro, 21)), min["$['s']"]);
+        Assert.Equal(JsonSerializer.Serialize(new string(Euro, 20) + (char)(Euro + 1)), max["$['s']"]);
     }
 
     [Fact]

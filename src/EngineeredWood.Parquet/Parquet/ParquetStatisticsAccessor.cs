@@ -308,7 +308,7 @@ public sealed class ParquetStatisticsAccessor
             PhysicalType.Int64 => DecodeInt64(bytes, logical, isMax),
             PhysicalType.Float => DecodeFloat(bytes),
             PhysicalType.Double => DecodeDouble(bytes),
-            PhysicalType.ByteArray => DecodeByteArray(bytes, logical),
+            PhysicalType.ByteArray => DecodeByteArray(bytes, logical, isMax),
             PhysicalType.FixedLenByteArray => DecodeFixedLenByteArray(desc, bytes, logical, isMax),
             // DecodeLowerBound and DecodeUpperBound route INT96 to Int96Bound, which needs both ends.
             PhysicalType.Int96 => null,
@@ -395,18 +395,86 @@ public sealed class ParquetStatisticsAccessor
         }
     }
 
-    private static LiteralValue? DecodeByteArray(byte[] bytes, LogicalType? logical)
+    private static LiteralValue? DecodeByteArray(byte[] bytes, LogicalType? logical, bool isMax)
     {
         return logical switch
         {
             LogicalType.StringType
                 or LogicalType.JsonType
-                or LogicalType.EnumType =>
-                LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes)),
+                or LogicalType.EnumType => DecodeUtf8Bound(bytes, isMax),
             LogicalType.DecimalType d =>
                 LiteralValue.HighPrecisionDecimalOf(BigEndianToBigInteger(bytes), d.Scale),
             _ => LiteralValue.Of(bytes),
         };
+    }
+
+    /// <summary>
+    /// Decodes a UTF-8 bound as text, when doing so keeps it a bound.
+    /// </summary>
+    /// <remarks>
+    /// <para>A writer that truncates at a byte count rather than on code points (EngineeredWood's own chunk
+    /// statistics until December 2026, and others) can leave a bound that is not valid UTF-8:
+    /// a minimum cut inside a character, or a maximum whose incremented byte is a lead or continuation
+    /// byte, followed by zero fill. Decoding such bytes leniently turns the bad sequence into U+FFFD, which
+    /// sorts above most of what it replaced, so a minimum moves UP past the values it stood for and a
+    /// matching row group is pruned.</para>
+    ///
+    /// <para>A minimum keeps its longest valid prefix: in byte order a prefix is no greater than the
+    /// bytes it came from, so it is still a lower bound, only a looser one. A maximum has no such cheap
+    /// rescue (dropping the bad bytes moves it down; rounding up depends on which byte was incremented),
+    /// so an invalid one is no upper bound at all. Losing a bound only costs pruning; a wrong one costs
+    /// rows.</para>
+    /// </remarks>
+    private static LiteralValue? DecodeUtf8Bound(byte[] bytes, bool isMax)
+    {
+        int valid = ValidUtf8PrefixLength(bytes);
+        if (valid == bytes.Length)
+            return LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes));
+        return isMax ? null : (LiteralValue?)LiteralValue.Of(System.Text.Encoding.UTF8.GetString(bytes, 0, valid));
+    }
+
+    /// <summary>
+    /// The length of the longest prefix of <paramref name="bytes"/> that is valid UTF-8 and ends on a code
+    /// point boundary.
+    /// </summary>
+    internal static int ValidUtf8PrefixLength(ReadOnlySpan<byte> bytes)
+    {
+        int i = 0;
+        while (i < bytes.Length)
+        {
+            byte b = bytes[i];
+            if (b < 0x80)
+            {
+                i++;
+                continue;
+            }
+
+            // A lead byte gives the sequence's length and the least code point that length may encode.
+            int length, min;
+            if (b is >= 0xC2 and <= 0xDF) { length = 2; min = 0x80; }
+            else if (b is >= 0xE0 and <= 0xEF) { length = 3; min = 0x800; }
+            else if (b is >= 0xF0 and <= 0xF4) { length = 4; min = 0x10000; }
+            else return i;
+
+            if (i + length > bytes.Length)
+                return i;
+
+            int codePoint = b & (0xFF >> (length + 1));
+            for (int k = 1; k < length; k++)
+            {
+                byte c = bytes[i + k];
+                if ((c & 0xC0) != 0x80)
+                    return i;
+                codePoint = (codePoint << 6) | (c & 0x3F);
+            }
+
+            // Overlong forms, surrogates and values past U+10FFFF are not UTF-8.
+            if (codePoint < min || codePoint is >= 0xD800 and <= 0xDFFF || codePoint > 0x10FFFF)
+                return i;
+            i += length;
+        }
+
+        return i;
     }
 
     private static LiteralValue? DecodeFixedLenByteArray(

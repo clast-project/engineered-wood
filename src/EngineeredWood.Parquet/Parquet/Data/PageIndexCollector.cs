@@ -79,7 +79,7 @@ internal sealed class PageIndexCollector
         _floatingPoint = StatisticsCollector.IsFloatingPoint(physicalType, order);
         WritesColumnIndex = writeColumnIndex;
         FoldsBounds = writeColumnIndex;
-        _fold = new BoundsFold(physicalType, order, floatingPointTotalOrder);
+        _fold = new BoundsFold(physicalType, order, floatingPointTotalOrder, utf8);
     }
 
     /// <summary>Whether the chunk still gets a ColumnIndex: false once it is known to get none.</summary>
@@ -268,7 +268,7 @@ internal sealed class PageIndexCollector
 /// Strict comparisons keep the first of equal values, as the full scan does. A part with values but no bounds (all
 /// NaN under TYPE_ORDER) adds only its NaN count.
 /// </remarks>
-internal sealed class BoundsFold(PhysicalType physicalType, StatisticsOrder order, bool floatingPointTotalOrder)
+internal sealed class BoundsFold(PhysicalType physicalType, StatisticsOrder order, bool floatingPointTotalOrder, bool utf8)
 {
     private readonly bool _floatingPoint = StatisticsCollector.IsFloatingPoint(physicalType, order);
     private byte[]? _min, _max, _minNaN, _maxNaN;
@@ -300,7 +300,7 @@ internal sealed class BoundsFold(PhysicalType physicalType, StatisticsOrder orde
     /// <summary>The statistics of a set with at least one value.</summary>
     public Statistics ToStatistics(long nullCount) =>
         StatisticsCollector.FromBounds(
-            physicalType, _min, _max, _minNaN, _maxNaN, _nanCount, nullCount, floatingPointTotalOrder, order);
+            physicalType, _min, _max, _minNaN, _maxNaN, _nanCount, nullCount, floatingPointTotalOrder, utf8, order);
 
     private int Compare(byte[] left, byte[] right) =>
         StatisticsCollector.CompareValues(left, right, physicalType, order);
