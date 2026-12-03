@@ -17,7 +17,11 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 /// <para>A column of a batch, at any struct depth, is matched to the schema's field by its <c>PARQUET:field_id</c>
 /// when it has one, else by its exact name. A list's element and a map's key and value are matched by position.
 /// A column the schema does not have is refused: so are <c>_row_id</c> and <c>_last_updated_sequence_number</c>,
-/// which new rows leave null for readers to inherit.</para>
+/// which new rows leave null for readers to inherit, unless the rows carry their row lineage.</para>
+/// <para>Rows that carry their row lineage (a rewrite of a v3 table's rows) are written with both lineage columns
+/// after the schema's own, as optional longs under their reserved field ids, as Iceberg Java's Spark writer adds them.
+/// A batch may leave either out, for null. A row with no <c>_row_id</c> but a <c>_last_updated_sequence_number</c> is
+/// refused: it would take a new id with an old row's sequence number.</para>
 /// <para>A field the batch does not have is written as its <c>write-default</c>, else null; a required field with no
 /// default is refused, as is a null in a required field; both only where the field has a value: not under a null
 /// struct, nor outside the range of a sliced list or map.</para>
@@ -27,26 +31,35 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 /// </remarks>
 internal sealed class WriteSchema
 {
-    private readonly Schema _schema;
+    private readonly IReadOnlyList<NestedField> _fields;
+    private readonly bool _rowLineage;
 
-    public WriteSchema(Schema schema)
+    /// <summary>Writes rows of <paramref name="schema"/>, with their row lineage when <paramref name="rowLineage"/>.</summary>
+    public WriteSchema(Schema schema, bool rowLineage = false)
     {
-        _schema = schema;
         foreach (var field in schema.Fields)
             ThrowIfUnwritable(field.Type, field.Name);
-        ArrowSchema = IcebergArrowSchema.ToArrowSchema(schema);
+        _rowLineage = rowLineage;
+        FileSchema = rowLineage
+            ? schema with { Fields = [.. schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber] }
+            : schema;
+        _fields = FileSchema.Fields;
+        ArrowSchema = IcebergArrowSchema.ToArrowSchema(FileSchema);
     }
+
+    /// <summary>The schema rows are written as: the table's, and the row lineage columns when rows carry them.</summary>
+    public Schema FileSchema { get; }
 
     /// <summary>The Arrow schema rows are written as.</summary>
     public Apache.Arrow.Schema ArrowSchema { get; }
 
     public RecordBatch Conform(RecordBatch batch)
     {
-        var columns = new IArrowArray[_schema.Fields.Count];
-        var inputs = MatchFields(_schema.Fields, batch.Schema.FieldsList, "");
+        var columns = new IArrowArray[_fields.Count];
+        var inputs = MatchFields(_fields, batch.Schema.FieldsList, "");
         for (int i = 0; i < columns.Length; i++)
         {
-            var field = _schema.Fields[i];
+            var field = _fields[i];
             var arrowField = ArrowSchema.FieldsList[i];
             ArrayData data = inputs[i] is int index
                 ? Conform(batch.Column(index).Data, field.Type, arrowField, field.Name, field.IsRequired, present: null)
@@ -54,7 +67,26 @@ internal sealed class WriteSchema
             columns[i] = ArrowArrayFactory.BuildArray(data);
         }
 
+        if (_rowLineage)
+            ThrowIfSequenceWithoutRowId((Int64Array)columns[columns.Length - 2], (Int64Array)columns[columns.Length - 1]);
         return new RecordBatch(ArrowSchema, columns, batch.Length);
+    }
+
+    /// <summary>
+    /// Refuses a row with a <c>_last_updated_sequence_number</c> but no <c>_row_id</c>. A reader would give it a new id
+    /// (the file's <c>first_row_id</c> plus its position) under the sequence number of an older row.
+    /// </summary>
+    private static void ThrowIfSequenceWithoutRowId(Int64Array rowIds, Int64Array sequenceNumbers)
+    {
+        if (rowIds.NullCount == 0)
+            return;
+        for (int i = 0; i < rowIds.Length; i++)
+        {
+            if (rowIds.IsNull(i) && sequenceNumbers.IsValid(i))
+                throw new ArgumentException(
+                    $"Row {i} has _last_updated_sequence_number {sequenceNumbers.GetValue(i)} but no _row_id. A new row " +
+                    "leaves both null; a rewritten one keeps its _row_id.");
+        }
     }
 
     /// <summary>
@@ -106,7 +138,8 @@ internal sealed class WriteSchema
     }
 
     private const string LineageNote =
-        "; new rows leave the row lineage columns out, null, for readers to inherit.";
+        "; new rows leave the row lineage columns out, null, for readers to inherit. A rewrite of existing rows " +
+        "carries them with a writer created for row lineage.";
 
     private static int? FieldId(Field field) =>
         field.Metadata is not null
