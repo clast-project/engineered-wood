@@ -16,7 +16,7 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 
 /// <summary>
 /// <para>A table EW overwrote and deleted by filter (#1065), read by pyiceberg, DuckDB and iceberg-go. The table is
-/// partitioned by <c>bucket(4, id)</c> and appended to three times (ids 0-49, 50-89, 90-99), so every file's id bounds
+/// partitioned by <c>bucket(4, id)</c>, or not partitioned (#1066), and appended to three times (ids 0-49, 50-89, 90-99), so every file's id bounds
 /// lie within one append and a filter on <c>id</c> matches whole files by their metrics. In v3, two deletion vectors
 /// follow: one for a file of the first append, one for a file of the second. Then, through <see cref="IcebergTable"/>:</para>
 /// <list type="number">
@@ -38,20 +38,23 @@ public sealed class IcebergOverwriteInteropTests : IDisposable
         try { Directory.Delete(_warehouse, recursive: true); } catch { }
     }
 
-    public static TheoryData<string, int> ReadersByVersion()
+    public static TheoryData<string, int, bool> ReadersByVersion()
     {
-        var data = new TheoryData<string, int>();
+        var data = new TheoryData<string, int, bool>();
         foreach (var reader in new[] { "pyiceberg", "duckdb", "iceberg-go" })
         {
-            data.Add(reader, 2);
-            data.Add(reader, 3);
+            foreach (var partitioned in new[] { true, false })
+            {
+                data.Add(reader, 2, partitioned);
+                data.Add(reader, 3, partitioned);
+            }
         }
         return data;
     }
 
     [SkippableTheory]
     [MemberData(nameof(ReadersByVersion))]
-    public async Task Reader_ReadsAnEwOverwriteAndDeleteByFilter(string readerName, int formatVersion)
+    public async Task Reader_ReadsAnEwOverwriteAndDeleteByFilter(string readerName, int formatVersion, bool partitioned)
     {
         var reader = IcebergReader.Named(readerName);
         reader.Require();
@@ -63,7 +66,7 @@ public sealed class IcebergOverwriteInteropTests : IDisposable
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
         await catalog.CreateTableAsync(id, WriterRows.Schema(),
-            new PartitionSpec(0, [new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4))]),
+            partitioned ? new PartitionSpec(0, [new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4))]) : PartitionSpec.Unpartitioned,
             properties: TestCatalogs.FormatVersion(formatVersion));
 
         var table = new IcebergTable(catalog, id, catalog.Resolver);

@@ -65,6 +65,17 @@ internal static class IcebergSpark
     public static JsonElement CommitOnTop(string warehouse, string scenario) =>
         Driver.Invoke("commit_on_top", new { warehouse, scenario });
 
+    /// <summary>Spark's turn in an alternation (#1066): it commits each of <paramref name="ops"/> to
+    /// <paramref name="table"/> in order (see <c>cmd_steps</c> in the driver), and returns what it then reads, with the
+    /// lineage columns when <paramref name="lineage"/>.</summary>
+    public static JsonElement Steps(string warehouse, string table, bool lineage, IReadOnlyList<object> ops) =>
+        Driver.Invoke("steps", new { warehouse, table, lineage, ops });
+
+    /// <summary>What Spark reads of <paramref name="table"/> now, with the lineage columns when
+    /// <paramref name="lineage"/>.</summary>
+    public static JsonElement Read(string warehouse, string table, bool lineage) =>
+        Driver.Invoke("read", new { warehouse, table, lineage });
+
     /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, and
     /// inserts a row per id, authenticating with <paramref name="credential"/> (OAuth2 client credentials) when
     /// given.</summary>

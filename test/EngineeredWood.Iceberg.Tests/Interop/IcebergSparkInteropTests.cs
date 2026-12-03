@@ -33,7 +33,7 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 /// checks that refusal and an EW removal instead, which assigns no row ids, with Spark's <c>_row_id</c> as the
 /// oracle.</para>
 /// </summary>
-public sealed class IcebergSparkInteropTests : IDisposable
+public sealed partial class IcebergSparkInteropTests : IDisposable
 {
     // Short: the warehouse is under %TEMP%, and Spark's partition directories add to every path (MAX_PATH).
     private readonly string _warehouse = Path.Combine(Path.GetTempPath(), "ewisp_" + Guid.NewGuid().ToString("N").Substring(0, 8));

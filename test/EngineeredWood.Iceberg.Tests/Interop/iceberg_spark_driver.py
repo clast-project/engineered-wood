@@ -497,6 +497,46 @@ def cmd_commit_on_top(args):
             "after_commit": after_commit, "after_rewrite": _describe(args["warehouse"], "target", scenario)}
 
 
+class _Alternating:
+    """Not built by Spark: EW creates the table, and EW and Spark take turns committing to it
+    (IcebergSparkInteropTests.EwAndSpark_AlternateCommits, #1066). `lineage` is set per call: a v2 table has none."""
+
+    predicates = ["part = 0", "part = 1", "part = 2", "id >= 100"]
+
+    def __init__(self, lineage):
+        self.lineage = lineage
+
+
+def cmd_steps(args):
+    """Spark's turn in an alternation: runs `ops` in order against `table`, one commit each, and returns what Spark
+    reads afterwards. Each op is {"kind": "insert", "rows": query} (INSERT INTO), {"kind": "overwrite", "filter":
+    predicate, "rows": query} (DataFrameWriterV2.overwrite: Iceberg's overwriteByRowFilter, which replaces the files
+    the filter matches whole) or {"kind": "delete", "where": predicate} (DELETE FROM, in the table's own
+    write.delete.mode). An overwrite's query names its columns as the table does: writeTo resolves them by name."""
+    from pyspark.sql import functions as F
+
+    table = args["table"]
+    if not re.fullmatch(r"[A-Za-z0-9_]+", table):
+        raise ValueError("table must be a plain identifier")
+    t = f"{_catalog(args['warehouse'])}.{NS}.{table}"
+    for op in args["ops"]:
+        kind = op["kind"]
+        if kind == "insert":
+            _sql(f"INSERT INTO {t} {op['rows']}")
+        elif kind == "overwrite":
+            _sql(op["rows"]).writeTo(t).overwrite(F.expr(op["filter"]))
+        elif kind == "delete":
+            _sql(f"DELETE FROM {t} WHERE {op['where']}")
+        else:
+            raise ValueError(f"unknown operation {kind}")
+    return _describe(args["warehouse"], table, _Alternating(args["lineage"]))
+
+
+def cmd_read(args):
+    """What Spark reads of `table` now, with its lineage columns when `lineage`."""
+    return _describe(args["warehouse"], args["table"], _Alternating(args["lineage"]))
+
+
 _REST_CATALOGS = {}
 
 
@@ -547,6 +587,8 @@ COMMANDS = {
     "create": cmd_create,
     "describe": cmd_describe,
     "commit_on_top": cmd_commit_on_top,
+    "read": cmd_read,
+    "steps": cmd_steps,
     "rest_scan": cmd_rest_scan,
     "rest_write": cmd_rest_write,
 }

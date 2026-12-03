@@ -11,7 +11,8 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 /// <summary>
 /// <para>Tables appended to through <see cref="IcebergTable"/> (#1064), read by pyiceberg, DuckDB and iceberg-go: a v2
 /// table, a v3 table, and a v2 table upgraded to v3 between appends, whose first v3 append must give the rows written
-/// before the upgrade their row ids too. Each is partitioned (bucket and day) and appended to twice.</para>
+/// before the upgrade their row ids too. Each is partitioned (bucket and day) and appended to twice; the v2 and v3
+/// tables also unpartitioned (#1066).</para>
 /// <para>Every reader reads the rows iceberg-go reads. The readers that can select the lineage columns (DuckDB,
 /// iceberg-go; pyiceberg 0.12 cannot) read the same <c>_row_id</c> and <c>_last_updated_sequence_number</c> as
 /// iceberg-go, and those are what the spec says they are: in v3 the row ids are exactly 0 to the row count, each
@@ -27,7 +28,7 @@ public sealed class IcebergAppendInteropTests : IDisposable
     }
 
     private static readonly string[] Readers = ["pyiceberg", "duckdb", "iceberg-go"];
-    private static readonly string[] Tables = ["v2", "v3", "v2-upgraded-to-v3"];
+    private static readonly string[] Tables = ["v2", "v3", "v2-upgraded-to-v3", "v2-unpartitioned", "v3-unpartitioned"];
 
     public static TheoryData<string, string> ReadersByTable()
     {
@@ -56,12 +57,15 @@ public sealed class IcebergAppendInteropTests : IDisposable
         var catalog = TestCatalogs.FileSystem(local);
         await catalog.CreateNamespaceAsync(Namespace.Of("db"));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
-        var spec = new PartitionSpec(0,
-        [
-            new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4)),
-            new PartitionField(4, 1001, "ts_day", Transform.Day),
-        ]);
-        await catalog.CreateTableAsync(id, WriterRows.Schema(), spec, properties: TestCatalogs.FormatVersion(kind == "v3" ? 3 : 2));
+        var spec = kind.EndsWith("-unpartitioned", StringComparison.Ordinal)
+            ? PartitionSpec.Unpartitioned
+            : new PartitionSpec(0,
+            [
+                new PartitionField(1, 1000, "id_bucket", Transform.Bucket(4)),
+                new PartitionField(4, 1001, "ts_day", Transform.Day),
+            ]);
+        await catalog.CreateTableAsync(id, WriterRows.Schema(), spec,
+            properties: TestCatalogs.FormatVersion(kind.StartsWith("v3", StringComparison.Ordinal) ? 3 : 2));
 
         var table = new IcebergTable(catalog, id, catalog.Resolver);
         var sequenceOfId = new Dictionary<long, long>();
@@ -83,7 +87,7 @@ public sealed class IcebergAppendInteropTests : IDisposable
         }
 
         var metadata = last!.Table.Metadata;
-        bool v3 = kind != "v2";
+        bool v3 = !kind.StartsWith("v2", StringComparison.Ordinal) || kind == "v2-upgraded-to-v3";
         Assert.Equal(v3 ? 3 : 2, metadata.FormatVersion);
         Assert.Equal(v3 ? 100 : null, metadata.NextRowId);
 
