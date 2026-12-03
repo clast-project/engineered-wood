@@ -78,9 +78,13 @@ public sealed class RowLevelDmlTests : IDisposable
     {
         var table = await CreateAsync(1, null, [1, 2, 3]);
         int before = await SnapshotCountAsync();
-        await Assert.ThrowsAsync<NotSupportedException>(() => table.DeleteAsync(Eq("id", 2), RowDeleteMode.DeletionVector));
-        await Assert.ThrowsAsync<NotSupportedException>(
+        int files = Directory.EnumerateFiles(_warehouse, "*.parquet", SearchOption.AllDirectories).Count();
+        // Refused up front, with a reason, before any file is written.
+        var delete = await Assert.ThrowsAsync<NotSupportedException>(() => table.DeleteAsync(Eq("id", 2), RowDeleteMode.DeletionVector));
+        var update = await Assert.ThrowsAsync<NotSupportedException>(
             () => table.UpdateAsync(Eq("id", 2), [("v", Lit("x"))], RowDeleteMode.DeletionVector));
+        Assert.All(new[] { delete, update }, e => Assert.Contains("format version 1, which has no delete files", e.Message));
+        Assert.Equal(files, Directory.EnumerateFiles(_warehouse, "*.parquet", SearchOption.AllDirectories).Count());
         Assert.Equal(before, await SnapshotCountAsync());
         Assert.Empty(Directory.EnumerateFiles(_warehouse, "*-deletes*", SearchOption.AllDirectories));
 

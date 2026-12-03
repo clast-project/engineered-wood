@@ -987,11 +987,30 @@ manifest EW rewrote. Remaining gaps:
     - **Two DVs for one data file in one change are refused** when added. Java merges them.
     - **A file to remove that the table no longer holds is refused at every level**, as for
       overwrites. Java ignores it unless `validateDeletedFiles` is on.
+- **Row-level DELETE and UPDATE follow Spark 4.1 with Iceberg 1.12 (#1107).** `IcebergTable.DeleteAsync`
+  and `UpdateAsync` take a filter (and, for an UPDATE, `ColumnAssignment`s of top-level columns), and
+  write in the table's `write.delete.mode` / `write.update.mode` (default copy-on-write) at its
+  `write.*.isolation-level` (default serializable), unless the call names a mode or level.
+  - **Copy-on-write** rewrites each file with a matching row through `OverwriteFiles`. **Merge-on-read**
+    writes deletion vectors (v3) or position-delete files (v2) through `RowDelta`, and an UPDATE's
+    changed rows as new data files; v1 has no delete files, so it is refused there.
+  - **As Spark:** a DELETE whose filter provably matches every row of every file it plans removes those
+    files without reading them (`DeleteFiles`, no conflict checks, `RowsAffected` null); a change that
+    matches no row still commits an empty snapshot; the snapshot's operation and summary, `next-row-id`
+    and each row's `_row_id` / `_last_updated_sequence_number` are Spark's
+    (`Data/RowLevelSparkVectorTests`, from `TestData/row-level/spark_row_level_probe.py`). A retry is
+    checked as Spark checks it at each isolation level (`Data/RowLevelConcurrencyTests`).
+  - **Assignment typing is Spark's ANSI store assignment**: a number to any numeric column (overflow
+    throws `OverflowException`), any primitive to a string, a date or timestamp to a date or
+    timestamp; anything else is refused when the call starts, even if no row matches.
+  - **Limits:** no MERGE yet; no nested-field assignment; a value cannot yet be stored in a
+    `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
+    equality deletes are applied but never written.
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
-  `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync`/`DeleteAsync` remove a data
+  `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync` remove a data
   file only when its partition, or its column metrics, prove that every row matches.
   - **Partial matches.** A file the filter matches only in part is refused, as in Java. Rewriting
-    it is Phase 3's DELETE (#956).
+    it is `IcebergTable.DeleteAsync` (above).
   - **Proofs are stricter than Java's.** The proof follows `StatisticsEvaluator.ProvesEveryRowTrue`.
     It does not prove a literal whose type differs from the column's (a `long` against an
     `int`), so such a filter can be refused where Java would match whole files.
@@ -1036,9 +1055,9 @@ manifest EW rewrote. Remaining gaps:
 library. `IcebergDataFileWriter` (EngineeredWood.Iceberg.Table) writes the
 Parquet data files and their records.
 
-**Row-level operations.** No MERGE / UPDATE / DELETE. `RowDelta` takes
-pre-built delete-file records; it does not produce position or equality
-deletes.
+**Row-level operations.** DELETE and UPDATE are `IcebergTable.DeleteAsync` /
+`UpdateAsync` (above); MERGE is not implemented yet. No equality deletes are
+written.
 
 **Puffin files.** Statistics and V3 deletion-vector sidecars are not
 implemented.
