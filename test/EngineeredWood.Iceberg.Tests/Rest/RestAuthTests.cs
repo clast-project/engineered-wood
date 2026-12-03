@@ -136,12 +136,15 @@ public class RestAuthTests
         Assert.Empty(server.TokenRequests);
     }
 
-    [Fact]
-    public async Task AJwtExpiredBeforeTheEpoch_IsExpired()
+    [Theory]
+    [InlineData(-5L)]
+    // Its milliseconds, wrapped, would be 4000000000616 (in 2096): a refresh scheduled for an expired token.
+    [InlineData(-18446740073709551L)]
+    public async Task AJwtExpiredBeforeTheEpoch_IsExpired(long exp)
     {
         var clock = new TestAuthClock();
         var server = new FakeServer();
-        using var catalog = await ConnectAsync(server, new() { ["token"] = Jwt(-(long.MaxValue / 10)) }, clock);
+        using var catalog = await ConnectAsync(server, new() { ["token"] = Jwt(exp) }, clock);
         await catalog.ListNamespacesAsync();
         // Expired, and with no credential to refresh it with: kept as it is, and never scheduled.
         Assert.False(clock.HasUnawaitedSchedule);
