@@ -867,7 +867,10 @@ manifest EW rewrote. Remaining gaps:
     refresh is tried six times (100 ms apart, doubling); if all fail, the session keeps its token and stops
     refreshing. A `401` is never answered by re-authenticating. A table whose load response `config` holds a `token`
     (or a token under a token-type key, exchanged with the catalog's token as actor) commits with it; such sessions
-    are shared by token and dropped `auth.session-timeout-ms` (1 h) after their last use. Token endpoint errors are
+    are shared by token and dropped `auth.session-timeout-ms` (1 h) after the last load that used them. As in Java,
+    whose table operations keep the session they were loaded with, a `Table` keeps its session after it is dropped;
+    the session then stops refreshing, so a table held past its token's expiry without being reloaded commits with
+    an expired token (a `401`). Reload the table to get a live session. Token endpoint errors are
     mapped by their OAuth error code (`invalid_client` is `RestNotAuthorizedException`, the other RFC 6749 codes
     `RestBadRequestException`), as Java's `OAuthErrorHandler` maps them. Checked against Java's transcripts
     (`auth.txt`, `refresh.txt`, `misc.txt`) and an in-process fake token endpoint; the REST tier authenticates EW and
