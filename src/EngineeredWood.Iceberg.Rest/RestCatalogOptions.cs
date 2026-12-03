@@ -20,8 +20,20 @@ public sealed class RestCatalogOptions
     /// <para>Read: <c>prefix</c>, <c>namespace-separator</c>, <c>uri</c>, <c>header.&lt;Name&gt;</c> (a header sent
     /// with every request), <c>rest-page-size</c> (the page size asked for when listing) and
     /// <c>rest.client.max-retries</c>.</para>
+    /// <para>Auth: <c>rest.auth.type</c> is <c>none</c>, <c>basic</c> (<c>rest.auth.basic.username</c>,
+    /// <c>rest.auth.basic.password</c>) or <c>oauth2</c>; without it, <c>oauth2</c> when <c>credential</c> or
+    /// <c>token</c> is set, else none. OAuth2 reads <c>token</c> (a bearer token), <c>credential</c>
+    /// (<c>client_id:client_secret</c>, or a secret alone, exchanged for a token by <c>client_credentials</c>),
+    /// <c>oauth2-server-uri</c> (default <c>v1/oauth/tokens</c>, relative to the URI), <c>scope</c> (default
+    /// <c>catalog</c>), <c>audience</c>, <c>resource</c>, <c>token-expires-in-ms</c> (when a static token that is not a
+    /// JWT expires), <c>token-refresh-enabled</c>, <c>token-exchange-enabled</c> and <c>auth.session-timeout-ms</c>, as
+    /// Iceberg Java 1.12 does. The auth type is read from these properties alone, not the server's configuration.</para>
     /// </summary>
     public IReadOnlyDictionary<string, string>? Properties { get; init; }
+
+    /// <summary>The file systems the catalog's tables are reached through: the fallback of each loaded table's own
+    /// <see cref="Table.Resolver"/>, or <see langword="null"/> for none.</summary>
+    public EngineeredWood.IO.StorageResolver? StorageResolver { get; init; }
 
     /// <summary>The handler requests go through, or <see langword="null"/> for a default one. The catalog does not
     /// dispose it.</summary>
@@ -29,4 +41,7 @@ public sealed class RestCatalogOptions
 
     /// <summary>How the client waits between retries; tests replace it so that they do not wait.</summary>
     internal Func<TimeSpan, CancellationToken, Task>? Delay { get; init; }
+
+    /// <summary>The clock token refreshes are scheduled by; tests replace it.</summary>
+    internal RestAuthClock? AuthClock { get; init; }
 }

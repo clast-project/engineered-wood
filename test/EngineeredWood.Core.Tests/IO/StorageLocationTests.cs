@@ -629,6 +629,37 @@ public class StorageResolverTests
     }
 
     [Fact]
+    public void AFallbackResolvesWhatTheResolversOwnRegistrationsDoNot()
+    {
+        var bucket = new NamedFileSystem("bucket");
+        var other = new NamedFileSystem("other");
+        var vended = new NamedFileSystem("vended");
+        var callers = new StorageResolver().Register("s3://bucket/wh/t", bucket).Register("s3://other", other);
+        var table = new StorageResolver(callers).Register("s3://bucket", vended);
+
+        // The resolver's own registration wins, even over a more specific one in the fallback.
+        var inTable = table.Resolve("s3://bucket/wh/t/data/x.parquet");
+        Assert.Same(vended, inTable.FileSystem);
+        Assert.Equal("wh/t/data/x.parquet", inTable.Path);
+        // What it does not cover goes to the fallback.
+        Assert.Same(other, table.Resolve("s3://other/x").FileSystem);
+        Assert.Throws<UnregisteredStorageLocationException>(() => table.Resolve("gs://bucket/x"));
+
+        // Registering on the table's resolver leaves the fallback alone, and may shadow its prefixes.
+        Assert.Same(bucket, callers.Resolve("s3://bucket/wh/t/x").FileSystem);
+        table.Register("s3://other", vended);
+        Assert.Same(vended, table.Resolve("s3://other/x").FileSystem);
+        Assert.Same(other, callers.Resolve("s3://other/x").FileSystem);
+
+        Assert.Same(callers, table.Fallback);
+        Assert.Null(callers.Fallback);
+        Assert.Equal(
+            ["s3://bucket", "s3://other", "s3://bucket/wh/t", "s3://other"],
+            table.Prefixes.Select(p => p.ToString()));
+        Assert.Throws<ArgumentNullException>(() => new StorageResolver(null!));
+    }
+
+    [Fact]
     public void APrefixRegistersOnce()
     {
         var resolver = new StorageResolver().Register("s3://bucket/t", new NamedFileSystem("a"));

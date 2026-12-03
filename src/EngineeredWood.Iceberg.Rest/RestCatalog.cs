@@ -3,6 +3,7 @@
 
 using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg.Rest;
 
@@ -14,10 +15,16 @@ namespace EngineeredWood.Iceberg.Rest;
 /// based on an older version still succeeds when its requirements hold (a property change on a table another writer
 /// appended to), and the committed metadata is then the server's, not exactly the metadata passed in. A
 /// <c>409</c> is a <see cref="CommitFailedException"/>; a <c>5xx</c> leaves the outcome unknown
-/// (<see cref="CommitStateUnknownException"/>), except that a commit adding one snapshot to <c>main</c> is reloaded
-/// and counts as done if the snapshot is there, as Java's 1.12 client does.</para>
+/// (<see cref="CommitStateUnknownException"/>), except that a commit that only adds one snapshot (moving <c>main</c>
+/// to it, or no ref at all) is reloaded and counts as done if the snapshot is there, as Java's 1.12 client does.</para>
 /// <para>The server writes the table's metadata files; data and manifest files are written by the caller, under the
-/// table's location, as with any catalog.</para>
+/// table's location, as with any catalog. Each <see cref="Table"/> this catalog returns has a
+/// <see cref="Table.Resolver"/> of its own, whose fallback is <see cref="RestCatalogOptions.StorageResolver"/>; the
+/// table's load response <c>config</c> and <c>storage-credentials</c> are kept (<see cref="GetTableConfig"/>,
+/// <see cref="GetStorageCredentials"/>), but no storage client is built from them.</para>
+/// <para>Requests are authenticated as Java's client does (see <see cref="RestCatalogOptions.Properties"/>): no auth,
+/// HTTP basic, or OAuth2 with a static token or a client credential, refreshed before it expires. A table whose load
+/// response <c>config</c> carries a token commits with that token.</para>
 /// </summary>
 public sealed class RestCatalog : ICatalog, IDisposable
 {
@@ -63,19 +70,27 @@ public sealed class RestCatalog : ICatalog, IDisposable
     private readonly HashSet<string> _endpoints;
     private readonly bool _idempotencyKeys;
     private readonly string? _pageSize;
+    private readonly RestAuthManager _auth;
+    private readonly RestAuthSession _session;
+    private readonly StorageResolver? _resolver;
 
-    /// <summary>The tables this catalog returned, so a commit can refuse a base it did not issue, as
-    /// <see cref="ICatalog.CommitTableAsync"/> says. Weak: a table no longer referenced is no longer tracked.</summary>
-    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Table, object> _issued = new();
+    /// <summary>The tables this catalog returned, with what it keeps for each, so a commit can refuse a base it did
+    /// not issue, as <see cref="ICatalog.CommitTableAsync"/> says. Weak: a table no longer referenced is no longer
+    /// tracked.</summary>
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Table, TableState> _issued = new();
 
-    private static readonly object Issued_ = new();
-
-    private Table Issue(Table table) => (_issued.GetValue(table, _ => Issued_), table).table;
+    /// <summary>What the catalog keeps for a table it returned: the session its commits use, and its load response's
+    /// <c>config</c> and <c>storage-credentials</c>.</summary>
+    private sealed record TableState(
+        RestAuthSession Session, IReadOnlyDictionary<string, string> Config, IReadOnlyList<RestStorageCredential> StorageCredentials);
 
     private RestCatalog(RestHttp http, IReadOnlyDictionary<string, string> properties, HashSet<string> endpoints,
-        bool idempotencyKeys)
+        bool idempotencyKeys, RestAuthManager auth, RestAuthSession session, StorageResolver? resolver)
     {
         _http = http;
+        _auth = auth;
+        _session = session;
+        _resolver = resolver;
         Properties = properties;
         _endpoints = endpoints;
         _idempotencyKeys = idempotencyKeys;
@@ -90,21 +105,27 @@ public sealed class RestCatalog : ICatalog, IDisposable
     public IReadOnlyDictionary<string, string> Properties { get; }
 
     /// <summary>
-    /// Connects to the catalog: <c>GET v1/config</c>, then the merge of its <c>defaults</c>, the client's properties
-    /// and its <c>overrides</c>, in that order of precedence.
+    /// Connects to the catalog: authenticates from the client's properties (fetching a token if they hold a
+    /// <c>credential</c>), sends <c>GET v1/config</c>, merges its <c>defaults</c>, the client's properties and its
+    /// <c>overrides</c>, in that order of precedence, and authenticates the catalog's requests from the merge.
     /// </summary>
-    /// <exception cref="RestCatalogException">The server refused the configuration request.</exception>
+    /// <exception cref="RestCatalogException">The server refused the configuration request, or the token endpoint
+    /// refused the credential (<see cref="RestNotAuthorizedException"/> for <c>invalid_client</c>).</exception>
     public static async Task<RestCatalog> ConnectAsync(RestCatalogOptions options, CancellationToken ct = default)
     {
         if (options is null) throw new ArgumentNullException(nameof(options));
 
         var client = options.Properties ?? new Dictionary<string, string>();
         var http = new RestHttp(options.HttpMessageHandler, options.Delay) { BaseUri = BaseUri(options.Uri) };
+        RestAuthManager? auth = null;
         try
         {
             Configure(http, client);
+            auth = RestAuthManager.Create(client, http, options.AuthClock ?? RestAuthClock.System);
+            var init = await auth.InitSessionAsync(client, ct).ConfigureAwait(false);
             var query = options.Warehouse is null ? null : new[] { Pair("warehouse", options.Warehouse) };
-            var response = await http.SendAsync(HttpMethod.Get, RestPaths.Config, query, null, null, ct).ConfigureAwait(false);
+            var response = await http.SendAsync(HttpMethod.Get, RestPaths.Config, query, null, init.Authorization, null, ct)
+                .ConfigureAwait(false);
             if (!response.IsSuccess)
             {
                 var (type, message) = response.Error();
@@ -128,10 +149,13 @@ public sealed class RestCatalog : ICatalog, IDisposable
             var endpoints = config["endpoints"] is JsonArray { Count: > 0 } listed
                 ? new HashSet<string>(listed.Select(e => e!.GetValue<string>()), StringComparer.Ordinal)
                 : DefaultEndpoints;
-            return new RestCatalog(http, merged, endpoints, config["idempotency-key-lifetime"] is not null);
+            var session = await auth.CatalogSessionAsync(merged, ct).ConfigureAwait(false);
+            return new RestCatalog(http, merged, endpoints, config["idempotency-key-lifetime"] is not null, auth, session,
+                options.StorageResolver);
         }
         catch
         {
+            auth?.Dispose();
             http.Dispose();
             throw;
         }
@@ -297,7 +321,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
                 _ => Default(response.Status, type, message),
             };
         }
-        return Issue(ToTable(identifier, response.Json()));
+        return await IssueAsync(identifier, response.Json(), null, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -310,7 +334,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
             .ConfigureAwait(false);
         if (!response.IsSuccess)
             throw TableHandler(response, identifier.Namespace, identifier);
-        return Issue(ToTable(identifier, response.Json()));
+        return await IssueAsync(identifier, response.Json(), null, ct).ConfigureAwait(false);
     }
 
     /// <summary>Registers an existing table's metadata file as <paramref name="identifier"/>
@@ -324,7 +348,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
         var response = await SendAsync(HttpMethod.Post, _paths.Register(identifier.Namespace), null, body, ct).ConfigureAwait(false);
         if (!response.IsSuccess)
             throw TableHandler(response, identifier.Namespace, identifier);
-        return Issue(ToTable(identifier, response.Json()));
+        return await IssueAsync(identifier, response.Json(), null, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -376,7 +400,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
         if (newMetadata is null) throw new ArgumentNullException(nameof(newMetadata));
         var identifier = baseTable.Identifier;
         // A base built by hand, or loaded from another catalog, is a misuse, as in the other catalogs.
-        if (!_issued.TryGetValue(baseTable, out _))
+        if (!_issued.TryGetValue(baseTable, out var state))
             throw new ArgumentException(
                 "The base table was not loaded from this catalog; load the table from this catalog before committing to it.",
                 nameof(baseTable));
@@ -394,17 +418,18 @@ public sealed class RestCatalog : ICatalog, IDisposable
         RestResponse response;
         try
         {
-            response = await SendAsync(HttpMethod.Post, _paths.Table(identifier), null, body, ct).ConfigureAwait(false);
+            // The table's own session: a token its load response's config carried, else the catalog's.
+            response = await SendAsync(HttpMethod.Post, _paths.Table(identifier), null, body, state.Session, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException e) when (RestHttp.MayHaveBeenSent(e))
         {
             // The connection failed once the request could have reached the server, which may have written it. (Java's
             // client reports this as a plain RESTException; one a caller retried could write the change twice.)
             var unknown = new CommitStateUnknownException(identifier, $"the connection failed ({e.Message})", e);
-            return await ReconcileAsync(identifier, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
+            return await ReconcileAsync(baseTable, state, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
         }
         if (response.IsSuccess)
-            return Issue(ToTable(identifier, response.Json()));
+            return await IssueAsync(identifier, response.Json(), (baseTable, state), ct).ConfigureAwait(false);
 
         var (type, message) = response.Error();
         switch (response.Status)
@@ -420,19 +445,21 @@ public sealed class RestCatalog : ICatalog, IDisposable
                     response.Status == 409
                         ? $"an attempt failed and its retry was refused ({message})"
                         : $"Service failed: {response.Status}: {message}");
-                return await ReconcileAsync(identifier, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
+                return await ReconcileAsync(baseTable, state, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
             default:
                 throw Default(response.Status, type, message);
         }
     }
 
     /// <summary>
-    /// Iceberg Java 1.12's <c>reconcileOnSimpleUpdate</c>: when the commit only added a snapshot (and set
-    /// <c>main</c> to it), reload the table, and if the snapshot is there the commit was written.
+    /// Iceberg Java 1.12's <c>reconcileOnSimpleUpdate</c>: when the commit only added a snapshot, and moved
+    /// <c>main</c> to it or no ref at all (<c>expectedSnapshotIdIfSnapshotAddOnly</c> accepts both), reload the table,
+    /// and if the snapshot is there the commit was written.
     /// </summary>
     private async Task<Table?> ReconcileAsync(
-        TableIdentifier identifier, IReadOnlyList<TableUpdate> updates, CancellationToken ct)
+        Table baseTable, TableState state, IReadOnlyList<TableUpdate> updates, CancellationToken ct)
     {
+        var identifier = baseTable.Identifier;
         long? added = null, main = null;
         foreach (var update in updates)
         {
@@ -453,10 +480,10 @@ public sealed class RestCatalog : ICatalog, IDisposable
 
         try
         {
-            var response = await SendAsync(HttpMethod.Get, _paths.Table(identifier), null, null, ct).ConfigureAwait(false);
+            var response = await SendAsync(HttpMethod.Get, _paths.Table(identifier), null, null, state.Session, ct).ConfigureAwait(false);
             if (!response.IsSuccess)
                 return null;
-            var table = Issue(ToTable(identifier, response.Json()));
+            var table = await IssueAsync(identifier, response.Json(), (baseTable, state), ct).ConfigureAwait(false);
             return table.Metadata.Snapshots.Any(s => s.SnapshotId == added) ? table : null;
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -477,11 +504,16 @@ public sealed class RestCatalog : ICatalog, IDisposable
     }
 
     private Task<RestResponse> SendAsync(
-        HttpMethod method, string path, IEnumerable<KeyValuePair<string, string>>? query, JsonNode? body, CancellationToken ct)
+        HttpMethod method, string path, IEnumerable<KeyValuePair<string, string>>? query, JsonNode? body, CancellationToken ct) =>
+        SendAsync(method, path, query, body, _session, ct);
+
+    private Task<RestResponse> SendAsync(
+        HttpMethod method, string path, IEnumerable<KeyValuePair<string, string>>? query, JsonNode? body,
+        RestAuthSession session, CancellationToken ct)
     {
         // Java's client puts an Idempotency-Key on each mutation when the server's configuration offers them.
         string? key = _idempotencyKeys && method != HttpMethod.Get && method != HttpMethod.Head ? UuidV7.New() : null;
-        return _http.SendAsync(method, path, query, body, key, ct);
+        return _http.SendAsync(method, path, query, body, session.Authorization, key, ct);
     }
 
     /// <summary>Each page of a listing, following <c>next-page-token</c> from an empty first token.</summary>
@@ -548,11 +580,66 @@ public sealed class RestCatalog : ICatalog, IDisposable
 
     // ----- JSON -----
 
-    private static Table ToTable(TableIdentifier identifier, JsonNode response)
+    /// <summary>
+    /// The <see cref="Table"/> a load response describes, tracked as issued by this catalog. A table that is loaded
+    /// (or created, or registered) gets a resolver of its own and a session from its response's <c>config</c>. One
+    /// that a commit or its reconcile returns (<paramref name="from"/>) keeps its base's resolver, session, config and
+    /// storage credentials, as Java's table operations keep theirs.
+    /// </summary>
+    private async Task<Table> IssueAsync(
+        TableIdentifier identifier, JsonNode response, (Table Table, TableState State)? from, CancellationToken ct)
     {
         var metadata = IcebergJsonSerializer.Deserialize<TableMetadata>(
             response["metadata"]?.ToJsonString() ?? throw new System.Text.Json.JsonException("The response has no table metadata."));
-        return new Table(identifier, metadata, response["metadata-location"]?.GetValue<string>());
+        var location = response["metadata-location"]?.GetValue<string>();
+        Table table;
+        TableState state;
+        if (from is var (baseTable, baseState))
+        {
+            table = new Table(identifier, metadata, location, baseTable.Resolver);
+            state = baseState;
+        }
+        else
+        {
+            var config = new Dictionary<string, string>(StringComparer.Ordinal);
+            Merge(config, response["config"]);
+            var credentials = new List<RestStorageCredential>();
+            foreach (var credential in response["storage-credentials"]?.AsArray() ?? [])
+            {
+                var values = new Dictionary<string, string>(StringComparer.Ordinal);
+                Merge(values, credential!["config"]);
+                credentials.Add(new RestStorageCredential(
+                    credential["prefix"]?.GetValue<string>() ?? throw new System.Text.Json.JsonException("A storage credential has no prefix."),
+                    values));
+            }
+            var session = await _auth.TableSessionAsync(config, _session, ct).ConfigureAwait(false);
+            state = new TableState(session, config, credentials);
+            table = new Table(identifier, metadata, location, _resolver is null ? new StorageResolver() : new StorageResolver(_resolver));
+        }
+        _issued.Add(table, state);
+        return table;
+    }
+
+    /// <summary>
+    /// The <c>config</c> of the load response <paramref name="table"/> came from: table-level properties, which can
+    /// include storage credentials (<c>s3.*</c>, <c>adls.sas-token.*</c>, <c>gcs.oauth2.token</c>) and a token. Kept for
+    /// building storage clients; EngineeredWood builds none from it.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="table"/> did not come from this catalog.</exception>
+    public IReadOnlyDictionary<string, string> GetTableConfig(Table table) => State(table).Config;
+
+    /// <summary>The <c>storage-credentials</c> of the load response <paramref name="table"/> came from: credentials the
+    /// catalog vended, each for the locations under its prefix. EngineeredWood builds no storage client from them;
+    /// register one in <see cref="Table.Resolver"/> to use them.</summary>
+    /// <exception cref="ArgumentException"><paramref name="table"/> did not come from this catalog.</exception>
+    public IReadOnlyList<RestStorageCredential> GetStorageCredentials(Table table) => State(table).StorageCredentials;
+
+    private TableState State(Table table)
+    {
+        if (table is null) throw new ArgumentNullException(nameof(table));
+        return _issued.TryGetValue(table, out var state)
+            ? state
+            : throw new ArgumentException("The table was not loaded from this catalog.", nameof(table));
     }
 
     private static JsonNode? Node<T>(T value) => JsonNode.Parse(IcebergJsonSerializer.Serialize(value));
@@ -577,5 +664,11 @@ public sealed class RestCatalog : ICatalog, IDisposable
         new(ToNamespace(identifier["namespace"]!), identifier["name"]!.GetValue<string>());
 
     /// <inheritdoc/>
-    public void Dispose() => _http.Dispose();
+    /// <remarks>Stops refreshing the catalog's tokens.</remarks>
+    public void Dispose()
+    {
+        _session.Dispose();
+        _auth.Dispose();
+        _http.Dispose();
+    }
 }

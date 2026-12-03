@@ -124,11 +124,12 @@ internal static class RestTranscript
 }
 
 /// <summary>A request the client under test sent.</summary>
-internal sealed record SentRequest(string Method, string PathAndQuery, IReadOnlyDictionary<string, string> Headers, string? Body);
+internal sealed record SentRequest(string Method, string PathAndQuery, IReadOnlyDictionary<string, string> Headers, string? Body, string Uri);
 
 /// <summary>
 /// Serves recorded responses: each request takes the first unserved exchange with its method, path and query. A
-/// request with none fails the test; so does a body that differs from the one Java sent.
+/// request with none fails the test; so does a body (JSON compared as values, a form compared as text) or an
+/// <c>Authorization</c> header that differs from the one Java sent.
 /// </summary>
 internal sealed class ReplayHandler(IEnumerable<RestExchange> exchanges) : HttpMessageHandler
 {
@@ -157,14 +158,24 @@ internal sealed class ReplayHandler(IEnumerable<RestExchange> exchanges) : HttpM
                 headers[header.Key] = string.Join(", ", header.Value);
             body = await request.Content.ReadAsStringAsync().ConfigureAwait(false);
         }
-        Sent.Add(new SentRequest(request.Method.Method, target, headers, body));
+        Sent.Add(new SentRequest(request.Method.Method, target, headers, body, request.RequestUri.AbsoluteUri));
 
         var exchange = _pending.FirstOrDefault(e => e.Method == request.Method.Method && e.PathAndQuery == target)
             ?? throw new InvalidOperationException($"Java made no such request: {request.Method} {target}");
         _pending.Remove(exchange);
-        if (exchange.Body is not null && RestTranscript.Canonical(exchange.Body) != RestTranscript.Canonical(body))
+        bool json = exchange.Body is { } javaBody && javaBody.TrimStart().StartsWith("{", StringComparison.Ordinal);
+        if (exchange.Body is not null &&
+            (json ? RestTranscript.Canonical(exchange.Body) != RestTranscript.Canonical(body) : exchange.Body != body))
             throw new InvalidOperationException(
                 $"{request.Method} {target} sent{Environment.NewLine}  {body}{Environment.NewLine}where Java sent{Environment.NewLine}  {exchange.Body}");
+        exchange.Headers.TryGetValue("Authorization", out var javaAuthorization);
+        headers.TryGetValue("Authorization", out var authorization);
+        if (javaAuthorization != authorization)
+            throw new InvalidOperationException(
+                $"{request.Method} {target} sent Authorization {authorization ?? "(none)"} where Java sent {javaAuthorization ?? "(none)"}");
+        if (exchange.Body is not null && !json && exchange.Headers.TryGetValue("Content-type", out var javaType) &&
+            (!headers.TryGetValue("Content-Type", out var type) || type != javaType))
+            throw new InvalidOperationException($"{request.Method} {target} sent Content-Type {type} where Java sent {javaType}");
 
         var response = new HttpResponseMessage((HttpStatusCode)exchange.Status)
         {

@@ -72,12 +72,19 @@ internal sealed class RestHttp : IDisposable
 
     public int MaxRetries { get; set; } = 5;
 
-    public async Task<RestResponse> SendAsync(
+    /// <summary>Sends a request to <paramref name="path"/> (relative to <see cref="BaseUri"/>) with a JSON body.</summary>
+    public Task<RestResponse> SendAsync(
         HttpMethod method, string path, IEnumerable<KeyValuePair<string, string>>? query, JsonNode? body,
-        string? idempotencyKey, CancellationToken ct)
+        string? authorization, string? idempotencyKey, CancellationToken ct) =>
+        SendAsync(method, new Uri(BaseUri, path + QueryString(query)), body?.ToJsonString(JsonOptions), "application/json",
+            authorization, idempotencyKey, ct);
+
+    /// <summary>Sends a request with <paramref name="content"/> as its body, of <paramref name="contentType"/>, and
+    /// <paramref name="authorization"/> as its <c>Authorization</c> header when given.</summary>
+    public async Task<RestResponse> SendAsync(
+        HttpMethod method, Uri uri, string? content, string contentType, string? authorization, string? idempotencyKey,
+        CancellationToken ct)
     {
-        var uri = new Uri(BaseUri, path + QueryString(query));
-        string? json = body?.ToJsonString(JsonOptions);
         bool repeatable = method == HttpMethod.Get || method == HttpMethod.Head || method == HttpMethod.Put ||
                           method == HttpMethod.Delete || idempotencyKey is not null;
         bool retriedAfterServerError = false;
@@ -87,11 +94,21 @@ internal sealed class RestHttp : IDisposable
             using var request = new HttpRequestMessage(method, uri);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             foreach (var (name, value) in Headers)
-                request.Headers.TryAddWithoutValidation(name, value);
+            {
+                // The session's Authorization replaces a configured one (Java merges the session's headers last).
+                if (authorization is null || !name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+                    request.Headers.TryAddWithoutValidation(name, value);
+            }
+            if (authorization is not null)
+                request.Headers.TryAddWithoutValidation("Authorization", authorization);
             if (idempotencyKey is not null)
                 request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
-            if (json is not null)
-                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            if (content is not null)
+            {
+                // As Java sends it: the media type alone, no charset parameter.
+                request.Content = new StringContent(content, Encoding.UTF8);
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            }
 
             HttpResponseMessage response;
             try

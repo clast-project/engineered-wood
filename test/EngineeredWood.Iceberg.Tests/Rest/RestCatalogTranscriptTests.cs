@@ -16,8 +16,9 @@ namespace EngineeredWood.Iceberg.Tests.Rest;
 /// (each POST and DELETE) EW must send too, carrying the configured headers and, as Java's did, an
 /// <c>Idempotency-Key</c>.</para>
 /// <para>Java's client also reloaded a table before each commit and drop; EW commits against the table it holds, so
-/// those GETs go unserved. Java authenticated with a credential (the token request is not replayed: auth is a later
-/// step), and its stage-create, replace and multi-table transactions have no EW counterpart.</para>
+/// those GETs go unserved. Both authenticate with the same credential: the token request and every request's
+/// <c>Authorization</c> must match Java's. Java's stage-create, replace and multi-table transactions have no EW
+/// counterpart.</para>
 /// </summary>
 public class RestCatalogTranscriptTests
 {
@@ -35,8 +36,7 @@ public class RestCatalogTranscriptTests
     {
         var sections = RestTranscript.Load("crud.txt");
         RestSection Step(string name) => RestTranscript.Section(sections, "CRUD: " + name);
-        var server = new ReplayHandler(Step("initialize (credential + warehouse + header.*)").Exchanges
-            .Where(e => e.PathAndQuery != "/v1/oauth/tokens"));
+        var server = new ReplayHandler(Step("initialize (credential + warehouse + header.*)").Exchanges);
 
         using var catalog = TestCatalogs.Rest(await RestCatalog.ConnectAsync(new RestCatalogOptions
         {
@@ -45,6 +45,7 @@ public class RestCatalogTranscriptTests
             HttpMessageHandler = server,
             Properties = new Dictionary<string, string>
             {
+                ["credential"] = "client1:test-secret",
                 ["header.X-Custom"] = "foo",
                 ["header.X-Iceberg-Access-Delegation"] = "vended-credentials",
                 ["clientwins"] = "client",

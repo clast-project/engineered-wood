@@ -156,7 +156,7 @@ public class RestCatalogErrorTests
         {
             Uri = new Uri("http://catalog.test/"),
             HttpMessageHandler = handler,
-            Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = "2" },
+            Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = "2", ["token"] = "static-token" },
             Delay = (_, _) => Task.CompletedTask,
         }));
 
@@ -228,7 +228,10 @@ public class RestCatalogErrorTests
         _ => e.GetType().FullName!,
     };
 
-    private static RestExchange Config(bool keyed) => new("GET", "/v1/config", new Dictionary<string, string>(), null, 200,
+    /// <summary>The configuration request, which the transcripts do not record; Java's carried its token, as every
+    /// request did.</summary>
+    private static RestExchange Config(bool keyed) => new("GET", "/v1/config",
+        new Dictionary<string, string> { ["Authorization"] = "Bearer static-token" }, null, 200,
         keyed ? "{\"defaults\":{},\"overrides\":{},\"idempotency-key-lifetime\":\"PT30M\"}" : "{\"defaults\":{},\"overrides\":{}}",
         new Dictionary<string, string>());
 
@@ -237,7 +240,7 @@ public class RestCatalogErrorTests
         {
             Uri = new Uri("http://catalog.test/"),
             HttpMessageHandler = handler,
-            Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = "2" },
+            Properties = new Dictionary<string, string> { ["rest.client.max-retries"] = "2", ["token"] = "static-token" },
             Delay = (wait, _) =>
             {
                 waits.Add(wait);
