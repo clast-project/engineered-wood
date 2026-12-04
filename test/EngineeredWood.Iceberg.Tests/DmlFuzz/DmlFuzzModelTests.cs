@@ -61,6 +61,27 @@ public sealed class DmlFuzzModelTests : IDisposable
         Assert.Contains(plan.Expected, e => e.Updated.Count > 0);
     }
 
+    /// <summary>Whatever throws during a run, not only a failed check, is reported as the seed's failure, with the
+    /// steps so far and the replay line, so the nightly loop goes on to the next seed.</summary>
+    [Fact]
+    public async Task AnExceptionOutsideAStepsChangeNamesTheSeedAndStep()
+    {
+        Directory.CreateDirectory(_warehouse);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        await catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        var runner = new DmlFuzzRunner(_warehouse, catalog, DmlFuzzGenerator.Generate(7, 0), spark: false)
+        {
+            AfterEwStep = step => step == 3 ? throw new IOException("a reader failed") : Task.CompletedTask,
+        };
+
+        var failure = await Assert.ThrowsAsync<DmlFuzzFailure>(runner.RunAsync);
+        Assert.StartsWith("DML fuzz failure at step 3: IOException outside a step's own change: a reader failed", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("seed 7 (tail 0)", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("  [3] ", failure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("  [4] ", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("EW_ICEBERG_DML_FUZZ_REPLAY=7 EW_ICEBERG_DML_FUZZ_TAIL=0", failure.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0L)]
     [InlineData(1L)]

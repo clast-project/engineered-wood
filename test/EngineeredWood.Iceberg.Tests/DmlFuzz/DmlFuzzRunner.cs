@@ -59,6 +59,9 @@ internal sealed class DmlFuzzRunner
     private readonly List<int> _sparkBatch = [];
     private readonly List<int> _pendingSparkReads = [];
     private int _verified = -1;
+
+    // The furthest step the run has reached (-1 while creating the table): what a failure outside a check names.
+    private int _reached = -1;
     private IReadOnlyDictionary<long, (long? RowId, long? Sequence)> _lineage = new Dictionary<long, (long?, long?)>();
 
     public DmlFuzzRunner(string warehouse, ValidatingFileSystemCatalog catalog, FuzzPlan plan, bool spark)
@@ -81,11 +84,32 @@ internal sealed class DmlFuzzRunner
     /// <summary>The number of steps checked, for the caller's counts.</summary>
     public int StepsChecked => _verified + 1;
 
+    /// <summary>A test seam: runs after each EW step's own reads (see DmlFuzzModelTests).</summary>
+    internal Func<int, Task>? AfterEwStep { get; set; }
+
+    /// <summary>
+    /// Runs the plan. Every failure is a <see cref="DmlFuzzFailure"/> carrying the seed, the steps so far and the
+    /// replay line, whether a check failed or anything threw: a reader, the Spark driver or the catalog. The nightly
+    /// loop then reports the seed and goes on to the next one.
+    /// </summary>
     public async Task RunAsync()
+    {
+        try
+        {
+            await RunStepsAsync();
+        }
+        catch (Exception e) when (e is not DmlFuzzFailure)
+        {
+            throw Failure(_reached, $"{e.GetType().Name} outside a step's own change: {e.Message}", e);
+        }
+    }
+
+    private async Task RunStepsAsync()
     {
         await CreateAsync();
         for (int i = 0; i < _plan.Steps.Count; i++)
         {
+            _reached = i;
             var step = _plan.Steps[i];
             if (_spark && step.Engine == FuzzEngine.Spark)
             {
@@ -112,6 +136,8 @@ internal sealed class DmlFuzzRunner
                 _pendingSparkReads.Add(i);
             else
                 await VerifyAsync();
+            if (AfterEwStep is not null)
+                await AfterEwStep(i);
         }
 
         await FlushSparkAsync();
@@ -330,7 +356,7 @@ internal sealed class DmlFuzzRunner
     }
 
     private DmlFuzzFailure Failure(int step, string why, Exception? inner) =>
-        new($"DML fuzz failure at step {step}: {why}{Environment.NewLine}{_plan.Describe(step)}{Environment.NewLine}"
+        new($"DML fuzz failure {(step < 0 ? "creating the table" : $"at step {step}")}: {why}{Environment.NewLine}{_plan.Describe(step)}{Environment.NewLine}"
             + $"Replay: EW_ICEBERG_DML_FUZZ_REPLAY={_plan.Config.Seed} EW_ICEBERG_DML_FUZZ_TAIL={_plan.Config.TailSteps} "
             + $"(IcebergSparkInteropTests.DmlFuzz_Replay)"
             + (inner is null ? "" : Environment.NewLine + inner));
