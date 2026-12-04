@@ -7,6 +7,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
 using static EngineeredWood.DeltaLake.Table.Tests.Interop.MergeSchemaInteropTests;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;
 

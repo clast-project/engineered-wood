@@ -8,6 +8,7 @@ using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
 using Ex = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;
 

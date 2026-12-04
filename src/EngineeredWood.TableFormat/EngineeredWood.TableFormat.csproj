@@ -27,6 +27,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake" />
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Tests" />
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Table" />
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Table.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />

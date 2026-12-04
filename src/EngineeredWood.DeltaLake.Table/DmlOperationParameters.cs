@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table;
 

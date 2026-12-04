@@ -8,6 +8,7 @@ using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.IO.Local;
 using Ex = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;
 

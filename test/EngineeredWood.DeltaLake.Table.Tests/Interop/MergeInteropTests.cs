@@ -7,6 +7,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO.Local;
 using Ex = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;
 
@@ -196,8 +197,8 @@ public class MergeInteropTests : IDisposable
         {
             Assert.False(spark.GetProperty("ok").GetBoolean());
             Assert.Contains(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, spark.GetProperty("error").GetString());
-            var ex = await Assert.ThrowsAsync<DeltaFormatException>(() => OurMergeAsync(Rows(source), options));
-            Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorCode);
+            var ex = await Assert.ThrowsAsync<MergeCardinalityException>(() => OurMergeAsync(Rows(source), options));
+            Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorClass);
         }
         else
         {
