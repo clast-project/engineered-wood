@@ -1006,11 +1006,16 @@ manifest EW rewrote. Remaining gaps:
   - **Clock words** (`CAST('now' AS TIMESTAMP)` and the like) are read once per operation, as Spark reads
     them once per query, for the filter and every assigned value.
   - **Differs from Spark: EW's metadata-only DELETE keeps rows SQL keeps (#1124).** Spark's metadata-only DELETE
-    can drop rows whose compared column is NULL, for `<>` and `NOT IN`. It does so when it proves each planned
-    file matches whole by a NULL partition value or by a column that holds only NULLs. For example, `part <> 1`
-    drops the rows with NULL `part`. This was measured on Spark 4.1.2 with Iceberg 1.12, on v2 and v3 in both
-    modes. EW's proof follows three-valued logic, so it keeps those rows, as SQL and Spark's own row-level DELETE
-    do. The differential DML fuzz test (#1109) found it, and it keeps negation out of the DELETEs Spark runs.
+    can drop rows whose compared column is NULL, for `<>` and `NOT (x = v)`. A single-value `NOT IN` is
+    affected too, because Spark rewrites it to `NOT (x = v)`. It does so when it proves each planned file matches
+    whole by a NULL partition value or by the column's stats, and one NULL among other values is enough. For
+    example, `part <> 1` drops the rows with NULL `part`. This was measured on Spark 4.1.2 with Iceberg 1.12, on
+    v2 and v3 in both modes. The cause is Iceberg's `SparkV2Filters`, which adds a `notNull` guard only for a
+    multi-value `NOT IN`, while Iceberg's own `notEqual` matches NULL. It is reported upstream on
+    [apache/iceberg#18701](https://github.com/apache/iceberg/issues/18701#issuecomment-7423933413) and is
+    unfixed on Iceberg main as of 2026-12-04. EW's proof follows three-valued logic, so it keeps those rows, as
+    SQL and Spark's own row-level DELETE do. The differential DML fuzz test (#1109) found it, and it keeps
+    negation out of the DELETEs Spark runs.
   - **Limits:** only top-level columns are assigned, and a struct, list or map column
     takes only NULL or a column of its own type (field ids aside); a value cannot yet be stored in a
     `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
