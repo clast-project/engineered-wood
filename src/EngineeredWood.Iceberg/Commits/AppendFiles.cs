@@ -26,7 +26,14 @@ public sealed class AppendFiles : SnapshotProducer
     public AppendFiles(StorageResolver resolver) : base(resolver) { }
 
     private protected override string Operation => "append";
-    private protected override bool IsMerging => false;
+    private protected override bool IsMerging => Merging;
+
+    /// <summary>
+    /// Whether this is Iceberg Java's merging append (<c>Table.newAppend()</c>, which Spark's appends use) rather than its
+    /// fast append: base manifests left with only DELETED entries are dropped, and manifests are listed as a merging
+    /// change lists them (see <see cref="SnapshotProducer"/>). A MERGE that only inserts commits through one.
+    /// </summary>
+    internal bool Merging { get; set; }
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _files;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => [];

@@ -1,4 +1,5 @@
-"""Turns spark_row_level_probe.py's output into spark-row-level-vectors.json, the vectors RowLevelSparkVectorTests reads.
+"""Turns spark_row_level_probe.py's output into spark-row-level-vectors.json, the vectors RowLevelSparkVectorTests reads,
+and spark_merge_probe.py's into spark-merge-vectors.json, which MergeSparkVectorTests reads (with each step's source rows).
 
 Keeps, per step, the snapshot's operation, its summary without the engine's identity and byte sizes (which differ by
 engine and by build), the table's next-row-id and its rows. Usage: python make_vectors.py <probe out.json> <vectors.json>
@@ -17,6 +18,7 @@ for sc in src["scenarios"]:
         rows = [{k: r[k] for k in ("id", "v", "_row_id", "_last_updated_sequence_number") if k in r} for r in st["rows"]]
         steps.append({
             "step": st["step"],
+            **({"source": st["source"]} if "source" in st else {}),
             "operation": st["operation"],
             "summary": {k: v for k, v in sorted(st["summary"].items()) if k not in DROP},
             "next_row_id": st["next_row_id"],
