@@ -95,6 +95,26 @@ public sealed class DmlFuzzModelTests : IDisposable
         Assert.Contains("EW_ICEBERG_DML_FUZZ_REPLAY=7 EW_ICEBERG_DML_FUZZ_TAIL=0", failure.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>A failure to create the table is reported the same way, before any step: the seed, its config and
+    /// the replay line.</summary>
+    [Fact]
+    public async Task AFailureCreatingTheTableNamesTheSeed()
+    {
+        Directory.CreateDirectory(_warehouse);
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        await catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        var plan = DmlFuzzGenerator.Generate(7, 0);
+        var first = new DmlFuzzRunner(_warehouse, catalog, plan, spark: false);
+        await catalog.CreateTableAsync(new TableIdentifier(Namespace.Of("db"), first.TableName),
+            new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]));
+
+        var failure = await Assert.ThrowsAsync<DmlFuzzFailure>(first.RunAsync);
+        Assert.StartsWith("DML fuzz failure creating the table: ", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("seed 7 (tail 0)", failure.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("  [0] ", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("EW_ICEBERG_DML_FUZZ_REPLAY=7 EW_ICEBERG_DML_FUZZ_TAIL=0", failure.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0L)]
     [InlineData(1L)]

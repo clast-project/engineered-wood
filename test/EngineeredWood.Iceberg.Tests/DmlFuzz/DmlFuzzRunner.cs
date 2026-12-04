@@ -169,7 +169,7 @@ internal sealed class DmlFuzzRunner
             + " TBLPROPERTIES (" + string.Join(", ", properties.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"'{p.Key}' = '{p.Value}'")) + ")";
         var result = IcebergSpark.DmlFuzz(_warehouse, TableName, _v3, [ddl], [], []);
         if (result.TryGetProperty("error", out var error))
-            throw new DmlFuzzFailure($"{_plan.Config}{Environment.NewLine}Spark could not create the table: {error}");
+            throw Failure(-1, $"Spark could not create the table: {error}", null);
     }
 
     private async Task RunOnEwAsync(FuzzStep step)
