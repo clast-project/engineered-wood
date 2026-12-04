@@ -241,7 +241,11 @@ internal static class StoreAssignment
         }
     }
 
-    /// <summary>Whether two Arrow types are the same, field names and nullability included, field metadata not.</summary>
+    /// <summary>
+    /// Whether two Arrow types hold the same values: nested field names, units, and decimal precision and scale
+    /// included; field nullability and metadata not. So a nullable source field may stand for a required one: a null
+    /// in it is refused by the data-file writer, row by row, before anything is committed.
+    /// </summary>
     public static bool SameType(A.IArrowType a, A.IArrowType b)
     {
         if (a.TypeId != b.TypeId)

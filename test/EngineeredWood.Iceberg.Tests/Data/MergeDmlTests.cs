@@ -428,11 +428,36 @@ public sealed class MergeDmlTests : IDisposable
         });
         Assert.Equal(["1:1", "2:20", "3:30"], await StructRowsAsync(upsert.Table));
 
-        static RecordBatch Structs(params (long Id, int X)[] rows)
+        // A source struct whose x is nullable is taken for the column's type, but a null in x is refused, by an update
+        // or an insert, and nothing is committed.
+        Assert.Equal(["1:1", "2:20", "3:30", "4:40"], await StructRowsAsync((await table.MergeAsync(
+            [Nullable(nullableX: true, (4, 40))], new MergeOptions { Keys = ["id"], WhenNotMatched = [MergeAction.Insert] })).Table));
+        int before = await SnapshotCountAsync();
+        foreach (var options in new[]
+        {
+            new MergeOptions { Keys = ["id"], WhenMatched = [MergeAction.UpdateSet(("s", S("s")))] },
+            new MergeOptions { Keys = ["id"], WhenNotMatched = [MergeAction.Insert] },
+        })
+        {
+            var e = await Assert.ThrowsAsync<ArgumentException>(() =>
+                table.MergeAsync([Nullable(nullableX: true, (options.WhenMatched.Count > 0 ? 1 : 5, null))], options));
+            Assert.Contains("s.x is required", e.Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(before, await SnapshotCountAsync());
+
+        static RecordBatch Structs(params (long Id, int X)[] rows) =>
+            Nullable(nullableX: false, rows.Select(r => (r.Id, (int?)r.X)).ToArray());
+
+        static RecordBatch Nullable(bool nullableX, params (long Id, int? X)[] rows)
         {
             var id = new Int64Array.Builder().AppendRange(rows.Select(r => r.Id)).Build();
-            var x = new Int32Array.Builder().AppendRange(rows.Select(r => r.X)).Build();
-            var type = new A.StructType([new Field("x", A.Int32Type.Default, false)]);
+            var xb = new Int32Array.Builder();
+            foreach (var r in rows)
+            {
+                if (r.X is { } value) xb.Append(value); else xb.AppendNull();
+            }
+            var x = xb.Build();
+            var type = new A.StructType([new Field("x", A.Int32Type.Default, nullableX)]);
             var s = new StructArray(type, rows.Length, [x], ArrowBuffer.Empty, 0);
             return new RecordBatch(
                 new Apache.Arrow.Schema([new Field("id", A.Int64Type.Default, false), new Field("s", type, true)], null),
