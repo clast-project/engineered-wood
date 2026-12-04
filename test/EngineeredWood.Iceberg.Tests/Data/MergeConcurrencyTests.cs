@@ -93,7 +93,7 @@ public sealed class MergeConcurrencyTests : IDisposable
                         data.Add(v, mode, level, merge, Rival.DeletesARowOfTheSameFile, false);
                         data.Add(v, mode, level, merge, Rival.RemovesTheFile, false);
                     }
-                    foreach (var rival in Enum.GetValues<Rival>())
+                    foreach (var rival in (Rival[])Enum.GetValues(typeof(Rival)))
                         data.Add(v, mode, level, Merge.InsertOnly, rival, true);
                 }
             }
