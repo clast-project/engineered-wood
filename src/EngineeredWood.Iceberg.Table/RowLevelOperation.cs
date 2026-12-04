@@ -258,7 +258,7 @@ internal static class RowLevelOperation
             return new Matches(task.Task, positions, live);
 
         var names = new HashSet<string>(StringComparer.Ordinal);
-        References(filter, names);
+        References(filter, planSchema.AsStruct(), names);
         var schema = new Schema(
             planSchema.SchemaId, [.. planSchema.Fields.Where(f => names.Contains(f.Name)), MetadataColumns.RowPosition]);
         int position = schema.Fields.Count - 1;
@@ -345,8 +345,11 @@ internal static class RowLevelOperation
     /// </summary>
     private static IArrowArray Share(IArrowArray array) => ArrowArrayFactory.BuildArray(array.Data.SliceShared(0, array.Length));
 
-    /// <summary>Adds the top-level column names <paramref name="expression"/> refers to.</summary>
-    private static void References(Expression expression, HashSet<string> names)
+    /// <summary>
+    /// Adds the top-level column names <paramref name="expression"/> refers to: a path's first part, and the top-level
+    /// column holding a bound reference's field (planning checked it against <paramref name="schema"/>).
+    /// </summary>
+    private static void References(Expression expression, StructType schema, HashSet<string> names)
     {
         switch (expression)
         {
@@ -354,34 +357,34 @@ internal static class RowLevelOperation
                 names.Add(r.NameParts[0]);
                 break;
             case BoundReference b:
-                names.Add(b.Name.Split('.')[0]);
+                names.Add(BoundReferences.Resolve(b, schema)[0].Field.Name);
                 break;
             case FunctionCall f:
                 foreach (var argument in f.Arguments)
-                    References(argument, names);
+                    References(argument, schema, names);
                 break;
             case AndPredicate a:
                 foreach (var child in a.Children)
-                    References(child, names);
+                    References(child, schema, names);
                 break;
             case OrPredicate o:
                 foreach (var child in o.Children)
-                    References(child, names);
+                    References(child, schema, names);
                 break;
             case NotPredicate n:
-                References(n.Child, names);
+                References(n.Child, schema, names);
                 break;
             case ComparisonPredicate c:
-                References(c.Left, names);
-                References(c.Right, names);
+                References(c.Left, schema, names);
+                References(c.Right, schema, names);
                 break;
             case UnaryPredicate u:
-                References(u.Operand, names);
+                References(u.Operand, schema, names);
                 break;
             case SetPredicate s:
-                References(s.Operand, names);
+                References(s.Operand, schema, names);
                 foreach (var value in s.Values)
-                    References(value, names);
+                    References(value, schema, names);
                 break;
         }
     }
@@ -459,19 +462,36 @@ internal static class RowLevelOperation
         {
             if (value is LiteralExpression { Value.IsNull: true })
                 return;
-            if (value is UnboundReference reference)
+            if (value is UnboundReference or BoundReference)
             {
-                var source = ResidualEvaluation.Field(reference.NameParts, schema.AsStruct());
+                var source = Source(value, schema.AsStruct());
                 if (source is null || SameShape(source.Type, column.Type))
-                    return; // an unknown name is reported when the values are bound
+                    return; // an unknown reference is reported when the values are bound
+                string name = value is BoundReference b ? b.Name : ((UnboundReference)value).Name;
                 throw new ArgumentException(
-                    $"UPDATE cannot store column '{reference.Name}', of type {Describe(source.Type)}, in column " +
+                    $"UPDATE cannot store column '{name}', of type {Describe(source.Type)}, in column " +
                     $"'{column.Name}', of type {Describe(column.Type)}: Spark refuses it " +
                     "(INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_SAFELY_CAST).", "assignments");
             }
             throw new ArgumentException(
                 $"UPDATE's value for '{column.Name}', of type {Describe(column.Type)}, is {value}: a nested column can " +
                 "only be assigned NULL or a column of its own type.", "assignments");
+        }
+
+        /// <summary>The field a reference names: an unbound one by its path, a bound one by its field id; null when there is none.</summary>
+        private static NestedField? Source(Expression reference, StructType schema)
+        {
+            if (reference is UnboundReference r)
+                return ResidualEvaluation.Field(r.NameParts, schema);
+            try
+            {
+                var path = BoundReferences.Resolve((BoundReference)reference, schema);
+                return path[path.Count - 1].Field;
+            }
+            catch (Exception e) when (e is UnboundReferenceException or ArgumentException)
+            {
+                return null; // refused, with its reason, when the values are bound
+            }
         }
 
         /// <summary>Whether two Iceberg types are the same, names and optionality included, field ids not.</summary>
@@ -519,6 +539,12 @@ internal static class RowLevelOperation
                     throw new ArgumentException(
                         $"UPDATE's value for '{a.Column.Name}', {a.Value}, names '{e.Name}', which is not a column of " +
                         "the table.", "assignments", e);
+                }
+                catch (ArgumentException e)
+                {
+                    // A bound reference whose name is not its field's.
+                    throw new ArgumentException(
+                        $"UPDATE's value for '{a.Column.Name}', {a.Value}, is refused: {e.Message}", "assignments", e);
                 }
                 return (index, a.Column, value);
             }).ToList();

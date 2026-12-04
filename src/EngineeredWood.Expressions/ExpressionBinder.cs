@@ -282,4 +282,13 @@ public sealed class UnboundReferenceException : Exception
     {
         Name = name;
     }
+
+    /// <summary>A reference that cannot be resolved, with a message saying why.</summary>
+    /// <param name="name">The reference as written (a bound reference's <c>name#id</c>).</param>
+    /// <param name="message">Why it cannot be resolved.</param>
+    public UnboundReferenceException(string name, string message)
+        : base(message)
+    {
+        Name = name;
+    }
 }

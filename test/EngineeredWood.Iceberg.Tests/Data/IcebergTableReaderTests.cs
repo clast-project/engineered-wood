@@ -12,6 +12,7 @@ using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
 using A = Apache.Arrow.Types;
+using IcebergExpressions = EngineeredWood.Iceberg.Expressions.Expressions;
 
 namespace EngineeredWood.Iceberg.Tests.Data;
 
@@ -507,6 +508,49 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     [Fact]
+    public async Task AUuidColumnKeepsItsRulesThroughABoundReference()
+    {
+        string[] uuids = ["00000000-0000-0000-0000-000000000001", "7fffffff-ffff-ffff-ffff-ffffffffffff", "80000000-0000-0000-0000-000000000000"];
+        string file = await WriteAsync("bu.parquet", Batch(
+            (Int64Field("id", 1), Longs(1, 2, 3)),
+            (Field("u", new A.FixedSizeBinaryType(16), 2), Uuids(uuids))));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "u", IcebergType.Uuid, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        async Task<long[]> Ids(Predicate residual)
+        {
+            var batches = await DrainAsync(reader.ReadAsync(Task(file, residual: residual), schema));
+            return batches.SelectMany(b => Values((Int64Array)b.Column(0))).ToArray();
+        }
+
+        var u = IcebergExpressions.Ref(2, "u");
+        Assert.Equal(new long[] { 2L }, await Ids(new ComparisonPredicate(u, ComparisonOperator.Equal, Literal(uuids[1]))));
+        Assert.Equal(new long[] { 3L }, await Ids(new ComparisonPredicate(Literal(uuids[1]), ComparisonOperator.LessThan, u)));
+        Assert.Equal(new long[] { 3L }, await Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(Guid.Parse(uuids[2]))))));
+        Assert.Equal(new long[] { 1L, 3L }, await Ids(new SetPredicate(u, [LiteralValue.Of(uuids[0]), LiteralValue.Of(uuids[2])], SetOperator.In)));
+        Assert.Equal(new long[] { 1L, 2L, 3L }, await Ids(new ComparisonPredicate(u, ComparisonOperator.Equal, new UnboundReference("u"))));
+        Assert.Empty(await Ids(new UnaryPredicate(u, UnaryOperator.IsNull)));
+
+        // Refused as a uuid named by its path is, and saying why.
+        var upper = await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, Literal(uuids[1].ToUpperInvariant()))));
+        Assert.Contains("compares uuid column 'u' with", upper.Message, StringComparison.Ordinal);
+        var prefix = await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.StartsWith, Literal("7f"))));
+        Assert.Contains("uses uuid column 'u' other than", prefix.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new ComparisonPredicate(
+            u, ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(7L)))));
+        await Assert.ThrowsAsync<NotSupportedException>(() => Ids(new SetPredicate(
+            u, new Expression[] { new FunctionCall("upper", [Literal(uuids[0])]) }, SetOperator.In)));
+
+        static LiteralExpression Literal(string text) => new(LiteralValue.Of(text));
+    }
+
+    [Fact]
     public async Task AFixedResidualComparesTheBytes()
     {
         var bytes = new byte[] { 0x00, 0x01, 0xFF, 0x00 };
@@ -607,11 +651,70 @@ public sealed class IcebergTableReaderTests : IDisposable
             Assert.Equal(2, batch.Length);
             Assert.Empty(await DrainAsync(reader.ReadAsync(
                 Task(file, residual: new UnaryPredicate(new UnboundReference(column), UnaryOperator.IsNull)), schema)));
-            await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(
+            var e = await Assert.ThrowsAsync<NotSupportedException>(() => DrainAsync(reader.ReadAsync(
                 Task(file, residual: new ComparisonPredicate(
                     new UnboundReference(column), ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)))),
                 schema)));
+            // The reason given is the column's type, not a uuid's rules.
+            Assert.Contains($"{(column == "t" ? "time" : "timestamp_ns")} column '{column}' other than in a null test", e.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("uuid", e.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public async Task ABoundReferenceResolvesByFieldId_UnderTheSameRules()
+    {
+        // The case-sensitive schema of AResidualResolvesNamesCaseSensitivelyAsIcebergDoes, named by id (#1118).
+        var x = new Int64Array.Builder().Append(1).Append(0).Build();
+        var upperX = new Int64Array.Builder().Append(0).Append(1).Build();
+        var st = new StructArray(
+            new A.StructType([Int64Field("x", 4), Int64Field("X", 5)]), 2, [x, upperX], ArrowBuffer.Empty);
+        string file = await WriteAsync("b.parquet", Batch(
+            (Int64Field("a", 1), Longs(1, 0)),
+            (Int64Field("A", 2), Longs(0, 1)),
+            (Field("st", st.Data.DataType, 3), st)));
+        var schema = new Schema(0, [
+            new NestedField(1, "a", IcebergType.Long, false),
+            new NestedField(2, "A", IcebergType.Long, false),
+            new NestedField(3, "st", new StructType([
+                new NestedField(4, "x", IcebergType.Long, false),
+                new NestedField(5, "X", IcebergType.Long, false),
+            ]), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        Task<List<RecordBatch>> Read(Expression reference, Schema? read = null) => DrainAsync(reader.ReadAsync(
+            Task(file, residual: new ComparisonPredicate(reference, ComparisonOperator.GreaterThan, new LiteralExpression(LiteralValue.Of(0L)))),
+            read ?? schema));
+        async Task<long[]> Lower(Expression reference) =>
+            (await Read(reference)).SelectMany(b => Values((Int64Array)b.Column(0))).ToArray();
+
+        Assert.Equal(new long[] { 1L }, await Lower(IcebergExpressions.Ref(1, "a")));
+        Assert.Equal(new long[] { 0L }, await Lower(IcebergExpressions.Ref(2, "A")));
+        Assert.Equal(new long[] { 1L }, await Lower(IcebergExpressions.Ref(4, "st.x")));
+        Assert.Equal(new long[] { 0L }, await Lower(IcebergExpressions.Ref(5, "st.X")));
+        // In a null test and inside a function too.
+        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(
+            Task(file, residual: new UnaryPredicate(IcebergExpressions.Ref(5, "st.X"), UnaryOperator.IsNotNull)), schema)));
+        Assert.Equal(2, batch.Length);
+        batch = Assert.Single(await DrainAsync(reader.ReadAsync(Task(file, residual: new ComparisonPredicate(
+            new FunctionCall("negative", [IcebergExpressions.Ref(2, "A")]), ComparisonOperator.Equal, new LiteralExpression(LiteralValue.Of(-1L)))), schema)));
+        Assert.Equal([0L], Values((Int64Array)batch.Column(0)));
+
+        // A name that is not the id's field's is refused, naming both: the halves must not name two columns.
+        var mismatch = await Assert.ThrowsAsync<ArgumentException>(() => Read(IcebergExpressions.Ref(2, "a")));
+        Assert.Contains("field id 2, which is 'A'", mismatch.Message, StringComparison.Ordinal);
+        mismatch = await Assert.ThrowsAsync<ArgumentException>(() => Read(IcebergExpressions.Ref(5, "X")));
+        Assert.Contains("field id 5, which is 'st.X'", mismatch.Message, StringComparison.Ordinal);
+
+        // An id the schema to read does not have (unknown, or projected away) is named.
+        var unknown = await Assert.ThrowsAsync<ArgumentException>(() => Read(IcebergExpressions.Ref(99, "a")));
+        Assert.Equal("schema", unknown.ParamName);
+        Assert.Contains("'a#99'", unknown.Message, StringComparison.Ordinal);
+        Assert.Contains("field id 99", unknown.InnerException!.Message, StringComparison.Ordinal);
+        var projected = new Schema(0, [schema.Fields[0]]);
+        unknown = await Assert.ThrowsAsync<ArgumentException>(() => Read(IcebergExpressions.Ref(2, "A"), projected));
+        Assert.Contains("'A#2'", unknown.Message, StringComparison.Ordinal);
     }
 
     /// <summary>

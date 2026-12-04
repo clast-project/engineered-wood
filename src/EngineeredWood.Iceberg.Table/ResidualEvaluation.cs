@@ -3,6 +3,7 @@
 
 using Apache.Arrow;
 using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Planning;
 using EngineeredWood.Iceberg.Values;
 using A = Apache.Arrow.Types;
 
@@ -53,7 +54,8 @@ internal sealed class ResidualEvaluation
     /// <paramref name="value"/>, an expression over the schema's columns (such as an UPDATE's assigned value), resolved
     /// as the residual is, for the evaluator to compute over <see cref="View"/>.
     /// </summary>
-    /// <exception cref="UnboundReferenceException">The value names a path the schema does not have.</exception>
+    /// <exception cref="UnboundReferenceException">The value names a path or field id the schema does not have.</exception>
+    /// <exception cref="ArgumentException">The value holds a bound reference whose name is not its field's.</exception>
     /// <exception cref="NotSupportedException">The value uses a column in a way that is not evaluated; see the remarks.</exception>
     public Expression Value(Expression value)
     {
@@ -166,22 +168,22 @@ internal sealed class ResidualEvaluation
                     return new NotPredicate(Predicate(n.Child));
                 case UnaryPredicate { Op: UnaryOperator.IsNull or UnaryOperator.IsNotNull } u:
                     // A null test reads validity only, which every column has.
-                    return u with { Operand = u.Operand is UnboundReference r ? Reference(r, nullTest: true) : Value(u.Operand) };
+                    return u with { Operand = IsReference(u.Operand) ? Reference(u.Operand, nullTest: true) : Value(u.Operand) };
                 case UnaryPredicate u:
                     return u with { Operand = Value(u.Operand) };
                 case ComparisonPredicate c:
                     if (c.Op is not (ComparisonOperator.StartsWith or ComparisonOperator.NotStartsWith))
                     {
                         if (IsUuid(c.Left) && c.Right is LiteralExpression right)
-                            return c with { Left = Reference((UnboundReference)c.Left, uuidCompared: true), Right = UuidLiteral(right) };
+                            return c with { Left = Reference(c.Left, uuidCompared: true), Right = UuidLiteral(c.Left, right) };
                         if (IsUuid(c.Right) && c.Left is LiteralExpression left)
-                            return c with { Left = UuidLiteral(left), Right = Reference((UnboundReference)c.Right, uuidCompared: true) };
+                            return c with { Left = UuidLiteral(c.Right, left), Right = Reference(c.Right, uuidCompared: true) };
                         if (IsUuid(c.Left) && IsUuid(c.Right))
                         {
                             return c with
                             {
-                                Left = Reference((UnboundReference)c.Left, uuidCompared: true),
-                                Right = Reference((UnboundReference)c.Right, uuidCompared: true),
+                                Left = Reference(c.Left, uuidCompared: true),
+                                Right = Reference(c.Right, uuidCompared: true),
                             };
                         }
                     }
@@ -189,42 +191,78 @@ internal sealed class ResidualEvaluation
                 case SetPredicate s when IsUuid(s.Operand):
                     return s with
                     {
-                        Operand = Reference((UnboundReference)s.Operand, uuidCompared: true),
-                        Values = s.Values.Select(v => v is LiteralExpression l ? UuidLiteral(l) : throw Refusal()).ToList(),
+                        Operand = Reference(s.Operand, uuidCompared: true),
+                        Values = s.Values.Select(v => v is LiteralExpression l
+                            ? UuidLiteral(s.Operand, l)
+                            : throw Refusal($"it compares uuid column '{Named(s.Operand)}' with {v}, which is not a literal")).ToList(),
                     };
                 case SetPredicate s:
                     return s with { Operand = Value(s.Operand), Values = s.Values.Select(Value).ToList() };
                 default:
-                    throw Refusal();
+                    throw Refusal($"it holds {p}, a predicate the reader does not evaluate");
             }
         }
 
         public Expression Value(Expression e) => e switch
         {
-            UnboundReference r => Reference(r),
+            UnboundReference or BoundReference => Reference(e),
             LiteralExpression => e,
             FunctionCall f => f with { Arguments = f.Arguments.Select(Value).ToList() },
             Predicate p => Predicate(p),
-            _ => throw Refusal(),
+            _ => throw Refusal($"it holds {e}, an expression the reader does not evaluate"),
         };
 
-        private UnboundReference Reference(UnboundReference r, bool nullTest = false, bool uuidCompared = false)
+        private static bool IsReference(Expression e) => e is UnboundReference or BoundReference;
+
+        /// <summary>A reference's column as the caller wrote it.</summary>
+        private static string Named(Expression reference) =>
+            reference is BoundReference b ? b.Name : ((UnboundReference)reference).Name;
+
+        /// <summary>
+        /// The field a reference names, and its positional path: an unbound one by its path, a bound one by its field
+        /// id (its name checked against the field's), each as planning bound it.
+        /// </summary>
+        private (NestedField Field, List<string> Positional) Resolve(Expression reference)
         {
-            var resolved = Resolve(r.NameParts, schema)
+            if (reference is BoundReference b)
+            {
+                var path = BoundReferences.Resolve(b, schema);
+                return (path[path.Count - 1].Field, path.Select(p => Name(p.Position)).ToList());
+            }
+            var r = (UnboundReference)reference;
+            return ResidualEvaluation.Resolve(r.NameParts, schema)
                 ?? throw new InvalidOperationException($"The residual's '{r.Name}' was checked against the schema to read.");
+        }
+
+        private UnboundReference Reference(Expression reference, bool nullTest = false, bool uuidCompared = false)
+        {
+            var resolved = Resolve(reference);
             switch (resolved.Field.Type)
             {
                 case UuidType when !nullTest && !uuidCompared:
+                    throw Refusal(
+                        $"it uses uuid column '{Named(reference)}' other than in a null test or a comparison with a " +
+                        "canonical UUID literal (lower-case, hyphenated) or a UUID");
                 case TimeType or TimestampNsType or TimestamptzNsType when !nullTest:
-                    throw Refusal();
+                    string type = resolved.Field.Type switch
+                    {
+                        TimeType => "time",
+                        TimestampNsType => "timestamp_ns",
+                        _ => "timestamptz_ns",
+                    };
+                    throw Refusal($"it uses {type} column '{Named(reference)}' other than in a null test");
             }
             return UnboundReference.FromParts(resolved.Positional);
         }
 
-        private bool IsUuid(Expression e) =>
-            e is UnboundReference r && Resolve(r.NameParts, schema)?.Field.Type is UuidType;
+        private bool IsUuid(Expression e) => e switch
+        {
+            UnboundReference r => ResidualEvaluation.Resolve(r.NameParts, schema)?.Field.Type is UuidType,
+            BoundReference => Resolve(e).Field.Type is UuidType,
+            _ => false,
+        };
 
-        private Expression UuidLiteral(LiteralExpression literal)
+        private Expression UuidLiteral(Expression column, LiteralExpression literal)
         {
             var value = literal.Value;
             if (value.IsNull)
@@ -233,7 +271,9 @@ internal sealed class ResidualEvaluation
                 return new LiteralExpression(LiteralValue.Of(SingleValueBinary.UuidBytes(value.AsGuid)));
             if (value.Type == LiteralValue.Kind.String && IsCanonical(value.AsString) && Guid.TryParse(value.AsString, out var g))
                 return new LiteralExpression(LiteralValue.Of(SingleValueBinary.UuidBytes(g)));
-            throw Refusal();
+            throw Refusal(
+                $"it compares uuid column '{Named(column)}' with {literal}, which is not a canonical UUID " +
+                "literal (lower-case, hyphenated) or a UUID");
         }
 
         /// <summary>36 characters, lower-case hex in 8-4-4-4-12 groups: the text Spark holds for a uuid.</summary>
@@ -251,9 +291,6 @@ internal sealed class ResidualEvaluation
             return true;
         }
 
-        private NotSupportedException Refusal() => new(
-            $"{residual} is not evaluated: it compares a uuid column other than with a canonical UUID " +
-            "literal (lower-case, hyphenated) or a UUID, or uses a time, timestamp_ns or timestamptz_ns column other " +
-            "than in a null test, or holds an expression the reader does not evaluate.");
+        private NotSupportedException Refusal(string reason) => new($"{residual} is not evaluated: {reason}.");
     }
 }
