@@ -25,6 +25,10 @@ namespace EngineeredWood.Iceberg.Tests.DmlFuzz;
 //   conversion" (#1107's entry, Limits). The table has no timestamp column and no value reads the clock.
 // - Schema evolution in MERGE (#1121), nested columns, and assigning a key column: none are generated.
 // - Overflow: values stay small, so no ANSI store assignment overflows.
+// - Negation in the filter of a DELETE that Spark runs (#1124): Spark's metadata-only DELETE treats NULL <> x and
+//   NULL NOT IN (...) as true when it proves a file matches whole (a NULL partition value, or a column that holds
+//   only NULLs), and drops rows SQL keeps. EW keeps them. Spark's DELETE filters have no <> and no NOT; EW's DELETEs,
+//   and every UPDATE and MERGE, still use both.
 
 /// <summary>Who runs a step.</summary>
 internal enum FuzzEngine { Ew, Spark }
@@ -404,6 +408,10 @@ internal sealed class DmlFuzzGenerator
     private Dictionary<string, string> _properties;
     private long _nextId;
     private bool _overridden;
+
+    // Set while generating the filter of a DELETE Spark runs: no <>, and no NOT (Spark rewrites NOT (part = 1) as
+    // part <> 1). See the file's header and #1124.
+    private bool _noNegation;
     private bool _altered;
 
     private DmlFuzzGenerator(long seed, Dictionary<string, string> properties)
@@ -503,7 +511,9 @@ internal sealed class DmlFuzzGenerator
         {
             case FuzzCommand.Delete:
             {
+                _noNegation = engine == FuzzEngine.Spark;
                 step = step with { Filter = Filter() };
+                _noNegation = false;
                 var next = new SortedDictionary<long, FuzzRow>(_rows.Where(r => step.Filter!.Eval(r.Value, null) != true)
                     .ToDictionary(r => r.Key, r => r.Value));
                 Commit(step, next, [], []);
@@ -708,7 +718,7 @@ internal sealed class DmlFuzzGenerator
             return Atom(_random.Pick(sides));
         if (pick < 8)
             return new And(Atom(_random.Pick(sides)), Atom(_random.Pick(sides)));
-        if (pick < 9)
+        if (pick < 9 || _noNegation)
             return new Or(Atom(_random.Pick(sides)), Atom(_random.Pick(sides)));
         return new Not(Atom(_random.Pick(sides)));
     }
@@ -725,12 +735,12 @@ internal sealed class DmlFuzzGenerator
             case 1:
                 return _random.Chance(0.25)
                     ? new IsNull(new Column(side, "part"), _random.Chance(0.5))
-                    : new Compare(new Column(side, "part"), _random.Pick(new[] { "=", "<>" }), new LongLiteral(_random.Between(0, 3)));
+                    : new Compare(new Column(side, "part"), _random.Pick(_noNegation ? new[] { "=" } : new[] { "=", "<>" }), new LongLiteral(_random.Between(0, 3)));
             case 2:
                 var strings = _rows.Values.Select(r => r.S).OfType<string>().ToList();
                 return strings.Count == 0 || _random.Chance(0.4)
                     ? new IsNull(new Column(side, "s"), _random.Chance(0.5))
-                    : new Compare(new Column(side, "s"), _random.Pick(new[] { "=", "<>" }), new StringLiteral(_random.Pick(strings)));
+                    : new Compare(new Column(side, "s"), _random.Pick(_noNegation ? new[] { "=" } : new[] { "=", "<>" }), new StringLiteral(_random.Pick(strings)));
             default:
                 return _random.Chance(0.25)
                     ? new IsNull(new Column(side, "n"), _random.Chance(0.5))

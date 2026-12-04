@@ -260,9 +260,11 @@ internal sealed class DmlFuzzRunner
     private void Verify(int i, TableMetadata metadata, FuzzRead ew, FuzzRead? spark)
     {
         var expected = _plan.Expected[i];
-        CheckRows(i, "EW", expected.Rows, ew.Rows);
-        if (spark is not null)
-            CheckRows(i, "Spark", expected.Rows, spark.Rows);
+        // Both engines' differences, so a report tells an engine's own mistake from one the other reads back.
+        var mismatches = new[] { Mismatch("EW", expected.Rows, ew.Rows), spark is null ? null : Mismatch("Spark", expected.Rows, spark.Rows) }
+            .OfType<string>().ToList();
+        if (mismatches.Count > 0)
+            throw Failure(i, string.Join(Environment.NewLine, mismatches), null);
 
         // One snapshot per step, on top of the last step's.
         var snapshot = metadata.Snapshots.SingleOrDefault(s => s.SnapshotId == _snapshots[i])
@@ -319,14 +321,14 @@ internal sealed class DmlFuzzRunner
         _lineage = ew.Lineage;
     }
 
-    private void CheckRows(int i, string engine, IReadOnlyList<FuzzRow> expected, IReadOnlyList<FuzzRow> actual)
+    private static string? Mismatch(string engine, IReadOnlyList<FuzzRow> expected, IReadOnlyList<FuzzRow> actual)
     {
         if (expected.SequenceEqual(actual))
-            return;
+            return null;
         var missing = expected.Except(actual).ToList();
         var extra = actual.Except(expected).ToList();
-        throw Failure(i, $"{engine} reads {actual.Count} rows, the model {expected.Count}. "
-            + $"Model only: {string.Join(", ", missing.Take(10))}; {engine} only: {string.Join(", ", extra.Take(10))}", null);
+        return $"{engine} reads {actual.Count} rows, the model {expected.Count}. "
+            + $"Model only: {string.Join(", ", missing.Take(10))}; {engine} only: {string.Join(", ", extra.Take(10))}";
     }
 
     private DmlFuzzFailure Failure(int step, string why, Exception? inner) =>
@@ -386,7 +388,7 @@ internal sealed class DmlFuzzRunner
         return new FuzzRead([.. rows.OrderBy(r => r.Id)], lineage);
     }
 
-    private static RecordBatch Batch(IReadOnlyList<FuzzRow> rows)
+    internal static RecordBatch Batch(IReadOnlyList<FuzzRow> rows)
     {
         var id = new Int64Array.Builder();
         var s = new StringArray.Builder();

@@ -38,7 +38,7 @@ jobs:
   iceberg-spark:
     name: iceberg-spark
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -120,7 +120,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           EW_REQUIRE_ICEBERG_SPARK_INTEROP: '1'
-          EW_ICEBERG_DML_FUZZ_SEEDS: '__SEEDS__'
+          EW_ICEBERG_DML_FUZZ_SEEDS: '48'
           EW_ICEBERG_DML_FUZZ_SEED_BASE: ${{ github.run_id }}
         run: |
           echo "DML fuzz: $EW_ICEBERG_DML_FUZZ_SEEDS seeds from base $EW_ICEBERG_DML_FUZZ_SEED_BASE"

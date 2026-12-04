@@ -32,7 +32,8 @@ public sealed class DmlFuzzModelTests : IDisposable
     }
 
     /// <summary>Every plan has each engine run each command and MERGE shape, a per-call mode on EW and an ALTER TABLE
-    /// on Spark; MERGE sources never repeat a key (the known Spark difference the generator stays clear of).</summary>
+    /// on Spark; MERGE sources never repeat a key, and Spark's DELETEs never negate (the known Spark differences the
+    /// generator stays clear of).</summary>
     [Theory]
     [InlineData(0L)]
     [InlineData(1L)]
@@ -49,6 +50,13 @@ public sealed class DmlFuzzModelTests : IDisposable
         Assert.Contains(plan.Steps, s => s.Engine == FuzzEngine.Ew && s.ModeOverride is not null);
         Assert.Contains(plan.Steps, s => s.Engine == FuzzEngine.Spark && s.SetProperties.Count > 0);
         Assert.All(plan.Steps.Where(s => s.Command == FuzzCommand.Merge), s => Assert.Equal(s.Rows.Count, s.Rows.Select(r => r.Id).Distinct().Count()));
+        // #1124: a DELETE Spark runs has no negation in its filter; EW's still may.
+        Assert.All(plan.Steps.Where(s => s.Engine == FuzzEngine.Spark && s.Command == FuzzCommand.Delete), s =>
+        {
+            string sql = s.Filter!.Sql(spark: true);
+            Assert.DoesNotContain("<>", sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("NOT ", sql.Replace("IS NOT NULL", ""), StringComparison.Ordinal);
+        });
         // The model changes rows: the plan is not a run of no-ops.
         Assert.Contains(plan.Expected, e => e.Updated.Count > 0);
     }
