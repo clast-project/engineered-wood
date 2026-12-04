@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using EngineeredWood.DeltaLake.Actions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table;
 

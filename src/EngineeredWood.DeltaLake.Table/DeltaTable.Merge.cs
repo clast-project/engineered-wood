@@ -32,6 +32,64 @@ public sealed partial class DeltaTable
     /// generated columns, identity columns, CHECK constraints and NOT NULL, and a Change Data Feed table records
     /// <c>update_preimage</c>/<c>update_postimage</c>, <c>delete</c> and <c>insert</c> rows.</para>
     /// </summary>
+    /// <remarks>
+    /// <para><b>Duplicate source keys.</b> A target row whose keys two source rows equal throws
+    /// <see cref="MergeCardinalityException"/> with <see cref="MergeCardinalityException.ErrorClass"/>
+    /// <c>DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE</c>, whatever the clause conditions say, unless the only
+    /// matched clause is one unconditional delete or the MERGE only inserts. That is delta-spark's rule (it counts the ON
+    /// matches alone), checked against Spark 4.0 / Delta 4.0.</para>
+    /// <para><b>Assigned values.</b> A value of another type than its column's is converted as Spark's Delta MERGE
+    /// converts it, with an ANSI <c>CAST</c>: <c>'42'</c> into an <c>int</c> column is 42, <c>'abc'</c> is an error
+    /// (<c>CAST_INVALID_INPUT</c>), and a value the column cannot hold is <c>DELTA_CAST_OVERFLOW_IN_TABLE_WRITE</c>. A
+    /// <c>timestamp_ntz</c>, struct, array or map column takes only a value already of its type. Column names are
+    /// compared ignoring case.</para>
+    /// <para><b>Schema evolution</b> (<see cref="MergeOptions.MergeSchema"/>, Spark's
+    /// <c>spark.databricks.delta.schema.autoMerge.enabled</c> or <c>withSchemaEvolution()</c>). As measured against
+    /// Spark 4.0 / Delta 4.0:</para>
+    /// <list type="bullet">
+    /// <item>A source column is written by an update or insert that copies every column
+    /// (<see cref="MergeAction.Update"/>, <see cref="MergeAction.Insert"/>), names it in a column list, or assigns a
+    /// table column of the same name. Only those evolve the schema; a column only a condition reads, or one no
+    /// clause writes, does not.</item>
+    /// <item>A written source column the table lacks is added at the end, nullable, with the source column's type;
+    /// a value assigned to it is cast to that type. A new field of a struct column is added too. Rows the MERGE does
+    /// not write read NULL for them.</item>
+    /// <item>A written source column wider than the table's (a <c>long</c> into an <c>int</c> column) widens the
+    /// column when the table enables <c>delta.enableTypeWidening</c>, with the changes a <c>mergeSchema</c> write
+    /// makes. The type is the source column's, not the assigned value's.</item>
+    /// <item>The schema evolves even when no row reaches the clause that writes the column: the MERGE then commits
+    /// the new schema alone.</item>
+    /// <item>A column the table has and the source lacks is left as it is by an update that copies every column,
+    /// and is written as an append writes it by such an insert; a field of a struct column the source lacks is kept
+    /// by an update and NULL in an insert; inside an array element or a map value, where the elements do not line
+    /// up with the target's, it is NULL.</item>
+    /// <item>Without evolution, an update or insert that copies every column refuses a source lacking a table
+    /// column, and a struct written to a column, at any depth (a struct field, an array element, a map key or
+    /// value), must have exactly the column's field names: one missing, extra or renamed is refused with
+    /// <c>DELTA_UPDATE_SCHEMA_MISMATCH_EXPRESSION</c> before anything is written, even when no row reaches the
+    /// clause. Fields that only come in another order are matched by name, with or without evolution.</item>
+    /// </list>
+    /// <para>Inside a transaction it composes with merging appends, and when it changes the schema it is refused
+    /// alongside a schema change staged any other way, as <see cref="DeltaTransaction.WriteAsync"/> with
+    /// <c>mergeSchema</c> is; one that changes nothing runs as a plain MERGE. A new field, or a wider value,
+    /// inside an array element or a map key or value evolves the column as a <c>mergeSchema</c> write evolves it,
+    /// and as Spark does. A source column whose name differs from a table column's only in case is refused rather than
+    /// matched or added.</para>
+    /// <para><b>Delete mode</b> (<see cref="MergeOptions.DeleteMode"/>). Null lets the table decide, as a DELETE does:
+    /// deletion vectors where it enables <c>delta.enableDeletionVectors</c>, as Spark's MERGE writes them, and
+    /// copy-on-write where it does not.</para>
+    /// <para><see cref="RowDeleteMode.DeletionVector"/> leaves the file's unchanged rows where they are: the rows the
+    /// MERGE updated or deleted are added to the file's deletion vector (the file is removed and re-added under the
+    /// new vector, with loose statistics), and the updated rows' post-images are written to a new file, keeping their
+    /// stable row ids on a row-tracking table. Asked for on a table without deletion vectors, a MERGE that would mask
+    /// part of a file is refused rather than writing a vector a reader could ignore.</para>
+    /// <para><see cref="RowDeleteMode.CopyOnWrite"/> rewrites each such file with its changed rows applied and the
+    /// rest copied.</para>
+    /// <para>In both modes a file whose every live row the MERGE updates or deletes is removed whole, its post-images
+    /// written to a new file, as Spark does. The change data feed is the same either way. A MERGE that writes
+    /// deletion vectors still conflicts with a concurrent commit that changed a file it changed, as one that rewrites
+    /// does: an update cannot be rebased row by row.</para>
+    /// </remarks>
     /// <param name="source">The source rows. A column of the table must have the table's type, by logical name.
     /// A column the table lacks is the source's own: conditions and assigned values may read it, and an update or
     /// insert of every column leaves it out, unless <see cref="MergeOptions.MergeSchema"/> evolves the schema to take
@@ -1643,7 +1701,7 @@ public sealed partial class DeltaTable
             (Expressions.LiteralValue Min, Expressions.LiteralValue Max)? range = sourceKeys[k] switch
             {
                 StringArray a => StringRange(a),
-                var a when typeName is not null && Extremes(a) is { } at
+                var a when typeName is not null && MergeKeyRange.Extremes(a) is { } at
                     && DeltaLiteralDecoder.FromArrow(a, at.Min, typeName) is { } min
                     && DeltaLiteralDecoder.FromArrow(a, at.Max, typeName) is { } max => (min, max),
                 _ => null,
@@ -1654,79 +1712,6 @@ public sealed partial class DeltaTable
             bounds.Add(Expressions.Expressions.LessThanOrEqual(keys[k], bound.Max));
         }
         return bounds.Count == 0 ? null : Expressions.Expressions.And(bounds.ToArray());
-
-        // The rows holding the least and the greatest non-null value, for a form whose raw values order as its
-        // Delta type does; null for any other form, or when every value is null. A timestamp in another unit
-        // than the table's microseconds would decode wrongly, so it is not bounded.
-        static (int Min, int Max)? Extremes(IArrowArray array) => array switch
-        {
-            Int8Array a => PrimitiveExtremes(a),
-            Int16Array a => PrimitiveExtremes(a),
-            Int32Array a => PrimitiveExtremes(a),
-            Int64Array a => PrimitiveExtremes(a),
-            Date32Array a => PrimitiveExtremes(a),
-            TimestampArray a when ((Apache.Arrow.Types.TimestampType)a.Data.DataType).Unit
-                == Apache.Arrow.Types.TimeUnit.Microsecond => PrimitiveExtremes(a),
-            Decimal32Array a => DecimalExtremes(a, a.ValueBuffer, 4),
-            Decimal64Array a => DecimalExtremes(a, a.ValueBuffer, 8),
-            Decimal128Array a => DecimalExtremes(a, a.ValueBuffer, 16),
-            Decimal256Array a => DecimalExtremes(a, a.ValueBuffer, 32),
-            _ => null,
-        };
-
-        static (int Min, int Max)? PrimitiveExtremes<T>(PrimitiveArray<T> a)
-            where T : struct, IEquatable<T>, IComparable<T>
-        {
-            var values = a.Values;
-            int min = -1, max = -1;
-            for (int i = 0; i < a.Length; i++)
-            {
-                if (a.IsNull(i))
-                    continue;
-                if (min < 0 || values[i].CompareTo(values[min]) < 0)
-                    min = i;
-                if (max < 0 || values[i].CompareTo(values[max]) > 0)
-                    max = i;
-            }
-            return min < 0 ? null : (min, max);
-        }
-
-        // Unscaled two's-complement little-endian values of one width; all of one scale, the table's.
-        static (int Min, int Max)? DecimalExtremes(IArrowArray a, ArrowBuffer buffer, int width)
-        {
-            var data = buffer.Span.Slice(a.Data.Offset * width, a.Length * width);
-            int min = -1, max = -1;
-            for (int i = 0; i < a.Length; i++)
-            {
-                if (a.IsNull(i))
-                    continue;
-                var value = data.Slice(i * width, width);
-                if (min < 0 || CompareSigned(value, data.Slice(min * width, width)) < 0)
-                    min = i;
-                if (max < 0 || CompareSigned(value, data.Slice(max * width, width)) > 0)
-                    max = i;
-            }
-            return min < 0 ? null : (min, max);
-        }
-
-        // The most significant word decides the sign, so it compares signed and the lower words unsigned.
-        static int CompareSigned(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y)
-        {
-            if (x.Length == 4)
-            {
-                return System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(x)
-                    .CompareTo(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(y));
-            }
-            int top = x.Length - 8;
-            int c = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(x.Slice(top))
-                .CompareTo(System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(y.Slice(top)));
-            for (int w = top - 8; c == 0 && w >= 0; w -= 8)
-            {
-                c = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(x.Slice(w, 8))
-                    .CompareTo(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(y.Slice(w, 8)));
-            }
-            return c;
-        }
 
         // Ordered as UTF-8 bytes, as the statistics are: for well-formed UTF-8 that is code point order. An
         // ill-formed key leaves the key unbounded (#663). It decodes to U+FFFD, which can sort on the other side
@@ -1769,9 +1754,9 @@ public sealed partial class DeltaTable
         }
     }
 
-    private static DeltaFormatException MultipleSourceRowsMatched(string path) => new(
+    private static MergeCardinalityException MultipleSourceRowsMatched(string path) => new(
         DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow,
-        $"MERGE: more than one source row has the same key as a target row in '{path}', so it is undefined which "
+        $"{DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow}: MERGE: more than one source row has the same key as a target row in '{path}', so it is undefined which "
         + "source row's action applies. As in Spark, this is refused whatever the clause conditions say: make the source's "
         + "keys unique. Only a MERGE whose sole matched clause is an unconditional DELETE, or one that only inserts, "
         + "may match a row more than once.");
@@ -2099,183 +2084,6 @@ public sealed partial class DeltaTable
                 }
                 return plans;
             }
-        }
-    }
-}
-
-/// <summary>A MERGE key as bytes: each key value length-prefixed, so equal keys and only those encode equally.</summary>
-internal static class MergeKeys
-{
-    /// <summary>Row <paramref name="row"/>'s key across <paramref name="columns"/>, or null when any part is NULL
-    /// (a NULL key matches nothing). Both sides of a MERGE hold each key in the same Delta type, but not always in
-    /// the same Arrow type: a source may supply a <c>timestamp</c> in milliseconds against the table's
-    /// microseconds, or (under a host's codec) a decimal or integer at another width. So each value is encoded in
-    /// one form per Delta type: integers as 64 bits, dates as milliseconds, timestamps as microseconds plus any
-    /// nanoseconds, decimals by value whatever their width and scale. Floating-point zeros and NaNs are canonicalized too,
-    /// since SQL takes <c>-0.0 = 0.0</c> and Spark <c>NaN = NaN</c>.</summary>
-    public static byte[]? Encode(IArrowArray[] columns, int row)
-    {
-        Span<byte> scratch = stackalloc byte[32];
-        int length = 0;
-        foreach (var column in columns)
-        {
-            if (column.IsNull(row))
-                return null;
-            length += 4 + Value(column, row, scratch).Length;
-        }
-
-        var key = new byte[length];
-        int at = 0;
-        foreach (var column in columns)
-        {
-            var value = Value(column, row, scratch);
-            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(key.AsSpan(at), value.Length);
-            value.CopyTo(key.AsSpan(at + 4));
-            at += 4 + value.Length;
-        }
-        return key;
-    }
-
-    private static ReadOnlySpan<byte> Value(IArrowArray column, int row, Span<byte> scratch)
-    {
-        switch (column)
-        {
-            case Int8Array i8:
-                return Int64(i8.GetValue(row)!.Value, scratch);
-            case Int16Array i16:
-                return Int64(i16.GetValue(row)!.Value, scratch);
-            case Int32Array i32:
-                return Int64(i32.GetValue(row)!.Value, scratch);
-            case Int64Array i64:
-                return Int64(i64.GetValue(row)!.Value, scratch);
-            case Date32Array d32:
-                return Int64(d32.GetValue(row)!.Value * 86_400_000L, scratch);
-            case Date64Array d64:
-                return Int64(d64.GetValue(row)!.Value, scratch);
-            case TimestampArray ts:
-            {
-                long value = ts.GetValue(row)!.Value;
-                long micros, nanos = 0;
-                try
-                {
-                    switch (((Apache.Arrow.Types.TimestampType)ts.Data.DataType).Unit)
-                    {
-                        case Apache.Arrow.Types.TimeUnit.Second: micros = checked(value * 1_000_000); break;
-                        case Apache.Arrow.Types.TimeUnit.Millisecond: micros = checked(value * 1_000); break;
-                        case Apache.Arrow.Types.TimeUnit.Microsecond: micros = value; break;
-                        default:
-                            micros = value / 1_000;
-                            nanos = value % 1_000;
-                            if (nanos < 0)
-                            {
-                                micros--;
-                                nanos += 1_000;
-                            }
-                            break;
-                    }
-                }
-                catch (OverflowException)
-                {
-                    throw new ArgumentException(
-                        $"MERGE: the key timestamp {value} ({ts.Data.DataType.Name}) is outside the range of "
-                        + "a Delta timestamp.");
-                }
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, micros);
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch.Slice(8), nanos);
-                return scratch.Slice(0, 16);
-            }
-            case Apache.Arrow.Arrays.FixedSizeBinaryArray dec when dec.Data.DataType is
-                Apache.Arrow.Types.Decimal32Type or Apache.Arrow.Types.Decimal64Type
-                or Apache.Arrow.Types.Decimal128Type or Apache.Arrow.Types.Decimal256Type:
-            {
-                // By value, whatever the width and scale: the unscaled integer with its trailing zeros moved into
-                // the scale, so 1.00 at scale 2 and 1.000 at scale 3 are both (1, 0). (The bytes are little-endian
-                // two's complement at the type's width, as BigInteger reads them.)
-                int scale = dec.Data.DataType switch
-                {
-                    Apache.Arrow.Types.Decimal32Type t => t.Scale,
-                    Apache.Arrow.Types.Decimal64Type t => t.Scale,
-                    Apache.Arrow.Types.Decimal128Type t => t.Scale,
-                    Apache.Arrow.Types.Decimal256Type t => t.Scale,
-                    _ => 0,
-                };
-                var value = new System.Numerics.BigInteger(dec.GetBytes(row).ToArray());
-                if (value.IsZero)
-                    scale = 0;
-                while (scale > 0)
-                {
-                    var quotient = System.Numerics.BigInteger.DivRem(value, 10, out var remainder);
-                    if (!remainder.IsZero)
-                        break;
-                    value = quotient;
-                    scale--;
-                }
-                byte[] unscaled = value.ToByteArray();
-                var encoded = new byte[4 + unscaled.Length];
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(encoded, scale);
-                unscaled.CopyTo(encoded, 4);
-                return encoded;
-            }
-            case BooleanArray b:
-                scratch[0] = b.GetValue(row) == true ? (byte)1 : (byte)0;
-                return scratch.Slice(0, 1);
-            case FloatArray f:
-            {
-                float v = f.GetValue(row)!.Value;
-                v = float.IsNaN(v) ? float.NaN : v == 0f ? 0f : v;
-                // Widened, exactly: netstandard2.0 has no float-to-bits conversion.
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, BitConverter.DoubleToInt64Bits(v));
-                return scratch.Slice(0, 8);
-            }
-            case DoubleArray d:
-            {
-                double v = d.GetValue(row)!.Value;
-                v = double.IsNaN(v) ? double.NaN : v == 0d ? 0d : v;
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, BitConverter.DoubleToInt64Bits(v));
-                return scratch.Slice(0, 8);
-            }
-            case BinaryArray binary: // and StringArray
-                return binary.GetBytes(row);
-            case LargeBinaryArray large: // and LargeStringArray
-                return large.GetBytes(row);
-            case BinaryViewArray view: // and StringViewArray
-                return view.GetBytes(row);
-            case Apache.Arrow.Arrays.FixedSizeBinaryArray fixedSize: // and the decimals
-                return fixedSize.GetBytes(row);
-        }
-
-        if (column.Data.DataType is Apache.Arrow.Types.FixedWidthType { BitWidth: >= 8 } fixedWidth)
-        {
-            int width = fixedWidth.BitWidth / 8;
-            return column.Data.Buffers[1].Span.Slice((column.Data.Offset + row) * width, width);
-        }
-        throw new NotSupportedException(
-            $"MERGE cannot compare keys of Arrow type {column.Data.DataType.Name}.");
-    }
-
-    private static ReadOnlySpan<byte> Int64(long value, Span<byte> scratch)
-    {
-        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, value);
-        return scratch.Slice(0, 8);
-    }
-}
-
-/// <summary>Compares MERGE keys by content.</summary>
-internal sealed class MergeKeyComparer : IEqualityComparer<byte[]>
-{
-    public static readonly MergeKeyComparer Instance = new();
-
-    public bool Equals(byte[]? x, byte[]? y) =>
-        ReferenceEquals(x, y) || (x is not null && y is not null && x.AsSpan().SequenceEqual(y));
-
-    public int GetHashCode(byte[] key)
-    {
-        unchecked
-        {
-            uint hash = 2166136261;
-            foreach (byte b in key)
-                hash = (hash ^ b) * 16777619;
-            return (int)hash;
         }
     }
 }

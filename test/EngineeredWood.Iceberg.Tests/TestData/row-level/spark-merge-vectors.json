@@ -1,0 +1,2000 @@
+{
+ "spark": "4.1.2",
+ "iceberg": "1.12.0",
+ "scenarios": [
+  {
+   "format_version": 2,
+   "mode": "copy-on-write",
+   "command": "MERGE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "source": [
+      [
+       99,
+       "s99"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "upsert-into-B",
+     "source": [
+      [
+       10,
+       "s10"
+      ],
+      [
+       12,
+       "s12"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "1",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "1",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "9"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 12,
+       "v": "s12"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "delete-in-A-update-in-C",
+     "source": [
+      [
+       2,
+       "d"
+      ],
+      [
+       21,
+       "u"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "4",
+      "spark.merge-into.num-target-rows-deleted": "1",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "1",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 12,
+       "v": "s12"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "u"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "not-matched-by-source",
+     "source": [
+      [
+       1,
+       "one"
+      ],
+      [
+       11,
+       "eleven"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "8",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "3",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "2",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "3",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "3",
+      "spark.merge-into.num-target-rows-updated": "5",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "5"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 3,
+       "v": "v3?"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      }
+     ]
+    },
+    {
+     "step": "insert-only",
+     "source": [
+      [
+       30,
+       "s30"
+      ],
+      [
+       1,
+       "dup"
+      ]
+     ],
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "1",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 3,
+       "v": "v3?"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      },
+      {
+       "id": 30,
+       "v": "s30"
+      }
+     ]
+    },
+    {
+     "step": "delete-only",
+     "source": [
+      [
+       3,
+       "x"
+      ],
+      [
+       30,
+       "y"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "4",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "4",
+      "spark.merge-into.num-target-rows-deleted": "2",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "2",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "4"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 2,
+   "mode": "merge-on-read",
+   "command": "MERGE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "source": [
+      [
+       99,
+       "s99"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "upsert-into-B",
+     "source": [
+      [
+       10,
+       "s10"
+      ],
+      [
+       12,
+       "s12"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-position-delete-files": "1",
+      "added-position-deletes": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "1",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "4",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "1",
+      "total-records": "10"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 2,
+       "v": "v2"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 12,
+       "v": "s12"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "v21"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "delete-in-A-update-in-C",
+     "source": [
+      [
+       2,
+       "d"
+      ],
+      [
+       21,
+       "u"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "2",
+      "added-position-delete-files": "2",
+      "added-position-deletes": "2",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "5",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "1",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "1",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "5",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "3",
+      "total-records": "11"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1"
+      },
+      {
+       "id": 3,
+       "v": "v3"
+      },
+      {
+       "id": 10,
+       "v": "v10!"
+      },
+      {
+       "id": 11,
+       "v": "v11"
+      },
+      {
+       "id": 12,
+       "v": "s12"
+      },
+      {
+       "id": 20,
+       "v": "v20"
+      },
+      {
+       "id": 21,
+       "v": "u"
+      },
+      {
+       "id": 22,
+       "v": "v22"
+      }
+     ]
+    },
+    {
+     "step": "not-matched-by-source",
+     "source": [
+      [
+       1,
+       "one"
+      ],
+      [
+       11,
+       "eleven"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "5",
+      "added-position-delete-files": "5",
+      "added-position-deletes": "11",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "manifests-created": "4",
+      "manifests-kept": "5",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "removed-delete-files": "3",
+      "removed-position-delete-files": "3",
+      "removed-position-deletes": "3",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "3",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "2",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "3",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "3",
+      "spark.merge-into.num-target-rows-updated": "5",
+      "total-data-files": "6",
+      "total-delete-files": "5",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "11",
+      "total-records": "16"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 3,
+       "v": "v3?"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      }
+     ]
+    },
+    {
+     "step": "insert-only",
+     "source": [
+      [
+       30,
+       "s30"
+      ],
+      [
+       1,
+       "dup"
+      ]
+     ],
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "7",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "7",
+      "total-delete-files": "5",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "11",
+      "total-records": "17"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 3,
+       "v": "v3?"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      },
+      {
+       "id": 30,
+       "v": "s30"
+      }
+     ]
+    },
+    {
+     "step": "delete-only",
+     "source": [
+      [
+       3,
+       "x"
+      ],
+      [
+       30,
+       "y"
+      ]
+     ],
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "2",
+      "added-position-delete-files": "2",
+      "added-position-deletes": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "8",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "2",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "2",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "7",
+      "total-delete-files": "7",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "13",
+      "total-records": "17"
+     },
+     "next_row_id": null,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one"
+      },
+      {
+       "id": 10,
+       "v": "v10!?"
+      },
+      {
+       "id": 11,
+       "v": "eleven"
+      },
+      {
+       "id": 12,
+       "v": "s12?"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "copy-on-write",
+   "command": "MERGE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "source": [
+      [
+       99,
+       "s99"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "upsert-into-B",
+     "source": [
+      [
+       10,
+       "s10"
+      ],
+      [
+       12,
+       "s12"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "deleted-data-files": "1",
+      "deleted-records": "2",
+      "manifests-created": "2",
+      "manifests-kept": "2",
+      "manifests-replaced": "1",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "1",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "1",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "9"
+     },
+     "next_row_id": 11,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 12,
+       "v": "s12",
+       "_row_id": 10,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "delete-in-A-update-in-C",
+     "source": [
+      [
+       2,
+       "d"
+      ],
+      [
+       21,
+       "u"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "1",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "4",
+      "spark.merge-into.num-target-rows-deleted": "1",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "1",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 16,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 12,
+       "v": "s12",
+       "_row_id": 10,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "u",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "not-matched-by-source",
+     "source": [
+      [
+       1,
+       "one"
+      ],
+      [
+       11,
+       "eleven"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "8",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "3",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "2",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "3",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "3",
+      "spark.merge-into.num-target-rows-updated": "5",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "5"
+     },
+     "next_row_id": 21,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3?",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 10,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "insert-only",
+     "source": [
+      [
+       30,
+       "s30"
+      ],
+      [
+       1,
+       "dup"
+      ]
+     ],
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "1",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "2",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "6"
+     },
+     "next_row_id": 22,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3?",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 10,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 30,
+       "v": "s30",
+       "_row_id": 21,
+       "_last_updated_sequence_number": 8
+      }
+     ]
+    },
+    {
+     "step": "delete-only",
+     "source": [
+      [
+       3,
+       "x"
+      ],
+      [
+       30,
+       "y"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "4",
+      "changed-partition-count": "1",
+      "deleted-data-files": "2",
+      "deleted-records": "6",
+      "manifests-created": "3",
+      "manifests-kept": "0",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "4",
+      "spark.merge-into.num-target-rows-deleted": "2",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "2",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "1",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "4"
+     },
+     "next_row_id": 26,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 10,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "format_version": 3,
+   "mode": "merge-on-read",
+   "command": "MERGE",
+   "steps": [
+    {
+     "step": "setup",
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "3",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "2",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "matches-nothing",
+     "source": [
+      [
+       99,
+       "s99"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "changed-partition-count": "0",
+      "manifests-created": "0",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "3",
+      "total-delete-files": "0",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "0",
+      "total-records": "8"
+     },
+     "next_row_id": 8,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "upsert-into-B",
+     "source": [
+      [
+       10,
+       "s10"
+      ],
+      [
+       12,
+       "s12"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "1",
+      "added-dvs": "1",
+      "added-position-deletes": "1",
+      "added-records": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "3",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "0",
+      "spark.merge-into.num-target-rows-inserted": "1",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "4",
+      "total-delete-files": "1",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "1",
+      "total-records": "10"
+     },
+     "next_row_id": 10,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 2,
+       "v": "v2",
+       "_row_id": 1,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 12,
+       "v": "s12",
+       "_row_id": 9,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "v21",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "delete-in-A-update-in-C",
+     "source": [
+      [
+       2,
+       "d"
+      ],
+      [
+       21,
+       "u"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "2",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "2",
+      "manifests-kept": "5",
+      "manifests-replaced": "0",
+      "operation": "overwrite",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "1",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "1",
+      "spark.merge-into.num-target-rows-matched-updated": "1",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "1",
+      "total-data-files": "5",
+      "total-delete-files": "3",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "3",
+      "total-records": "11"
+     },
+     "next_row_id": 11,
+     "rows": [
+      {
+       "id": 1,
+       "v": "v1",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 3,
+       "v": "v3",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 1
+      },
+      {
+       "id": 10,
+       "v": "v10!",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 11,
+       "v": "v11",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 2
+      },
+      {
+       "id": 12,
+       "v": "s12",
+       "_row_id": 9,
+       "_last_updated_sequence_number": 5
+      },
+      {
+       "id": 20,
+       "v": "v20",
+       "_row_id": 5,
+       "_last_updated_sequence_number": 3
+      },
+      {
+       "id": 21,
+       "v": "u",
+       "_row_id": 6,
+       "_last_updated_sequence_number": 6
+      },
+      {
+       "id": 22,
+       "v": "v22",
+       "_row_id": 7,
+       "_last_updated_sequence_number": 3
+      }
+     ]
+    },
+    {
+     "step": "not-matched-by-source",
+     "source": [
+      [
+       1,
+       "one"
+      ],
+      [
+       11,
+       "eleven"
+      ]
+     ],
+     "operation": "overwrite",
+     "summary": {
+      "added-data-files": "1",
+      "added-delete-files": "5",
+      "added-dvs": "5",
+      "added-position-deletes": "11",
+      "added-records": "5",
+      "changed-partition-count": "1",
+      "manifests-created": "4",
+      "manifests-kept": "5",
+      "manifests-replaced": "2",
+      "operation": "overwrite",
+      "removed-delete-files": "3",
+      "removed-dvs": "3",
+      "removed-position-deletes": "3",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "3",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "0",
+      "spark.merge-into.num-target-rows-matched-updated": "2",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "3",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "3",
+      "spark.merge-into.num-target-rows-updated": "5",
+      "total-data-files": "6",
+      "total-delete-files": "5",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "11",
+      "total-records": "16"
+     },
+     "next_row_id": 16,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3?",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 9,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    },
+    {
+     "step": "insert-only",
+     "source": [
+      [
+       30,
+       "s30"
+      ],
+      [
+       1,
+       "dup"
+      ]
+     ],
+     "operation": "append",
+     "summary": {
+      "added-data-files": "1",
+      "added-records": "1",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "7",
+      "manifests-replaced": "0",
+      "operation": "append",
+      "total-data-files": "7",
+      "total-delete-files": "5",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "11",
+      "total-records": "17"
+     },
+     "next_row_id": 17,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 3,
+       "v": "v3?",
+       "_row_id": 2,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 9,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 30,
+       "v": "s30",
+       "_row_id": 16,
+       "_last_updated_sequence_number": 8
+      }
+     ]
+    },
+    {
+     "step": "delete-only",
+     "source": [
+      [
+       3,
+       "x"
+      ],
+      [
+       30,
+       "y"
+      ]
+     ],
+     "operation": "delete",
+     "summary": {
+      "added-delete-files": "2",
+      "added-dvs": "2",
+      "added-position-deletes": "2",
+      "changed-partition-count": "1",
+      "manifests-created": "1",
+      "manifests-kept": "8",
+      "manifests-replaced": "0",
+      "operation": "delete",
+      "spark.merge-into.num-target-rows-copied": "0",
+      "spark.merge-into.num-target-rows-deleted": "2",
+      "spark.merge-into.num-target-rows-inserted": "0",
+      "spark.merge-into.num-target-rows-matched-deleted": "2",
+      "spark.merge-into.num-target-rows-matched-updated": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-deleted": "0",
+      "spark.merge-into.num-target-rows-not-matched-by-source-updated": "0",
+      "spark.merge-into.num-target-rows-updated": "0",
+      "total-data-files": "7",
+      "total-delete-files": "7",
+      "total-equality-deletes": "0",
+      "total-position-deletes": "13",
+      "total-records": "17"
+     },
+     "next_row_id": 17,
+     "rows": [
+      {
+       "id": 1,
+       "v": "one",
+       "_row_id": 0,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 10,
+       "v": "v10!?",
+       "_row_id": 3,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 11,
+       "v": "eleven",
+       "_row_id": 4,
+       "_last_updated_sequence_number": 7
+      },
+      {
+       "id": 12,
+       "v": "s12?",
+       "_row_id": 9,
+       "_last_updated_sequence_number": 7
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

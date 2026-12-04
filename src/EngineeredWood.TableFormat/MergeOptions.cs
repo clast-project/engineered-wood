@@ -1,9 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
-using EngineeredWood.TableFormat;
-
-namespace EngineeredWood.DeltaLake.Table;
+namespace EngineeredWood.TableFormat;
 
 /// <summary>What a <see cref="MergeAction"/> does to the row its clause applies to.</summary>
 public enum MergeActionKind
@@ -99,7 +97,7 @@ public sealed class MergeAction
     /// </summary>
     public static MergeAction UpdateSet(params ColumnAssignment[] assignments) =>
         new(MergeActionKind.Update, null, CheckAssignments(assignments, "An update must set",
-            "DELTA_CONFLICT_SET_COLUMN: the update sets"), null);
+            "The update sets"), null);
 
     /// <summary>Deletes the target row.</summary>
     public static MergeAction Delete { get; } = new(MergeActionKind.Delete, null, null, null);
@@ -125,7 +123,7 @@ public sealed class MergeAction
     /// </summary>
     public static MergeAction InsertValues(params ColumnAssignment[] assignments) =>
         new(MergeActionKind.Insert, null, CheckAssignments(assignments, "An insert must write",
-            "DELTA_DUPLICATE_COLUMNS_ON_INSERT: the insert writes"), null);
+            "The insert writes"), null);
 
     private static string[] CheckColumns(string[] columns, string what)
     {
@@ -173,7 +171,7 @@ public sealed class MergeAction
 
 /// <summary>
 /// A key-based MERGE: <c>MERGE INTO target USING source ON target.k1 = source.k1 AND ...</c> followed by its
-/// clauses. See <see cref="DeltaTable.MergeAsync"/>.
+/// clauses. See Delta Lake's <c>DeltaTable.MergeAsync</c> and Iceberg's <c>IcebergTable.MergeAsync</c>.
 /// </summary>
 /// <remarks>
 /// <para><b>Clauses.</b> Each of <see cref="WhenMatched"/>, <see cref="WhenNotMatched"/> and
@@ -191,10 +189,10 @@ public sealed class MergeAction
 ///
 /// <para><b>Matching.</b> A target row matches a source row when every key is equal on both, and a NULL key
 /// matches nothing (SQL <c>=</c>, not <c>&lt;=&gt;</c>). A source row matched by any target row is never
-/// inserted, whether or not any matched clause applies to it. A target row whose keys two source rows equal is an
-/// error (<c>DELTA_MULTIPLE_SOURCE_ROW_MATCHING_TARGET_ROW_IN_MERGE</c>), whatever the clause conditions say,
-/// unless the only matched clause is one unconditional delete or the MERGE only inserts. That is delta-spark's rule
-/// (it counts the ON matches alone), checked against Spark 4.0 / Delta 4.0.</para>
+/// inserted, whether or not any matched clause applies to it. A target row whose keys two source rows equal is a
+/// <see cref="MergeCardinalityException"/>, whatever the clause conditions say (Spark counts the ON matches alone),
+/// unless the only matched clause is one unconditional delete. Which other MERGEs are exempt is the format's own, as
+/// Spark's MERGE into it decides: see the format's <c>MergeAsync</c>.</para>
 /// </remarks>
 public sealed class MergeOptions
 {
@@ -221,62 +219,21 @@ public sealed class MergeOptions
     public IReadOnlyList<MergeAction> WhenNotMatchedBySource { get; init; } = [];
 
     /// <summary>
-    /// Evolves the table's schema to take the source columns the MERGE writes, in the same commit: Spark's MERGE
-    /// with <c>spark.databricks.delta.schema.autoMerge.enabled</c>, or <c>withSchemaEvolution()</c> on its builder.
-    /// Off by default, as in Spark: a typo in a column name should not silently add a column.
+    /// Evolves the table's schema to take the source columns the MERGE writes, in the same commit, as Spark's
+    /// <c>MERGE WITH SCHEMA EVOLUTION</c> does. Off by default, as in Spark: a typo in a column name should not
+    /// silently add a column. Which columns evolve, and how, is the format's own: see Delta Lake's
+    /// <c>DeltaTable.MergeAsync</c>. Iceberg does not support it yet, and refuses it.
     /// </summary>
-    /// <remarks>
-    /// <para>As measured against Spark 4.0 / Delta 4.0:</para>
-    /// <list type="bullet">
-    /// <item>A source column is written by an update or insert that copies every column
-    /// (<see cref="MergeAction.Update"/>, <see cref="MergeAction.Insert"/>), names it in a column list, or assigns a
-    /// table column of the same name. Only those evolve the schema; a column only a condition reads, or one no
-    /// clause writes, does not.</item>
-    /// <item>A written source column the table lacks is added at the end, nullable, with the source column's type;
-    /// a value assigned to it is cast to that type. A new field of a struct column is added too. Rows the MERGE does
-    /// not write read NULL for them.</item>
-    /// <item>A written source column wider than the table's (a <c>long</c> into an <c>int</c> column) widens the
-    /// column when the table enables <c>delta.enableTypeWidening</c>, with the changes a <c>mergeSchema</c> write
-    /// makes. The type is the source column's, not the assigned value's.</item>
-    /// <item>The schema evolves even when no row reaches the clause that writes the column: the MERGE then commits
-    /// the new schema alone.</item>
-    /// <item>A column the table has and the source lacks is left as it is by an update that copies every column,
-    /// and is written as an append writes it by such an insert; a field of a struct column the source lacks is kept
-    /// by an update and NULL in an insert; inside an array element or a map value, where the elements do not line
-    /// up with the target's, it is NULL.</item>
-    /// <item>Without evolution, an update or insert that copies every column refuses a source lacking a table
-    /// column, and a struct written to a column, at any depth (a struct field, an array element, a map key or
-    /// value), must have exactly the column's field names: one missing, extra or renamed is refused with
-    /// <c>DELTA_UPDATE_SCHEMA_MISMATCH_EXPRESSION</c> before anything is written, even when no row reaches the
-    /// clause. Fields that only come in another order are matched by name, with or without evolution.</item>
-    /// </list>
-    /// <para>Inside a transaction it composes with merging appends, and when it changes the schema it is refused
-    /// alongside a schema change staged any other way, as <see cref="DeltaTransaction.WriteAsync"/> with
-    /// <c>mergeSchema</c> is; one that changes nothing runs as a plain MERGE. A new field, or a wider value,
-    /// inside an array element or a map key or value evolves the column as a <c>mergeSchema</c> write evolves it,
-    /// and as Spark does. A source column whose name differs from a table column's only in case is refused rather than
-    /// matched or added.</para>
-    /// </remarks>
     public bool MergeSchema { get; init; }
 
     /// <summary>
-    /// How a data file holding a row the MERGE updates or deletes is changed. Null (the default) lets the table
-    /// decide, as a DELETE does: deletion vectors where it enables <c>delta.enableDeletionVectors</c>, as Spark's
-    /// MERGE writes them, and copy-on-write where it does not.
+    /// How a data file holding a row the MERGE updates or deletes is changed: rewritten with its changed rows applied
+    /// and the rest copied (<see cref="RowDeleteMode.CopyOnWrite"/>), or left in place with the changed rows masked by
+    /// a deletion vector or position delete and the updated rows written to a new file
+    /// (<see cref="RowDeleteMode.DeletionVector"/>, merge-on-read). Null (the default) lets the table decide: Delta
+    /// Lake's <c>delta.enableDeletionVectors</c>, and Iceberg's <c>write.merge.mode</c>. See the format's
+    /// <c>MergeAsync</c>.
     /// </summary>
-    /// <remarks>
-    /// <para><see cref="RowDeleteMode.DeletionVector"/> leaves the file's unchanged rows where they are: the rows the
-    /// MERGE updated or deleted are added to the file's deletion vector (the file is removed and re-added under the
-    /// new vector, with loose statistics), and the updated rows' post-images are written to a new file, keeping their
-    /// stable row ids on a row-tracking table. Asked for on a table without deletion vectors, a MERGE that would mask
-    /// part of a file is refused rather than writing a vector a reader could ignore.</para>
-    /// <para><see cref="RowDeleteMode.CopyOnWrite"/> rewrites each such file with its changed rows applied and the
-    /// rest copied.</para>
-    /// <para>In both modes a file whose every live row the MERGE updates or deletes is removed whole, its post-images
-    /// written to a new file, as Spark does. The change data feed is the same either way. A MERGE that writes
-    /// deletion vectors still conflicts with a concurrent commit that changed a file it changed, as one that rewrites
-    /// does: an update cannot be rebased row by row.</para>
-    /// </remarks>
     public RowDeleteMode? DeleteMode { get; init; }
 }
 

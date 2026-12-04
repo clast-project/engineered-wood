@@ -13,6 +13,7 @@ using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Arrow.Spark;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
@@ -294,8 +295,8 @@ public class MergeClauseTests : IDisposable
         var merge = () => table.MergeAsync([Rows((1, "x", 0), (1, "y", 0))], options).AsTask();
         if (refused)
         {
-            var e = await Assert.ThrowsAsync<DeltaFormatException>(merge);
-            Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, e.ErrorCode);
+            var e = await Assert.ThrowsAsync<MergeCardinalityException>(merge);
+            Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, e.ErrorClass);
         }
         else
         {

@@ -9,6 +9,7 @@ using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO.Local;
 using Ex = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
@@ -257,10 +258,10 @@ public class MergeTests : IDisposable
         await table.WriteAsync([Rows((1, "a", 10))]);
         var before = Directory.GetFiles(_tempDir, "*.parquet", SearchOption.AllDirectories).Length;
 
-        var ex = await Assert.ThrowsAsync<DeltaFormatException>(() =>
+        var ex = await Assert.ThrowsAsync<MergeCardinalityException>(() =>
             table.MergeAsync([Rows((1, "x", 1), (1, "y", 2))], Upsert).AsTask());
 
-        Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorCode);
+        Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorClass);
         Assert.Equal(1, table.CurrentSnapshot.Version);
         Assert.Equal(before, Directory.GetFiles(_tempDir, "*.parquet", SearchOption.AllDirectories).Length);
     }
@@ -294,10 +295,10 @@ public class MergeTests : IDisposable
             _ => new MergeOptions { Keys = ["id"], WhenNotMatchedBySource = [MergeAction.Delete] },
         };
 
-        var ex = await Assert.ThrowsAsync<DeltaFormatException>(() =>
+        var ex = await Assert.ThrowsAsync<MergeCardinalityException>(() =>
             table.MergeAsync([Rows((1, "old", 5), (1, "new", 15))], options).AsTask());
 
-        Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorCode);
+        Assert.Equal(DeltaTableErrorCodes.MultipleSourceRowsMatchingTargetRow, ex.ErrorClass);
         Assert.Equal(1, table.CurrentSnapshot.Version);
     }
 

@@ -7,6 +7,7 @@ using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Arrow;
 using EngineeredWood.IO.Local;
 using X = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 

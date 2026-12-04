@@ -254,6 +254,58 @@ public sealed class IcebergTable
             branch, retry, cancellationToken);
     }
 
+    /// <summary>
+    /// <para>Merges <paramref name="source"/> into the table by key, in one snapshot, as Spark 4.1's
+    /// <c>MERGE INTO t USING s ON t.k = s.k ...</c> merges into an Iceberg 1.12 table. A target row and a source row
+    /// match when every key is equal and not NULL. Each matched pair takes the first <c>WhenMatched</c> clause whose
+    /// condition is TRUE, each unmatched source row the first <c>WhenNotMatched</c> clause, and each unmatched target
+    /// row the first <c>WhenNotMatchedBySource</c> clause; a row no clause takes is left as it is.</para>
+    /// <para>Conditions and values name the target row's columns as <c>target.c</c> and the source row's as
+    /// <c>source.c</c>; a column only one side has may also be named bare. A table field may also be named by id
+    /// (<see cref="Expressions.Expressions.Ref(int, string)"/>, whose name must be the field's), which names the target
+    /// row's. Spark's clock words (<c>current_timestamp()</c> and its kin) name one instant for the whole MERGE. A value
+    /// of another type than its column's is converted as Spark's ANSI store assignment converts it, as
+    /// <see cref="UpdateAsync"/> converts it.</para>
+    /// <para>A target row that two source rows match is refused with <see cref="MergeCardinalityException"/> (error
+    /// class <c>MERGE_CARDINALITY_VIOLATION</c>) whatever the conditions say, unless the MERGE has no matched clause or
+    /// its only one is an unconditional delete, as Spark refuses it.</para>
+    /// <para>Changed rows are removed as <see cref="MergeOptions.DeleteMode"/> says (null for the table's
+    /// <c>write.merge.mode</c>, copy-on-write if it has none), from only the files holding a row the MERGE changed. In a
+    /// v3 table an updated row keeps its <c>_row_id</c> and takes the commit's sequence number; an inserted row gets new
+    /// ones. Without a not-matched-by-source clause only the files that may hold a source key are read: the source
+    /// keys' range prunes by partition and column bounds (see <see cref="IcebergMergeResult.Scan"/>). An insert-only
+    /// MERGE commits an <c>append</c> with no conflict checks; any other an <c>overwrite</c> (or <c>delete</c> or
+    /// <c>append</c> when it only removes or only adds), checked as <see cref="UpdateAsync"/> is, at
+    /// <paramref name="isolation"/>, over the rows the source keys can match. A MERGE that changes nothing still commits
+    /// an empty snapshot.</para>
+    /// </summary>
+    /// <param name="source">The source rows: batches with the same columns. A key column must compare with its table
+    /// column (an integer key with an integer column, a decimal with a decimal, and so on).</param>
+    /// <param name="options">The keys and the clauses. <see cref="MergeOptions.MergeSchema"/> is not supported yet.</param>
+    /// <param name="isolation">The conflict checks; null for the table's <c>write.merge.isolation-level</c>,
+    /// serializable if it has none.</param>
+    /// <param name="branch">The branch to change; <c>main</c> when null.</param>
+    /// <param name="retry">Retry limits; by default, the table's <c>commit.retry.*</c> properties.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The committed table, the new snapshot's id, the mode used, the MERGE's row and file counts, the files
+    /// added, and what the scan pruned.</returns>
+    /// <exception cref="ArgumentException">A key or clause the table or source cannot take, or a condition or value
+    /// that names a column its rows do not have or of a type its column cannot store.</exception>
+    /// <exception cref="NotSupportedException">Schema evolution, merge-on-read on a format-version 1 table, or a file,
+    /// condition or value this library cannot read, evaluate or convert.</exception>
+    /// <exception cref="MergeCardinalityException">A target row matched more than one source row.</exception>
+    /// <exception cref="OverflowException">A value does not fit its column.</exception>
+    /// <exception cref="CommitValidationException">A conflict check failed.</exception>
+    public Task<IcebergMergeResult> MergeAsync(
+        IReadOnlyList<RecordBatch> source, MergeOptions options, IsolationLevel? isolation = null,
+        string? branch = null, CommitRetryOptions? retry = null, CancellationToken cancellationToken = default)
+    {
+        if (source is null) throw new ArgumentNullException(nameof(source));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        return MergeOperation.RunAsync(
+            Catalog, Identifier, _resolver, source, options, isolation, branch, retry, cancellationToken);
+    }
+
     /// <summary>The snapshot a change to <paramref name="branch"/> reads: its head, or the current snapshot for
     /// <c>main</c> or a branch that does not exist yet.</summary>
     private static long? Head(TableMetadata metadata, string? branch) =>
@@ -294,3 +346,23 @@ public sealed record IcebergRowLevelResult(
     long? RowsAffected,
     IReadOnlyList<DataFile> AddedDataFiles,
     IReadOnlyList<DataFile> AddedDeleteFiles);
+
+/// <summary>What a MERGE through <see cref="IcebergTable.MergeAsync"/> did.</summary>
+/// <param name="Table">The table as committed, which a further commit can build on.</param>
+/// <param name="SnapshotId">The id of the snapshot the commit added.</param>
+/// <param name="Mode">How changed rows were removed: the mode asked for, or the table's.</param>
+/// <param name="Metrics">The rows inserted, updated, deleted and copied, and the files added and removed.
+/// <see cref="MergeMetrics.NumTargetRowsCopied"/> is 0 under merge-on-read.</param>
+/// <param name="AddedDataFiles">The data files the commit added: the rewritten files, the updated rows and the inserted
+/// ones.</param>
+/// <param name="AddedDeleteFiles">The delete files the commit added: deletion vectors or position-delete files.</param>
+/// <param name="Scan">What planning the target scan did: the files it considered and those the source keys' range
+/// pruned. Empty when no file needed reading.</param>
+public sealed record IcebergMergeResult(
+    Table Table,
+    long SnapshotId,
+    RowDeleteMode Mode,
+    MergeMetrics Metrics,
+    IReadOnlyList<DataFile> AddedDataFiles,
+    IReadOnlyList<DataFile> AddedDeleteFiles,
+    Iceberg.Expressions.ScanMetrics Scan);

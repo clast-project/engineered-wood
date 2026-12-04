@@ -511,8 +511,10 @@ def cmd_steps(args):
     """Spark's turn in an alternation: runs `ops` in order against `table`, one commit each, and returns what Spark
     reads afterwards. Each op is {"kind": "insert", "rows": query} (INSERT INTO), {"kind": "overwrite", "filter":
     predicate, "rows": query} (DataFrameWriterV2.overwrite: Iceberg's overwriteByRowFilter, which replaces the files
-    the filter matches whole) or {"kind": "delete", "where": predicate} (DELETE FROM, in the table's own
-    write.delete.mode). An overwrite's query names its columns as the table does: writeTo resolves them by name."""
+    the filter matches whole), {"kind": "delete", "where": predicate} (DELETE FROM, in the table's own
+    write.delete.mode), {"kind": "update", "set": assignments, "where": predicate} (UPDATE, in write.update.mode) or
+    {"kind": "merge", "source": query, "clauses": clauses} (MERGE INTO t USING (query) s ON t.id = s.id clauses, in
+    write.merge.mode). An overwrite's query names its columns as the table does: writeTo resolves them by name."""
     from pyspark.sql import functions as F
 
     table = args["table"]
@@ -529,6 +531,8 @@ def cmd_steps(args):
             _sql(f"DELETE FROM {t} WHERE {op['where']}")
         elif kind == "update":
             _sql(f"UPDATE {t} SET {op['set']} WHERE {op['where']}")
+        elif kind == "merge":
+            _sql(f"MERGE INTO {t} t USING ({op['source']}) s ON t.id = s.id {op['clauses']}")
         else:
             raise ValueError(f"unknown operation {kind}")
     return _describe(args["warehouse"], table, _Alternating(args["lineage"]))

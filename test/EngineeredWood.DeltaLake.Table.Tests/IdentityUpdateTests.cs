@@ -9,6 +9,7 @@ using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.IO.Local;
 using System.Text.Json;
 using Ex = EngineeredWood.Expressions.Expressions;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
