@@ -466,6 +466,48 @@ public sealed class RowLevelDmlTests : IDisposable
         Assert.Equal(["1:null p=10", "20:2 p=2"], await RowsAsync(result.Table, lineage: false));
     }
 
+    [Theory]
+    [InlineData(RowDeleteMode.CopyOnWrite)]
+    [InlineData(RowDeleteMode.DeletionVector)]
+    public async Task ANullForARequiredColumnFailsOnlyWhenARowMatches(RowDeleteMode mode)
+    {
+        // Measured on Spark 4.1.2 + Iceberg 1.12: UPDATE t SET v = NULL on a NOT NULL column commits an empty snapshot
+        // when no row matches, and fails with NOT_NULL_ASSERT_VIOLATION, committing nothing, when one does.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "v", IcebergType.Int, true),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        await table.AppendAsync([new RecordBatch(new Apache.Arrow.Schema(
+            [new Field("id", Apache.Arrow.Types.Int64Type.Default, true), new Field("v", Apache.Arrow.Types.Int32Type.Default, false)], null),
+            [new Int64Array.Builder().Append(1).Append(2).Build(), new Int32Array.Builder().Append(10).Append(20).Build()], 2)]);
+        var toNull = new[] { new ColumnAssignment("v", new LiteralExpression(LiteralValue.Null)) };
+
+        int before = await SnapshotCountAsync();
+        var none = await table.UpdateAsync(Eq("id", 99), toNull, mode);
+        Assert.Equal(0L, none.RowsAffected);
+        Assert.Equal(before + 1, await SnapshotCountAsync());
+
+        await Assert.ThrowsAnyAsync<Exception>(() => table.UpdateAsync(Eq("id", 1), toNull, mode));
+        Assert.Equal(before + 1, await SnapshotCountAsync());
+    }
+
+    [Fact]
+    public async Task AnUndefinedModeOrIsolationLevelIsRefused()
+    {
+        var table = await CreateAsync(3, null, [1]);
+        int before = await SnapshotCountAsync();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => table.DeleteAsync(Eq("id", 1), (RowDeleteMode)123));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => table.UpdateAsync(Eq("id", 1), [("v", Lit("x"))], (RowDeleteMode)123));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => table.DeleteAsync(Eq("id", 1), isolation: (IsolationLevel)123));
+        Assert.Equal(before, await SnapshotCountAsync());
+    }
+
     [Fact]
     public async Task AMistypedAssignmentIsRefusedBeforeAnyRowIsRead_EvenWhenNothingMatches()
     {

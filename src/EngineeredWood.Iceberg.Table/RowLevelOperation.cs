@@ -177,7 +177,9 @@ internal static class RowLevelOperation
     private static RowDeleteMode Mode(TableMetadata metadata, RowLevelCommand command, RowDeleteMode? mode)
     {
         if (mode is { } asked)
-            return asked;
+            return asked is RowDeleteMode.CopyOnWrite or RowDeleteMode.DeletionVector
+                ? asked
+                : throw new ArgumentOutOfRangeException(nameof(mode), asked, "Unknown row delete mode.");
         string key = command == RowLevelCommand.Delete ? "write.delete.mode" : "write.update.mode";
         if (!metadata.Properties.TryGetValue(key, out var value))
             return RowDeleteMode.CopyOnWrite;
@@ -197,7 +199,9 @@ internal static class RowLevelOperation
     private static IsolationLevel Isolation(TableMetadata metadata, RowLevelCommand command, IsolationLevel? isolation)
     {
         if (isolation is { } asked)
-            return asked;
+            return asked is IsolationLevel.Serializable or IsolationLevel.Snapshot
+                ? asked
+                : throw new ArgumentOutOfRangeException(nameof(isolation), asked, "Unknown isolation level.");
         string key = command == RowLevelCommand.Delete ? "write.delete.isolation-level" : "write.update.isolation-level";
         if (!metadata.Properties.TryGetValue(key, out var value))
             return IsolationLevel.Serializable;
@@ -411,7 +415,6 @@ internal static class RowLevelOperation
     /// </summary>
     private sealed class Assignments
     {
-        private readonly Schema _tableSchema;
         private readonly IReadOnlyList<(NestedField Column, Expression Value)> _assigned;
         private ResidualEvaluation? _view;
         private IReadOnlyList<(int Index, NestedField Column, Expression Value)>? _bound;
@@ -420,7 +423,6 @@ internal static class RowLevelOperation
         /// one column twice, or a value of a type the column cannot take.</exception>
         public Assignments(Schema tableSchema, IReadOnlyList<ColumnAssignment> assignments)
         {
-            _tableSchema = tableSchema;
             if (assignments.Count == 0)
                 throw new ArgumentException("An UPDATE needs at least one assignment.", nameof(assignments));
             var assigned = new List<(NestedField, Expression)>(assignments.Count);
