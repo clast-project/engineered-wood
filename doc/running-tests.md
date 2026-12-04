@@ -259,10 +259,30 @@ access the first time) unless `EW_ICEBERG_SPARK_JAR` names a local copy. The tes
 
 ```
 $env:EW_ICEBERG_SPARK_PYTHON = "…\spark41-py\Scripts\python.exe"   # pyspark==4.1.2
-$env:EW_ICEBERG_SPARK_JAR = "$HOME\.ivy2.5.2\jars\org.apache.iceberg_iceberg-spark-runtime-4.1_2.13-1.12.0.jar"
+$env:EW_ICEBERG_SPARK_JAR = "file:///C:/Users/<you>/.ivy2.5.2/jars/org.apache.iceberg_iceberg-spark-runtime-4.1_2.13-1.12.0.jar"
 ```
 
+On Windows the jar must be a `file:///C:/...` URI: `spark.jars` reads a bare `C:\...` path as a URI with scheme `C`
+and fails with "No FileSystem for scheme". The preflight checks the file such a URI names.
+
 One SparkSession serves the whole run. The six cases take about three minutes.
+
+**The differential DML fuzz test (#1109)** is in the same tier (`IcebergSparkInteropTests.DmlFuzz.cs`, with the
+generator, model and runner in `DmlFuzz/`). It runs random sequences of appends, DELETEs, UPDATEs and MERGEs, each
+step on EW or Spark, and checks both engines' rows and v3 lineage against a model after every step. Four fixed seeds
+(`DmlFuzz_FixedSeeds`) run with the tier. The nightly runs many more seeds through `DmlFuzz_Nightly`, which skips
+unless the variables below are set. The base seed is the workflow's run id, printed in its log. A failure prints
+its seed and the steps up to the failing one. `DmlFuzz_Replay` reruns a single seed:
+
+| Variable | Meaning |
+|---|---|
+| `EW_ICEBERG_DML_FUZZ_SEEDS` | How many seeds `DmlFuzz_Nightly` runs (it skips when unset) |
+| `EW_ICEBERG_DML_FUZZ_SEED_BASE` | The first seed (default 0) |
+| `EW_ICEBERG_DML_FUZZ_TAIL` | Random steps after each plan's fixed coverage steps (default 16) |
+| `EW_ICEBERG_DML_FUZZ_REPLAY` | The one seed `DmlFuzz_Replay` runs (it skips when unset) |
+
+`DmlFuzz/DmlFuzzModelTests` runs per commit without Spark: EW runs every step of four plans, checked against the
+same model.
 
 ### Lance interop
 

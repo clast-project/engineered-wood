@@ -71,6 +71,14 @@ internal static class IcebergSpark
     public static JsonElement Steps(string warehouse, string table, bool lineage, IReadOnlyList<object> ops) =>
         Driver.Invoke("steps", new { warehouse, table, lineage, ops });
 
+    /// <summary>A batch of Spark's steps in the DML fuzz test (#1109; <c>cmd_dml_fuzz</c> in the driver): runs
+    /// <paramref name="setup"/>, reads each snapshot in <paramref name="reads"/>, then runs each step's statements and
+    /// reads the snapshot it committed. A step that throws ends the batch, and the result names it.</summary>
+    public static JsonElement DmlFuzz(
+        string warehouse, string table, bool lineage, IReadOnlyList<string> setup, IReadOnlyList<long> reads,
+        IReadOnlyList<IReadOnlyList<string>> steps) =>
+        Driver.Invoke("dml_fuzz", new { warehouse, table, lineage, setup, reads, steps });
+
     /// <summary>What Spark reads of <paramref name="table"/> now, with the lineage columns when
     /// <paramref name="lineage"/>.</summary>
     public static JsonElement Read(string warehouse, string table, bool lineage) =>
@@ -112,7 +120,10 @@ internal static class IcebergSpark
             }
         }
 
-        if (System.Environment.GetEnvironmentVariable("EW_ICEBERG_SPARK_JAR") is { Length: > 0 } jar && !File.Exists(jar))
+        // On Windows the jar must be a file:///C:/... URI (spark.jars reads a bare C:\ path as scheme "C"), so check
+        // the file a file URI names.
+        if (System.Environment.GetEnvironmentVariable("EW_ICEBERG_SPARK_JAR") is { Length: > 0 } jar
+            && !File.Exists(Uri.TryCreate(jar, UriKind.Absolute, out var uri) && uri.IsFile ? uri.LocalPath : jar))
             return $"EW_ICEBERG_SPARK_JAR is set to '{jar}', which does not exist";
 
         return null;

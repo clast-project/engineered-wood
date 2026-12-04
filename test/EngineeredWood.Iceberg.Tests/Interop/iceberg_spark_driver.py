@@ -543,6 +543,52 @@ def cmd_read(args):
     return _describe(args["warehouse"], args["table"], _Alternating(args["lineage"]))
 
 
+FUZZ_COLUMNS = "id, s, part, n"
+
+
+def _fuzz_read(t, snapshot_id, lineage):
+    columns = FUZZ_COLUMNS + (", _row_id, _last_updated_sequence_number" if lineage else "")
+    return _rows(_sql(f"SELECT {columns} FROM {t} VERSION AS OF {int(snapshot_id)} ORDER BY id"))
+
+
+def _main_snapshot(t):
+    rows = _sql(f"SELECT snapshot_id FROM {t}.refs WHERE name = 'main'").collect()
+    return rows[0].snapshot_id if rows else None
+
+
+def cmd_dml_fuzz(args):
+    """A batch of Spark's steps in the differential DML fuzz test (IcebergSparkInteropTests.DmlFuzz, #1109), so one
+    command runs many steps instead of one each.
+
+    First runs `setup` (SQL statements, e.g. the CREATE TABLE when Spark creates the table), then reads each snapshot
+    in `reads` (the ones EW committed since the last batch). Then, for each of `steps` (a list of SQL statements, the
+    last one the step's change), runs its statements, notes main's snapshot and reads it. Every statement names the
+    table as `{table}`. A read is `id, s, part, n` (plus `_row_id` and `_last_updated_sequence_number` when `lineage`)
+    of that snapshot, by VERSION AS OF, ordered by id.
+
+    A step that throws ends the batch: the result holds the steps before it and the error, so the caller can still
+    check them."""
+    table = args["table"]
+    if not re.fullmatch(r"[A-Za-z0-9_]+", table):
+        raise ValueError("table must be a plain identifier")
+    t = f"{_catalog(args['warehouse'])}.{NS}.{table}"
+    lineage = args["lineage"]
+    for statement in args.get("setup", []):
+        _sql(statement.replace("{table}", t))
+    reads = {str(s): {"rows": _fuzz_read(t, s, lineage)} for s in args.get("reads", [])}
+    steps = []
+    for index, statements in enumerate(args.get("steps", [])):
+        try:
+            for statement in statements:
+                _sql(statement.replace("{table}", t))
+            snapshot = _main_snapshot(t)
+            steps.append({"snapshot_id": snapshot, "rows": _fuzz_read(t, snapshot, lineage)})
+        except Exception as exc:
+            return {"reads": reads, "steps": steps,
+                    "error": {"step": index, "message": f"{type(exc).__name__}: {exc}"[:4000]}}
+    return {"reads": reads, "steps": steps}
+
+
 _REST_CATALOGS = {}
 
 
@@ -593,6 +639,7 @@ COMMANDS = {
     "create": cmd_create,
     "describe": cmd_describe,
     "commit_on_top": cmd_commit_on_top,
+    "dml_fuzz": cmd_dml_fuzz,
     "read": cmd_read,
     "steps": cmd_steps,
     "rest_scan": cmd_rest_scan,

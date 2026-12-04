@@ -19,6 +19,7 @@ on:
       - 'src/EngineeredWood.Iceberg.Rest/**'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/iceberg_spark_driver.py'
       - 'test/EngineeredWood.Iceberg.Tests/Interop/IcebergSpark*.cs'
+      - 'test/EngineeredWood.Iceberg.Tests/DmlFuzz/**'
       - 'test/EngineeredWood.Iceberg.Tests/Rest/RestFixture.cs'
       - 'test/EngineeredWood.Iceberg.Tests/Rest/RestInteropTests.cs'
       - 'test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/**'
@@ -37,7 +38,7 @@ jobs:
   iceberg-spark:
     name: iceberg-spark
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,9 +111,26 @@ jobs:
             --filter "FullyQualifiedName~IcebergSparkInteropTests|(FullyQualifiedName~RestInteropTests&DisplayName~spark)" \
             --logger "trx;LogFileName=iceberg-spark-results.trx"
 
+      # The differential DML fuzz test (#1109): random DELETE/UPDATE/MERGE sequences split between EW and Spark,
+      # both engines' rows and v3 lineage checked against a model after every step. The step above ran its fixed
+      # seeds; this one runs SEEDS more from a base taken from the run, so every night tries new sequences. The
+      # log prints the base, and a failure prints its seed and the line that replays it (doc/running-tests.md).
+      # Runs even when the step above failed: the two find different things.
+      - name: Iceberg DML fuzz
+        if: ${{ !cancelled() }}
+        env:
+          EW_REQUIRE_ICEBERG_SPARK_INTEROP: '1'
+          EW_ICEBERG_DML_FUZZ_SEEDS: '48'
+          EW_ICEBERG_DML_FUZZ_SEED_BASE: ${{ github.run_id }}
+        run: |
+          echo "DML fuzz: $EW_ICEBERG_DML_FUZZ_SEEDS seeds from base $EW_ICEBERG_DML_FUZZ_SEED_BASE"
+          dotnet test test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj             -f net10.0 --no-build --configuration Release             --filter "FullyQualifiedName~IcebergSparkInteropTests.DmlFuzz_Nightly"             --logger "console;verbosity=detailed"             --logger "trx;LogFileName=iceberg-dml-fuzz-results.trx"
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: iceberg-spark-results
-          path: '**/iceberg-spark-results.trx'
+          path: |
+            **/iceberg-spark-results.trx
+            **/iceberg-dml-fuzz-results.trx

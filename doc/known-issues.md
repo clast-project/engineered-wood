@@ -1005,6 +1005,12 @@ manifest EW rewrote. Remaining gaps:
     timestamp; anything else is refused when the call starts, even if no row matches.
   - **Clock words** (`CAST('now' AS TIMESTAMP)` and the like) are read once per operation, as Spark reads
     them once per query, for the filter and every assigned value.
+  - **Differs from Spark: EW's metadata-only DELETE keeps rows SQL keeps (#1124).** Spark's metadata-only DELETE
+    can drop rows whose compared column is NULL, for `<>` and `NOT IN`. It does so when it proves each planned
+    file matches whole by a NULL partition value or by a column that holds only NULLs. For example, `part <> 1`
+    drops the rows with NULL `part`. This was measured on Spark 4.1.2 with Iceberg 1.12, on v2 and v3 in both
+    modes. EW's proof follows three-valued logic, so it keeps those rows, as SQL and Spark's own row-level DELETE
+    do. The differential DML fuzz test (#1109) found it, and it keeps negation out of the DELETEs Spark runs.
   - **Limits:** only top-level columns are assigned, and a struct, list or map column
     takes only NULL or a column of its own type (field ids aside); a value cannot yet be stored in a
     `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
