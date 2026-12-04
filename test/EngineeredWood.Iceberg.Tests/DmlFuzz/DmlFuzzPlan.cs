@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Globalization;
-using System.Text;
 using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.Iceberg.Tests.DmlFuzz;
@@ -287,14 +286,12 @@ internal sealed record FuzzStep(int Index, FuzzEngine Engine, FuzzCommand Comman
     /// <summary>What a failure report shows: the engine, any mode it set, and the SQL.</summary>
     public override string ToString()
     {
-        var text = new StringBuilder();
-        text.Append(CultureInfo.InvariantCulture, $"[{Index}] {Engine}");
+        string text = $"[{Index}] {Engine}";
         if (Shape != MergeShape.None)
-            text.Append(CultureInfo.InvariantCulture, $" {Shape}");
+            text += " " + Shape;
         if (ModeOverride is { } mode)
-            text.Append(CultureInfo.InvariantCulture, $" (mode {mode} for this call)");
-        text.Append(": ").Append(string.Join("; ", SparkStatements()));
-        return text.ToString();
+            text += $" (mode {mode} for this call)";
+        return text + ": " + string.Join("; ", SparkStatements());
     }
 
     /// <summary>A query of the rows, typed as the table's columns (an all-NULL column would otherwise be void).</summary>

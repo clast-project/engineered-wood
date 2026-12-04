@@ -121,10 +121,8 @@ internal sealed class DmlFuzzRunner
     private async Task CreateAsync()
     {
         var config = _plan.Config;
-        var properties = new Dictionary<string, string>(config.Properties)
-        {
-            [TableMetadata.FormatVersionProperty] = config.FormatVersion.ToString(CultureInfo.InvariantCulture),
-        };
+        var properties = config.Properties.ToDictionary(p => p.Key, p => p.Value);
+        properties[TableMetadata.FormatVersionProperty] = config.FormatVersion.ToString(CultureInfo.InvariantCulture);
         if (config.Creator == FuzzEngine.Ew || !_spark)
         {
             await _catalog.CreateTableAsync(_identifier,
