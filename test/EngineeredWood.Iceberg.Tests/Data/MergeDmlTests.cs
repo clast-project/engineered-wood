@@ -461,6 +461,15 @@ public sealed class MergeDmlTests : IDisposable
         }
         Assert.Equal(["300:u16", "70000:u32", "7:u8"], (await RowsAsync(await table.LoadAsync(), lineage: false))
             .OrderBy(r => r, StringComparer.Ordinal));
+
+        // A UInt64 source column is refused before anything is read: the evaluator cannot read one, so an insert or a
+        // condition over it would fail mid-MERGE instead.
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync(
+            [Keyed("id", new UInt64Array.Builder().Append(7).Build(), "u64")], new MergeOptions
+            {
+                Keys = ["id"], WhenMatched = [MergeAction.UpdateSet(("v", S("v")))],
+            }));
+        Assert.Contains("uint64", e.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -681,6 +690,31 @@ public sealed class MergeDmlTests : IDisposable
         var other = new RecordBatch(new Apache.Arrow.Schema([new Field("id", A.Int64Type.Default, true)], null),
             [new Int64Array.Builder().Append(1).Build()], 1);
         await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Source((1, "a")), other], Upsert));
+    }
+
+    [Fact]
+    public async Task SourceBatchesOfOneWidthButAnotherScaleOrUnit_AreNotOneSource()
+    {
+        // Each pair agrees on its Arrow type id and byte width, but not on what a raw value means.
+        var table = await CreateAsync(3, null, [1]);
+        foreach (var (first, second) in new (IArrowArray, IArrowArray)[]
+        {
+            (new Decimal64Array.Builder(new A.Decimal64Type(10, 2)).Append(1.25m).Build(),
+                new Decimal64Array.Builder(new A.Decimal64Type(10, 3)).Append(1.25m).Build()),
+            (new Decimal32Array.Builder(new A.Decimal32Type(9, 2)).Append(1.25m).Build(),
+                new Decimal32Array.Builder(new A.Decimal32Type(8, 2)).Append(1.25m).Build()),
+            (new Decimal256Array.Builder(new A.Decimal256Type(40, 2)).Append(1.25m).Build(),
+                new Decimal256Array.Builder(new A.Decimal256Type(40, 4)).Append(1.25m).Build()),
+            (new Time32Array.Builder(A.TimeUnit.Second).Append(7).Build(),
+                new Time32Array.Builder(A.TimeUnit.Millisecond).Append(7).Build()),
+        })
+        {
+            var e = await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync(
+                [WithColumn(Source((1, "a")), new Field("w", first.Data.DataType, true), first),
+                 WithColumn(Source((2, "b")), new Field("w", second.Data.DataType, true), second)],
+                new MergeOptions { Keys = ["id"], WhenMatched = [MergeAction.Delete] }));
+            Assert.Contains("does not have the first batch's columns", e.Message, StringComparison.Ordinal);
+        }
     }
 
     // ── Helpers ──

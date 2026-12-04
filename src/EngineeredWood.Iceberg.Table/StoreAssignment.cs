@@ -248,11 +248,21 @@ internal static class StoreAssignment
             return false;
         switch (a)
         {
+            // Every decimal width before FixedSizeBinaryType, which each derives from: by byte width alone, a scale-2
+            // and a scale-3 Decimal64 would pass for one type.
+            case A.Decimal32Type d:
+                return d.Precision == ((A.Decimal32Type)b).Precision && d.Scale == ((A.Decimal32Type)b).Scale;
+            case A.Decimal64Type d:
+                return d.Precision == ((A.Decimal64Type)b).Precision && d.Scale == ((A.Decimal64Type)b).Scale;
             case A.Decimal128Type d:
                 return d.Precision == ((A.Decimal128Type)b).Precision && d.Scale == ((A.Decimal128Type)b).Scale;
+            case A.Decimal256Type d:
+                return d.Precision == ((A.Decimal256Type)b).Precision && d.Scale == ((A.Decimal256Type)b).Scale;
             case A.TimestampType t:
                 var u = (A.TimestampType)b;
                 return t.Unit == u.Unit && string.IsNullOrEmpty(t.Timezone) == string.IsNullOrEmpty(u.Timezone);
+            case A.Time32Type t:
+                return t.Unit == ((A.Time32Type)b).Unit;
             case A.Time64Type t:
                 return t.Unit == ((A.Time64Type)b).Unit;
             case A.FixedSizeBinaryType f:
