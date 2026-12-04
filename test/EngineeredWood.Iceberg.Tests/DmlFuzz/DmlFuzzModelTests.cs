@@ -21,14 +21,27 @@ public sealed class DmlFuzzModelTests : IDisposable
         try { Directory.Delete(_warehouse, recursive: true); } catch { }
     }
 
+    /// <summary>The same seed gives the same plan, and another seed another one. The steps are compared without the
+    /// config line, which names the seed and would differ anyway. 42 and 46 share their low bits, so the same table:
+    /// only the steps can tell them apart.</summary>
     [Fact]
     public void APlanIsAFunctionOfItsSeed()
     {
         var a = DmlFuzzGenerator.Generate(42, 10);
         var b = DmlFuzzGenerator.Generate(42, 10);
-        Assert.Equal(a.Describe(a.Steps.Count - 1), b.Describe(b.Steps.Count - 1));
-        Assert.Equal(a.Expected.Select(e => string.Join(",", e.Rows)), b.Expected.Select(e => string.Join(",", e.Rows)));
-        Assert.NotEqual(a.Describe(a.Steps.Count - 1), DmlFuzzGenerator.Generate(43, 10).Describe(0));
+        Assert.Equal(Steps(a), Steps(b));
+        Assert.Equal(Rows(a), Rows(b));
+        Assert.Equal(a.Config.ToString(), b.Config.ToString());
+
+        var sameTable = DmlFuzzGenerator.Generate(46, 10);
+        Assert.Equal((a.Config.FormatVersion, a.Config.Partitioned), (sameTable.Config.FormatVersion, sameTable.Config.Partitioned));
+        Assert.NotEqual(Steps(a), Steps(sameTable));
+        Assert.NotEqual(Rows(a), Rows(sameTable));
+        Assert.NotEqual(Steps(a), Steps(DmlFuzzGenerator.Generate(43, 10)));
+
+        static List<string> Steps(FuzzPlan plan) => [.. plan.Steps.Select(s => s.ToString())];
+
+        static List<string> Rows(FuzzPlan plan) => [.. plan.Expected.Select(e => string.Join(",", e.Rows))];
     }
 
     /// <summary>Every plan has each engine run each command and MERGE shape, a per-call mode on EW and an ALTER TABLE
