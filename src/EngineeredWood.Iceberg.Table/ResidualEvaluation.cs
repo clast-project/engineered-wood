@@ -62,7 +62,6 @@ internal sealed class ResidualEvaluation
         new ExpressionBinder(path => Field(path, _schema) is { } field
             ? new BoundReference(field.Id, string.Join(".", path))
             : null).Bind(value);
-        BoundReferences.Check(value, _schema);
         return new Rewriter(_schema, value).Value(value);
     }
 

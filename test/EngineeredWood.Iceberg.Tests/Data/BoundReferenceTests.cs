@@ -219,6 +219,48 @@ public sealed class BoundReferenceTests : IDisposable
         Assert.Equal(["2:b p=0", "3:c p=1", "4:d p=1"], await RowsAsync(deleted.Table));
     }
 
+    [Fact]
+    public async Task ABoundReferenceToAFieldWhoseFullNameCollidesStillPrunesByItsOwnMetrics()
+    {
+        // Top-level "s.x" beside struct s's field x: both full names are "s.x", so planning keys their metrics on
+        // aliases (#771). A reference bound to either id still prunes by that field's metrics, and reads its values.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "s.x", IcebergType.Long, false),
+            new NestedField(2, "s", new StructType([new NestedField(3, "x", IcebergType.Long, false)]), false),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        foreach (var (top, nested) in new[] { (1L, 10L), (2L, 20L) })
+        {
+            var s = new StructArray(
+                new Apache.Arrow.Types.StructType([new Field("x", Apache.Arrow.Types.Int64Type.Default, true)]),
+                1, [new Int64Array.Builder().Append(nested).Build()], ArrowBuffer.Empty, 0);
+            await table.AppendAsync([new RecordBatch(new Apache.Arrow.Schema(
+            [
+                new Field("s.x", Apache.Arrow.Types.Int64Type.Default, true), new Field("s", s.Data.DataType, true),
+            ], null), [new Int64Array.Builder().Append(top).Build(), s], 1)]);
+        }
+        var metadata = (await _catalog.LoadTableAsync(_id)).Metadata;
+
+        async Task<long[]> TopLevelValues(Predicate filter)
+        {
+            var plan = await new TableScan(metadata, _catalog.Resolver).Filter(filter).PlanFilesAsync();
+            Assert.Single(plan.Tasks); // the other file is pruned by the referenced field's bounds
+            var values = new List<long>();
+            await foreach (var batch in new IcebergTableReader(metadata, _catalog.Resolver).ReadAsync(plan))
+            {
+                using (batch)
+                    values.AddRange(Enumerable.Range(0, batch.Length).Select(i => ((Int64Array)batch.Column(0)).GetValue(i)!.Value));
+            }
+            return [.. values];
+        }
+
+        Assert.Equal(new[] { 2L }, await TopLevelValues(Eq(IcebergExpressions.Ref(1, "s.x"), 2L)));
+        Assert.Equal(new[] { 1L }, await TopLevelValues(Eq(IcebergExpressions.Ref(3, "s.x"), 10L)));
+    }
+
     private async Task<IcebergTable> CreateAsync(long[] ids, bool withP = false)
     {
         await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
