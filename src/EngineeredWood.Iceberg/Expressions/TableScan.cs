@@ -120,8 +120,15 @@ public sealed class TableScan
         // accessor keys on, which are not column paths. A task's residual is the filter as the caller wrote it,
         // whose references bound exactly (by path, case-sensitively), so a row evaluator resolves them against the
         // scan schema's columns, nested ones included.
+        //
+        // The filter's clock words (CAST('now' AS TIMESTAMP) and the like) are read here, once for the plan (#1117), as
+        // Spark resolves them once per query. Pruning never folds a cast, so it is unaffected; but every task's
+        // residual is evaluated per batch, and the row evaluator folds an unresolved word on each evaluation, so the
+        // rows of different batches and files would be compared with different instants. Resolved, the residuals all
+        // carry this one, however many reader calls read the plan's tasks.
+        var requested = SparkClockWords.Resolve(_filter, OperationClock.Now);
         var scanSchema = new ScanSchema(schema);
-        var filter = scanSchema.Bind(_filter);
+        var filter = scanSchema.Bind(requested);
         if (snapshot is null)
             return new ScanPlan(null, schema, [], new ScanMetrics());
 
@@ -130,7 +137,7 @@ public sealed class TableScan
         PartitionSpec? Spec(int id) => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id);
         var partitions = filter is TruePredicate
             ? null
-            : new PartitionFilter(schema, _filter, filter, scanSchema.Bind, Spec);
+            : new PartitionFilter(schema, requested, filter, scanSchema.Bind, Spec);
         var walk = new Walk(filter, scanSchema.Accessor, partitions, new DeleteIndex(Spec, FieldLookup(_metadata.Schemas)));
         await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
         var deletes = walk.Deletes;
@@ -144,7 +151,7 @@ public sealed class TableScan
             tasks.Add(new FileScanTask(
                 data.File, data.SpecId, data.DataSequenceNumber, data.File.FirstRowId,
                 attached.Select(d => new ScanDeleteFile(d.File, d.SpecId, d.DataSequenceNumber)).ToList(),
-                partitions?.Residual(data) ?? _filter));
+                partitions?.Residual(data) ?? requested));
             totalFileSize += data.File.FileSizeInBytes;
             resultDeleteFiles += attached.Count;
             foreach (var d in attached)

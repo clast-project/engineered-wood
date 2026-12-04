@@ -266,7 +266,7 @@ public sealed class RowLevelDmlTests : IDisposable
         var now = new DateTimeOffset(2001, 2, 3, 4, 5, 6, TimeSpan.Zero);
         Expression Now() => new FunctionCall("cast", [new LiteralExpression(LiteralValue.Of("now")), Lit("TIMESTAMP")]);
 
-        RowLevelOperation.TestNow.Value = now;
+        var clock = OperationClock.Fix(now);
         try
         {
             var updated = await table.UpdateAsync(IcebergExpressions.GreaterThanOrEqual("id", 1L),
@@ -285,7 +285,7 @@ public sealed class RowLevelDmlTests : IDisposable
         }
         finally
         {
-            RowLevelOperation.TestNow.Value = null;
+            clock.Dispose();
         }
     }
 

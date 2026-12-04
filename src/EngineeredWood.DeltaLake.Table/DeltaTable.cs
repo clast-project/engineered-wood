@@ -4742,7 +4742,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// predicate, before anything evaluates it.
     /// </summary>
     internal static Expressions.Predicate ResolveClockWords(Expressions.Predicate predicate) =>
-        Expressions.Arrow.Spark.SparkClockWords.Resolve(predicate, OperationClock.Now);
+        Expressions.SparkClockWords.Resolve(predicate, OperationClock.Now);
 
     /// <summary>
     /// Refuses a DML predicate Spark's analyzer would refuse -- one naming a column the table does not have
