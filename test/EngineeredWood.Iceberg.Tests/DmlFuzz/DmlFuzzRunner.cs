@@ -60,7 +60,8 @@ internal sealed class DmlFuzzRunner
     private readonly List<int> _pendingSparkReads = [];
     private int _verified = -1;
 
-    // The furthest step the run has reached (-1 while creating the table): what a failure outside a check names.
+    // The step a failure outside a check names: the EW step being run or read, the Spark step being read, or the last
+    // step of a Spark batch while the driver runs it (-1 while creating the table). Never a step not yet attempted.
     private int _reached = -1;
     private IReadOnlyDictionary<long, (long? RowId, long? Sequence)> _lineage = new Dictionary<long, (long?, long?)>();
 
@@ -109,7 +110,6 @@ internal sealed class DmlFuzzRunner
         await CreateAsync();
         for (int i = 0; i < _plan.Steps.Count; i++)
         {
-            _reached = i;
             var step = _plan.Steps[i];
             if (_spark && step.Engine == FuzzEngine.Spark)
             {
@@ -118,6 +118,7 @@ internal sealed class DmlFuzzRunner
             }
 
             await FlushSparkAsync();
+            _reached = i;
             try
             {
                 await RunOnEwAsync(step);
@@ -239,6 +240,8 @@ internal sealed class DmlFuzzRunner
         var reads = _pendingSparkReads.ToList();
         _sparkBatch.Clear();
         _pendingSparkReads.Clear();
+        if (batch.Count > 0)
+            _reached = batch[batch.Count - 1];  // A driver failure can't say which batched step it reached.
         var result = IcebergSpark.DmlFuzz(_warehouse, TableName, _v3, [],
             [.. reads.Select(i => _snapshots[i]!.Value)], [.. batch.Select(i => _plan.Steps[i].SparkStatements())]);
 
@@ -250,6 +253,7 @@ internal sealed class DmlFuzzRunner
         for (int k = 0; k < steps.Count; k++)
         {
             int i = batch[k];
+            _reached = i;
             _snapshots[i] = steps[k].GetProperty("snapshot_id").GetInt64();
             _sparkReads[i] = SparkRead(steps[k]);
             _ewReads[i] = await ReadWithEwAsync(_snapshots[i]!.Value);
