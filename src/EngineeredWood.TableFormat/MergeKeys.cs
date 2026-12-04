@@ -12,9 +12,10 @@ internal static class MergeKeys
     /// (a NULL key matches nothing). Both sides of a MERGE hold each key in the same table type, but not always in
     /// the same Arrow type: a source may supply a <c>timestamp</c> in milliseconds against the table's
     /// microseconds, or (under a host's codec) a decimal or integer at another width. So each value is encoded in
-    /// one form per table type: integers as 64 bits, dates as milliseconds, timestamps as microseconds plus any
-    /// nanoseconds, decimals by value whatever their width and scale. Floating-point zeros and NaNs are canonicalized too,
-    /// since SQL takes <c>-0.0 = 0.0</c> and Spark <c>NaN = NaN</c>.</summary>
+    /// one form per table type: integers, signed or unsigned, as 64 bits; dates as milliseconds; timestamps and times
+    /// of day as microseconds plus any nanoseconds; floating-point values, of any width, as doubles; decimals by value
+    /// whatever their width and scale. Floating-point zeros and NaNs are canonicalized too, since SQL takes
+    /// <c>-0.0 = 0.0</c> and Spark <c>NaN = NaN</c>. Any other fixed-width value is compared by its raw bytes.</summary>
     public static byte[]? Encode(IArrowArray[] columns, int row)
     {
         Span<byte> scratch = stackalloc byte[32];
@@ -50,42 +51,32 @@ internal static class MergeKeys
                 return Int64(i32.GetValue(row)!.Value, scratch);
             case Int64Array i64:
                 return Int64(i64.GetValue(row)!.Value, scratch);
+            case UInt8Array u8:
+                return Int64(u8.GetValue(row)!.Value, scratch);
+            case UInt16Array u16:
+                return Int64(u16.GetValue(row)!.Value, scratch);
+            case UInt32Array u32:
+                return Int64(u32.GetValue(row)!.Value, scratch);
+            case UInt64Array u64:
+            {
+                ulong value = u64.GetValue(row)!.Value;
+                if (value <= long.MaxValue)
+                    return Int64((long)value, scratch);
+                // Equal to no signed value: nine bytes, so it never encodes as a 64-bit integer does.
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(scratch, value);
+                scratch[8] = 1;
+                return scratch.Slice(0, 9);
+            }
             case Date32Array d32:
                 return Int64(d32.GetValue(row)!.Value * 86_400_000L, scratch);
             case Date64Array d64:
                 return Int64(d64.GetValue(row)!.Value, scratch);
             case TimestampArray ts:
-            {
-                long value = ts.GetValue(row)!.Value;
-                long micros, nanos = 0;
-                try
-                {
-                    switch (((Apache.Arrow.Types.TimestampType)ts.Data.DataType).Unit)
-                    {
-                        case Apache.Arrow.Types.TimeUnit.Second: micros = checked(value * 1_000_000); break;
-                        case Apache.Arrow.Types.TimeUnit.Millisecond: micros = checked(value * 1_000); break;
-                        case Apache.Arrow.Types.TimeUnit.Microsecond: micros = value; break;
-                        default:
-                            micros = value / 1_000;
-                            nanos = value % 1_000;
-                            if (nanos < 0)
-                            {
-                                micros--;
-                                nanos += 1_000;
-                            }
-                            break;
-                    }
-                }
-                catch (OverflowException)
-                {
-                    throw new ArgumentException(
-                        $"MERGE: the key timestamp {value} ({ts.Data.DataType.Name}) is outside the range of "
-                        + "a timestamp in microseconds.");
-                }
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, micros);
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch.Slice(8), nanos);
-                return scratch.Slice(0, 16);
-            }
+                return Micros(ts.GetValue(row)!.Value, ((Apache.Arrow.Types.TimestampType)ts.Data.DataType).Unit, ts, scratch);
+            case Time32Array t32: // seconds or milliseconds
+                return Micros(t32.GetValue(row)!.Value, ((Apache.Arrow.Types.Time32Type)t32.Data.DataType).Unit, t32, scratch);
+            case Time64Array t64: // microseconds or nanoseconds
+                return Micros(t64.GetValue(row)!.Value, ((Apache.Arrow.Types.Time64Type)t64.Data.DataType).Unit, t64, scratch);
             case Apache.Arrow.Arrays.FixedSizeBinaryArray dec when dec.Data.DataType is
                 Apache.Arrow.Types.Decimal32Type or Apache.Arrow.Types.Decimal64Type
                 or Apache.Arrow.Types.Decimal128Type or Apache.Arrow.Types.Decimal256Type:
@@ -122,20 +113,13 @@ internal static class MergeKeys
                 scratch[0] = b.GetValue(row) == true ? (byte)1 : (byte)0;
                 return scratch.Slice(0, 1);
             case FloatArray f:
-            {
-                float v = f.GetValue(row)!.Value;
-                v = float.IsNaN(v) ? float.NaN : v == 0f ? 0f : v;
-                // Widened, exactly: netstandard2.0 has no float-to-bits conversion.
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, BitConverter.DoubleToInt64Bits(v));
-                return scratch.Slice(0, 8);
-            }
+                return Double(f.GetValue(row)!.Value, scratch); // widened exactly, so a float equals the same double
             case DoubleArray d:
-            {
-                double v = d.GetValue(row)!.Value;
-                v = double.IsNaN(v) ? double.NaN : v == 0d ? 0d : v;
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, BitConverter.DoubleToInt64Bits(v));
-                return scratch.Slice(0, 8);
-            }
+                return Double(d.GetValue(row)!.Value, scratch);
+#if NET6_0_OR_GREATER
+            case HalfFloatArray h: // Apache.Arrow has no half-float array before .NET 6
+                return Double((double)h.GetValue(row)!.Value, scratch);
+#endif
             case BinaryArray binary: // and StringArray
                 return binary.GetBytes(row);
             case LargeBinaryArray large: // and LargeStringArray
@@ -159,6 +143,47 @@ internal static class MergeKeys
     {
         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, value);
         return scratch.Slice(0, 8);
+    }
+
+    private static ReadOnlySpan<byte> Double(double value, Span<byte> scratch)
+    {
+        value = double.IsNaN(value) ? double.NaN : value == 0d ? 0d : value;
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, BitConverter.DoubleToInt64Bits(value));
+        return scratch.Slice(0, 8);
+    }
+
+    // A timestamp or a time of day in any unit, as microseconds plus the nanoseconds left over (0 to 999).
+    private static ReadOnlySpan<byte> Micros(
+        long value, Apache.Arrow.Types.TimeUnit unit, IArrowArray column, Span<byte> scratch)
+    {
+        long micros, nanos = 0;
+        try
+        {
+            switch (unit)
+            {
+                case Apache.Arrow.Types.TimeUnit.Second: micros = checked(value * 1_000_000); break;
+                case Apache.Arrow.Types.TimeUnit.Millisecond: micros = checked(value * 1_000); break;
+                case Apache.Arrow.Types.TimeUnit.Microsecond: micros = value; break;
+                default:
+                    micros = value / 1_000;
+                    nanos = value % 1_000;
+                    if (nanos < 0)
+                    {
+                        micros--;
+                        nanos += 1_000;
+                    }
+                    break;
+            }
+        }
+        catch (OverflowException)
+        {
+            throw new ArgumentException(
+                $"MERGE: the key value {value} ({column.Data.DataType.Name}) is outside the range of a value in "
+                + "microseconds.");
+        }
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch, micros);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(scratch.Slice(8), nanos);
+        return scratch.Slice(0, 16);
     }
 }
 

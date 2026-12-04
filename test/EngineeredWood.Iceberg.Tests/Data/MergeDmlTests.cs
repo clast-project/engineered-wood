@@ -401,6 +401,113 @@ public sealed class MergeDmlTests : IDisposable
         Assert.Equal(before, await SnapshotCountAsync());
     }
 
+    [Fact]
+    public async Task AStructColumnTakesItsOwnType_RequiredFieldsIncluded()
+    {
+        // s: struct<x: required int>. SET s = target.s assigns it its own value; a source struct of its type is its type too.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "s", new StructType([new NestedField(3, "x", IcebergType.Int, true)]), false),
+        ]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        await table.AppendAsync([Structs((1, 1), (2, 2))]);
+
+        var self = await table.MergeAsync([Structs((1, 100))], new MergeOptions
+        {
+            Keys = ["id"], WhenMatched = [MergeAction.UpdateSet(("s", T("s")))],
+        });
+        Assert.Equal(1L, self.Metrics.NumTargetRowsMatchedUpdated);
+        Assert.Equal(["1:1", "2:2"], await StructRowsAsync(self.Table));
+
+        var upsert = await table.MergeAsync([Structs((2, 20), (3, 30))], new MergeOptions
+        {
+            Keys = ["id"], WhenMatched = [MergeAction.UpdateSet(("s", S("s")))], WhenNotMatched = [MergeAction.Insert],
+        });
+        Assert.Equal(["1:1", "2:20", "3:30"], await StructRowsAsync(upsert.Table));
+
+        static RecordBatch Structs(params (long Id, int X)[] rows)
+        {
+            var id = new Int64Array.Builder().AppendRange(rows.Select(r => r.Id)).Build();
+            var x = new Int32Array.Builder().AppendRange(rows.Select(r => r.X)).Build();
+            var type = new A.StructType([new Field("x", A.Int32Type.Default, false)]);
+            var s = new StructArray(type, rows.Length, [x], ArrowBuffer.Empty, 0);
+            return new RecordBatch(
+                new Apache.Arrow.Schema([new Field("id", A.Int64Type.Default, false), new Field("s", type, true)], null),
+                [id, s], rows.Length);
+        }
+    }
+
+    // ── Keys in other Arrow encodings ──
+
+    [Fact]
+    public async Task UnsignedKeysMatchTheTablesIntegers()
+    {
+        var table = await CreateAsync(3, null, [7, 300, 70_000]);
+        foreach (var (key, value) in new (IArrowArray, string)[]
+        {
+            (new UInt8Array.Builder().Append(7).Build(), "u8"),
+            (new UInt16Array.Builder().Append(300).Build(), "u16"),
+            (new UInt32Array.Builder().Append(70_000).Build(), "u32"),
+        })
+        {
+            var result = await table.MergeAsync([Keyed("id", key, value)], new MergeOptions
+            {
+                Keys = ["id"], WhenMatched = [MergeAction.UpdateSet(("v", S("v")))], WhenNotMatched = [MergeAction.Insert],
+            });
+            Assert.Equal((1L, 0L), (result.Metrics.NumTargetRowsMatchedUpdated, result.Metrics.NumTargetRowsInserted));
+        }
+        Assert.Equal(["300:u16", "70000:u32", "7:u8"], (await RowsAsync(await table.LoadAsync(), lineage: false))
+            .OrderBy(r => r, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task TimeKeysMatchByValueWhateverTheirUnit()
+    {
+        // k: time, in microseconds: 7 µs and 7 ms.
+        var schema = new Schema(0, [new NestedField(1, "k", IcebergType.Time, false), new NestedField(2, "v", IcebergType.String, false)]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        var micros = new Time64Array.Builder(A.TimeUnit.Microsecond).Append(7L).Append(7_000L).Build();
+        await table.AppendAsync([Keyed("k", micros, "a", "b")]);
+
+        foreach (var (key, matches) in new (IArrowArray, bool)[]
+        {
+            (new Time32Array.Builder(A.TimeUnit.Millisecond).Append(7).Build(), true), // 7 ms
+            (new Time64Array.Builder(A.TimeUnit.Nanosecond).Append(7_000L).Build(), true), // 7 µs
+            (new Time32Array.Builder(A.TimeUnit.Second).Append(7).Build(), false), // 7 s: no row, though its raw value is 7
+            (new Time64Array.Builder(A.TimeUnit.Nanosecond).Append(7L).Build(), false), // 7 ns
+        })
+        {
+            var result = await table.MergeAsync([Keyed("k", key, "x")], new MergeOptions
+            {
+                Keys = ["k"], WhenMatched = [MergeAction.UpdateSet(("v", S("v")))],
+            });
+            Assert.Equal(matches ? 1L : 0L, result.Metrics.NumTargetRowsMatchedUpdated);
+        }
+    }
+
+#if NET6_0_OR_GREATER
+    [Fact]
+    public async Task HalfFloatKeysMatchTheTablesFloats()
+    {
+        var schema = new Schema(0, [new NestedField(1, "k", IcebergType.Float, false), new NestedField(2, "v", IcebergType.String, false)]);
+        await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
+        await table.AppendAsync([Keyed("k", new FloatArray.Builder().Append(1.5f).Append(-0.0f).Build(), "a", "b")]);
+        var halves = new HalfFloatArray.Builder().Append((Half)1.5f).Append((Half)0.0f).Build();
+        var result = await table.MergeAsync([Keyed("k", halves, "x", "y")], new MergeOptions
+        {
+            Keys = ["k"], WhenMatched = [MergeAction.UpdateSet(("v", S("v")))],
+        });
+        Assert.Equal(2L, result.Metrics.NumTargetRowsMatchedUpdated);
+    }
+#endif
+
     // ── Key-range pruning ──
 
     [Fact]
@@ -613,6 +720,36 @@ public sealed class MergeDmlTests : IDisposable
         return new RecordBatch(
             new Apache.Arrow.Schema([new Field("k", A.DoubleType.Default, true), new Field("v", A.StringType.Default, true)], null),
             [k.Build(), v.Build()], rows.Length);
+    }
+
+    /// <summary>A key column of any Arrow type, and <c>v</c>.</summary>
+    private static RecordBatch Keyed(string name, IArrowArray key, params string[] values)
+    {
+        var v = new StringArray.Builder();
+        foreach (var s in values)
+            v.Append(s);
+        return new RecordBatch(
+            new Apache.Arrow.Schema([new Field(name, key.Data.DataType, true), new Field("v", A.StringType.Default, true)], null),
+            [key, v.Build()], key.Length);
+    }
+
+    /// <summary>The rows of a table <c>(id, s struct&lt;x&gt;)</c>, as <c>id:x</c>.</summary>
+    private async Task<List<string>> StructRowsAsync(Table table)
+    {
+        var plan = await new TableScan(table.Metadata, _catalog.Resolver).PlanFilesAsync();
+        var rows = new List<string>();
+        await foreach (var batch in new IcebergTableReader(table.Metadata, _catalog.Resolver).ReadAsync(plan, plan.Schema))
+        {
+            using (batch)
+            {
+                var id = (Int64Array)batch.Column("id");
+                var x = (Int32Array)((StructArray)batch.Column("s")).Fields[0];
+                for (int i = 0; i < batch.Length; i++)
+                    rows.Add($"{id.GetValue(i)}:{x.GetValue(i)}");
+            }
+        }
+        rows.Sort(StringComparer.Ordinal);
+        return rows;
     }
 
     private static RecordBatch WithColumn(RecordBatch batch, Field field, IArrowArray column) => new(

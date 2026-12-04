@@ -5,8 +5,9 @@ namespace EngineeredWood.TableFormat;
 
 /// <summary>
 /// A MERGE matched one target row with more than one source row, so which source row's clause applies is undefined.
-/// Spark refuses such a MERGE whatever the clause conditions say: it counts the ON matches alone. Nothing is written or
-/// committed. Make the source's keys unique.
+/// Spark refuses such a MERGE whatever the clause conditions say: it counts the ON matches alone. Make the source's keys
+/// unique. Nothing is committed, but the violation is found while the target is read, so data files the MERGE had
+/// already closed are left behind, uncommitted, for orphan-file removal, as after any other failed write.
 /// </summary>
 /// <remarks>
 /// Which MERGEs may match a row more than once is each format's own, as Spark's MERGE into it decides (see

@@ -1085,7 +1085,8 @@ internal static class MergeOperation
                 if (sides[s] is { } side)
                 {
                     fields.Add(new NestedField(
-                        ++nextId, s == 0 ? TargetName : SourceName, Fresh(new StructType(side.ToList())), IsRequired: true));
+                        ++nextId, s == 0 ? TargetName : SourceName,
+                        Fresh(new StructType(side.Select(f => f with { IsRequired = false }).ToList())), IsRequired: true));
                     columns.Add((s, -1));
                 }
             }
@@ -1113,8 +1114,10 @@ internal static class MergeOperation
                 switch (type)
                 {
                     case StructType st:
+                        // The view makes each side's columns optional, but a nested field keeps its optionality: it is
+                        // part of its column's type, and SET s = target.s assigns a column its own type.
                         return new StructType(st.Fields
-                            .Select(f => f with { Id = ++nextId, Type = Fresh(f.Type), IsRequired = false }).ToList());
+                            .Select(f => f with { Id = ++nextId, Type = Fresh(f.Type) }).ToList());
                     case ListType lt:
                     {
                         int elementId = ++nextId;
