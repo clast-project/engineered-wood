@@ -125,7 +125,7 @@ public sealed class RowLevelDmlTests : IDisposable
         var result = await table.UpdateAsync(Eq("id", 1), [("p", new LiteralExpression(LiteralValue.Of(1)))], mode);
         Assert.Equal(1L, result.RowsAffected);
         Assert.Equal("2", Summary(result)["changed-partition-count"]);
-        var moved = Assert.Single(result.AddedDataFiles.Where(f => f.Partition!.Values.Any(v => Convert.ToInt64(v.Value) == 1)));
+        var moved = Assert.Single(result.AddedDataFiles, f => f.Partition!.Values.Any(v => Convert.ToInt64(v.Value) == 1));
         Assert.Equal(1L, moved.RecordCount);
         var rows = await RowsAsync(result.Table, lineage: formatVersion >= 3);
         long seq = result.Table.Metadata.LastSequenceNumber;
@@ -570,7 +570,7 @@ public sealed class RowLevelDmlTests : IDisposable
         await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(withP), spec ?? PartitionSpec.Unpartitioned, properties: all);
         var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
         foreach (var ids in files)
-            await table.AppendAsync([RowLevelRows.Batch(ids.Select(i => (i, "v" + i, (int?)null)))]);
+            await table.AppendAsync([RowLevelRows.Batch(ids.Select(i => (i, (string?)("v" + i), (int?)null)))]);
         return table;
     }
 

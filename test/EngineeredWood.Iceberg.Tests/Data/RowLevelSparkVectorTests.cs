@@ -61,7 +61,7 @@ public sealed class RowLevelSparkVectorTests : IDisposable
         await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(), PartitionSpec.Unpartitioned, properties: properties);
         var table = new IcebergTable(_catalog, _id, _catalog.Resolver);
         foreach (long[] ids in new[] { new long[] { 1, 2, 3 }, [10, 11], [20, 21, 22] })
-            await table.AppendAsync([RowLevelRows.Batch(ids.Select(i => (i, "v" + i, (int?)null)))]);
+            await table.AppendAsync([RowLevelRows.Batch(ids.Select(i => (i, (string?)("v" + i), (int?)null)))]);
 
         foreach (var step in scenario.GetProperty("steps").EnumerateArray())
         {
