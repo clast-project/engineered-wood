@@ -36,9 +36,6 @@ internal static class RowLevelOperation
     // Spark's rules, as the reader evaluates a residual.
     private static readonly ArrowRowEvaluator Evaluator = new(new SparkFunctionRegistry());
 
-    /// <summary>A test's instant for the clock words of the operations in this async flow; the wall clock when null.</summary>
-    internal static readonly AsyncLocal<DateTimeOffset?> TestNow = new();
-
     public static async Task<IcebergRowLevelResult> RunAsync(
         ICatalog catalog, TableIdentifier identifier, StorageResolver resolver, RowLevelCommand command,
         Predicate filter, IReadOnlyList<ColumnAssignment> assignments, RowDeleteMode? mode, IsolationLevel? isolation,
@@ -48,7 +45,7 @@ internal static class RowLevelOperation
         // resolves them once per query: the evaluator would otherwise fold them per batch, so values stored in
         // different files, and the rows the filter matches in each, would see different instants. The resolved filter
         // is also the commit's conflict-detection filter.
-        var now = TestNow.Value ?? DateTimeOffset.UtcNow;
+        var now = OperationClock.Now;
         filter = SparkClockWords.Resolve(filter, now);
         assignments = assignments
             .Select(a => a is null ? a! : new ColumnAssignment(a.Column, SparkClockWords.Resolve(a.Value, now)))

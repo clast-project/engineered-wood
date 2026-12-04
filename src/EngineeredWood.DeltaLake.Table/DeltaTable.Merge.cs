@@ -1785,7 +1785,7 @@ public sealed partial class DeltaTable
             Action = action;
             Now = now;
             Condition = action.Condition is { } condition
-                ? Expressions.Arrow.Spark.SparkClockWords.Resolve(condition, now)
+                ? Expressions.SparkClockWords.Resolve(condition, now)
                 : null;
         }
 
@@ -1914,7 +1914,7 @@ public sealed partial class DeltaTable
                 foreach (var assignment in assignments)
                 {
                     string column = TableColumn(assignment.Column, schema, verb);
-                    writes[column] = Expressions.Arrow.Spark.SparkClockWords.Resolve(assignment.Value, clause.Now);
+                    writes[column] = Expressions.SparkClockWords.Resolve(assignment.Value, clause.Now);
                     order.Add(column);
                 }
             }

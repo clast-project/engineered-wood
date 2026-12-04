@@ -156,13 +156,17 @@ public sealed class IcebergTableReader
                 "file(s); a data file's deletion vector replaces its position-delete files.");
         if (task.File.FileFormat != FileFormat.Parquet)
             throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
+        // A planned task's clock words were read when its scan was planned, once for every task of the plan (#1117).
+        // A task built by hand may still hold some: read them once for the task here, rather than once per batch, as
+        // the row evaluator would fold them.
+        var taskResidual = SparkClockWords.Resolve(task.Residual, OperationClock.Now);
         ResidualEvaluation? residual = null;
-        if (task.Residual is FalsePredicate)
+        if (taskResidual is FalsePredicate)
             yield break;
-        if (task.Residual is not TruePredicate)
+        if (taskResidual is not TruePredicate)
         {
-            ThrowIfUnresolved(task.Residual, schema, task);
-            residual = ResidualEvaluation.Create(task.Residual, schema.AsStruct());
+            ThrowIfUnresolved(taskResidual, schema, task);
+            residual = ResidualEvaluation.Create(taskResidual, schema.AsStruct());
         }
 
         RoaringPositionBitmap? deleted = null;

@@ -2,9 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Globalization;
-using Apache.Arrow.Types;
 
-namespace EngineeredWood.Expressions.Arrow.Spark;
+namespace EngineeredWood.Expressions;
 
 /// <summary>
 /// Resolves the clock words of an expression -- <c>now</c>, <c>today</c>, <c>yesterday</c>, <c>tomorrow</c> in a cast
@@ -14,8 +13,8 @@ namespace EngineeredWood.Expressions.Arrow.Spark;
 /// <remarks>
 /// <para>
 /// Spark resolves them once per query: <c>SpecialDatetimeValues</c> is an optimizer rule that rewrites the cast at
-/// planning. <see cref="SparkFunctionRegistry"/> folds the same casts when they are evaluated
-/// (<see cref="IConstantFoldedFunctions"/>), and an evaluation is a batch, so without this one operation read the clock
+/// planning. <c>SparkFunctionRegistry</c> folds the same casts when they are evaluated
+/// (<c>IConstantFoldedFunctions</c>), and an evaluation is a batch, so without this one operation read the clock
 /// once per batch: <c>DELETE WHERE ts &lt; CAST('now' AS TIMESTAMP)</c> compared rows in different files against
 /// different instants. An operation resolves its expressions once, when it starts, with this.
 /// </para>
@@ -23,7 +22,7 @@ namespace EngineeredWood.Expressions.Arrow.Spark;
 /// Only the cast's operand is replaced: the word becomes the text of the value it names at the instant, which the
 /// cast reads as that same value. The call keeps its name, its target type and everything the evaluator and the
 /// coercion rules decide from them; a literal in its place would carry no declared type. Covered: <c>cast</c> and
-/// <c>try_cast</c> to DATE or TIMESTAMP over a string literal, the targets <see cref="SparkFunctionRegistry"/> folds.
+/// <c>try_cast</c> to DATE or TIMESTAMP over a string literal, the targets <c>SparkFunctionRegistry</c> folds.
 /// A word reached any other way -- <c>CAST(concat('n', 'ow') AS TIMESTAMP)</c>, a foldable expression rather than a
 /// literal -- is left to the per-evaluation fold, as before. <c>epoch</c> needs no clock and is left as it is.
 /// </para>
@@ -123,21 +122,11 @@ public static class SparkClockWords
         }
 
         string word = operand.Value.AsString;
-        IArrowType type;
-        try
+        string? text = Target(target.Value.AsString) switch
         {
-            type = SparkArrays.ParseTypeName(target.Value.AsString);
-        }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or FormatException)
-        {
-            return null;   // the cast refuses its type itself, when it is evaluated
-        }
-
-        string? text = type switch
-        {
-            Date32Type when SparkSpecialDatetimeValues.TryReadDate(word.AsSpan(), now, out var date)
+            ClockTarget.Date when SparkSpecialDatetimeValues.TryReadDate(word.AsSpan(), now, out var date)
                 && !IsEpoch(word) => DateText(date),
-            TimestampType when SparkSpecialDatetimeValues.TryReadTimestamp(word.AsSpan(), now, out var instant)
+            ClockTarget.Timestamp when SparkSpecialDatetimeValues.TryReadTimestamp(word.AsSpan(), now, out var instant)
                 && !IsEpoch(word) => TimestampText(instant),
             _ => null,
         };
@@ -146,6 +135,24 @@ public static class SparkClockWords
             ? null
             : new FunctionCall(call.Name, [new LiteralExpression(LiteralValue.Of(text)), call.Arguments[1]]);
     }
+
+    private enum ClockTarget
+    {
+        Other,
+        Date,
+        Timestamp,
+    }
+
+    // The cast targets that read a clock word: the type names SparkArrays.ParseTypeName reads as DATE and as
+    // TIMESTAMP (with zone), spelled as it accepts them. Every other name it accepts is a type no word is read as, and
+    // a name it refuses is refused by the cast itself when evaluated. Matched here rather than parsed there so that
+    // this needs no Arrow types and planning below EngineeredWood.Expressions.Arrow can call it (#1117).
+    private static ClockTarget Target(string name) => name.Trim().ToUpperInvariant() switch
+    {
+        "DATE" => ClockTarget.Date,
+        "TIMESTAMP" => ClockTarget.Timestamp,
+        _ => ClockTarget.Other,
+    };
 
     // `epoch` names the same value at every instant: left as the word, which the fold reads as it always has.
     private static bool IsEpoch(string word) =>

@@ -1111,7 +1111,12 @@ upper-case literal matches in one and not the other. A `time`,
 `timestamp_ns` or `timestamptz_ns` column may only be tested for null in a
 residual: the row evaluator has no time values and reads timestamps to
 100 ns ticks, and Spark, the reference, has neither type. A schema passed
-to the per-task overload must keep every column the residual names.
+to the per-task overload must keep every column the residual names. Clock
+words (`CAST('now' AS TIMESTAMP)`, `today`, `yesterday`, `tomorrow`) are
+read once per plan, in `TableScan.PlanFilesAsync`, and every task's residual
+carries that instant (#1117); a task built by hand with the words unresolved
+reads them once per task. See the Expressions section for how this differs
+from Delta.
 
 **Metadata operations.** No `SortOrderUpdate`. `SchemaUpdate` has no
 reorder, nested add, `FIRST`/`AFTER`, or required-making change
@@ -1256,6 +1261,31 @@ where GETs are rationed. Dictionaries never reach Arrow, so they do not
 speed row-level filtering.
 
 ### Correctness / interop issues
+
+**Clock words have a different scope in Delta and Iceberg.** Spark reads
+`CAST('now' AS TIMESTAMP)`, `CAST('today' AS DATE)`, `yesterday` and
+`tomorrow` once per query. Both formats resolve them with `SparkClockWords`
+(now in `EngineeredWood.Expressions`) before anything evaluates them, but at
+different points:
+
+- **Delta: once per operation.** `DeltaTable` pins an instant for the async
+  flow when an operation starts (`OperationClock` in
+  `EngineeredWood.DeltaLake.Table`, #801). A read, a DML statement or a
+  MERGE shares it with the CHECK constraints and generated columns it
+  evaluates. A Delta read plans and reads in one call, so the operation and
+  the scan are the same thing.
+- **Iceberg: once per plan.** A read is two public calls, planning and then
+  reading (`TableScan`, then `IcebergTableReader`), and `IcebergTable` has
+  no filtered read, so the first place to see the filter is planning, which
+  is below `EngineeredWood.Expressions.Arrow`. `TableScan.PlanFilesAsync`
+  reads the instant and resolves the filter, so every task's residual carries
+  it, however many reader calls read the plan (#1117). A row-level DELETE
+  or UPDATE reads its own instant before it plans (#1107).
+
+As a result, two Iceberg plans made for what the caller thinks of as one
+query see two instants. Each format also has its own internal test clock
+(an `OperationClock` in each assembly). A common approach, such as one
+clock both formats read or an instant the caller passes in, is still open.
 
 **Spark refuses an `IN` list whose members share no type; EW answers.**
 `a IN (bl)` is an analysis error in both Spark dialects, and `bl IN
