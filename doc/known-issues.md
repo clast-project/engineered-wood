@@ -1005,10 +1005,35 @@ manifest EW rewrote. Remaining gaps:
     timestamp; anything else is refused when the call starts, even if no row matches.
   - **Clock words** (`CAST('now' AS TIMESTAMP)` and the like) are read once per operation, as Spark reads
     them once per query, for the filter and every assigned value.
-  - **Limits:** no MERGE yet; only top-level columns are assigned, and a struct, list or map column
+  - **Limits:** only top-level columns are assigned, and a struct, list or map column
     takes only NULL or a column of its own type (field ids aside); a value cannot yet be stored in a
     `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
-    equality deletes are applied but never written.
+    equality deletes are applied but never written. These hold for MERGE too (below).
+- **MERGE follows Spark 4.1 with Iceberg 1.12 (#1108).** `IcebergTable.MergeAsync` takes the shared
+  `MergeOptions` (key columns and clauses, as Delta's MERGE does), in the table's `write.merge.mode` at its
+  `write.merge.isolation-level`, unless the options name a mode or the call a level. Conditions and values
+  name `target.c` and `source.c` (a column only one side has may be named bare), or a table field by id.
+  - **As Spark:** the snapshot's operation and summary (without Spark's own `spark.merge-into.*` metrics,
+    which `IcebergMergeResult.Metrics` returns instead), `next-row-id` and each row's lineage are Spark's
+    (`Data/MergeSparkVectorTests`, from `TestData/row-level/spark_merge_probe.py`). An insert-only MERGE is
+    a merging `append` with no conflict checks; a MERGE that changes nothing commits an empty snapshot;
+    typing is ANSI store assignment and clock words are read once, as for UPDATE; a retry is checked as an
+    UPDATE's (`Data/MergeConcurrencyTests`).
+  - **Cardinality:** a target row two source rows match throws `MergeCardinalityException`
+    (`MERGE_CARDINALITY_VIOLATION`) whatever the clause conditions say, unless the MERGE has no matched
+    clause or only one unconditional DELETE. (Delta's MERGE also refuses a MERGE with only
+    not-matched-by-source clauses; Iceberg's Spark does not.)
+  - **Differs from Spark, on purpose:**
+    - Copy-on-write rewrites only the files with a row the MERGE changes. Spark rewrites every file with an
+      ON match, and every file once a not-matched-by-source clause reads them all, to the same rows and lineage.
+    - Without a not-matched-by-source clause, only the files the source keys' range can match are read: the
+      range prunes by partition and column bounds (`IcebergMergeResult.Scan`). It is also the conflict filter,
+      where Spark's is `true`, so a concurrent commit outside the range is no conflict. Keys of `float`,
+      `double`, `uuid`, `boolean`, binary or `time` type are not bounded, so such a MERGE reads every file.
+    - Spark's copy-on-write writes a target row twice when duplicate source keys match it in a MERGE with
+      only not-matched-by-source clauses (measured on #1108); EW keeps it once.
+  - **Limits:** schema evolution (`MergeOptions.MergeSchema`) is not supported yet and throws
+    `NotSupportedException` (#1121); only key-equality ON conditions; the source is read into memory.
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
   `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync` remove a data
   file only when its partition, or its column metrics, prove that every row matches.
