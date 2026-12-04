@@ -14,7 +14,8 @@ namespace EngineeredWood.Iceberg.Planning;
 /// or map has no single value per row. Its <see cref="BoundReference.Name"/> must be that field's full name (dotted
 /// through its structs, compared case-sensitively). Planning once read the two halves separately (metrics pruning by
 /// name, partition pruning by id), so a reference whose halves named different columns pruned the files of both and
-/// could drop matching rows (#1118); one that disagrees with itself is refused instead.</para>
+/// could drop matching rows (#1118); one that disagrees with itself is refused instead. The name is only checked,
+/// never used to find the field: a full name need not be unique (#771).</para>
 /// </remarks>
 internal static class BoundReferences
 {
