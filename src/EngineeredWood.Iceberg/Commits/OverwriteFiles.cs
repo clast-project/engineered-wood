@@ -10,8 +10,8 @@ namespace EngineeredWood.Iceberg;
 /// <summary>
 /// <para>Replaces data files in one snapshot, as Iceberg Java's <c>OverwriteFiles</c>: the files given to
 /// <see cref="DeleteFile"/>, and the files whose rows all match <see cref="OverwriteByRowFilter"/>, are removed, and
-/// those given to <see cref="AddFile"/> are added. The snapshot's operation is <c>delete</c> when nothing is added,
-/// <c>append</c> when nothing is removed, and <c>overwrite</c> otherwise.</para>
+/// those given to <see cref="AddFile"/> are added. The snapshot's operation is <c>delete</c> when files are only removed,
+/// <c>append</c> when they are only added, and <c>overwrite</c> otherwise, a change of nothing included.</para>
 ///
 /// <para>A manifest that holds a removed file is rewritten without it, and base manifests left with no live files are
 /// dropped. Delete files go too: those whose rows all match the filter, the deletion vectors of removed files, and
@@ -45,8 +45,16 @@ public sealed class OverwriteFiles : SnapshotProducer
     /// <summary>Creates an overwrite that reads and writes manifests through <paramref name="resolver"/>.</summary>
     public OverwriteFiles(StorageResolver resolver) : base(resolver) { }
 
-    private protected override string Operation =>
-        _added.Count == 0 ? "delete" : _removed.Count == 0 && DeleteFilter is null ? "append" : "overwrite";
+    // As Java's BaseOverwriteFiles: a change that only removes is a delete, one that only adds an append, and any other,
+    // including one that does nothing (a row-level change that matched no row), an overwrite.
+    private protected override string Operation
+    {
+        get
+        {
+            bool adds = _added.Count > 0, removes = _removed.Count > 0 || DeleteFilter is not null;
+            return removes && !adds ? "delete" : adds && !removes ? "append" : "overwrite";
+        }
+    }
 
     private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;

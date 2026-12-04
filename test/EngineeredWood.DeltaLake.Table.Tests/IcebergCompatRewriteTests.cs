@@ -8,6 +8,7 @@ using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -167,7 +168,7 @@ public class IcebergCompatRewriteTests : IDisposable
                 {
                     Keys = ["id"],
                     DeleteMode = mode,
-                    WhenMatched = [MergeAction.UpdateSet(new MergeAssignment("v", Ex.Lit(99L)))],
+                    WhenMatched = [MergeAction.UpdateSet(new ColumnAssignment("v", Ex.Lit(99L)))],
                     WhenNotMatched = [MergeAction.Insert],
                 });
                 expected[1] = (2, 99, 7);

@@ -14,6 +14,7 @@ using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;
 

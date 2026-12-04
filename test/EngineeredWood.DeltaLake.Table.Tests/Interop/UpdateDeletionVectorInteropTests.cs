@@ -4,6 +4,7 @@
 using Apache.Arrow;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using static EngineeredWood.DeltaLake.Table.Tests.Interop.MergeSchemaInteropTests;
 
 namespace EngineeredWood.DeltaLake.Table.Tests.Interop;

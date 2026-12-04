@@ -7,6 +7,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
@@ -295,8 +296,8 @@ public class ByteArrayOutputScanTests : IDisposable
             WhenMatched =
             [
                 MergeAction.UpdateSet(
-                    new MergeAssignment("note", Side("source", "note")),
-                    new MergeAssignment("extra", Side("target", "note"))),
+                    new ColumnAssignment("note", Side("source", "note")),
+                    new ColumnAssignment("extra", Side("target", "note"))),
             ],
         });
 

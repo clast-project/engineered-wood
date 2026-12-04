@@ -7,6 +7,7 @@ using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.Encodings;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table;
 

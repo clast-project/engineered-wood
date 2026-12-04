@@ -6,6 +6,7 @@ using Apache.Arrow;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using ArrowListType = Apache.Arrow.Types.ListType;
 using ArrowMapType = Apache.Arrow.Types.MapType;
 using ArrowStructType = Apache.Arrow.Types.StructType;

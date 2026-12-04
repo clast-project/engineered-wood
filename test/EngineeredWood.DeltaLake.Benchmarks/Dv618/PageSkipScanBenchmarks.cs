@@ -9,6 +9,7 @@ using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Benchmarks.Dv618;
 

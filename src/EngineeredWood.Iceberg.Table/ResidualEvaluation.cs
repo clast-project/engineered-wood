@@ -50,6 +50,20 @@ internal sealed class ResidualEvaluation
         new(new Rewriter(schema, residual).Predicate(residual), schema);
 
     /// <summary>
+    /// <paramref name="value"/>, an expression over the schema's columns (such as an UPDATE's assigned value), resolved
+    /// as the residual is, for the evaluator to compute over <see cref="View"/>.
+    /// </summary>
+    /// <exception cref="UnboundReferenceException">The value names a path the schema does not have.</exception>
+    /// <exception cref="NotSupportedException">The value uses a column in a way that is not evaluated; see the remarks.</exception>
+    public Expression Value(Expression value)
+    {
+        new ExpressionBinder(path => Field(path, _schema) is { } field
+            ? new BoundReference(field.Id, string.Join(".", path))
+            : null).Bind(value);
+        return new Rewriter(_schema, value).Value(value);
+    }
+
+    /// <summary>
     /// <paramref name="batch"/> (read as the schema says) as the evaluator sees it: positional names, and fixed and
     /// uuid columns as binary. Shares the batch's buffers, so it is used only while the batch is alive, and never
     /// disposed itself.
@@ -136,7 +150,7 @@ internal sealed class ResidualEvaluation
         return field is null ? null : (field, positional);
     }
 
-    private sealed class Rewriter(StructType schema, Predicate residual)
+    private sealed class Rewriter(StructType schema, Expression residual)
     {
         public Predicate Predicate(Predicate p)
         {
@@ -185,7 +199,7 @@ internal sealed class ResidualEvaluation
             }
         }
 
-        private Expression Value(Expression e) => e switch
+        public Expression Value(Expression e) => e switch
         {
             UnboundReference r => Reference(r),
             LiteralExpression => e,
@@ -238,7 +252,7 @@ internal sealed class ResidualEvaluation
         }
 
         private NotSupportedException Refusal() => new(
-            $"The residual {residual} is not evaluated: it compares a uuid column other than with a canonical UUID " +
+            $"{residual} is not evaluated: it compares a uuid column other than with a canonical UUID " +
             "literal (lower-case, hyphenated) or a UUID, or uses a time, timestamp_ns or timestamptz_ns column other " +
             "than in a null test, or holds an expression the reader does not evaluate.");
     }

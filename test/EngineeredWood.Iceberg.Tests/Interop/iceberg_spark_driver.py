@@ -527,6 +527,8 @@ def cmd_steps(args):
             _sql(op["rows"]).writeTo(t).overwrite(F.expr(op["filter"]))
         elif kind == "delete":
             _sql(f"DELETE FROM {t} WHERE {op['where']}")
+        elif kind == "update":
+            _sql(f"UPDATE {t} SET {op['set']} WHERE {op['where']}")
         else:
             raise ValueError(f"unknown operation {kind}")
     return _describe(args["warehouse"], table, _Alternating(args["lineage"]))

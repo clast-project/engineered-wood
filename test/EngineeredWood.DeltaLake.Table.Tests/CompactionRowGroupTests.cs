@@ -8,6 +8,7 @@ using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 

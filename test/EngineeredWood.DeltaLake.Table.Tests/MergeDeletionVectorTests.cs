@@ -9,6 +9,7 @@ using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;

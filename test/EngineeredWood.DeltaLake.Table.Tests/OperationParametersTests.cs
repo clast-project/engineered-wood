@@ -7,6 +7,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.Expressions;
 using EngineeredWood.Expressions.Sql;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Ex = EngineeredWood.Expressions.Expressions;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
@@ -171,7 +172,7 @@ public class OperationParametersTests : IDisposable
             WhenNotMatchedBySource =
             [
                 MergeAction.Delete.When(Ex.GreaterThan(UnboundReference.FromParts(["target", "id"]), Ex.Lit(5L))),
-                MergeAction.UpdateSet(new MergeAssignment("value", Ex.Lit("gone"))),
+                MergeAction.UpdateSet(new ColumnAssignment("value", Ex.Lit("gone"))),
             ],
         });
 

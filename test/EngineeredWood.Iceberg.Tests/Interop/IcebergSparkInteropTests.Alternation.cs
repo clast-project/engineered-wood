@@ -186,17 +186,20 @@ public sealed partial class IcebergSparkInteropTests
             _validatedVersion = Math.Max(_validatedVersion, Versions().Max());
         }
 
-        /// <summary>After EW's step: EW's reader reads the expected rows, and Spark reads what EW does.</summary>
-        public async Task<JsonElement> EndEwStepAsync(SortedDictionary<long, string> expected, string step)
+        /// <summary>After EW's step: EW's reader reads the expected rows, and Spark reads what EW does. The rows
+        /// <paramref name="updated"/> names keep their row ids and take a sequence number of this step.</summary>
+        public async Task<JsonElement> EndEwStepAsync(
+            SortedDictionary<long, string> expected, string step, IReadOnlyCollection<long>? updated = null)
         {
             var spark = IcebergSpark.Read(warehouse, identifier.Name, v3);
-            await EndStepAsync(expected, spark, step);
+            await EndStepAsync(expected, spark, step, updated);
             return spark;
         }
 
         /// <summary>After Spark's step: every metadata file it wrote passes the lineage validator, and EW's reader
         /// reads what Spark does.</summary>
-        public async Task EndSparkStepAsync(SortedDictionary<long, string> expected, JsonElement spark, string step)
+        public async Task EndSparkStepAsync(
+            SortedDictionary<long, string> expected, JsonElement spark, string step, IReadOnlyCollection<long>? updated = null)
         {
             int latest = Versions().Max();
             Assert.True(latest > _validatedVersion, $"{step}: Spark committed nothing");
@@ -208,10 +211,11 @@ public sealed partial class IcebergSparkInteropTests
                 previous = next;
             }
 
-            await EndStepAsync(expected, spark, step);
+            await EndStepAsync(expected, spark, step, updated);
         }
 
-        private async Task EndStepAsync(SortedDictionary<long, string> expected, JsonElement spark, string step)
+        private async Task EndStepAsync(
+            SortedDictionary<long, string> expected, JsonElement spark, string step, IReadOnlyCollection<long>? updated)
         {
             var after = (await catalog.LoadTableAsync(identifier)).Metadata;
             Assert.Equal(Path.GetFullPath(MetadataPath(Versions().Max())),
@@ -246,6 +250,14 @@ public sealed partial class IcebergSparkInteropTests
             {
                 if (_lineage.TryGetValue(id, out var before))
                 {
+                    if (updated?.Contains(id) == true)
+                    {
+                        // An updated row keeps its id and takes the step's sequence number.
+                        Assert.True(before.RowId == rowId, $"{step}: updated row {id} had row id {before.RowId}, now {rowId}");
+                        Assert.True(sequence > _before.LastSequenceNumber && sequence <= after.LastSequenceNumber,
+                            $"{step}: updated row {id} has sequence number {sequence}, outside ({_before.LastSequenceNumber}, {after.LastSequenceNumber}]");
+                        continue;
+                    }
                     Assert.True(before == (rowId, sequence), $"{step}: row {id} had lineage {before}, now ({rowId}, {sequence})");
                     continue;
                 }

@@ -6,6 +6,7 @@ using Apache.Arrow;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.Iceberg.Data;
 
@@ -152,26 +153,103 @@ public sealed class IcebergTable
     }
 
     /// <summary>
-    /// Deletes the data files whose rows all match <paramref name="filter"/>, in one <c>delete</c> snapshot
-    /// (<see cref="DeleteFiles.DeleteFromRowFilter"/>), as Spark deletes when a DELETE's condition covers whole files. A
-    /// data file the filter matches only in part fails the commit with <see cref="CommitValidationException"/>. A retry
-    /// evaluates the filter again, so matching rows another writer appended meanwhile are deleted too.
+    /// <para>Deletes the rows for which <paramref name="filter"/> is true, in one snapshot, as Spark 4.1's <c>DELETE
+    /// FROM</c> deletes them from an Iceberg 1.12 table. A row for which the filter is null is kept.</para>
+    /// <para>When the filter provably matches every row of every data file it may match (by the file's partition, or
+    /// else its column metrics), the files are removed whole in a <c>delete</c> snapshot, with no conflict checks and
+    /// without reading a row, as Spark does whatever the mode. Otherwise the matching rows are found by reading the
+    /// files, and removed as <paramref name="mode"/> says:</para>
+    /// <list type="bullet">
+    /// <item><see cref="RowDeleteMode.CopyOnWrite"/>: each file holding a matching row is rewritten without it (in an
+    /// <c>overwrite</c> snapshot); a file every row of which matches is removed with no replacement. Copied rows keep
+    /// their row lineage. The deletion vector of a rewritten file goes with it; a v2 position-delete file stays, as in
+    /// Java.</item>
+    /// <item><see cref="RowDeleteMode.DeletionVector"/> (merge-on-read): a deletion vector (v3) or a position-delete
+    /// file scoped to the data file (v2) records the deleted rows, merged with those the file already has deleted
+    /// (<see cref="IcebergDeletionVectorWriter"/>, <see cref="IcebergPositionDeleteWriter"/>). No data file is removed,
+    /// even one every row of which is deleted. Needs format version 2 or later.</item>
+    /// </list>
+    /// <para>A filter that matches no row still commits a snapshot, as Spark does: an empty <c>delete</c> when no file
+    /// may match, and otherwise an empty <c>overwrite</c>.</para>
+    /// <para>The commit is checked against every snapshot committed since the one the rows were read from, at
+    /// <paramref name="isolation"/>, as Spark checks a row-level DELETE (<see cref="OverwriteFiles.WithIsolation"/>,
+    /// <see cref="RowDelta.WithIsolation"/>), with the filter as the rows read. A failed check throws
+    /// <see cref="CommitValidationException"/>; another commit that does not conflict is retried over. If the commit
+    /// fails, the files written are left in place, uncommitted, for orphan-file removal.</para>
     /// </summary>
-    /// <param name="filter">The rows to delete, naming columns of the table's current schema.</param>
-    /// <param name="branch">The branch to commit to; <c>main</c> when null.</param>
+    /// <param name="filter">The rows to delete, naming columns of the table's current schema, case-sensitively.</param>
+    /// <param name="mode">How to delete them; null for the table's <c>write.delete.mode</c> (<c>copy-on-write</c> or
+    /// <c>merge-on-read</c>), copy-on-write if it has none.</param>
+    /// <param name="isolation">The conflict checks; null for the table's <c>write.delete.isolation-level</c>
+    /// (<c>serializable</c> or <c>snapshot</c>), serializable if it has none. Unlike
+    /// <see cref="OverwriteAsync(Predicate, IAsyncEnumerable{RecordBatch}, IsolationLevel?, string?, CommitRetryOptions?, CancellationToken)"/>,
+    /// null does not turn the checks off: Spark always checks a row-level DELETE.</param>
+    /// <param name="branch">The branch to delete from; <c>main</c> when null.</param>
     /// <param name="retry">Retry limits; by default, the table's <c>commit.retry.*</c> properties.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The committed table, the new snapshot's id, and no added files.</returns>
-    public async Task<IcebergCommitResult> DeleteAsync(
-        Predicate filter, string? branch = null, CommitRetryOptions? retry = null, CancellationToken cancellationToken = default)
+    /// <returns>The committed table, the new snapshot's id, the mode used, how many rows were deleted (null when whole
+    /// files were removed without reading them) and the files added.</returns>
+    /// <exception cref="NotSupportedException">Merge-on-read on a format-version 1 table, or a file or filter this
+    /// library cannot read or evaluate.</exception>
+    /// <exception cref="ArgumentException">The table's <c>write.delete.mode</c> or <c>write.delete.isolation-level</c>
+    /// is not a known value.</exception>
+    /// <exception cref="CommitValidationException">A conflict check failed.</exception>
+    public Task<IcebergRowLevelResult> DeleteAsync(
+        Predicate filter, RowDeleteMode? mode = null, IsolationLevel? isolation = null, string? branch = null,
+        CommitRetryOptions? retry = null, CancellationToken cancellationToken = default)
     {
         if (filter is null) throw new ArgumentNullException(nameof(filter));
-        var table = await LoadAsync(cancellationToken).ConfigureAwait(false);
-        var delete = new DeleteFiles(_resolver).BasedOn(table.Metadata).DeleteFromRowFilter(filter);
-        if (branch is not null)
-            delete.ToBranch(branch);
-        var committed = await delete.CommitAsync(Catalog, Identifier, retry, cancellationToken).ConfigureAwait(false);
-        return new IcebergCommitResult(committed, delete.SnapshotId, []);
+        return RowLevelOperation.RunAsync(
+            Catalog, Identifier, _resolver, RowLevelCommand.Delete, filter, [], mode, isolation, branch, retry,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// <para>Changes the rows for which <paramref name="filter"/> is true, in one snapshot, as Spark 4.1's
+    /// <c>UPDATE ... SET ... WHERE</c> changes them in an Iceberg 1.12 table: each column an assignment names takes
+    /// the assignment's value, computed from the row as it was before the change (so <c>SET a = b, b = a</c> swaps
+    /// them). A row for which the filter is null is not changed.</para>
+    /// <para>An assignment names a top-level column of the table's current schema, case-sensitively, at most once. Its
+    /// value names columns as the filter does, and is evaluated with Spark's functions and rules. A value of another
+    /// type than its column's is converted as Spark's ANSI store assignment converts it: a number to any numeric
+    /// column (a value the column cannot hold throws <see cref="OverflowException"/>), any primitive value to a string
+    /// column, and a date or timestamp to a date or timestamptz column. Anything else is refused, before any row is
+    /// read.</para>
+    /// <para>The changed rows are written to new data files, under the table's default spec (so a row whose partition
+    /// column changes moves partition), and the old rows removed as <paramref name="mode"/> says: by rewriting each file
+    /// that holds one (<see cref="RowDeleteMode.CopyOnWrite"/>), or by deletion vectors or position deletes
+    /// (<see cref="RowDeleteMode.DeletionVector"/>, merge-on-read). In a v3 table a changed row keeps its
+    /// <c>_row_id</c>, and takes the commit's sequence number as its <c>_last_updated_sequence_number</c>; a copied
+    /// row keeps both. The snapshot is an <c>overwrite</c>, also when no row matches.</para>
+    /// <para>Conflicts are checked as <see cref="DeleteAsync"/> checks them, at <paramref name="isolation"/>.</para>
+    /// </summary>
+    /// <param name="filter">The rows to change, naming columns of the table's current schema, case-sensitively.</param>
+    /// <param name="assignments">The columns to change and their new values.</param>
+    /// <param name="mode">How to remove the old rows; null for the table's <c>write.update.mode</c>, copy-on-write if it
+    /// has none.</param>
+    /// <param name="isolation">The conflict checks; null for the table's <c>write.update.isolation-level</c>,
+    /// serializable if it has none.</param>
+    /// <param name="branch">The branch to change; <c>main</c> when null.</param>
+    /// <param name="retry">Retry limits; by default, the table's <c>commit.retry.*</c> properties.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The committed table, the new snapshot's id, the mode used, how many rows were changed, and the files
+    /// added.</returns>
+    /// <exception cref="ArgumentException">No assignment, an assignment of a column the table does not have or of one
+    /// column twice, a value of a type its column cannot take, or a table property that is not a known value.</exception>
+    /// <exception cref="NotSupportedException">Merge-on-read on a format-version 1 table, or a file, filter or value
+    /// this library cannot read, evaluate or convert.</exception>
+    /// <exception cref="OverflowException">A value does not fit its column.</exception>
+    /// <exception cref="CommitValidationException">A conflict check failed.</exception>
+    public Task<IcebergRowLevelResult> UpdateAsync(
+        Predicate filter, IEnumerable<ColumnAssignment> assignments, RowDeleteMode? mode = null,
+        IsolationLevel? isolation = null, string? branch = null, CommitRetryOptions? retry = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (filter is null) throw new ArgumentNullException(nameof(filter));
+        if (assignments is null) throw new ArgumentNullException(nameof(assignments));
+        return RowLevelOperation.RunAsync(
+            Catalog, Identifier, _resolver, RowLevelCommand.Update, filter, assignments.ToList(), mode, isolation,
+            branch, retry, cancellationToken);
     }
 
     /// <summary>The snapshot a change to <paramref name="branch"/> reads: its head, or the current snapshot for
@@ -198,3 +276,19 @@ public sealed class IcebergTable
 /// <param name="SnapshotId">The id of the snapshot the commit added.</param>
 /// <param name="AddedFiles">The data files the commit added.</param>
 public sealed record IcebergCommitResult(Table Table, long SnapshotId, IReadOnlyList<DataFile> AddedFiles);
+
+/// <summary>What a row-level DELETE or UPDATE through <see cref="IcebergTable"/> did.</summary>
+/// <param name="Table">The table as committed, which a further commit can build on.</param>
+/// <param name="SnapshotId">The id of the snapshot the commit added.</param>
+/// <param name="Mode">How the rows were removed: the mode asked for, or the table's.</param>
+/// <param name="RowsAffected">How many rows were deleted or changed; null when a DELETE removed whole files without
+/// reading them.</param>
+/// <param name="AddedDataFiles">The data files the commit added: the rewritten files and the changed rows.</param>
+/// <param name="AddedDeleteFiles">The delete files the commit added: deletion vectors or position-delete files.</param>
+public sealed record IcebergRowLevelResult(
+    Table Table,
+    long SnapshotId,
+    RowDeleteMode Mode,
+    long? RowsAffected,
+    IReadOnlyList<DataFile> AddedDataFiles,
+    IReadOnlyList<DataFile> AddedDeleteFiles);
