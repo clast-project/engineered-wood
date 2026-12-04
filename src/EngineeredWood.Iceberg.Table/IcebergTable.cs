@@ -177,7 +177,8 @@ public sealed class IcebergTable
     /// <see cref="CommitValidationException"/>; another commit that does not conflict is retried over. If the commit
     /// fails, the files written are left in place, uncommitted, for orphan-file removal.</para>
     /// </summary>
-    /// <param name="filter">The rows to delete, naming columns of the table's current schema, case-sensitively.</param>
+    /// <param name="filter">The rows to delete, naming columns of the table's current schema, case-sensitively, by path
+    /// or by field id (<see cref="Expressions.Expressions.Ref(int, string)"/>, whose name must be the field's).</param>
     /// <param name="mode">How to delete them; null for the table's <c>write.delete.mode</c> (<c>copy-on-write</c> or
     /// <c>merge-on-read</c>), copy-on-write if it has none.</param>
     /// <param name="isolation">The conflict checks; null for the table's <c>write.delete.isolation-level</c>
@@ -223,7 +224,8 @@ public sealed class IcebergTable
     /// row keeps both. The snapshot is an <c>overwrite</c>, also when no row matches.</para>
     /// <para>Conflicts are checked as <see cref="DeleteAsync"/> checks them, at <paramref name="isolation"/>.</para>
     /// </summary>
-    /// <param name="filter">The rows to change, naming columns of the table's current schema, case-sensitively.</param>
+    /// <param name="filter">The rows to change, naming columns of the table's current schema, case-sensitively, by path
+    /// or by field id (<see cref="Expressions.Expressions.Ref(int, string)"/>, whose name must be the field's).</param>
     /// <param name="assignments">The columns to change and their new values.</param>
     /// <param name="mode">How to remove the old rows; null for the table's <c>write.update.mode</c>, copy-on-write if it
     /// has none.</param>

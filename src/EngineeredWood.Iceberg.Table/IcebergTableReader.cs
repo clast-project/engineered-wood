@@ -11,6 +11,7 @@ using EngineeredWood.Expressions.Arrow.Spark;
 using EngineeredWood.Iceberg.Deletes;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Planning;
 using EngineeredWood.IO;
 using EngineeredWood.Parquet;
 
@@ -397,7 +398,7 @@ public sealed class IcebergTableReader
     }
 
     /// <summary>
-    /// Refuses a residual naming a path <paramref name="schema"/> does not have: the planner bound it to the plan's
+    /// Refuses a residual naming a path or field id <paramref name="schema"/> does not have: the planner bound it to the plan's
     /// schema, and a projection of that schema may have dropped a column the residual needs.
     /// </summary>
     private static void ThrowIfUnresolved(Predicate residual, Schema schema, FileScanTask task)
@@ -408,6 +409,7 @@ public sealed class IcebergTableReader
             new ExpressionBinder(path => ResidualEvaluation.Field(path, top) is { } field
                 ? new BoundReference(field.Id, string.Join(".", path))
                 : null).Bind(residual);
+            BoundReferences.Check(residual, top);
         }
         catch (UnboundReferenceException e)
         {

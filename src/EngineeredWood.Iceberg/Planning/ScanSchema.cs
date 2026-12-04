@@ -87,15 +87,28 @@ internal sealed class ScanSchema
 
     /// <summary>
     /// <paramref name="filter"/> with every column reference bound to its field. Throws
-    /// <see cref="UnboundReferenceException"/> for a path the schema does not have.
+    /// <see cref="UnboundReferenceException"/> for a path or field id the schema does not have, and
+    /// <see cref="ArgumentException"/> for a bound reference whose name is not its field's (see
+    /// <see cref="BoundReferences"/>).
     /// </summary>
     /// <remarks>
     /// The bound filter is for pruning, so a literal compared with a column of another type is converted to the
     /// column's type where Iceberg Java's binding and Spark's cast read it alike (see <see cref="ConvertLiteral"/>),
-    /// and is left as it is otherwise, which prunes nothing.
+    /// and is left as it is otherwise, which prunes nothing. A reference the caller bound is given the name the
+    /// accessor keys its field's metrics on, as a path is.
     /// </remarks>
-    public Predicate Bind(Predicate filter) =>
-        filter is TruePredicate ? filter : ConvertLiterals(new ExpressionBinder(Resolve).Bind(filter));
+    public Predicate Bind(Predicate filter)
+    {
+        if (filter is TruePredicate)
+            return filter;
+        var schema = Schema.AsStruct();
+        var checkedFilter = BoundReferences.Map(filter, r =>
+        {
+            BoundReferences.Resolve(r, schema);
+            return new BoundReference(r.FieldId, _byId[r.FieldId].Name);
+        });
+        return ConvertLiterals(new ExpressionBinder(Resolve).Bind(checkedFilter));
+    }
 
     private Predicate ConvertLiterals(Predicate p) => p switch
     {

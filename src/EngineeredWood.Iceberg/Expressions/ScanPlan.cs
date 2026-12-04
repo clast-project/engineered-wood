@@ -39,7 +39,8 @@ public sealed record ScanPlan(Snapshot? Snapshot, Schema Schema, IReadOnlyList<F
 /// The part of the scan's filter that the file's rows must still be checked against. Its column references are
 /// paths into <see cref="ScanPlan.Schema"/> (<see cref="UnboundReference"/>s, which the planner checked bind
 /// exactly), so a row evaluator such as <c>ArrowRowEvaluator</c> resolves them against rows read with that schema,
-/// fields of structs included. A leaf the file's partition proves becomes <c>true</c> (every row of the
+/// fields of structs included. A reference the caller bound (<see cref="BoundReference"/>) is kept as written; the
+/// planner checked that its name is its field's full name, so it may be resolved by either. A leaf the file's partition proves becomes <c>true</c> (every row of the
 /// partition matches it) or <c>false</c> (none does), with NOTs pushed down to the leaves first, as Iceberg
 /// Java's <c>ResidualEvaluator</c> simplifies it; a filter the partition proves nothing about is the scan's
 /// filter itself. Column metrics never simplify it.

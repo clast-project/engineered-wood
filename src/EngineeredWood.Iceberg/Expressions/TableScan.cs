@@ -47,6 +47,8 @@ public sealed class TableScan
     }
 
     /// <summary>Adds a filter. Several filters are ANDed together.</summary>
+    /// <param name="filter">The rows to keep. A column is named by its path, case-sensitively, or by its field id
+    /// (<see cref="Expressions.Ref(int, string)"/>), whose name must then be the field's full name.</param>
     public TableScan Filter(Predicate filter)
     {
         _filter = _filter is TruePredicate
@@ -102,7 +104,8 @@ public sealed class TableScan
     /// Plans the scan: reads the snapshot's manifests, prunes data files by the filter, and attaches to each
     /// remaining data file the delete files that apply to it.
     /// </summary>
-    /// <exception cref="UnboundReferenceException">The filter names a column the scan's schema does not have.</exception>
+    /// <exception cref="UnboundReferenceException">The filter names a column or field id the scan's schema does not have.</exception>
+    /// <exception cref="ArgumentException">The filter names a field id with a name that is not the field's.</exception>
     /// <exception cref="FileNotFoundException">The snapshot references a manifest list or manifest that is missing.</exception>
     /// <exception cref="InvalidDataException">The table's metadata is inconsistent, for example two deletion
     /// vectors for one data file.</exception>
