@@ -78,13 +78,31 @@ public static class CatalogCommitExtensions
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
         if (update is null) throw new ArgumentNullException(nameof(update));
+        return await CommitWithRetryCoreAsync(
+            identifier,
+            token => catalog.LoadTableAsync(identifier, token),
+            catalog.CommitTableAsync,
+            update, options, ct).ConfigureAwait(false);
+    }
 
+    /// <summary>
+    /// The retry loop of <see cref="CommitWithRetryAsync"/>,
+    /// over any way of loading and committing one table (a catalog, or <see cref="FileSystemTables"/>).
+    /// </summary>
+    internal static async Task<Table> CommitWithRetryCoreAsync(
+        TableIdentifier identifier,
+        Func<CancellationToken, Task<Table>> load,
+        Func<Table, TableMetadata, CancellationToken, Task<Table>> commit,
+        Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>> update,
+        CommitRetryOptions? options,
+        CancellationToken ct)
+    {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var random = new Random();
         string? tableUuid = null;
         for (var attempt = 0; ; attempt++)
         {
-            var table = await catalog.LoadTableAsync(identifier, ct).ConfigureAwait(false);
+            var table = await load(ct).ConfigureAwait(false);
             options ??= CommitRetryOptions.FromProperties(table.Metadata.Properties);
 
             // A retry re-applies the change to newer versions of the SAME table. If the name now holds a
@@ -99,7 +117,7 @@ public static class CatalogCommitExtensions
             var newMetadata = await update(table.Metadata, ct).ConfigureAwait(false);
             try
             {
-                return await catalog.CommitTableAsync(table, newMetadata, ct).ConfigureAwait(false);
+                return await commit(table, newMetadata, ct).ConfigureAwait(false);
             }
             catch (CommitFailedException)
             {
