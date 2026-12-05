@@ -348,6 +348,64 @@ public sealed class IcebergConversionTests : IDisposable
     }
 
     [Fact]
+    public async Task NarrowIntegersAndMillisecondTimestamps_ReadAsTheirIcebergTypes()
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("b", Int8Type.Default, true))
+            .Field(new Field("s", Int16Type.Default, true))
+            .Field(new Field("ms", new TimestampType(TimeUnit.Millisecond, "UTC"), true))
+            .Field(new Field("ms_ntz", new TimestampType(TimeUnit.Millisecond, (string?)null), true))
+            .Build();
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_123);
+        var batch = new RecordBatch(schema,
+        [
+            new Int64Array.Builder().Append(1).Append(2).Build(),
+            new Int8Array.Builder().Append(-7).AppendNull().Build(),
+            new Int16Array.Builder().Append(-300).Append(12).Build(),
+            new TimestampArray.Builder(new TimestampType(TimeUnit.Millisecond, "UTC")).Append(at).AppendNull().Build(),
+            new TimestampArray.Builder(new TimestampType(TimeUnit.Millisecond, (string?)null)).AppendNull().Append(at).Build(),
+        ], 2);
+
+        var (table, failures) = await CreateAsync(schema: schema);
+        await using (table)
+        {
+            await table.WriteAsync([batch]);
+            await AssertConvertedAsync(table, failures);
+
+            // The file's bounds (a millisecond maximum raised by 999us, harmlessly here) keep the file in the scan.
+            var metadata = (await IcebergAsync()).Metadata;
+            var rows = await IcebergRowsAsync(metadata, Expressions.Equal("ms", LiteralValue.Of(at)));
+            Assert.StartsWith("b=-7;id=1;", Assert.Single(rows));
+            var schemaFields = metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields;
+            Assert.Equal(Ice.IcebergType.Int, schemaFields.Single(f => f.Name == "b").Type);
+            Assert.Equal(Ice.IcebergType.Int, schemaFields.Single(f => f.Name == "s").Type);
+        }
+    }
+
+    [Fact]
+    public async Task APartitionColumnRenamed_ThenItsNameReused_IsReportedClearly()
+    {
+        // Iceberg checks every spec's field names against the current schema, and a spec cannot be changed once
+        // written, so this sequence has no Iceberg table to convert to (Java's Iceberg refuses it too).
+        var (table, failures) = await CreateAsync(partitionColumns: ["part"]);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);
+            await table.RenameColumnAsync("part", "renamed");
+            await AssertConvertedAsync(table, failures);
+            long converted = table.CurrentSnapshot.Version;
+
+            await table.AddColumnAsync(new Field("part", StringType.Default, true));
+            var failure = Assert.Single(failures);
+            Assert.IsType<NotSupportedException>(failure.Exception);
+            Assert.Contains("has the name of partition field 'part'", failure.Exception.Message);
+            Assert.Equal(converted.ToString(CultureInfo.InvariantCulture),
+                (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
+        }
+    }
+
+    [Fact]
     public async Task NestedColumns_TakeTheirNestedIds()
     {
         var schema = new Apache.Arrow.Schema.Builder()

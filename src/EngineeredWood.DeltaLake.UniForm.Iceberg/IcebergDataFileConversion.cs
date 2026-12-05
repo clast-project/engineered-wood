@@ -4,6 +4,7 @@
 namespace EngineeredWood.DeltaLake.UniForm.Iceberg;
 
 using System.Buffers.Binary;
+using EngineeredWood.DeltaLake;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO;
@@ -173,17 +174,24 @@ internal static class IcebergDataFileConversion
     private static IceManifest.PartitionData Partition(
         AddFile add, IcebergSchemaConversion schema, Ice.PartitionSpec spec, IReadOnlyList<string> partitionColumns)
     {
+        var columns = new IcebergSchemaConversion.Column[partitionColumns.Count];
+        var logicalToPhysical = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 0; i < partitionColumns.Count; i++)
+        {
+            if (!schema.TryGetTopLevel(partitionColumns[i], out columns[i]))
+                throw new InvalidOperationException($"Partition column '{partitionColumns[i]}' is not a top-level column.");
+            logicalToPhysical[partitionColumns[i]] = columns[i].PhysicalName;
+        }
+
         var values = new IceManifest.PartitionValue[spec.Fields.Count];
         for (int i = 0; i < spec.Fields.Count; i++)
         {
             var field = spec.Fields[i];
-            string name = partitionColumns[i];
-            if (!schema.TryGetTopLevel(name, out var column))
-                throw new InvalidOperationException($"Partition column '{name}' is not a top-level column.");
+            var column = columns[i];
 
-            // With column mapping, partition values are keyed by the column's physical name.
-            string key = column.PhysicalName;
-            add.PartitionValues.TryGetValue(key, out string? text);
+            // The spec keys partition values by physical name; engineered-wood commits before 2026-07 keyed them by
+            // logical name. The map's spelling is decided from all its keys, as the Delta reader decides it.
+            PartitionValueKeys.TryGet(add.PartitionValues, partitionColumns[i], partitionColumns, logicalToPhysical, out string? text);
             values[i] = new IceManifest.PartitionValue(
                 field.FieldId, field.Name, column.Type, PartitionValue(text, column, add.Path));
         }
@@ -196,8 +204,9 @@ internal static class IcebergDataFileConversion
     /// </summary>
     internal static object? PartitionValue(string? text, IcebergSchemaConversion.Column column, string path)
     {
-        // The protocol spells NULL as a missing or null value, and as an empty string for every type.
-        if (text is null || text.Length == 0)
+        // What the Delta reader reads as NULL: a missing or null value, an empty string for every type, and Hive's
+        // __HIVE_DEFAULT_PARTITION__ for a column that is not a string.
+        if (text is null || PartitionNulls.IsNull(text, isString: column.Type is Ice.StringType))
             return null;
 
         // delta-spark's stringToIcebergPartitionValue takes a binary value's UTF-8 bytes.

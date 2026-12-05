@@ -231,6 +231,12 @@ internal sealed class FileProjection
             return new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null);
         if (Promote(type, expected, data, path) is { } promoted)
             return promoted;
+        if (expected is A.TimestampType { Unit: A.TimeUnit.Microsecond or A.TimeUnit.Nanosecond } to
+            && data.DataType is A.TimestampType { Unit: A.TimeUnit.Millisecond } from
+            && (SameZone(to, from) || !HasLogicalTimestamp(fieldId)))
+        {
+            return FromMillis(expected, data, to.Unit == A.TimeUnit.Microsecond ? 1000 : 1_000_000, path);
+        }
 
         throw new InvalidDataException(
             $"Field '{path}' is {Describe(type)} in the table schema, but the data file holds {Describe(data.DataType)}, " +
@@ -274,14 +280,20 @@ internal sealed class FileProjection
     /// is never written, so a field promoted from one is missing from the file, not read here.
     /// </summary>
     /// <remarks>
-    /// The result keeps the file's validity bitmap and offset; only the values buffer is new, converted for every
+    /// <para>An <c>int</c> is also read from an INT32 column annotated INT(8) or INT(16), which the Parquet reader
+    /// gives as Int8 or Int16, as Java's Parquet readers read it as an int: Delta writes its byte and short columns
+    /// so, and UniForm converts them to <c>int</c> (#1134). A millisecond timestamp column (TIMESTAMP(MILLIS)) is
+    /// read as a timestamp the same way, its values rescaled (see <see cref="FromMillis"/>).</para>
+    /// <para>The result keeps the file's validity bitmap and offset; only the values buffer is new, converted for every
     /// slot up to the offset plus the length. A decimal's values are already 16 bytes (the Parquet reader reads every
-    /// decimal as Decimal128 here), so it only takes the wider type.
+    /// decimal as Decimal128 here), so it only takes the wider type.</para>
     /// </remarks>
     private static ArrayData? Promote(IcebergType type, A.IArrowType expected, ArrayData data, string path) =>
         (type, data.DataType) switch
         {
             (LongType, A.Int32Type) => Widen<int, long>(expected, data, static v => v),
+            (IntegerType, A.Int8Type) => Widen<sbyte, int>(expected, data, static v => v),
+            (IntegerType, A.Int16Type) => Widen<short, int>(expected, data, static v => v),
             (DoubleType, A.FloatType) => Widen<float, double>(expected, data, static v => v),
             (DecimalType to, A.Decimal128Type from) when to.Scale == from.Scale && to.Precision >= from.Precision =>
                 new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null),
@@ -305,6 +317,31 @@ internal sealed class FileProjection
             to[i] = widen(from[i]);
         return new ArrayData(
             expected, data.Length, data.NullCount, data.Offset, [data.Buffers[0].Retain(), new ArrowBuffer(bytes)], [], null);
+    }
+
+    /// <summary>A millisecond timestamp column as microseconds or nanoseconds (<paramref name="factor"/> per
+    /// millisecond); a value the finer unit cannot hold is an error.</summary>
+    private static ArrayData FromMillis(A.IArrowType expected, ArrayData data, long factor, string path)
+    {
+        // Only valid slots are checked: a null slot's garbage must not fail the read.
+        var millis = data.Buffers[1].Span.CastTo<long>();
+        var validity = data.Buffers[0];
+        int end = data.Offset + data.Length;
+        var bytes = new byte[checked(end * sizeof(long))];
+        var values = MemoryMarshal.Cast<byte, long>(bytes.AsSpan());
+        for (int i = data.Offset; i < end; i++)
+        {
+            if (!validity.IsEmpty && !BitUtility.GetBit(validity.Span, i))
+                continue;
+            long ms = millis[i];
+            if (ms > long.MaxValue / factor || ms < long.MinValue / factor)
+                throw new InvalidDataException(
+                    $"Field '{path}' is {Describe(expected)}, which cannot hold the data file's timestamp of {ms} ms " +
+                    "from the epoch.");
+            values[i] = ms * factor;
+        }
+        return new ArrayData(
+            expected, data.Length, data.NullCount, data.Offset, [validity.Retain(), new ArrowBuffer(bytes)], [], null);
     }
 
     private static ArrayData FromDates(A.IArrowType expected, ArrayData data, long unitsPerDay, string path)

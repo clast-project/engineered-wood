@@ -188,12 +188,11 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
         // Schema, partitioning and properties first, so the snapshot below is written against them.
         var updates = new List<Ice.TableUpdate>();
+        ThrowIfPartitionNameTaken(current, schema);
         AddSchemaUpdates(current, schema, updates);
         var spec = PartitionSpec(current, schema, partitionColumns);
         AddSpecUpdates(current, spec, updates);
-        var changed = ChangedProperties(current.Properties, properties);
-        if (changed.Count > 0)
-            updates.Add(new Ice.TableUpdate.SetProperties(changed));
+        AddPropertyUpdates(current.Properties, properties, updates);
         var metadata = updates.Count > 0 ? new Ice.TableCommit([], updates).Apply(current) : current;
         var defaultSpec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
 
@@ -286,6 +285,33 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     }
 
     // ── Schema ──
+
+    /// <summary>
+    /// Refuses a schema in which a column has the name of a partition field (of any spec, current or historical) whose
+    /// source is another column still in the schema: a partition column renamed, then its old name given to a new
+    /// column. Iceberg checks every spec's names against the current schema, as Java does when it re-binds them, and a
+    /// spec cannot be changed once written, so no Iceberg table can follow this Delta schema. delta-spark names its
+    /// identity fields after their columns as well, and its Iceberg refuses the same schema.
+    /// </summary>
+    private static void ThrowIfPartitionNameTaken(Ice.TableMetadata current, IcebergSchemaConversion schema)
+    {
+        var ids = new HashSet<int>(schema.Fields.Select(f => f.Id));
+        foreach (var spec in current.PartitionSpecs)
+        {
+            foreach (var field in spec.Fields)
+            {
+                if (schema.TryGetTopLevel(field.Name, out var column) && column.Id != field.SourceId
+                    && ids.Contains(field.SourceId))
+                {
+                    throw new NotSupportedException(
+                        $"Column '{field.Name}' (field id {column.Id}) has the name of partition field '{field.Name}' of " +
+                        $"Iceberg partition spec {spec.SpecId}, whose source is another column (field id " +
+                        $"{field.SourceId}). Iceberg cannot rename a partition field once a spec is written, so it " +
+                        "cannot take this schema; the Iceberg table stays at the last version converted.");
+                }
+            }
+        }
+    }
 
     private static void AddSchemaUpdates(
         Ice.TableMetadata current, IcebergSchemaConversion schema, List<Ice.TableUpdate> updates)
@@ -456,8 +482,13 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         return null;
     }
 
-    private static Dictionary<string, string> ChangedProperties(
-        IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> wanted)
+    /// <summary>
+    /// The updates that set <paramref name="wanted"/>: the properties that differ, and the removal of a
+    /// <c>delta-timestamp</c> the version being converted has none for, so that it does not carry the previous
+    /// version's commit time.
+    /// </summary>
+    internal static void AddPropertyUpdates(
+        IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> wanted, List<Ice.TableUpdate> updates)
     {
         var changed = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entry in wanted)
@@ -465,16 +496,39 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             if (!current.TryGetValue(entry.Key, out string? value) || value != entry.Value)
                 changed[entry.Key] = entry.Value;
         }
-        return changed;
+        if (changed.Count > 0)
+            updates.Add(new Ice.TableUpdate.SetProperties(changed));
+        if (!wanted.ContainsKey(DeltaTimestampProperty) && current.ContainsKey(DeltaTimestampProperty))
+            updates.Add(new Ice.TableUpdate.RemoveProperties([DeltaTimestampProperty]));
     }
 
     // ── Files ──
 
-    /// <summary>The absolute location an <c>add</c> path names, as Iceberg records it.</summary>
-    private string DataFileLocation(string path) =>
-        DeltaFileLocator.IsAbsolute(path)
-            ? DeltaFileLocator.AbsoluteLocation(path).ToString()
-            : _location.Combine(DeltaPath.Decode(path)).ToString();
+    /// <summary>
+    /// The absolute location an <c>add</c> path names, as Iceberg records it: decoded, since Iceberg paths are not
+    /// percent-encoded (an Iceberg reader takes <c>x%20y.parquet</c> as those nine characters).
+    /// </summary>
+    private string DataFileLocation(string path) => DataFileLocation(_location, path);
+
+    internal static string DataFileLocation(StorageLocation table, string path)
+    {
+        if (!DeltaFileLocator.IsAbsolute(path))
+            return table.Combine(DeltaPath.Decode(path)).ToString();
+
+        // A StorageLocation parsed from a percent-encoded URI compares by its decoded segments but prints as given,
+        // so the decoded text is rebuilt from its segments: under the table, in the table's spelling.
+        var location = DeltaFileLocator.AbsoluteLocation(path);
+        if (location.IsUnder(table))
+            return table.Combine(location.RelativeTo(table)).ToString();
+        if (location.IsFile)
+            return location.LocalPath!;
+
+        // Elsewhere (a shallow clone's source file), from the root of its scheme and authority.
+        int colon = path.IndexOf(':');
+        int pathStart = string.CompareOrdinal(path, colon, "://", 0, 3) == 0 ? path.IndexOf('/', colon + 3) : colon + 1;
+        var root = StorageLocation.Parse(pathStart < 0 ? path : path.Substring(0, pathStart));
+        return root.Combine(location.RelativeTo(root)).ToString();
+    }
 
     /// <summary>The data files the current Iceberg snapshot lists.</summary>
     private async ValueTask<HashSet<string>> ListedDataFilesAsync(

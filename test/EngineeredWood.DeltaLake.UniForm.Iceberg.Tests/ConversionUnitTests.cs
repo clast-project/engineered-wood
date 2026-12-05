@@ -160,10 +160,90 @@ public class ConversionUnitTests
     }
 
     [Fact]
+    public void TheHiveDefaultPartition_IsNull_ExceptForAString()
+    {
+        const string hive = "__HIVE_DEFAULT_PARTITION__";
+        Assert.Null(IcebergDataFileConversion.PartitionValue(hive, Column(Ice.IcebergType.Long, "long"), "f"));
+        Assert.Null(IcebergDataFileConversion.PartitionValue(hive, Column(Ice.IcebergType.Date, "date"), "f"));
+        Assert.Equal(hive, IcebergDataFileConversion.PartitionValue(hive, Column(Ice.IcebergType.String, "string"), "f"));
+    }
+
+    [Theory]
+    [InlineData("col-p", "col-q")] // the spec: physical names
+    [InlineData("p", "q")]         // engineered-wood commits before 2026-07: logical names
+    public async Task PartitionValues_AreFound_KeyedEitherWay(string pKey, string qKey)
+    {
+        var schema = IcebergSchemaConversion.Convert(
+            new Delta.StructType { Fields = [Field("p", P("long"), 1), Field("q", P("string"), 2)] },
+            Delta.ColumnMappingMode.Name);
+        var spec = new Ice.PartitionSpec(0,
+        [
+            new Ice.PartitionField(1, 1000, "p", Ice.Transform.Identity),
+            new Ice.PartitionField(2, 1001, "q", Ice.Transform.Identity),
+        ]);
+        var add = new EngineeredWood.DeltaLake.Actions.AddFile
+        {
+            Path = "f.parquet",
+            PartitionValues = new Dictionary<string, string> { [pKey] = "7", [qKey] = "x" },
+            Size = 1,
+            ModificationTime = 0,
+            DataChange = true,
+            Stats = """{"numRecords":1}""",
+        };
+
+        var file = await IcebergDataFileConversion.ConvertAsync(
+            add, "s3://b/t/f.parquet", schema, spec, ["p", "q"], new EngineeredWood.IO.StorageResolver(), default);
+
+        Assert.Equal(new object?[] { 7L, "x" }, file.Partition!.Values.Select(v => v.Value));
+    }
+
+    [Fact]
     public void APartitionValue_ThatIsNotOfItsType_IsRefused()
     {
         Assert.Throws<FormatException>(() =>
             IcebergDataFileConversion.PartitionValue("x", Column(Ice.IcebergType.Long, "long"), "f"));
+    }
+
+    // ── Locations ──
+
+    [Theory]
+    [InlineData("x%20y.parquet", "s3://b/t/x y.parquet")]
+    [InlineData("d=a%25b/x.parquet", "s3://b/t/d=a%b/x.parquet")]
+    [InlineData("s3://b/t/x%20y.parquet", "s3://b/t/x y.parquet")]
+    [InlineData("s3://b/t/a%25b.parquet", "s3://b/t/a%b.parquet")]
+    [InlineData("s3://other/src/x%20y.parquet", "s3://other/src/x y.parquet")]
+    public void DataFileLocations_AreDecoded(string deltaPath, string expected)
+    {
+        Assert.Equal(expected, IcebergUniversalFormatConverter.DataFileLocation(
+            EngineeredWood.IO.StorageLocation.Parse("s3://b/t"), deltaPath));
+    }
+
+    [Fact]
+    public void ALocalAbsolutePath_IsDecoded_InTheTablesSpelling()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "uniform-paths");
+        var table = EngineeredWood.IO.StorageLocation.Parse(root);
+        string uri = new Uri(Path.Combine(root, "x y%.parquet")).AbsoluteUri;
+        Assert.Contains("%20", uri);
+        Assert.Equal(table.Combine("x y%.parquet").ToString(), IcebergUniversalFormatConverter.DataFileLocation(table, uri));
+    }
+
+    // ── Properties ──
+
+    [Fact]
+    public void AVersionWithoutACommitTime_DropsThePreviousOne()
+    {
+        var current = new Dictionary<string, string> { ["delta-version"] = "1", ["delta-timestamp"] = "1000" };
+        var updates = new List<Ice.TableUpdate>();
+        IcebergUniversalFormatConverter.AddPropertyUpdates(current, new Dictionary<string, string> { ["delta-version"] = "2" }, updates);
+
+        Assert.Equal(2, updates.Count);
+        Assert.Equal("2", Assert.IsType<Ice.TableUpdate.SetProperties>(updates[0]).Updates["delta-version"]);
+        Assert.Equal(["delta-timestamp"], Assert.IsType<Ice.TableUpdate.RemoveProperties>(updates[1]).Removals);
+
+        updates.Clear();
+        IcebergUniversalFormatConverter.AddPropertyUpdates(current, current, updates);
+        Assert.Empty(updates);
     }
 
     // ── The schema ──

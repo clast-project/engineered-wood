@@ -485,6 +485,11 @@ It differs from delta-spark 4.4.1 in these ways:
   Iceberg table keeps its `table-uuid` and history, as Iceberg's own REPLACE
   does, so after one the two ids differ. An Iceberg table at the location
   that no conversion wrote (no `delta-version`) is reported and left alone.
+- Renaming a partition column and then giving its old name to another column
+  stops the conversion, with a clear error: Iceberg checks the name of every
+  partition field, in old specs too, against the current schema, and a spec
+  cannot change once written. delta-spark names its partition fields the same
+  way, and its Iceberg library refuses the same schema.
 - `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
   timestamp; delta-spark uses the commit file's modification time when there
   is no in-commit timestamp.
