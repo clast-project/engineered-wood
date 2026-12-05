@@ -251,6 +251,28 @@ public sealed class RowDelta : SnapshotProducer
         return this;
     }
 
+    /// <summary>
+    /// Commits the snapshot under <paramref name="snapshotId"/> instead of a random id. An attempt is refused with
+    /// <see cref="CommitValidationException"/> if the table already holds a snapshot with that id.
+    /// </summary>
+    public RowDelta UseSnapshotId(long snapshotId)
+    {
+        SetSnapshotId(snapshotId);
+        return this;
+    }
+
+    /// <summary>
+    /// Commits the snapshot at sequence number <paramref name="sequenceNumber"/> instead of the table's
+    /// <c>last-sequence-number</c> + 1. It must be above the table's last sequence number (or 0, for a first snapshot
+    /// of a table at 0 that adds no delete files), in format version 2 or later; otherwise an attempt is refused with
+    /// <see cref="CommitValidationException"/>, which is not retried.
+    /// </summary>
+    public RowDelta UseSequenceNumber(long sequenceNumber)
+    {
+        SetSequenceNumber(sequenceNumber);
+        return this;
+    }
+
     /// <summary>Sets a property in the snapshot's summary.</summary>
     public RowDelta Set(string property, string value)
     {

@@ -65,6 +65,7 @@ public abstract class SnapshotProducer
     private readonly Dictionary<(string Path, long? FirstRowId), ManifestRead> _reads = [];
     private readonly Dictionary<(string Path, long? FirstRowId, string Dropped), Rewrite> _rewrites = [];
     private long? _snapshotId;
+    private long? _sequenceNumber;
     private int? _specId;
     private string? _tableUuid;
     private TableMetadata? _base;
@@ -82,8 +83,17 @@ public abstract class SnapshotProducer
     /// <summary>The branch the snapshot is committed to; <c>main</c> unless set.</summary>
     public string TargetBranch { get; private set; } = SnapshotRefs.MainBranch;
 
-    /// <summary>The id of the snapshot this change commits. It is chosen once, and kept by every attempt.</summary>
+    /// <summary>
+    /// The id of the snapshot this change commits: the one given to <c>UseSnapshotId</c>, or else one chosen at random.
+    /// It is chosen once, and kept by every attempt.
+    /// </summary>
     public long SnapshotId => _snapshotId ??= SnapshotIdFactory.Generate();
+
+    /// <summary>
+    /// The sequence number given to <c>UseSequenceNumber</c>, or null when each attempt takes the table's
+    /// <c>last-sequence-number</c> + 1.
+    /// </summary>
+    public long? SequenceNumber => _sequenceNumber;
 
     /// <summary>The snapshot's <c>operation</c>, which depends on what the change adds and removes.</summary>
     private protected abstract string Operation { get; }
@@ -171,6 +181,38 @@ public abstract class SnapshotProducer
         _base = table;
     }
 
+    /// <summary>
+    /// Commits the snapshot under <paramref name="snapshotId"/> instead of a random id. For a writer that derives its
+    /// snapshot ids from something else (a converter mapping another format's versions, say); an attempt is refused
+    /// with <see cref="CommitValidationException"/> if the table already holds a snapshot with that id.
+    /// </summary>
+    private protected void SetSnapshotId(long snapshotId)
+    {
+        ThrowIfApplied();
+        if (snapshotId <= 0)
+            throw new ArgumentOutOfRangeException(nameof(snapshotId), snapshotId,
+                "A snapshot id must be positive (Iceberg Java refuses one that is not).");
+        _snapshotId = snapshotId;
+    }
+
+    /// <summary>
+    /// <para>Commits the snapshot at sequence number <paramref name="sequenceNumber"/> instead of the table's
+    /// <c>last-sequence-number</c> + 1, for a writer that keeps the sequence numbers in step with something else (a
+    /// converter mapping another format's versions, say). Every attempt keeps it.</para>
+    /// <para>An attempt is refused with <see cref="CommitValidationException"/>, which is not retried, when the table is
+    /// format version 1 (which has no sequence numbers), or when <paramref name="sequenceNumber"/> is not above the
+    /// table's <c>last-sequence-number</c>: every snapshot's must be. The one exception is 0, on a table with no
+    /// snapshot and a last sequence number of 0, whose first snapshot it may number if that adds no delete files. A
+    /// snapshot numbered <see cref="long.MaxValue"/> leaves no number for the next one, which is then refused.</para>
+    /// </summary>
+    private protected void SetSequenceNumber(long sequenceNumber)
+    {
+        ThrowIfApplied();
+        if (sequenceNumber < 0)
+            throw new ArgumentOutOfRangeException(nameof(sequenceNumber), sequenceNumber, "A sequence number cannot be negative.");
+        _sequenceNumber = sequenceNumber;
+    }
+
     private protected void SetProperty(string key, string value)
     {
         ThrowIfApplied();
@@ -217,8 +259,11 @@ public abstract class SnapshotProducer
         }
 
         var parent = BranchHead(current);
-        long sequenceNumber = current.FormatVersion > 1 ? current.LastSequenceNumber + 1 : 0;
+        long sequenceNumber = SequenceNumberFor(current);
         long snapshotId = SnapshotId;
+        if (_snapshotId is { } chosen && current.Snapshots.Any(s => s.SnapshotId == chosen))
+            throw new CommitValidationException(
+                $"Cannot commit snapshot {chosen} to table {current.TableUuid}: the table already holds a snapshot with that id.");
         string metadataDir = MetadataDirectory(current);
 
         var baseManifests = parent is null
@@ -359,6 +404,32 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
+    /// The sequence number an attempt on <paramref name="current"/> commits at: the one the change was given, if it may
+    /// be (see <see cref="SetSequenceNumber"/>), else the table's last + 1 (or 0 in format version 1).
+    /// </summary>
+    private long SequenceNumberFor(TableMetadata current)
+    {
+        if (_sequenceNumber is not { } chosen)
+            return current.FormatVersion > 1 ? current.NextSequenceNumber() : 0;
+        if (current.FormatVersion < 2)
+            throw new CommitValidationException(
+                $"Cannot commit at sequence number {chosen}: table {current.TableUuid} is format version 1, which has no " +
+                "sequence numbers.");
+        bool first = chosen == 0 && current.LastSequenceNumber == 0 && current.Snapshots.Count == 0;
+        // Sequence number 0 is otherwise only a v1 file's, and never a delete file's: conflict checks over the whole
+        // history read only what is above 0, as Iceberg Java's do, so a delete numbered 0 would escape them.
+        if (chosen == 0 && AddedDeleteFiles.Count > 0)
+            throw new CommitValidationException(
+                $"Cannot commit delete files at sequence number 0 to table {current.TableUuid}: 0 is the sequence " +
+                "number of files from before sequence numbers, which conflict checks do not read; number the snapshot 1 or above.");
+        if (chosen <= current.LastSequenceNumber && !first)
+            throw new CommitValidationException(
+                $"Cannot commit at sequence number {chosen}: table {current.TableUuid}'s last sequence number is " +
+                $"{current.LastSequenceNumber}, and a new snapshot's must be above it.");
+        return chosen;
+    }
+
+    /// <summary>
     /// Commits this change to <paramref name="identifier"/> in <paramref name="catalog"/>, retrying after a
     /// concurrent commit as <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> does.
     /// </summary>
@@ -368,6 +439,18 @@ public abstract class SnapshotProducer
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
         return catalog.CommitWithRetryAsync(identifier, ApplyAsync, options, ct);
+    }
+
+    /// <summary>
+    /// Commits this change to the table at <paramref name="location"/> in <paramref name="tables"/>, retrying after a
+    /// concurrent commit as <see cref="FileSystemTables.CommitWithRetryAsync"/> does.
+    /// </summary>
+    /// <returns>The committed table.</returns>
+    public Task<Table> CommitAsync(
+        FileSystemTables tables, string location, CommitRetryOptions? options = null, CancellationToken ct = default)
+    {
+        if (tables is null) throw new ArgumentNullException(nameof(tables));
+        return tables.CommitWithRetryAsync(location, ApplyAsync, options, ct);
     }
 
     /// <summary>

@@ -92,11 +92,12 @@ public static class TimeTravel
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var newSnapshotId = SnapshotIdFactory.Generate();
+        long sequenceNumber = metadata.NextSequenceNumber();
 
         var cherryPicked = new Snapshot(
             SnapshotId: newSnapshotId,
             ParentSnapshotId: metadata.CurrentSnapshotId,
-            SequenceNumber: metadata.LastSequenceNumber + 1,
+            SequenceNumber: sequenceNumber,
             TimestampMs: now,
             ManifestList: snapshot.ManifestList,
             Summary: CherryPickSummary(snapshot.Summary, snapshotId),
@@ -113,7 +114,7 @@ public static class TimeTravel
         // The new snapshot goes on main, which makes it current and logs it at the snapshot's timestamp.
         return SetMain(metadata with
         {
-            LastSequenceNumber = metadata.LastSequenceNumber + 1,
+            LastSequenceNumber = sequenceNumber,
             LastUpdatedMs = now,
             Snapshots = snapshots,
         }, newSnapshotId, now);

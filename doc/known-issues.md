@@ -1106,7 +1106,9 @@ implemented.
 
 **Catalogs.** `FileSystemCatalog`, `InMemoryCatalog` and an Iceberg REST client
 (`EngineeredWood.Iceberg.Rest`; see above). No Glue, Hive or
-JDBC catalog of its own.
+JDBC catalog of its own. `FileSystemTables` keeps a table at any location,
+by path, as Iceberg Java's `HadoopTables` does (#1128); it shares
+`FileSystemCatalog`'s layout and commit code.
 
 **Delete files are not applied.** `TableScan` attaches to each
 `FileScanTask` the deletes that apply to its data file (by sequence number,
@@ -1173,8 +1175,8 @@ refused (`UnsupportedTableFeatureException`) by scans and commits.
 it fails with `CommitFailedException` when the table moved on after
 `baseTable` was loaded. `CatalogCommitExtensions.CommitWithRetryAsync`
 reloads and re-applies the change, with Iceberg Java's `commit.retry.*`
-limits. `FileSystemCatalog` commits by creating `v<N+1>.metadata.json` with
-an atomic create-if-absent. `version-hint.text` is only a hint: loads walk
+limits. `FileSystemCatalog` and `FileSystemTables` commit by creating
+`v<N+1>.metadata.json` with an atomic create-if-absent. `version-hint.text` is only a hint: loads walk
 past a stale one and fall back to listing when it is missing or
 unreadable. Gaps:
 
