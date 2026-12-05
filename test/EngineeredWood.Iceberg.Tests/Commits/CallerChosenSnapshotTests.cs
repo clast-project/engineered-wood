@@ -125,6 +125,48 @@ public class CallerChosenSnapshotTests : IDisposable
         Assert.Equal(1, Current(table.Metadata).SequenceNumber);
     }
 
+    [Fact]
+    public async Task SequenceNumberZero_IsRefusedForASnapshotThatAddsDeleteFiles()
+    {
+        // Conflict checks over the whole history read only sequence numbers above 0 (a v1 file's), as Iceberg Java's
+        // do, so a delete numbered 0 would escape a later overwrite's ValidateNoConflictingDeletes.
+        var (catalog, _) = await CreateAsync();
+        var data = File("a");
+        var delete = new DataFile
+        {
+            Content = FileContent.PositionDeletes,
+            FilePath = "s3://bucket/db/t/data/pos-a.parquet",
+            FileFormat = FileFormat.Parquet,
+            RecordCount = 2,
+            FileSizeInBytes = 600,
+            ReferencedDataFile = data.FilePath,
+        };
+
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new RowDelta(_resolver).AddRows(data).AddDeletes(delete).UseSequenceNumber(0).CommitAsync(catalog, _id));
+        Assert.Contains("delete files at sequence number 0", ex.Message);
+        Assert.Empty((await catalog.LoadTableAsync(_id)).Metadata.Snapshots);
+
+        // Numbered 1, it commits.
+        var table = await new RowDelta(_resolver).AddRows(data).AddDeletes(delete).UseSequenceNumber(1).CommitAsync(catalog, _id);
+        Assert.Equal(1, Current(table.Metadata).SequenceNumber);
+    }
+
+    [Fact]
+    public async Task AfterSequenceNumberMaxValue_NoSnapshotCanBeAdded_RatherThanOverflowing()
+    {
+        var (catalog, _) = await CreateAsync();
+        var table = await new AppendFiles(_resolver).AppendFile(File("a")).UseSequenceNumber(long.MaxValue).CommitAsync(catalog, _id);
+        Assert.Equal(long.MaxValue, table.Metadata.LastSequenceNumber);
+
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new AppendFiles(_resolver).AppendFile(File("b")).CommitAsync(catalog, _id));
+        Assert.Contains("no sequence number is left", ex.Message);
+        Assert.Throws<CommitValidationException>(() =>
+            TimeTravel.CherryPick(table.Metadata, table.Metadata.CurrentSnapshotId!.Value));
+        Assert.Single((await catalog.LoadTableAsync(_id)).Metadata.Snapshots);
+    }
+
     [Theory]
     [InlineData(3L)]
     [InlineData(2L)]

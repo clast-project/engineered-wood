@@ -202,7 +202,8 @@ public abstract class SnapshotProducer
     /// <para>An attempt is refused with <see cref="CommitValidationException"/>, which is not retried, when the table is
     /// format version 1 (which has no sequence numbers), or when <paramref name="sequenceNumber"/> is not above the
     /// table's <c>last-sequence-number</c>: every snapshot's must be. The one exception is 0, on a table with no
-    /// snapshot and a last sequence number of 0, whose first snapshot it may number.</para>
+    /// snapshot and a last sequence number of 0, whose first snapshot it may number if that adds no delete files. A
+    /// snapshot numbered <see cref="long.MaxValue"/> leaves no number for the next one, which is then refused.</para>
     /// </summary>
     private protected void SetSequenceNumber(long sequenceNumber)
     {
@@ -409,12 +410,18 @@ public abstract class SnapshotProducer
     private long SequenceNumberFor(TableMetadata current)
     {
         if (_sequenceNumber is not { } chosen)
-            return current.FormatVersion > 1 ? current.LastSequenceNumber + 1 : 0;
+            return current.FormatVersion > 1 ? current.NextSequenceNumber() : 0;
         if (current.FormatVersion < 2)
             throw new CommitValidationException(
                 $"Cannot commit at sequence number {chosen}: table {current.TableUuid} is format version 1, which has no " +
                 "sequence numbers.");
         bool first = chosen == 0 && current.LastSequenceNumber == 0 && current.Snapshots.Count == 0;
+        // Sequence number 0 is otherwise only a v1 file's, and never a delete file's: conflict checks over the whole
+        // history read only what is above 0, as Iceberg Java's do, so a delete numbered 0 would escape them.
+        if (chosen == 0 && AddedDeleteFiles.Count > 0)
+            throw new CommitValidationException(
+                $"Cannot commit delete files at sequence number 0 to table {current.TableUuid}: 0 is the sequence " +
+                "number of files from before sequence numbers, which conflict checks do not read; number the snapshot 1 or above.");
         if (chosen <= current.LastSequenceNumber && !first)
             throw new CommitValidationException(
                 $"Cannot commit at sequence number {chosen}: table {current.TableUuid}'s last sequence number is " +

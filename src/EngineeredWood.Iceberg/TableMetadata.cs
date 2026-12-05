@@ -228,6 +228,18 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// <summary>The highest sequence number assigned to any snapshot in this table.</summary>
     public long LastSequenceNumber { get; init; }
 
+    /// <summary>
+    /// The sequence number a new snapshot takes: <see cref="LastSequenceNumber"/> + 1. A caller may number a snapshot
+    /// itself (<c>UseSequenceNumber</c>), up to <see cref="long.MaxValue"/>, after which there is none to take.
+    /// </summary>
+    /// <exception cref="CommitValidationException">The last sequence number is <see cref="long.MaxValue"/>.</exception>
+    internal long NextSequenceNumber() =>
+        LastSequenceNumber < long.MaxValue
+            ? LastSequenceNumber + 1
+            : throw new CommitValidationException(
+                $"Cannot add a snapshot to table {TableUuid}: its last sequence number is {long.MaxValue}, the largest " +
+                "there is, so no sequence number is left for a new one.");
+
     /// <summary>Timestamp in milliseconds from epoch when this metadata was last updated.</summary>
     public required long LastUpdatedMs { get; init; }
 

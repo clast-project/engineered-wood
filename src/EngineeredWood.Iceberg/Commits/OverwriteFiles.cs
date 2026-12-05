@@ -208,8 +208,8 @@ public sealed class OverwriteFiles : SnapshotProducer
 
     /// <summary>
     /// Commits the snapshot at sequence number <paramref name="sequenceNumber"/> instead of the table's
-    /// <c>last-sequence-number</c> + 1. It must be above the table's last sequence number (or 0, for the first snapshot
-    /// of a table at 0), in format version 2 or later; otherwise an attempt is refused with
+    /// <c>last-sequence-number</c> + 1. It must be above the table's last sequence number (or 0, for a first snapshot
+    /// of a table at 0 that adds no delete files), in format version 2 or later; otherwise an attempt is refused with
     /// <see cref="CommitValidationException"/>, which is not retried.
     /// </summary>
     public OverwriteFiles UseSequenceNumber(long sequenceNumber)
