@@ -21,7 +21,8 @@ namespace EngineeredWood.DeltaLake.Log;
 /// found nothing it depended on had moved.</para>
 ///
 /// <para><b>What it owns.</b> Protocol gating before the first write, the retry loop, the conflict verdict,
-/// the post-commit snapshot refresh, the version checksum, and checkpoint-on-interval. What it deliberately
+/// the post-commit snapshot refresh, the version checksum, the registered UniForm converters, and
+/// checkpoint-on-interval. What it deliberately
 /// does NOT own is the meaning of the actions: it never inspects them beyond handing them to the log, so a
 /// caller with a data plane of its own — its own parquet, its own statistics, its own deletion vectors —
 /// can use this without bringing one along.</para>
@@ -49,6 +50,7 @@ public sealed class LogCommitter
     {
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _options = options ?? LogCommitOptions.Default;
+        UniversalFormatConversion.ValidateConverters(_options.UniversalFormatConverters, nameof(options));
         if (_options.CheckpointInterval > 0)
             _checkpointWriter = _options.CheckpointWriter ?? new CheckpointWriter(log.FileSystem);
         if (_options.WriteVersionChecksums)
@@ -160,6 +162,12 @@ public sealed class LogCommitter
                             onFailure, PostCommitMaintenanceStep.VersionChecksum, snapshot.Version, ex),
                         cancellationToken).ConfigureAwait(false);
                 }
+
+                // UniForm next, before the checkpoint: its readers are waiting on it, and the checkpoint block
+                // below returns early on a failure. Reports rather than throws, as the checksum does.
+                await UniversalFormatConversion.RunAsync(
+                    _options.UniversalFormatConverters, _log, attemptVersion, snapshot, onFailure,
+                    cancellationToken).ConfigureAwait(false);
 
                 if (request.WriteCheckpointOnInterval
                     && _checkpointWriter is not null
