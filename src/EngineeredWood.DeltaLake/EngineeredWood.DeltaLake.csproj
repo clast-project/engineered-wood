@@ -28,6 +28,9 @@
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Table.Tests" />
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.Benchmarks" />
+    <!-- UniForm's Iceberg converter decodes statistics and partition values exactly as the Delta reader does. -->
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.UniForm.Iceberg" />
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.UniForm.Iceberg.Tests" />
   </ItemGroup>
 
   <ItemGroup>

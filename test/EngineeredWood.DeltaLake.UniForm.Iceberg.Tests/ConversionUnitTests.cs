@@ -1,0 +1,281 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests;
+
+using System.Buffers.Binary;
+using System.Numerics;
+using EngineeredWood.Expressions;
+using Delta = global::EngineeredWood.DeltaLake.Schema;
+using Ice = global::EngineeredWood.Iceberg;
+
+/// <summary>The pieces of the conversion that need no table: snapshot ids, bounds, partition values, the schema.</summary>
+public class ConversionUnitTests
+{
+    // ── Snapshot ids ──
+
+    [Fact]
+    public void SnapshotId_IsDeltaSparksHashOfTheVersionAndTheLow20BitsOfTheTableId()
+    {
+        // Java: ((v << 20 | uuid.getLeastSignificantBits() & 0xFFFFF) * 11400714819323198485 mod 2^64) & Long.MAX.
+        var id = Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f3a2b1c");
+        BigInteger low = 0xa2b1c; // the last five hex digits of the canonical form
+        foreach (long version in new long[] { 0, 1, 2, 17, 1_000_000, IcebergSnapshotIds.MaxVersion })
+        {
+            var expected = ((new BigInteger(version) << 20 | low) * BigInteger.Parse("11400714819323198485")
+                            % BigInteger.Pow(2, 64)) & long.MaxValue;
+            Assert.Equal((long)expected, IcebergSnapshotIds.For(version, id));
+        }
+
+        Assert.Equal(2177342782468422677L, IcebergSnapshotIds.For(0, Guid.Parse("00000000-0000-0000-0000-000000000001")));
+    }
+
+    [Fact]
+    public void SnapshotId_IsNoneWhereTheHashHasNone()
+    {
+        var id = Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f3a2b1c");
+        Assert.Null(IcebergSnapshotIds.For(IcebergSnapshotIds.MaxVersion + 1, id));
+        Assert.Null(IcebergSnapshotIds.For(-1, id));
+        // Version 0 of a table whose id ends in 00000 hashes to 0, which is no snapshot id.
+        Assert.Null(IcebergSnapshotIds.For(0, Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f300000")));
+    }
+
+    [Fact]
+    public void SnapshotIds_OfOneTable_AreDistinctAcrossVersions()
+    {
+        var id = Guid.NewGuid();
+        var ids = Enumerable.Range(0, 10_000).Select(v => IcebergSnapshotIds.For(v, id)).ToList();
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    // ── Bounds ──
+
+    private static long Micros(byte[]? bytes) => BinaryPrimitives.ReadInt64LittleEndian(Assert.IsType<byte[]>(bytes));
+
+    private static long MicrosOf(DateTimeOffset ts) => (ts.UtcTicks - new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks) / 10;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATimestampMaximum_OnAMillisecond_IsRaisedTo999Microseconds(bool withZone)
+    {
+        var type = withZone ? Ice.IcebergType.Timestamptz : Ice.IcebergType.Timestamp;
+        var ts = new DateTimeOffset(2024, 1, 2, 3, 4, 5, 123, TimeSpan.Zero);
+
+        Assert.Equal(MicrosOf(ts) + 999, Micros(IcebergDataFileConversion.Bound(type, LiteralValue.Of(ts), upper: true)));
+        Assert.Equal(MicrosOf(ts), Micros(IcebergDataFileConversion.Bound(type, LiteralValue.Of(ts), upper: false)));
+    }
+
+    [Fact]
+    public void ATimestampMaximum_WithMicrosecondsOfItsOwn_WasNotTruncated_AndIsKept()
+    {
+        var ts = new DateTimeOffset(2024, 1, 2, 3, 4, 5, 123, TimeSpan.Zero).AddTicks(4560);
+        Assert.Equal(MicrosOf(ts),
+            Micros(IcebergDataFileConversion.Bound(Ice.IcebergType.Timestamptz, LiteralValue.Of(ts), upper: true)));
+    }
+
+    [Fact]
+    public void ATimestampMaximum_InTheLastMillisecond_IsRaisedWithinRange()
+    {
+        var last = new DateTimeOffset(DateTimeOffset.MaxValue.UtcTicks - DateTimeOffset.MaxValue.UtcTicks % 10_000, TimeSpan.Zero);
+        Assert.Equal(MicrosOf(DateTimeOffset.MaxValue),
+            Micros(IcebergDataFileConversion.Bound(Ice.IcebergType.Timestamptz, LiteralValue.Of(last), upper: true)));
+    }
+
+    [Fact]
+    public void ANaNBound_IsDropped()
+    {
+        Assert.Null(IcebergDataFileConversion.Bound(Ice.IcebergType.Double, LiteralValue.Of(double.NaN), upper: true));
+        Assert.Null(IcebergDataFileConversion.Bound(Ice.IcebergType.Float, LiteralValue.Of(float.NaN), upper: false));
+    }
+
+    [Fact]
+    public void AZeroBound_IsWidenedToCoverBothZeros()
+    {
+        // Iceberg orders -0.0 below +0.0; Delta's statistics do not tell them apart.
+        long Bits(byte[]? b) => BinaryPrimitives.ReadInt64LittleEndian(Assert.IsType<byte[]>(b));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0d),
+            Bits(IcebergDataFileConversion.Bound(Ice.IcebergType.Double, LiteralValue.Of(0d), upper: false)));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(0d),
+            Bits(IcebergDataFileConversion.Bound(Ice.IcebergType.Double, LiteralValue.Of(-0d), upper: true)));
+
+        int FBits(byte[]? b) => BinaryPrimitives.ReadInt32LittleEndian(Assert.IsType<byte[]>(b));
+        Assert.Equal(BitConverter.ToInt32(BitConverter.GetBytes(-0f), 0),
+            FBits(IcebergDataFileConversion.Bound(Ice.IcebergType.Float, LiteralValue.Of(0f), upper: false)));
+    }
+
+    [Fact]
+    public void ALongBound_IsWritten_WhichDeltaSparkLeavesOut()
+    {
+        var bytes = IcebergDataFileConversion.Bound(Ice.IcebergType.Long, LiteralValue.Of(long.MinValue), upper: false);
+        Assert.Equal(long.MinValue, BinaryPrimitives.ReadInt64LittleEndian(Assert.IsType<byte[]>(bytes)));
+    }
+
+    [Fact]
+    public void AStringBound_PassesThrough()
+    {
+        // delta-spark's truncated maximum ends in U+10FFFF (or U+007F): already above every string with its prefix.
+        string max = "abc\U0010FFFF";
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(max),
+            IcebergDataFileConversion.Bound(Ice.IcebergType.String, LiteralValue.Of(max), upper: true));
+    }
+
+    [Fact]
+    public void ABound_ItsTypeCannotHold_IsLeftOut()
+    {
+        Assert.Null(IcebergDataFileConversion.Bound(
+            Ice.IcebergType.Decimal(3, 2), LiteralValue.HighPrecisionDecimalOf(123456, 2), upper: true));
+        Assert.Null(IcebergDataFileConversion.Bound(Ice.IcebergType.String, LiteralValue.Of("a\uD800"), upper: true));
+        Assert.Null(IcebergDataFileConversion.Bound(Ice.IcebergType.Binary, LiteralValue.Of(new byte[] { 1 }), upper: true));
+    }
+
+    // ── Partition values ──
+
+    private static IcebergSchemaConversion.Column Column(Ice.IcebergType type, string deltaType) =>
+        new(1, "p", "col-p", type, deltaType);
+
+    [Fact]
+    public void PartitionValues_TakeIcebergsPhysicalForm()
+    {
+        Assert.Equal(19724, IcebergDataFileConversion.PartitionValue("2024-01-02", Column(Ice.IcebergType.Date, "date"), "f"));
+        var ts = new DateTimeOffset(2024, 1, 2, 3, 4, 5, TimeSpan.Zero).AddTicks(1_234_560);
+        Assert.Equal(MicrosOf(ts), IcebergDataFileConversion.PartitionValue(
+            "2024-01-02 03:04:05.123456", Column(Ice.IcebergType.Timestamptz, "timestamp"), "f"));
+        Assert.Equal(new BigInteger(150), IcebergDataFileConversion.PartitionValue(
+            "1.50", Column(Ice.IcebergType.Decimal(5, 2), "decimal(5,2)"), "f"));
+        Assert.Equal(-7, IcebergDataFileConversion.PartitionValue("-7", Column(Ice.IcebergType.Int, "short"), "f"));
+        Assert.Equal(7L, IcebergDataFileConversion.PartitionValue("7", Column(Ice.IcebergType.Long, "long"), "f"));
+        Assert.Equal("x y", IcebergDataFileConversion.PartitionValue("x y", Column(Ice.IcebergType.String, "string"), "f"));
+        Assert.Equal(true, IcebergDataFileConversion.PartitionValue("true", Column(Ice.IcebergType.Boolean, "boolean"), "f"));
+        Assert.Equal(new byte[] { 0x61, 0xC3, 0xA9 },
+            IcebergDataFileConversion.PartitionValue("a\u00e9", Column(Ice.IcebergType.Binary, "binary"), "f"));
+    }
+
+    [Fact]
+    public void ANullPartitionValue_IsNull_SpelledEitherWay()
+    {
+        Assert.Null(IcebergDataFileConversion.PartitionValue(null, Column(Ice.IcebergType.Long, "long"), "f"));
+        Assert.Null(IcebergDataFileConversion.PartitionValue("", Column(Ice.IcebergType.Long, "long"), "f"));
+        Assert.Null(IcebergDataFileConversion.PartitionValue("", Column(Ice.IcebergType.String, "string"), "f"));
+    }
+
+    [Fact]
+    public void APartitionValue_ThatIsNotOfItsType_IsRefused()
+    {
+        Assert.Throws<FormatException>(() =>
+            IcebergDataFileConversion.PartitionValue("x", Column(Ice.IcebergType.Long, "long"), "f"));
+    }
+
+    // ── The schema ──
+
+    private static Delta.StructField Field(
+        string name, Delta.DeltaDataType type, int id, bool nullable = true, string? nestedIds = null, string? comment = null)
+    {
+        var metadata = new Dictionary<string, string>
+        {
+            [Delta.ColumnMapping.FieldIdKey] = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            [Delta.ColumnMapping.PhysicalNameKey] = "col-" + name,
+        };
+        if (nestedIds is not null)
+            metadata[Delta.ColumnMapping.NestedIdsKey] = nestedIds;
+        if (comment is not null)
+            metadata["comment"] = comment;
+        return new Delta.StructField { Name = name, Type = type, Nullable = nullable, Metadata = metadata };
+    }
+
+    private static Delta.PrimitiveType P(string name) => new() { TypeName = name };
+
+    [Fact]
+    public void TheSchema_TakesTheColumnMappingIds_AndDeltaSparksTypes()
+    {
+        var schema = new Delta.StructType
+        {
+            Fields =
+            [
+                Field("b", P("byte"), 1, nullable: false, comment: "a byte"),
+                Field("s", P("short"), 2),
+                Field("ts", P("timestamp"), 3),
+                Field("ntz", P("timestamp_ntz"), 4),
+                Field("d", P("decimal(10,3)"), 5),
+                Field("st", new Delta.StructType { Fields = [Field("x", P("long"), 7)] }, 6),
+                Field("l", new Delta.ArrayType { ElementType = P("string"), ContainsNull = false }, 8,
+                    nestedIds: """{"col-l.element": 9}"""),
+                Field("m", new Delta.MapType
+                {
+                    KeyType = P("string"),
+                    ValueType = new Delta.ArrayType { ElementType = P("integer"), ContainsNull = true },
+                    ValueContainsNull = true,
+                }, 10, nestedIds: """{"col-m.key": 11, "col-m.value": 12, "col-m.value.element": 13}"""),
+            ],
+        };
+
+        var converted = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name);
+
+        Assert.Equal(
+            new Ice.NestedField(1, "b", Ice.IcebergType.Int, true, "a byte"), converted.Fields[0]);
+        Assert.Equal(Ice.IcebergType.Int, converted.Fields[1].Type);
+        Assert.Equal(Ice.IcebergType.Timestamptz, converted.Fields[2].Type);
+        Assert.Equal(Ice.IcebergType.Timestamp, converted.Fields[3].Type);
+        Assert.Equal(Ice.IcebergType.Decimal(10, 3), converted.Fields[4].Type);
+        var st = Assert.IsType<Ice.StructType>(converted.Fields[5].Type);
+        Assert.Equal(7, Assert.Single(st.Fields).Id);
+        var list = Assert.IsType<Ice.ListType>(converted.Fields[6].Type);
+        Assert.Equal((9, true), (list.ElementId, list.ElementRequired));
+        var map = Assert.IsType<Ice.MapType>(converted.Fields[7].Type);
+        Assert.Equal((11, 12, false), (map.KeyId, map.ValueId, map.ValueRequired));
+        Assert.Equal(13, Assert.IsType<Ice.ListType>(map.ValueType).ElementId);
+
+        // Statistics are keyed by physical path; nothing under a list or map has any.
+        Assert.True(converted.TryGetByPhysicalPath("col-st.col-x", out var x));
+        Assert.Equal(7, x.Id);
+        Assert.False(converted.TryGetByPhysicalPath("col-l", out _));
+        Assert.True(converted.TryGetTopLevel("b", out var b));
+        Assert.Equal("col-b", b.PhysicalName);
+    }
+
+    [Fact]
+    public void TheNameMapping_NamesEveryFieldUnderItsOwnName()
+    {
+        var schema = new Delta.StructType
+        {
+            Fields =
+            [
+                Field("a", P("long"), 1),
+                Field("l", new Delta.ArrayType
+                {
+                    ElementType = new Delta.StructType { Fields = [Field("x", P("long"), 4)] },
+                    ContainsNull = true,
+                }, 2, nestedIds: """{"col-l.element": 3}"""),
+            ],
+        };
+
+        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name).NameMappingJson;
+
+        Assert.Equal(
+            """[{"names":["a"],"field-id":1},{"names":["l"],"field-id":2,"fields":[{"names":["element"],"field-id":3,"fields":[{"names":["x"],"field-id":4}]}]}]""",
+            json);
+    }
+
+    [Fact]
+    public void AColumnWithoutAnId_OrANestedId_IsRefused()
+    {
+        var noId = new Delta.StructType { Fields = [new Delta.StructField { Name = "a", Type = P("long"), Nullable = true }] };
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noId, Delta.ColumnMappingMode.Name));
+
+        var noNested = new Delta.StructType
+        {
+            Fields = [Field("l", new Delta.ArrayType { ElementType = P("long"), ContainsNull = true }, 1)],
+        };
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noNested, Delta.ColumnMappingMode.Name));
+    }
+
+    [Theory]
+    [InlineData("void")]
+    [InlineData("variant")]
+    [InlineData("interval")]
+    public void ATypeIcebergV2CannotHold_IsRefused(string type)
+    {
+        var schema = new Delta.StructType { Fields = [Field("a", P(type), 1)] };
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name));
+    }
+}
