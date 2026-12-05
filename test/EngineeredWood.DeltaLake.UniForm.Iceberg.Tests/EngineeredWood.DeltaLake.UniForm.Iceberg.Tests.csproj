@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>$(EwTestTargetFrameworks)</TargetFrameworks>
+    <LangVersion>preview</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Apache.Arrow" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!-- The converter's tests write through the Delta table layer and read the result back with this library's own
+       Iceberg reader, so both sides of each comparison are read the way an engine reads them. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EngineeredWood.Core\EngineeredWood.Core.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.Expressions\EngineeredWood.Expressions.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.DeltaLake\EngineeredWood.DeltaLake.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.DeltaLake.Table\EngineeredWood.DeltaLake.Table.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.Iceberg\EngineeredWood.Iceberg.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.Iceberg.Table\EngineeredWood.Iceberg.Table.csproj" />
+    <ProjectReference Include="..\..\src\EngineeredWood.DeltaLake.UniForm.Iceberg\EngineeredWood.DeltaLake.UniForm.Iceberg.csproj" />
+  </ItemGroup>
+
+</Project>

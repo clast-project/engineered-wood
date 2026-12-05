@@ -51,6 +51,14 @@ public static class IcebergCompat
     /// <summary>Table property to enable Iceberg compatibility V3.</summary>
     public const string EnableV3Key = "delta.enableIcebergCompatV3";
 
+    /// <summary>
+    /// The table property every IcebergCompat version sets to <c>true</c> on a new table, as delta-spark does
+    /// (<c>DeltaConfigs.ICEBERG_ATOMIC_CONVERSION_SUPPORTED</c>, an optional property of IcebergCompatV1, V2 and V3).
+    /// Nothing in OSS delta-spark reads it; it records that the table's Iceberg conversion can be atomic with its
+    /// commits.
+    /// </summary>
+    public const string AtomicConversionSupportedKey = "delta.universalFormat.iceberg.atomicConversion.supported";
+
     /// <summary>The writer table feature <see cref="EnableV1Key"/> requires.</summary>
     public const string FeatureNameV1 = "icebergCompatV1";
 
