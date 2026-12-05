@@ -6,7 +6,9 @@ namespace EngineeredWood.DeltaLake.Schema;
 /// <summary>
 /// UniForm: the <c>delta.universalFormat.enabledFormats</c> table property, which promises readers of another table
 /// format (Iceberg, Hudi) metadata that tracks the Delta table. A Delta writer keeps that promise by converting after
-/// each commit (Spark's converter is a post-commit step). This library has no converter.
+/// each commit. This library runs a converter only when one is registered for the format
+/// (<see cref="Log.IUniversalFormatConverter"/>), and its table layer refuses to write a table that enables a format
+/// none covers.
 /// </summary>
 /// <remarks>
 /// UniForm is no table feature of its own. Iceberg conversion rides on <c>icebergCompatV1</c>/<c>V2</c>/<c>V3</c>, which

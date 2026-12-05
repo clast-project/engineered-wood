@@ -57,6 +57,20 @@ public sealed record LogCommitOptions
     public Action<PostCommitMaintenanceFailure>? OnPostCommitMaintenanceFailure { get; init; }
 
     /// <summary>
+    /// The UniForm converters to run after each commit, one per format. Default: none.
+    /// </summary>
+    /// <remarks>
+    /// <para>After the commit is durable and the snapshot refreshed, each converter whose
+    /// <see cref="IUniversalFormatConverter.Format"/> the committed table enables (<c>delta.universalFormat.enabledFormats</c>)
+    /// is run on that snapshot. A converter's failure is reported as
+    /// <see cref="PostCommitMaintenanceStep.UniversalFormatConversion"/>, not thrown.</para>
+    ///
+    /// <para>The committer does not refuse a table that enables a format no converter here covers: like the
+    /// meaning of the actions, that is the caller's to decide. The table layer refuses it.</para>
+    /// </remarks>
+    public IReadOnlyList<IUniversalFormatConverter> UniversalFormatConverters { get; init; } = [];
+
+    /// <summary>
     /// Write a checkpoint after every Nth version, or 0 to never checkpoint. A commit checkpoints when the
     /// version it LANDED on is a multiple of this — which after a rebase is not the version it first
     /// attempted — so the interval is honoured against the log's real numbering rather than the caller's

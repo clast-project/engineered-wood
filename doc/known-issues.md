@@ -447,14 +447,17 @@ is deleted); `delta.enableIcebergCompatV1` / `V2` / `V3` (below);
   code points, and bumps the last kept character of a max where Spark
   appends U+007F or U+10FFFF. Both are valid bounds.
 
-*Refused unless the caller opts in:* `delta.universalFormat.enabledFormats`
-(UniForm). EW generates no Iceberg or Hudi metadata
-([#490](https://github.com/clast-project/engineered-wood/issues/490)), so
-every commit to (or creation or REPLACE of) a table with non-empty
-`enabledFormats` is refused with `DELTA_UNIVERSAL_FORMAT_NOT_MAINTAINED`.
-Reads, checkpoints and VACUUM are unaffected.
-`DeltaTableOptions.AllowWritesWithoutUniversalFormatConversion` allows the
-writes. `delta.universalFormat.iceberg.atomicConversion.supported` and
+*Refused unless a converter is registered or the caller opts in:*
+`delta.universalFormat.enabledFormats` (UniForm). EW ships no Iceberg or Hudi
+converter yet ([#490](https://github.com/clast-project/engineered-wood/issues/490)).
+A host can register an `IUniversalFormatConverter` per format in
+`DeltaTableOptions.UniversalFormatConverters`; it runs after each commit, and
+its failures go to `OnPostCommitMaintenanceFailure` without failing the
+write. Every commit to (or creation or REPLACE of) a table enabling a format
+with no registered converter is refused with
+`DELTA_UNIVERSAL_FORMAT_NOT_MAINTAINED`. Reads, checkpoints and VACUUM are
+unaffected. `DeltaTableOptions.AllowWritesWithoutUniversalFormatConversion`
+allows the writes. `delta.universalFormat.iceberg.atomicConversion.supported` and
 `delta.universalformat.config.*` are not read.
 
 *Column mapping under IcebergCompat* (#757): `CreateAsync` /

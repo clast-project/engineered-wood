@@ -334,7 +334,13 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
 - Equality-delete writing.
 - Multi-arg transforms.
 
-### Delta UniForm (#490): after Phase 2, before Phase 3 finishes
+### Delta UniForm (#490): after Phase 3, as #1127-#1131
+
+Scheduled once Phase 3 (#956) closed. The decisions are in the #490 comments; it is split into the converter seam
+(#1127), full V1/V2 conversion (#1128), incremental conversion and catch-up (#1129), V3 lineage and Puffin DVs
+(#1130), and the corpus, nightly lane and docs (#1131). One decision supersedes the DV notes below: Delta DVs,
+inline ones included, are copied into real Puffin files under `metadata/` instead of being referenced in place,
+because a reader may check the Puffin magic (pyiceberg does).
 
 Once the Iceberg metadata and manifest writers exist, UniForm means generating an Iceberg snapshot from each
 Delta commit. The Delta side already enforces IcebergCompatV1-V3. **File-backed** DVs need no rewrite: an Iceberg

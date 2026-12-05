@@ -20,6 +20,13 @@ public enum PostCommitMaintenanceStep
     /// failure, so a pass that skips several files reports several.
     /// </summary>
     LogCleanup,
+
+    /// <summary>
+    /// A registered <see cref="IUniversalFormatConverter"/> generating UniForm metadata (Iceberg, Hudi) for the
+    /// committed table state. <see cref="PostCommitMaintenanceFailure.Format"/> names the format. That format's
+    /// readers stay on the last version converted until a later commit's conversion catches up.
+    /// </summary>
+    UniversalFormatConversion,
 }
 
 /// <summary>
@@ -46,6 +53,12 @@ public sealed record PostCommitMaintenanceFailure(
     PostCommitMaintenanceStep Step, long Version, Exception Exception)
 {
     /// <summary>
+    /// For <see cref="PostCommitMaintenanceStep.UniversalFormatConversion"/>, the format whose converter failed
+    /// (<c>"iceberg"</c>); null for every other step.
+    /// </summary>
+    public string? Format { get; init; }
+
+    /// <summary>
     /// Delivers a failure to <paramref name="listener"/>, if there is one. A listener that throws is ignored:
     /// letting it escape would fail a write that has already committed, which is the outcome this whole
     /// channel exists to avoid.
@@ -58,13 +71,13 @@ public sealed record PostCommitMaintenanceFailure(
     /// </remarks>
     internal static void Report(
         Action<PostCommitMaintenanceFailure>? listener,
-        PostCommitMaintenanceStep step, long version, Exception exception)
+        PostCommitMaintenanceStep step, long version, Exception exception, string? format = null)
     {
         if (listener is null)
             return;
         try
         {
-            listener(new PostCommitMaintenanceFailure(step, version, exception));
+            listener(new PostCommitMaintenanceFailure(step, version, exception) { Format = format });
         }
         catch (Exception)
         {

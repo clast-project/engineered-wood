@@ -314,9 +314,27 @@ public sealed record DeltaTableOptions
     public bool HideIcebergMetadataDirectory { get; init; } = true;
 
     /// <summary>
-    /// Whether to write to a UniForm table (<c>delta.universalFormat.enabledFormats</c>) even though this library
-    /// does not generate its Iceberg or Hudi metadata. Default: false, which refuses every commit to such a table,
-    /// and its creation, with <see cref="DeltaTableErrorCodes.UniversalFormatNotMaintained"/>.
+    /// The UniForm converters this table runs after each commit, one per format (<c>"iceberg"</c>). Default: none.
+    /// </summary>
+    /// <remarks>
+    /// <para>A UniForm table (<c>delta.universalFormat.enabledFormats</c>) promises readers of another format
+    /// metadata that tracks the Delta table, and its writer keeps the promise by converting after each commit. A
+    /// commit to a table enabling a format that no converter here covers is refused, unless
+    /// <see cref="AllowWritesWithoutUniversalFormatConversion"/> is set.</para>
+    ///
+    /// <para>Each converter whose format the committed table enables runs after the commit is durable,
+    /// synchronously, on every commit route. One that fails does not fail the write: the failure goes to
+    /// <see cref="OnPostCommitMaintenanceFailure"/> as <see cref="Log.PostCommitMaintenanceStep.UniversalFormatConversion"/>,
+    /// and the next commit's conversion catches up. Two converters for one format are refused when the table is
+    /// opened or created.</para>
+    /// </remarks>
+    public IReadOnlyList<Log.IUniversalFormatConverter> UniversalFormatConverters { get; init; } = [];
+
+    /// <summary>
+    /// Whether to write to a UniForm table (<c>delta.universalFormat.enabledFormats</c>) that enables a format no
+    /// registered <see cref="UniversalFormatConverters">converter</see> generates. Default: false, which refuses
+    /// every commit to such a table, and its creation, with
+    /// <see cref="DeltaTableErrorCodes.UniversalFormatNotMaintained"/>.
     /// </summary>
     /// <remarks>
     /// <para>A UniForm table promises readers of the other format metadata that tracks the Delta table; a Delta
@@ -325,7 +343,8 @@ public sealed record DeltaTableOptions
     /// this library does for a writer feature it cannot honour.</para>
     ///
     /// <para>Set true when the host runs the conversion itself after each commit, or when a lag until another
-    /// engine's next commit is acceptable. Reads, checkpoints and VACUUM are never refused.</para>
+    /// engine's next commit is acceptable. Registered converters still run for the formats they cover. Reads,
+    /// checkpoints and VACUUM are never refused.</para>
     /// </remarks>
     public bool AllowWritesWithoutUniversalFormatConversion { get; init; }
 
