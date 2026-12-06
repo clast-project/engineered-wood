@@ -820,6 +820,20 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             }
         }
 
+        // Every IcebergCompat version sets delta.universalFormat.iceberg.atomicConversion.supported = true on a new
+        // table (an OptionalDeltaTableProperty: autoSetValue "true", not on existing tables, an existing value kept;
+        // read from delta-spark 4.4.1). A caller's own value stays, and a REPLACE keeps the replaced table's.
+        if (icebergCompatVersion != IcebergCompatVersion.None
+            && !(configurationBuilder?.ContainsKey(Schema.IcebergCompat.AtomicConversionSupportedKey) ?? false))
+        {
+            configurationBuilder ??= new Dictionary<string, string>();
+            configurationBuilder[Schema.IcebergCompat.AtomicConversionSupportedKey] =
+                previousSnapshot?.Metadata.Configuration is { } previous
+                && previous.TryGetValue(Schema.IcebergCompat.AtomicConversionSupportedKey, out string? kept)
+                    ? kept
+                    : "true";
+        }
+
         // The legacy protocol versions this table would carry if NO table feature forced it into
         // table-features mode. Captured before any feature escalates the versions below, because
         // switching to reader 3 / writer 7 means every capability the legacy versions IMPLIED must be

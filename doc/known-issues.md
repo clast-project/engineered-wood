@@ -448,8 +448,10 @@ is deleted); `delta.enableIcebergCompatV1` / `V2` / `V3` (below);
   appends U+007F or U+10FFFF. Both are valid bounds.
 
 *Refused unless a converter is registered or the caller opts in:*
-`delta.universalFormat.enabledFormats` (UniForm). EW ships no Iceberg or Hudi
-converter yet ([#490](https://github.com/clast-project/engineered-wood/issues/490)).
+`delta.universalFormat.enabledFormats` (UniForm). The Iceberg converter is
+`IcebergUniversalFormatConverter` in `EngineeredWood.DeltaLake.UniForm.Iceberg`
+(#1128); there is no Hudi converter
+([#490](https://github.com/clast-project/engineered-wood/issues/490)).
 A host can register an `IUniversalFormatConverter` per format in
 `DeltaTableOptions.UniversalFormatConverters`; it runs after each commit, and
 its failures go to `OnPostCommitMaintenanceFailure` without failing the
@@ -457,8 +459,51 @@ write. Every commit to (or creation or REPLACE of) a table enabling a format
 with no registered converter is refused with
 `DELTA_UNIVERSAL_FORMAT_NOT_MAINTAINED`. Reads, checkpoints and VACUUM are
 unaffected. `DeltaTableOptions.AllowWritesWithoutUniversalFormatConversion`
-allows the writes. `delta.universalFormat.iceberg.atomicConversion.supported` and
-`delta.universalformat.config.*` are not read.
+allows the writes. Creating an IcebergCompat table sets
+`delta.universalFormat.iceberg.atomicConversion.supported=true` unless the
+caller sets it, as delta-spark does; nothing reads it.
+
+*UniForm for Iceberg* (#1128) writes the Iceberg metadata under
+`<table>/metadata/` in the Hadoop layout (`vN.metadata.json` +
+`version-hint.text`), after each commit, for IcebergCompatV1 and V2 tables.
+It differs from delta-spark 4.4.1 in these ways:
+
+- Every conversion brings Iceberg's current snapshot to the Delta snapshot
+  in ONE Iceberg snapshot, whatever version Iceberg was last converted at.
+  delta-spark replays each missed commit; EW's replay is #1129. Snapshot
+  ids are the version + table-id hash delta-spark's generator defines (it
+  never calls it; its ids are random), and sequence numbers are the Delta
+  versions.
+- Metrics: EW writes BIGINT bounds (delta-spark writes none), raises a
+  timestamp maximum on a millisecond boundary by 999µs (Delta's statistics
+  truncate to the millisecond), drops NaN bounds and widens a zero bound to
+  cover both zeros. A file whose log records no row count gets it from the
+  Parquet footer; delta-spark writes -1.
+- The name mapping (`schema.name-mapping.default`, which a reader uses for a
+  file without Parquet field ids) maps each field from its physical name as
+  well as its logical name: Delta files name their columns physically, so a
+  file written before column mapping was enabled reads correctly after a
+  rename. delta-spark maps logical names only. A logical name that is another
+  field's physical name is left out.
+- A file re-added with the same path but new statistics keeps its old Iceberg
+  metrics until it is rewritten.
+- A REPLACE gives a path-based Delta table a new id (in delta-spark too); the
+  Iceberg table keeps its `table-uuid` and history, as Iceberg's own REPLACE
+  does, so after one the two ids differ. An Iceberg table at the location
+  that no conversion wrote (no `delta-version`) is reported and left alone.
+- Renaming a partition column and then giving its old name to another column
+  stops the conversion, with a clear error: Iceberg checks the name of every
+  partition field, in old specs too, against the current schema, and a spec
+  cannot change once written. delta-spark names its partition fields the same
+  way, and its Iceberg library refuses the same schema.
+- `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
+  timestamp; delta-spark uses the commit file's modification time when there
+  is no in-commit timestamp.
+- Column defaults are not converted (Iceberg defaults need format version 3).
+- IcebergCompatV3 tables, and so deletion vectors, are reported as a failed
+  conversion (#1130). `delta.universalformat.config.iceberg.<key>` is copied
+  to Iceberg as `<key>`, but a key removed from Delta is not removed from
+  Iceberg.
 
 *Column mapping under IcebergCompat* (#757): `CreateAsync` /
 `CreateOrReplaceAsync` turn on `name` mode when an IcebergCompat property is

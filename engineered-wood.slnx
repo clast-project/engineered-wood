@@ -14,6 +14,7 @@
     <Project Path="src/EngineeredWood.TableFormat/EngineeredWood.TableFormat.csproj" />
     <Project Path="src/EngineeredWood.DeltaLake/EngineeredWood.DeltaLake.csproj" />
     <Project Path="src/EngineeredWood.DeltaLake.Table/EngineeredWood.DeltaLake.Table.csproj" />
+    <Project Path="src/EngineeredWood.DeltaLake.UniForm.Iceberg/EngineeredWood.DeltaLake.UniForm.Iceberg.csproj" />
     <Project Path="src/EngineeredWood.Iceberg/EngineeredWood.Iceberg.csproj" />
     <Project Path="src/EngineeredWood.Iceberg.Rest/EngineeredWood.Iceberg.Rest.csproj" />
     <Project Path="src/EngineeredWood.Iceberg.Table/EngineeredWood.Iceberg.Table.csproj" />
@@ -37,6 +38,7 @@
     <Project Path="test/EngineeredWood.Vortex.Tests/EngineeredWood.Vortex.Tests.csproj" />
     <Project Path="test/EngineeredWood.DeltaLake.Tests/EngineeredWood.DeltaLake.Tests.csproj" />
     <Project Path="test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj" />
+    <Project Path="test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj" />
     <Project Path="test/EngineeredWood.DeltaLake.Benchmarks/EngineeredWood.DeltaLake.Benchmarks.csproj" />
     <Project Path="test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj" />
     <Project Path="test/EngineeredWood.Expressions.Tests/EngineeredWood.Expressions.Tests.csproj" />
