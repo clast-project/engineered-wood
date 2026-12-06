@@ -17,6 +17,7 @@ internal sealed class IcebergSchemaConversion
 {
     private readonly Dictionary<string, Column> _byPhysicalPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Column> _topLevelByName = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, string> _physicalById = [];
 
     private IcebergSchemaConversion(Delta.ColumnMappingMode mode)
     {
@@ -29,8 +30,14 @@ internal sealed class IcebergSchemaConversion
     /// <summary>The top-level Iceberg fields; the schema id is the caller's to choose.</summary>
     public IReadOnlyList<Ice.NestedField> Fields { get; private set; } = [];
 
-    /// <summary>The table's default name mapping (<c>schema.name-mapping.default</c>), as Iceberg's
-    /// <c>MappingUtil.create</c> builds it from the schema: each field under its own name.</summary>
+    /// <summary>
+    /// The table's default name mapping (<c>schema.name-mapping.default</c>), which an Iceberg reader uses for a data
+    /// file without Parquet field ids. Such a file names its columns as Delta wrote them, by PHYSICAL name: a file
+    /// written before column mapping was enabled (its names then became the physical names), or by a writer that
+    /// writes no ids. So each field is mapped from its physical name, and also from its logical name, as Iceberg's
+    /// <c>MappingUtil.create</c> (delta-spark's mapping) maps it, unless that is the physical name of another field
+    /// at the same level, where it would bind that field's column to this one.
+    /// </summary>
     public string NameMappingJson { get; private set; } = "[]";
 
     /// <summary>
@@ -58,7 +65,7 @@ internal sealed class IcebergSchemaConversion
         foreach (var field in schema.Fields)
             fields.Add(conversion.ConvertField(field, physicalPrefix: null, topLevel: true, underCollection: false));
         conversion.Fields = fields;
-        conversion.NameMappingJson = NameMapping(fields);
+        conversion.NameMappingJson = conversion.NameMapping(fields);
         return conversion;
     }
 
@@ -70,6 +77,7 @@ internal sealed class IcebergSchemaConversion
                 $"Column '{field.Name}' has no column-mapping id ('{Delta.ColumnMapping.FieldIdKey}'). Iceberg " +
                 "conversion takes field ids from column mapping, which IcebergCompat requires.");
         string physical = Delta.ColumnMapping.GetPhysicalName(field, Mode);
+        _physicalById[id] = physical;
         string physicalPath = physicalPrefix is null ? physical : physicalPrefix + "." + physical;
 
         // The nested ids of a list or map below this field are recorded on it, keyed by its physical name.
@@ -191,7 +199,7 @@ internal sealed class IcebergSchemaConversion
 
     // ── The name mapping ──
 
-    private static string NameMapping(IReadOnlyList<Ice.NestedField> fields)
+    private string NameMapping(IReadOnlyList<Ice.NestedField> fields)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -201,20 +209,28 @@ internal sealed class IcebergSchemaConversion
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    private static void WriteFields(Utf8JsonWriter writer, IReadOnlyList<Ice.NestedField> fields)
+    private void WriteFields(Utf8JsonWriter writer, IReadOnlyList<Ice.NestedField> fields)
     {
+        var physicalNames = new HashSet<string>(fields.Select(f => _physicalById[f.Id]), StringComparer.Ordinal);
         writer.WriteStartArray();
         foreach (var field in fields)
-            WriteField(writer, field.Id, field.Name, field.Type);
+        {
+            string physical = _physicalById[field.Id];
+            string[] names = field.Name == physical ? [physical]
+                : physicalNames.Contains(field.Name) ? [physical]
+                : [field.Name, physical];
+            WriteField(writer, field.Id, names, field.Type);
+        }
         writer.WriteEndArray();
     }
 
     // Iceberg Java's NameMappingParser writes "names", then "field-id", then "fields" when there are any.
-    private static void WriteField(Utf8JsonWriter writer, int id, string name, Ice.IcebergType type)
+    private void WriteField(Utf8JsonWriter writer, int id, IReadOnlyList<string> names, Ice.IcebergType type)
     {
         writer.WriteStartObject();
         writer.WriteStartArray("names");
-        writer.WriteStringValue(name);
+        foreach (string name in names)
+            writer.WriteStringValue(name);
         writer.WriteEndArray();
         writer.WriteNumber("field-id", id);
         switch (type)
@@ -226,14 +242,14 @@ internal sealed class IcebergSchemaConversion
             case Ice.ListType list:
                 writer.WritePropertyName("fields");
                 writer.WriteStartArray();
-                WriteField(writer, list.ElementId, "element", list.ElementType);
+                WriteField(writer, list.ElementId, ["element"], list.ElementType);
                 writer.WriteEndArray();
                 break;
             case Ice.MapType map:
                 writer.WritePropertyName("fields");
                 writer.WriteStartArray();
-                WriteField(writer, map.KeyId, "key", map.KeyType);
-                WriteField(writer, map.ValueId, "value", map.ValueType);
+                WriteField(writer, map.KeyId, ["key"], map.KeyType);
+                WriteField(writer, map.ValueId, ["value"], map.ValueType);
                 writer.WriteEndArray();
                 break;
         }

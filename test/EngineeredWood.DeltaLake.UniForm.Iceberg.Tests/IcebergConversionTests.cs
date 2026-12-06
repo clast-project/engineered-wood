@@ -214,7 +214,10 @@ public sealed class IcebergConversionTests : IDisposable
             Assert.True(long.TryParse(properties["delta-timestamp"], out long ms));
             Assert.InRange(ms, DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeMilliseconds(),
                 DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds());
-            Assert.StartsWith("""[{"names":["id"],"field-id":1}""", properties["schema.name-mapping.default"]);
+            // Each field under its logical name, as delta-spark maps it, and its physical name (see
+            // AFileWithoutFieldIds_ReadsThroughThePhysicalNamesInTheNameMapping).
+            string physicalId = table.CurrentSnapshot.Schema.Fields[0].Metadata!["delta.columnMapping.physicalName"];
+            Assert.StartsWith($$"""[{"names":["id","{{physicalId}}"],"field-id":1}""", properties["schema.name-mapping.default"]);
         }
     }
 
@@ -232,6 +235,29 @@ public sealed class IcebergConversionTests : IDisposable
         var (own, _) = await CreateAsync(configuration: configuration);
         await using (own)
             Assert.Equal("false", own.CurrentSnapshot.Metadata.Configuration![Delta.IcebergCompat.AtomicConversionSupportedKey]);
+    }
+
+    [Fact]
+    public async Task AReplace_KeepsTheReplacedTablesAtomicConversionSupported_OrSetsIt()
+    {
+        // delta-spark 4.4.1 auto-sets this OptionalDeltaTableProperty when UniversalFormat.isCreatingOrReorgTable,
+        // which is true for CreateTable, ReplaceTable and UpgradeUniformProperties: the replaced table's value when
+        // it has one, else "true".
+        var failures = new List<PostCommitMaintenanceFailure>();
+        await using (var plain = await DeltaTable.CreateAsync(_fs, Events, new DeltaTableOptions()))
+            Assert.False(plain.CurrentSnapshot.Metadata.Configuration?.ContainsKey(Delta.IcebergCompat.AtomicConversionSupportedKey) ?? false);
+        await using (var replaced = await DeltaTable.CreateOrReplaceAsync(
+                         _fs, Events, [], Options(failures, Converter()), configuration: UniForm()))
+            Assert.Equal("true", replaced.CurrentSnapshot.Metadata.Configuration![Delta.IcebergCompat.AtomicConversionSupportedKey]);
+
+        var off = UniForm();
+        off[Delta.IcebergCompat.AtomicConversionSupportedKey] = "false";
+        await using (var own = await DeltaTable.CreateOrReplaceAsync(_fs, Events, [], Options(failures, Converter()), configuration: off))
+            Assert.Equal("false", own.CurrentSnapshot.Metadata.Configuration![Delta.IcebergCompat.AtomicConversionSupportedKey]);
+        await using (var kept = await DeltaTable.CreateOrReplaceAsync(
+                         _fs, Events, [], Options(failures, Converter()), configuration: UniForm()))
+            Assert.Equal("false", kept.CurrentSnapshot.Metadata.Configuration![Delta.IcebergCompat.AtomicConversionSupportedKey]);
+        Assert.Empty(failures.Select(f => f.Exception.ToString()));
     }
 
     // ── Partitions ──
@@ -403,6 +429,53 @@ public sealed class IcebergConversionTests : IDisposable
             Assert.Equal(converted.ToString(CultureInfo.InvariantCulture),
                 (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
         }
+    }
+
+    [Fact]
+    public async Task AFileWithoutFieldIds_ReadsThroughThePhysicalNamesInTheNameMapping()
+    {
+        var (table, failures) = await CreateAsync();
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1.5, 1, "x"), (2, null, 2.5, 2, "y"))]);
+            await table.RenameColumnAsync("name", "label");
+            await AssertConvertedAsync(table, failures);
+            var expected = await DeltaRowsAsync(table);
+
+            // The files as a writer that writes no Parquet field ids leaves them: the same physical column names. (The
+            // Delta reader now refuses them, as their sizes changed; the Iceberg reader takes sizes from the files.)
+            int rewritten = 0;
+            foreach (string file in Directory.EnumerateFiles(_root, "*.parquet", SearchOption.AllDirectories)
+                         .Where(f => !f.Contains(Path.DirectorySeparatorChar + "metadata" + Path.DirectorySeparatorChar)))
+            {
+                await StripFieldIdsAsync(file);
+                rewritten++;
+            }
+            Assert.True(rewritten > 0);
+
+            Assert.Equal(expected, await IcebergRowsAsync((await IcebergAsync()).Metadata));
+        }
+    }
+
+    private static async Task StripFieldIdsAsync(string path)
+    {
+        var batches = new List<RecordBatch>();
+        var local = new LocalTableFileSystem(Path.GetDirectoryName(path)!);
+        string name = Path.GetFileName(path);
+        using (var reader = new EngineeredWood.Parquet.ParquetFileReader(await local.OpenReadAsync(name), ownsFile: true))
+        {
+            await foreach (var batch in reader.ReadAllAsync())
+                batches.Add(batch);
+        }
+        var schema = new Apache.Arrow.Schema(
+            batches[0].Schema.FieldsList.Select(f => new Field(f.Name, f.DataType, f.IsNullable)).ToList(), null);
+        Assert.DoesNotContain(schema.FieldsList, f => f.HasMetadata);
+        Assert.Contains(batches[0].Schema.FieldsList, f => f.HasMetadata && f.Metadata.ContainsKey("PARQUET:field_id"));
+        File.Delete(path);
+        await using var writer = new EngineeredWood.Parquet.ParquetFileWriter(await local.CreateAsync(name));
+        foreach (var batch in batches)
+            await writer.WriteBatchAsync(new RecordBatch(schema, Enumerable.Range(0, batch.ColumnCount).Select(batch.Column), batch.Length));
+        await writer.CloseAsync();
     }
 
     [Fact]

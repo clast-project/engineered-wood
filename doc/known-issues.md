@@ -479,6 +479,12 @@ It differs from delta-spark 4.4.1 in these ways:
   truncate to the millisecond), drops NaN bounds and widens a zero bound to
   cover both zeros. A file whose log records no row count gets it from the
   Parquet footer; delta-spark writes -1.
+- The name mapping (`schema.name-mapping.default`, which a reader uses for a
+  file without Parquet field ids) maps each field from its physical name as
+  well as its logical name: Delta files name their columns physically, so a
+  file written before column mapping was enabled reads correctly after a
+  rename. delta-spark maps logical names only. A logical name that is another
+  field's physical name is left out.
 - A file re-added with the same path but new statistics keeps its old Iceberg
   metrics until it is rewritten.
 - A REPLACE gives a path-based Delta table a new id (in delta-spark too); the

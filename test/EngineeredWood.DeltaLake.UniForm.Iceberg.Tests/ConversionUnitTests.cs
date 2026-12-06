@@ -314,7 +314,7 @@ public class ConversionUnitTests
     }
 
     [Fact]
-    public void TheNameMapping_NamesEveryFieldUnderItsOwnName()
+    public void TheNameMapping_NamesEveryField_ByItsLogicalAndPhysicalNames()
     {
         var schema = new Delta.StructType
         {
@@ -332,8 +332,31 @@ public class ConversionUnitTests
         var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name).NameMappingJson;
 
         Assert.Equal(
-            """[{"names":["a"],"field-id":1},{"names":["l"],"field-id":2,"fields":[{"names":["element"],"field-id":3,"fields":[{"names":["x"],"field-id":4}]}]}]""",
+            """[{"names":["a","col-a"],"field-id":1},{"names":["l","col-l"],"field-id":2,"fields":[{"names":["element"],"field-id":3,"fields":[{"names":["x","col-x"],"field-id":4}]}]}]""",
             json);
+    }
+
+    [Fact]
+    public void TheNameMapping_LeavesOutALogicalName_ThatIsAnotherFieldsPhysicalName()
+    {
+        // Renames that swap names: logical a is physical b, and logical b is physical a. A file without ids holds
+        // columns a and b by their physical names, so each name maps only to the field whose column it is.
+        static Delta.StructField Renamed(string name, string physical, int id) => new()
+        {
+            Name = name,
+            Type = P("long"),
+            Nullable = true,
+            Metadata = new Dictionary<string, string>
+            {
+                [Delta.ColumnMapping.FieldIdKey] = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [Delta.ColumnMapping.PhysicalNameKey] = physical,
+            },
+        };
+        var schema = new Delta.StructType { Fields = [Renamed("a", "b", 1), Renamed("b", "a", 2), Renamed("c", "c", 3)] };
+
+        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name).NameMappingJson;
+
+        Assert.Equal("""[{"names":["b"],"field-id":1},{"names":["a"],"field-id":2},{"names":["c"],"field-id":3}]""", json);
     }
 
     [Fact]
