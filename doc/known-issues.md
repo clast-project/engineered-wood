@@ -1064,6 +1064,13 @@ manifest EW rewrote. Remaining gaps:
     unfixed on Iceberg main as of 2026-12-04. EW's proof follows three-valued logic, so it keeps those rows, as
     SQL and Spark's own row-level DELETE do. The differential DML fuzz test (#1109) found it, and it keeps
     negation out of the DELETEs Spark runs.
+    The same gap reaches Spark's **merge-on-read UPDATE and its SELECT**. A filter on the partition column alone
+    that holds `<>` under an OR, such as `part = 2 OR part <> 3`, matches rows with NULL `part`, because Spark
+    does not evaluate a filter on identity partition columns again after the scan. A bare `part <> 3` is
+    unaffected. Spark's copy-on-write UPDATE, an UPDATE that filters a non-partition column, and MERGE clause
+    conditions were all measured correct (Spark 4.1.2, Iceberg 1.12, 2026-12-06). EW's UPDATE and its reads
+    follow three-valued logic. The nightly DML fuzz found it, and the fuzz now keeps negation out of the UPDATEs
+    Spark runs as well.
   - **Limits:** only top-level columns are assigned, and a struct, list or map column
     takes only NULL or a column of its own type (field ids aside); a value cannot yet be stored in a
     `timestamp` (without zone) column by conversion (Spark can), so it throws `NotSupportedException`;
