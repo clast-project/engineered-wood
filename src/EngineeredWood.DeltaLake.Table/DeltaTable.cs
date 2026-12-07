@@ -214,6 +214,18 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // Against the TRANSLATED options, the ones the writer will use: a key that names a physical column directly
         // passes through the translation unchanged and still shreds that column.
         ThrowIfShreddingDisallowed(options, schema, mode, table, _options.EmitVariantLogicalType);
+
+        // An IcebergCompat table's files are an Iceberg table's too (UniForm), and Iceberg Java's vectorized Parquet
+        // reader, Spark's default for Iceberg, refuses RLE booleans ("Cannot support vectorized reads for column ...
+        // boolean ... with encoding RLE"; FOUND by the UniForm Spark reader tier, #1128). So they are written PLAIN, as
+        // parquet-mr writes them and as EW's own Iceberg writer does (#1067). Not cached with the translation: the
+        // table's configuration, not its schema, decides it.
+        if (options.BooleanEncoding == BooleanEncoding.Rle
+            && Schema.IcebergCompat.GetVersion(table.Metadata.Configuration) != IcebergCompatVersion.None)
+        {
+            options = options with { BooleanEncoding = BooleanEncoding.Plain };
+        }
+
         return options;
     }
 

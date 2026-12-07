@@ -45,17 +45,19 @@ internal static class PyIceberg
 
     public static void Require() => Driver.Require();
 
-    /// <summary>Every row of the table at <paramref name="metadataLocation"/>.</summary>
-    public static JsonElement Scan(string metadataLocation) =>
-        Driver.Invoke("scan", new { metadata_location = metadataLocation });
+    /// <summary>Every row of the table at <paramref name="metadataLocation"/>; with <paramref name="rowFilter"/>, in
+    /// pyiceberg's string syntax (<c>id &gt; 7 AND s IS NULL</c>), only the rows it keeps.</summary>
+    public static JsonElement Scan(string metadataLocation, string? rowFilter = null) =>
+        Driver.Invoke("scan", new { metadata_location = metadataLocation, row_filter = rowFilter });
 
     /// <summary>As <see cref="Scan"/>, without asserting success.</summary>
     public static JsonElement ScanRaw(string metadataLocation) =>
         Driver.InvokeRaw("scan", new { metadata_location = metadataLocation });
 
-    /// <summary>pyiceberg's scan plan: each data file it reads, with the delete files it applies.</summary>
-    public static JsonElement Plan(string metadataLocation) =>
-        Driver.Invoke("plan", new { metadata_location = metadataLocation });
+    /// <summary>pyiceberg's scan plan: each data file it reads, with the delete files it applies; with
+    /// <paramref name="rowFilter"/>, after pruning by it.</summary>
+    public static JsonElement Plan(string metadataLocation, string? rowFilter = null) =>
+        Driver.Invoke("plan", new { metadata_location = metadataLocation, row_filter = rowFilter });
 
     /// <summary>pyiceberg's view of a metadata file.</summary>
     public static JsonElement Describe(string metadataLocation) =>

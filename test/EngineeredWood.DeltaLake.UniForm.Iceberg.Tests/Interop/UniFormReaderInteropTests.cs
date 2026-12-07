@@ -1,0 +1,456 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.Interop;
+
+using System.Globalization;
+using System.Text.Json;
+using Apache.Arrow;
+using Apache.Arrow.Types;
+using EngineeredWood.DeltaLake.Log;
+using EngineeredWood.DeltaLake.Table;
+using EngineeredWood.Iceberg.Tests.Interop;
+using EngineeredWood.IO;
+using EngineeredWood.IO.Local;
+using Delta = global::EngineeredWood.DeltaLake.Schema;
+using Ice = global::EngineeredWood.Iceberg;
+
+/// <summary>
+/// <para>#1128: the Iceberg metadata EW's UniForm converter writes, read by other engines' Iceberg readers: pyiceberg,
+/// DuckDB's <c>iceberg_scan</c> and iceberg-go per commit (<c>ci.yml</c>), and Spark by path through Iceberg Java's
+/// HadoopTables nightly (<c>iceberg-interop-nightly.yml</c>). The tables are written through EW's Delta table layer
+/// with the converter registered, and each reader's rows must equal EW's read of the Delta table, column types
+/// included. The shapes are those of the EW-reader tier (<see cref="IcebergConversionTests"/>).</para>
+///
+/// <para>The readers are the Iceberg suite's (<c>Interop/IcebergReaders.cs</c>, linked), with the same probes and
+/// <c>EW_REQUIRE_ICEBERG_*</c> gates, so a missing tool reports these tests Skipped, never passed.</para>
+/// </summary>
+public sealed class UniFormReaderInteropTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"uniform-oracle-{Guid.NewGuid():N}");
+    private readonly LocalTableFileSystem _fs;
+    private readonly StorageResolver _resolver;
+    private readonly string _location;
+
+    public UniFormReaderInteropTests()
+    {
+        Directory.CreateDirectory(_root);
+        _fs = new LocalTableFileSystem(_root);
+        _resolver = new StorageResolver().Register(_fs);
+        _location = _fs.Location.ToString();
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    public static TheoryData<string> Readers => ["pyiceberg", "duckdb", "iceberg-go", "spark"];
+
+    /// <summary>The readers that take a filter (iceberg-go's driver does not).</summary>
+    public static TheoryData<string> FilteringReaders => ["pyiceberg", "duckdb", "spark"];
+
+    // ── Tables ──
+
+    private static readonly TimestampType Utc = new(TimeUnit.Microsecond, "UTC");
+    private static readonly TimestampType Local = new(TimeUnit.Microsecond, (string?)null);
+
+    /// <summary>Most of the types a reader reports differently: a timestamp with and without a zone, a date, a
+    /// decimal, a boolean and a Delta <c>short</c> (an Iceberg <c>int</c>).</summary>
+    private static readonly Apache.Arrow.Schema Events = new Apache.Arrow.Schema.Builder()
+        .Field(new Field("id", Int64Type.Default, false))
+        .Field(new Field("name", StringType.Default, true))
+        .Field(new Field("score", DoubleType.Default, true))
+        .Field(new Field("ts", Utc, true))
+        .Field(new Field("local", Local, true))
+        .Field(new Field("day", Date32Type.Default, true))
+        .Field(new Field("amount", new Decimal128Type(10, 2), true))
+        .Field(new Field("flag", BooleanType.Default, true))
+        .Field(new Field("small", Int16Type.Default, true))
+        .Field(new Field("part", StringType.Default, true))
+        .Build();
+
+    /// <summary>Rows of <see cref="Events"/>: every column derived from the id, so that a row read wrong shows, with
+    /// nulls where the id is a multiple of 4. <c>at</c> keeps its microseconds, as a timestamp maximum must.</summary>
+    private static RecordBatch Rows(IEnumerable<long> ids, Func<long, string?>? part = null)
+    {
+        var list = ids.ToList();
+        var b = (id: new Int64Array.Builder(), name: new StringArray.Builder(), score: new DoubleArray.Builder(),
+            at: new TimestampArray.Builder(Utc), local: new TimestampArray.Builder(Local), day: new Date32Array.Builder(),
+            amount: new Decimal128Array.Builder(new Decimal128Type(10, 2)), flag: new BooleanArray.Builder(),
+            small: new Int16Array.Builder(), part: new StringArray.Builder());
+        foreach (long id in list)
+        {
+            b.id.Append(id);
+            bool nulls = id % 4 == 0;
+            if (nulls) b.name.AppendNull(); else b.name.Append($"name-{id}");
+            if (nulls) b.score.AppendNull(); else b.score.Append(id * 1.25 - 3);
+            if (nulls) b.at.AppendNull(); else b.at.Append(Instant(id));
+            if (nulls) b.local.AppendNull(); else b.local.Append(Instant(id).AddHours(-8));
+            if (nulls) b.day.AppendNull(); else b.day.Append(new DateTime(2026, 1, 1).AddDays(id - 50));
+            if (nulls) b.amount.AppendNull(); else b.amount.Append(id * 10.25m - 100);
+            if (nulls) b.flag.AppendNull(); else b.flag.Append(id % 3 == 0);
+            if (nulls) b.small.AppendNull(); else b.small.Append((short)(id - 300));
+            string? p = part is null ? "x" : part(id);
+            if (p is null) b.part.AppendNull(); else b.part.Append(p);
+        }
+
+        return new RecordBatch(Events,
+        [
+            b.id.Build(), b.name.Build(), b.score.Build(), b.at.Build(), b.local.Build(), b.day.Build(),
+            b.amount.Build(), b.flag.Build(), b.small.Build(), b.part.Build(),
+        ], list.Count);
+    }
+
+    /// <summary>The instant of row <paramref name="id"/>: microseconds past a millisecond, so that a bound truncated
+    /// to milliseconds would be below it.</summary>
+    private static DateTimeOffset Instant(long id) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000 + id * 1_000).AddTicks(1234);
+
+    private static Dictionary<string, string> UniForm(string compat = Delta.IcebergCompat.EnableV2Key) => new()
+    {
+        [compat] = "true",
+        [Delta.UniversalFormat.EnabledFormatsKey] = "iceberg",
+    };
+
+    private IcebergUniversalFormatConverter Converter() => new(_resolver, _location);
+
+    private DeltaTableOptions Options(List<PostCommitMaintenanceFailure> failures) => new()
+    {
+        UniversalFormatConverters = [Converter()],
+        OnPostCommitMaintenanceFailure = failures.Add,
+        CheckpointInterval = 0,
+    };
+
+    private async Task<(DeltaTable Table, List<PostCommitMaintenanceFailure> Failures)> CreateAsync(
+        IReadOnlyList<string>? partitionColumns = null, Dictionary<string, string>? configuration = null,
+        Apache.Arrow.Schema? schema = null)
+    {
+        var failures = new List<PostCommitMaintenanceFailure>();
+        var table = await DeltaTable.CreateAsync(_fs, schema ?? Events, Options(failures),
+            partitionColumns: partitionColumns, configuration: configuration ?? UniForm());
+        return (table, failures);
+    }
+
+    // ── Reading ──
+
+    /// <summary>The metadata file the conversion last wrote, as the file URI readers take.</summary>
+    private async Task<string> MetadataLocationAsync(DeltaTable table, List<PostCommitMaintenanceFailure> failures)
+    {
+        Assert.Empty(failures.Select(f => f.Exception.ToString()));
+        var iceberg = await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location);
+        Assert.Equal(table.CurrentSnapshot.Version.ToString(CultureInfo.InvariantCulture),
+            iceberg.Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
+        return iceberg.MetadataLocation!;
+    }
+
+    /// <summary>The reader reads the Iceberg table as EW reads the Delta table: the same rows, and the same column
+    /// types when there are rows to type.</summary>
+    private async Task AssertReadsAsDeltaAsync(
+        IcebergReader reader, DeltaTable table, List<PostCommitMaintenanceFailure> failures, ReaderFilter? filter = null)
+    {
+        string metadata = await MetadataLocationAsync(table, failures);
+        var expected = await DeltaScan.RowsAsync(table);
+        if (filter is not null)
+            expected = expected.Where(filter.Keep);
+        var actual = reader.Scan(metadata, rowLineage: false, filter?.For(reader));
+
+        if (expected.Rows.Count > 0)
+            Assert.Equal(expected.Schema, actual.Schema);
+        AssertSameRows(reader, expected, actual);
+    }
+
+    /// <summary>The same rows, or the first that differs, in full.</summary>
+    private static void AssertSameRows(IcebergReader reader, ScanRows expected, ScanRows actual)
+    {
+        var want = expected.Canonical(expected.Rows.Count > 0 ? null : actual.Columns);
+        var got = actual.Canonical(expected.Rows.Count > 0 ? null : actual.Columns);
+        Assert.True(want.Count == got.Count, $"{reader}: {got.Count} rows, Delta {want.Count}");
+        for (int i = 0; i < want.Count; i++)
+            Assert.True(want[i] == got[i], $"{reader} row {i}:{Environment.NewLine}  Delta:  {want[i]}{Environment.NewLine}  reader: {got[i]}");
+    }
+
+    /// <summary>A filter in the syntax pyiceberg, DuckDB and Spark SQL share, with a reader's own spelling where they
+    /// differ (a timestamp literal), and the same predicate over EW's rows.</summary>
+    private sealed record ReaderFilter(
+        string Sql, Func<IReadOnlyDictionary<string, JsonElement>, bool> Keep, IReadOnlyDictionary<string, string>? PerReader = null)
+    {
+        public string For(IcebergReader reader) =>
+            PerReader is not null && PerReader.TryGetValue(reader.Name, out string? own) ? own : Sql;
+
+        public override string ToString() => Sql;
+    }
+
+    // ── The life of a table ──
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task EveryCommit_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync();
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 4])]);                                    // append
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await table.WriteAsync([Rows([5, 6, 7, 8])]);                                    // append
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await table.DeleteAsync(b => IdIn(b, 2, 6));                                     // copy-on-write delete
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await table.WriteAsync([Rows([10, 11])], DeltaWriteMode.Overwrite);              // overwrite
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await table.AddColumnAsync(new Field("extra", Int32Type.Default, true));         // a new schema
+            await table.WriteAsync([new RecordBatch(Events.FieldsList.Aggregate(new Apache.Arrow.Schema.Builder(), (s, f) => s.Field(f))
+                .Field(new Field("extra", Int32Type.Default, true)).Build(),
+                [.. Rows([12]).Arrays, new Int32Array.Builder().Append(42).Build()], 1)]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);                          // the older files' extra is null
+        }
+    }
+
+    // ── Partitions and metrics ──
+
+    [SkippableTheory]
+    [MemberData(nameof(FilteringReaders))]
+    public async Task APartitionedTable_ReadsAndPrunesAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync(partitionColumns: ["part", "day"]);
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 4, 5, 6, 7], id => id switch { < 3 => "a", < 6 => "b", _ => null })]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("part = 'b'", r => Text(r["part"]) == "b"));
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("part IS NULL", r => r["part"].ValueKind == JsonValueKind.Null));
+
+            if (reader == IcebergReader.PyIcebergReader)
+            {
+                // The partition values prune: one file per (part, day), and part = 'b' holds three of the seven rows.
+                string metadata = await MetadataLocationAsync(table, failures);
+                Assert.Equal(7, Tasks(PyIceberg.Plan(metadata)));
+                Assert.Equal(3, Tasks(PyIceberg.Plan(metadata, "part = 'b'")));
+            }
+        }
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(FilteringReaders))]
+    public async Task TheMetrics_PruneSoundly(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync();
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 5])]);
+            await table.WriteAsync([Rows([100, 101, 103])]);
+
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("id > 50", r => r["id"].GetInt64() > 50));
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("name = 'name-3'", r => Text(r["name"]) == "name-3"));
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("score < 0", r => r["score"].ValueKind == JsonValueKind.Number && r["score"].GetDouble() < 0));
+
+            // The largest instant of the second file, to the microsecond. Delta's statistics keep milliseconds, so a
+            // maximum written as they hold it would be below this, and a reader would prune the row away.
+            var max = Instant(103);
+            long maxMicros = (max.ToUnixTimeMilliseconds() * 10_000 + max.Ticks % 10_000) / 10;
+            string iso = max.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+            await AssertReadsAsDeltaAsync(reader, table, failures, new ReaderFilter(
+                $"ts >= '{iso}+00:00'",
+                r => r["ts"].ValueKind == JsonValueKind.Number && r["ts"].GetInt64() >= maxMicros,
+                new Dictionary<string, string>
+                {
+                    ["duckdb"] = $"ts >= TIMESTAMPTZ '{iso.Replace('T', ' ')}+00'",
+                    ["spark"] = $"ts >= TIMESTAMP '{iso.Replace('T', ' ')}'", // the driver's session zone is UTC
+                }));
+
+            if (reader == IcebergReader.PyIcebergReader)
+            {
+                string metadata = await MetadataLocationAsync(table, failures);
+                Assert.Equal(2, Tasks(PyIceberg.Plan(metadata)));
+                Assert.Equal(1, Tasks(PyIceberg.Plan(metadata, "id > 50")));          // the id bounds (BIGINT) prune
+                Assert.Equal(1, Tasks(PyIceberg.Plan(metadata, "name = 'name-3'")));  // and the string bounds
+                Assert.Equal(1, Tasks(PyIceberg.Plan(metadata, $"ts >= '{iso}+00:00'")));
+            }
+        }
+    }
+
+    // ── Schema shapes ──
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task ARenamedColumn_InFilesWithoutFieldIds_ReadsThroughTheNameMapping(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync();
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 4])]);
+            await table.RenameColumnAsync("name", "label");
+            string metadata = await MetadataLocationAsync(table, failures);
+            var expected = await DeltaScan.RowsAsync(table);
+
+            // A rename keeps the field id: the files with ids read under the new name.
+            AssertSameRows(reader, expected, reader.Scan(metadata, rowLineage: false));
+
+            // Without ids, a reader can only find the columns through schema.name-mapping.default, which maps each
+            // field from its physical name (Delta's files name columns physically).
+            Assert.True(await ParquetFieldIds.StripAsync(_root) > 0);
+            metadata = await RestateFileSizesAsync();
+            var mapped = reader.Scan(metadata, rowLineage: false);
+            Assert.Equal(expected.Schema, mapped.Schema);
+            AssertSameRows(reader, expected, mapped);
+        }
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task NestedColumns_ReadAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var pointType = new StructType([
+            new Field("x", DoubleType.Default, true),
+            new Field("inner", new StructType([new Field("ts", Utc, true), new Field("n", Int32Type.Default, true)]), true)]);
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("tags", new ListType(new Field("element", StringType.Default, true)), true))
+            .Field(new Field("attrs", new MapType(
+                new Field("key", StringType.Default, false), new Field("value", Int64Type.Default, true)), true))
+            .Field(new Field("point", pointType, true))
+            .Build();
+
+        var tags = new ListArray.Builder(StringType.Default);
+        var tagValues = (StringArray.Builder)tags.ValueBuilder;
+        tags.Append(); tagValues.Append("a"); tagValues.AppendNull();
+        tags.AppendNull();
+        tags.Append();
+
+        var attrs = new MapArray.Builder(new MapType(StringType.Default, Int64Type.Default));
+        attrs.Append();
+        ((StringArray.Builder)attrs.KeyBuilder).Append("k");
+        ((Int64Array.Builder)attrs.ValueBuilder).Append(9);
+        ((StringArray.Builder)attrs.KeyBuilder).Append("j");
+        ((Int64Array.Builder)attrs.ValueBuilder).AppendNull();
+        attrs.AppendNull();
+        attrs.Append();
+
+        var innerType = (StructType)pointType.Fields[1].DataType;
+        var inner = new StructArray(innerType, 3,
+            [new TimestampArray.Builder(Utc).Append(Instant(1)).AppendNull().AppendNull().Build(),
+             new Int32Array.Builder().Append(7).Append(8).AppendNull().Build()],
+            ArrowBuffer.Empty, nullCount: 0);
+        var point = new StructArray(pointType, 3,
+            [new DoubleArray.Builder().Append(1.5).AppendNull().Append(3).Build(), inner],
+            new ArrowBuffer.BitmapBuilder().Append(true).Append(true).Append(false).Build(), nullCount: 1);
+
+        var (table, failures) = await CreateAsync(schema: schema);
+        await using (table)
+        {
+            await table.WriteAsync([new RecordBatch(schema,
+                [new Int64Array.Builder().Append(1).Append(2).Append(3).Build(), tags.Build(), attrs.Build(), point], 3)]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+        }
+    }
+
+    // ── Catching up, REPLACE, versions ──
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AConversionThatMissedCommits_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var options = new DeltaTableOptions { AllowWritesWithoutUniversalFormatConversion = true, CheckpointInterval = 0 };
+        await using (var unconverted = await DeltaTable.CreateAsync(_fs, Events, options, configuration: UniForm()))
+        {
+            await unconverted.WriteAsync([Rows([1, 2])]);
+            await unconverted.DeleteAsync(b => IdIn(b, 1));
+        }
+
+        var failures = new List<PostCommitMaintenanceFailure>();
+        await using var table = await DeltaTable.OpenAsync(_fs, Options(failures));
+        await table.WriteAsync([Rows([3, 4])]);
+        await AssertReadsAsDeltaAsync(reader, table, failures);
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AReplacedTable_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync();
+        await using (table)
+            await table.WriteAsync([Rows([1, 2, 3])]);
+
+        await using var replaced = await DeltaTable.CreateOrReplaceAsync(
+            _fs, Events, [Rows([7, 8])], Options(failures), partitionColumns: ["part"], configuration: UniForm());
+        await AssertReadsAsDeltaAsync(reader, replaced, failures);
+    }
+
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AnIcebergCompatV1Table_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync(configuration: UniForm(Delta.IcebergCompat.EnableV1Key));
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 4])]);
+            await table.WriteAsync([Rows([5])]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+        }
+    }
+
+    // ── Helpers ──
+
+    /// <summary>
+    /// Commits each data file again with the size it has now, after a test rewrote it in place: Spark (Iceberg Java)
+    /// reads a file's footer at the size its manifest records, so a stale size fails the read ("Failed to fetch
+    /// file"), where the other readers take the size from the file. Returns the new metadata file.
+    /// </summary>
+    private async Task<string> RestateFileSizesAsync()
+    {
+        var tables = new Ice.FileSystemTables(_resolver);
+        var metadata = (await tables.LoadTableAsync(_location)).Metadata;
+        var plan = await new Ice.Expressions.TableScan(metadata, _resolver).PlanFilesAsync();
+        var overwrite = new Ice.OverwriteFiles(_resolver);
+        foreach (var file in plan.Tasks.Select(t => t.File))
+        {
+            overwrite.DeleteFile(file);
+            overwrite.AddFile(file with { FileSizeInBytes = new FileInfo(new Uri(file.FilePath).LocalPath).Length });
+        }
+
+        var table = await tables.CommitWithRetryAsync(_location, (current, ct) => overwrite.ApplyAsync(current, ct));
+        return table.MetadataLocation!;
+    }
+
+    private static int Tasks(JsonElement plan) => plan.GetProperty("tasks").GetArrayLength();
+
+    private static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static BooleanArray IdIn(RecordBatch batch, params long[] ids)
+    {
+        var array = (Int64Array)batch.Column(batch.Schema.GetFieldIndex("id"));
+        var result = new BooleanArray.Builder();
+        for (int i = 0; i < array.Length; i++)
+            result.Append(ids.Contains(array.GetValue(i)!.Value));
+        return result.Build();
+    }
+}

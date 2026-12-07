@@ -1,0 +1,43 @@
+{
+  "writer": {
+    "pyspark": "4.2.0",
+    "delta_spark": "4.4.1",
+    "delta_iceberg": "4.4.1"
+  },
+  "warehouse_uri": "file:/tmp/ew-uniform-corpus/delta-spark/wh",
+  "tables": {
+    "types": {
+      "metadata": "metadata/00000-790fdbb2-8f62-4730-9980-f11b17660e4f.metadata.json",
+      "delta_version": 2
+    },
+    "partitioned": {
+      "metadata": "metadata/00000-af52e0df-f66e-4d94-bc3c-2d4e02ded1c8.metadata.json",
+      "delta_version": 1
+    },
+    "nested": {
+      "metadata": "metadata/00000-095fad1e-211b-4427-a0d1-8e5885099d23.metadata.json",
+      "delta_version": 1
+    },
+    "mapped": {
+      "metadata": "metadata/00000-e94831d4-65ef-4a13-a793-c3a4e86e772c.metadata.json",
+      "delta_version": 5
+    },
+    "nostats": {
+      "metadata": null,
+      "delta_version": 2,
+      "delta_spark_refused": {
+        "insert_without_stats_V1": "[tableId=61116939-3282-40bd-a163-8fd8f6353966] IcebergCompatV1 requires all AddFiles to contain the numRecords statistic. AddFile 1H/part-00000-7fd42c19-2aec-4b97-bde2-e75d1fbd0c74-c000.snappy.parquet is missing this statistic. Stats: null",
+        "insert_without_stats_V2": "[tableId=4c956824-e7f4-42c2-ba37-c30fddf107f3] IcebergCompatV2 requires all AddFiles to contain the numRecords statistic. AddFile mm/part-00000-c84ea9cf-9d3b-4bc1-927f-1cdbeac676cb-c000.snappy.parquet is missing this statistic. Stats: null",
+        "enable_v1_over_file_without_stats": ": org.apache.spark.SparkException: [UNSUPPORTED_TABLE_CHANGE] Unsupported table change: Record count is required SQLSTATE: 0A000"
+      }
+    },
+    "v1": {
+      "metadata": "metadata/00000-4e98b0b9-e24d-4b63-8958-e08d19772e42.metadata.json",
+      "delta_version": 1
+    },
+    "history": {
+      "metadata": "metadata/00000-a4f3193c-c003-4da6-9771-99fbe0906ce3.metadata.json",
+      "delta_version": 7
+    }
+  }
+}

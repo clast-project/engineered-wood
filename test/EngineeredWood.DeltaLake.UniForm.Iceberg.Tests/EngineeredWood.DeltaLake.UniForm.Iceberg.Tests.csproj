@@ -30,6 +30,24 @@
     <ProjectReference Include="..\..\src\EngineeredWood.Iceberg\EngineeredWood.Iceberg.csproj" />
     <ProjectReference Include="..\..\src\EngineeredWood.Iceberg.Table\EngineeredWood.Iceberg.Table.csproj" />
     <ProjectReference Include="..\..\src\EngineeredWood.DeltaLake.UniForm.Iceberg\EngineeredWood.DeltaLake.UniForm.Iceberg.csproj" />
+    <!-- The corpus tests read a data file's row count from its Parquet footer. -->
+    <ProjectReference Include="..\..\src\EngineeredWood.Parquet\EngineeredWood.Parquet.csproj" />
+  </ItemGroup>
+
+  <!-- The reader oracles (Interop/UniFormReaderInteropTests.cs) are the Iceberg suite's: the same drivers, probes and
+       EW_REQUIRE_ICEBERG_* gates, linked rather than copied so that the two suites cannot drift apart. -->
+  <ItemGroup>
+    <PackageReference Include="Xunit.SkippableFact" />
+    <Compile Include="..\Shared\InteropDriver.cs" Link="Interop\Shared\InteropDriver.cs" />
+    <Compile Include="..\EngineeredWood.Iceberg.Tests\Interop\IcebergReaders.cs" Link="Interop\Shared\IcebergReaders.cs" />
+    <Compile Include="..\EngineeredWood.Iceberg.Tests\Interop\PyIceberg.cs" Link="Interop\Shared\PyIceberg.cs" />
+    <Compile Include="..\EngineeredWood.Iceberg.Tests\Interop\DuckDbIceberg.cs" Link="Interop\Shared\DuckDbIceberg.cs" />
+    <Compile Include="..\EngineeredWood.Iceberg.Tests\Interop\IcebergGo.cs" Link="Interop\Shared\IcebergGo.cs" />
+    <Compile Include="..\EngineeredWood.Iceberg.Tests\Interop\IcebergSpark.cs" Link="Interop\Shared\IcebergSpark.cs" />
+    <None Include="..\EngineeredWood.Iceberg.Tests\Interop\pyiceberg_driver.py" Link="Interop\pyiceberg_driver.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\EngineeredWood.Iceberg.Tests\Interop\duckdb_iceberg_driver.py" Link="Interop\duckdb_iceberg_driver.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\EngineeredWood.Iceberg.Tests\Interop\iceberg_spark_driver.py" Link="Interop\iceberg_spark_driver.py" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\*.go;..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\go.mod;..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\go.sum" Link="Interop\iceberg-go\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

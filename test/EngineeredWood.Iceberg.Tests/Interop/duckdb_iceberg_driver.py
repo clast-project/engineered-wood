@@ -55,11 +55,13 @@ def _rows(table):
 def cmd_scan(args):
     """Every row of the table whose metadata file is `metadata_location` (a file: URI), as of its
     current snapshot. With `row_lineage`, the v3 metadata columns _row_id and
-    _last_updated_sequence_number come last, as they do in the iceberg-go driver's scan."""
+    _last_updated_sequence_number come last, as they do in the iceberg-go driver's scan. With `where`, a SQL
+    predicate, only the rows it keeps (DuckDB prunes by it)."""
     con = _connect()
     source = f"iceberg_scan({_quote(args['metadata_location'])})"
     lineage = ", _row_id, _last_updated_sequence_number" if args.get("row_lineage") else ""
-    return _rows(con.sql(f"SELECT *{lineage} FROM {source}").to_arrow_table())
+    where = f" WHERE {args['where']}" if args.get("where") else ""
+    return _rows(con.sql(f"SELECT *{lineage} FROM {source}{where}").to_arrow_table())
 
 
 def _attach(con, uri):

@@ -15,33 +15,46 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 internal sealed class IcebergReader
 {
     private readonly Action _require;
-    private readonly Func<string, bool, JsonElement> _scan;
+    private readonly Func<string, bool, string?, JsonElement> _scan;
 
-    private IcebergReader(string name, Action require, Func<string, bool, JsonElement> scan, bool readsRowLineage)
+    private IcebergReader(
+        string name, Action require, Func<string, bool, string?, JsonElement> scan, bool readsRowLineage, bool filters)
     {
         Name = name;
         _require = require;
         _scan = scan;
         ReadsRowLineage = readsRowLineage;
+        Filters = filters;
     }
 
+    /// <summary>The iceberg-go driver's scan takes no filter.</summary>
     public static readonly IcebergReader IcebergGoReader = new(
         "iceberg-go", IcebergGo.Require,
-        (md, lineage) => IcebergGo.Invoke("scan", new { metadata_location = md, row_lineage = lineage }),
-        readsRowLineage: true);
+        (md, lineage, _) => IcebergGo.Invoke("scan", new { metadata_location = md, row_lineage = lineage }),
+        readsRowLineage: true, filters: false);
 
     public static readonly IcebergReader DuckDb = new(
-        "duckdb", DuckDbIceberg.Require, DuckDbIceberg.Scan, readsRowLineage: true);
+        "duckdb", DuckDbIceberg.Require, DuckDbIceberg.Scan, readsRowLineage: true, filters: true);
 
     /// <summary>pyiceberg 0.12 cannot select the lineage columns (see <see cref="PyIceberg"/>).</summary>
     public static readonly IcebergReader PyIcebergReader = new(
-        "pyiceberg", PyIceberg.Require, (md, _) => PyIceberg.Scan(md), readsRowLineage: false);
+        "pyiceberg", PyIceberg.Require, (md, _, filter) => PyIceberg.Scan(md, filter), readsRowLineage: false, filters: true);
+
+    /// <summary>
+    /// Spark reading a table BY PATH, through Iceberg's HadoopTables, which finds the current metadata file through
+    /// <c>version-hint.text</c> (<see cref="IcebergSpark.ScanPath"/>). So a table read this way must be in the
+    /// Hadoop layout, <c>&lt;table&gt;/metadata/vN.metadata.json</c>, and its version hint must name the metadata
+    /// file given. Lineage columns are not selected.
+    /// </summary>
+    public static readonly IcebergReader SparkByPath = new(
+        "spark", IcebergSpark.Require, (md, _, filter) => IcebergSpark.ScanPath(md, filter), readsRowLineage: false, filters: true);
 
     public static IcebergReader Named(string name) => name switch
     {
         "iceberg-go" => IcebergGoReader,
         "duckdb" => DuckDb,
         "pyiceberg" => PyIcebergReader,
+        "spark" => SparkByPath,
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, null),
     };
 
@@ -49,12 +62,25 @@ internal sealed class IcebergReader
 
     public bool ReadsRowLineage { get; }
 
+    /// <summary>Whether <see cref="Scan(string, bool, string?)"/> takes a filter.</summary>
+    public bool Filters { get; }
+
     public void Require() => _require();
 
     /// <summary>Every row of the table as this reader reports it, lineage columns included when asked for and
     /// <see cref="ReadsRowLineage"/>.</summary>
-    public ScanRows Scan(string metadataLocation, bool rowLineage) =>
-        ScanRows.From(_scan(metadataLocation, rowLineage && ReadsRowLineage));
+    public ScanRows Scan(string metadataLocation, bool rowLineage) => Scan(metadataLocation, rowLineage, filter: null);
+
+    /// <summary>As <see cref="Scan(string, bool)"/>; with <paramref name="filter"/>, only the rows it keeps, pruned by
+    /// the reader's own planning. The filter is a predicate in the syntax pyiceberg, DuckDB and Spark SQL share:
+    /// comparisons of a column with a literal, <c>IS NULL</c>, <c>AND</c>, <c>OR</c>. A reader that takes no filter
+    /// (<see cref="Filters"/>) refuses one.</summary>
+    public ScanRows Scan(string metadataLocation, bool rowLineage, string? filter)
+    {
+        if (filter is not null && !Filters)
+            throw new NotSupportedException($"The {Name} reader takes no filter.");
+        return ScanRows.From(_scan(metadataLocation, rowLineage && ReadsRowLineage, filter));
+    }
 
     public override string ToString() => Name;
 }
@@ -135,6 +161,21 @@ internal sealed class ScanRows
         if (t.StartsWith("struct<", StringComparison.Ordinal) && t.EndsWith(">", StringComparison.Ordinal))
             return "struct<" + string.Join(", ", StructFields(t.Substring(7, t.Length - 8)).Select(StructField)) + ">";
 
+        // A list names its element (pyarrow: list<element: int32> or list<item: int32>; arrow-go adds ", nullable"),
+        // and that name is not part of the logical type.
+        foreach (string list in new[] { "list<", "large_list<" })
+        {
+            if (t.StartsWith(list, StringComparison.Ordinal) && t.EndsWith(">", StringComparison.Ordinal))
+                return "list<" + StructField(t.Substring(list.Length, t.Length - list.Length - 1)).Split(new[] { ": " }, 2, StringSplitOptions.None)[1] + ">";
+        }
+
+        // A map is map<key, value>, with arrow-go adding ", items_nullable" or the like after them.
+        if (t.StartsWith("map<", StringComparison.Ordinal) && t.EndsWith(">", StringComparison.Ordinal))
+        {
+            var parts = StructFields(t.Substring(4, t.Length - 5)).Select(p => p.Trim()).ToList();
+            return "map<" + LogicalType(parts[0]) + ", " + LogicalType(parts[1]) + ">";
+        }
+
         throw new Xunit.Sdk.XunitException(
             $"A reader reported the column type '{arrowType}', which {nameof(LogicalType)} does not map; add it.");
     }
@@ -165,6 +206,13 @@ internal sealed class ScanRows
     /// (<c> not null</c>) print.</summary>
     private static string StructField(string field)
     {
+        field = field.Trim();
+        foreach (string suffix in new[] { ", nullable" })
+        {
+            if (field.EndsWith(suffix, StringComparison.Ordinal))
+                field = field.Substring(0, field.Length - suffix.Length);
+        }
+
         int colon = field.IndexOf(':');
         string name = field.Substring(0, colon).Trim();
         string type = field.Substring(colon + 1).Trim();
@@ -179,6 +227,10 @@ internal sealed class ScanRows
 
     public IEnumerable<long> Ids => Rows.Select(r => r["id"].GetInt64()).OrderBy(x => x);
 
+    /// <summary>The rows <paramref name="keep"/> keeps, with the same columns.</summary>
+    public ScanRows Where(Func<IReadOnlyDictionary<string, JsonElement>, bool> keep) =>
+        new(Columns, Types, Rows.Where(keep).ToList());
+
     /// <summary>Each row as one string, its columns in name order and each value in one spelling (the drivers
     /// differ in how they escape a string and print decimals, doubles and structs: see the value spelling below),
     /// sorted.</summary>
@@ -189,6 +241,31 @@ internal sealed class ScanRows
             .Select(r => string.Join(", ", names.Select(n => $"{n}={Value(r[n], Types[n])}")))
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static readonly Regex TemporalUnit = new(@"^timestamp(tz)?\[(s|ms|us|ns)\]$");
+
+    /// <summary>A timestamp or date printed as text, as the integer the drivers give a top-level one (in the column's
+    /// unit; days for a date), or <see langword="null"/> for any other type. A timestamp without a zone is a wall
+    /// time, read as if in UTC, as its integer is. Text keeps 100 ns at most, so a nanosecond one is refused.</summary>
+    private static string? TemporalText(string text, string type)
+    {
+        if (type == "date")
+        {
+            var day = DateTime.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return ((long)(day - new DateTime(1970, 1, 1)).TotalDays).ToString(CultureInfo.InvariantCulture);
+        }
+
+        if (TemporalUnit.Match(type) is not { Success: true } m)
+            return null;
+        if (m.Groups[2].Value == "ns")
+            throw new Xunit.Sdk.XunitException($"A nanosecond timestamp printed as text ('{text}') has lost precision.");
+        long ticks = m.Groups[1].Success
+            ? (DateTimeOffset.Parse(text, CultureInfo.InvariantCulture) - new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).Ticks
+            : (DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal)
+               - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).Ticks;
+        long perUnit = m.Groups[2].Value switch { "s" => TimeSpan.TicksPerSecond, "ms" => TimeSpan.TicksPerMillisecond, _ => 10 };
+        return (ticks / perUnit).ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -205,6 +282,11 @@ internal sealed class ScanRows
             return DecimalText(v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText());
         }
 
+        // The drivers turn a top-level timestamp or date into an integer in its unit, but one inside a struct, list or
+        // map reaches them as a Python datetime or date, which they print as text (pyiceberg in UTC, DuckDB in the
+        // machine's zone). The integer is the spelling.
+        if (v.ValueKind == JsonValueKind.String && TemporalText(v.GetString()!, type) is { } temporal)
+            return temporal;
         if (type is "float32" or "float64" && v.ValueKind == JsonValueKind.Number)
             return v.GetDouble().ToString("R", CultureInfo.InvariantCulture);
         if (type.StartsWith("struct<", StringComparison.Ordinal) && v.ValueKind == JsonValueKind.String)
@@ -224,7 +306,42 @@ internal sealed class ScanRows
                 .Select(p => p.Name + "=" + Value(p.Value, types.TryGetValue(p.Name, out string? t) ? t : ""))) + "}";
         }
 
+        if (type.StartsWith("list<", StringComparison.Ordinal) || type.StartsWith("map<", StringComparison.Ordinal))
+            return Collection(v, type);
+
         return Value(v);
+    }
+
+    /// <summary>
+    /// A list as <c>[a, b]</c>, its elements spelled by their own type, and a map as <c>{k=v, ...}</c> in key order,
+    /// whichever way a driver printed it: a JSON array of <c>[key, value]</c> pairs (pyarrow's tuples), of
+    /// <c>{"key", "value"}</c> objects, or a JSON object; arrow-go may print either as a JSON string.
+    /// </summary>
+    private static string Collection(JsonElement v, string type)
+    {
+        if (v.ValueKind == JsonValueKind.String)
+        {
+            using var doc = JsonDocument.Parse(v.GetString()!);
+            return Collection(doc.RootElement.Clone(), type);
+        }
+
+        if (type.StartsWith("list<", StringComparison.Ordinal))
+        {
+            string element = type.Substring(5, type.Length - 6);
+            return "[" + string.Join(", ", v.EnumerateArray().Select(e => Value(e, element))) + "]";
+        }
+
+        var kv = StructFields(type.Substring(4, type.Length - 5)).Select(p => p.Trim()).ToList();
+        IEnumerable<(JsonElement Key, JsonElement Value)> entries = v.ValueKind switch
+        {
+            JsonValueKind.Object => v.EnumerateObject().Select(p => (JsonDocument.Parse(JsonSerializer.Serialize(p.Name)).RootElement, p.Value)),
+            _ => v.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.Array
+                ? (e[0], e[1])
+                : (e.GetProperty("key"), e.GetProperty("value"))),
+        };
+        return "{" + string.Join(", ", entries
+            .Select(e => Value(e.Key, kv[0]) + "=" + Value(e.Value, kv[1]))
+            .OrderBy(e => e, StringComparer.Ordinal)) + "}";
     }
 
     /// <summary>

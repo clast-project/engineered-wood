@@ -256,7 +256,9 @@ jobs:
           pylance==14.0.3
 
       # The iceberg-go tier (test/EngineeredWood.Iceberg.Tests/Interop/IcebergGo.cs) needs its Go
-      # driver. Every leg gets a ready-built binary through EW_ICEBERG_GO_DRIVER rather than leaving the
+      # driver, in the Iceberg suite and in the UniForm suite, which links the same reader tiers
+      # (test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/Interop/UniFormReaderInteropTests.cs).
+      # Every leg gets a ready-built binary through EW_ICEBERG_GO_DRIVER rather than leaving the
       # tests to build it: on the first run of #961, each TFM's own cold `go build` made its first
       # iceberg-go test take 205-646 s.
       #
@@ -273,9 +275,9 @@ jobs:
           target="${{ steps.select.outputs.target }}"
           needed=true
           case "$target" in
-            *.slnf) grep -q 'EngineeredWood.Iceberg.Tests' "$target" || needed=false ;;
+            *.slnf) grep -qE 'EngineeredWood\.(Iceberg|DeltaLake\.UniForm\.Iceberg)\.Tests' "$target" || needed=false ;;
           esac
-          echo "Iceberg tests selected: $needed"
+          echo "Iceberg or UniForm tests selected: $needed"
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
 
       - name: Restore iceberg-go driver from cache
