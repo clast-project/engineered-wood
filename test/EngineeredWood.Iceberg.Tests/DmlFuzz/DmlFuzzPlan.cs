@@ -24,10 +24,13 @@ namespace EngineeredWood.Iceberg.Tests.DmlFuzz;
 //   conversion" (#1107's entry, Limits). The table has no timestamp column and no value reads the clock.
 // - Schema evolution in MERGE (#1121), nested columns, and assigning a key column: none are generated.
 // - Overflow: values stay small, so no ANSI store assignment overflows.
-// - Negation in the filter of a DELETE that Spark runs (#1124): Spark's metadata-only DELETE treats NULL <> x and
-//   NULL NOT IN (...) as true when it proves a file matches whole (a NULL partition value, or a column that holds
-//   only NULLs), and drops rows SQL keeps. EW keeps them. Spark's DELETE filters have no <> and no NOT; EW's DELETEs,
-//   and every UPDATE and MERGE, still use both.
+// - Negation in the filter of a DELETE or UPDATE that Spark runs (#1124): Spark's metadata-only DELETE treats
+//   NULL <> x and NULL NOT IN (...) as true when it proves a file matches whole (a NULL partition value, or a
+//   column that holds only NULLs), and drops rows SQL keeps. Its merge-on-read UPDATE, like its SELECT, matches a
+//   NULL partition value for a filter on the partition column alone that holds <> under an OR (part = 2 OR
+//   part <> 3), because Spark does not evaluate that filter again after the scan. EW keeps and skips those rows.
+//   Spark's DELETE and UPDATE filters have no <> and no NOT; EW's DELETEs and UPDATEs, and every MERGE, still use
+//   both. Spark's MERGE clause conditions were measured correct with <> under an OR, in both modes.
 
 /// <summary>Who runs a step.</summary>
 internal enum FuzzEngine { Ew, Spark }
@@ -406,8 +409,8 @@ internal sealed class DmlFuzzGenerator
     private long _nextId;
     private bool _overridden;
 
-    // Set while generating the filter of a DELETE Spark runs: no <>, and no NOT (Spark rewrites NOT (part = 1) as
-    // part <> 1). See the file's header and #1124.
+    // Set while generating the filter of a DELETE or UPDATE Spark runs: no <>, and no NOT (Spark rewrites
+    // NOT (part = 1) as part <> 1). See the file's header and #1124.
     private bool _noNegation;
     private bool _altered;
 
@@ -518,7 +521,10 @@ internal sealed class DmlFuzzGenerator
             }
             case FuzzCommand.Update:
             {
-                step = step with { Filter = Filter(), Assignments = Assignments(Side.Bare, tag, withSource: false) };
+                _noNegation = engine == FuzzEngine.Spark;
+                step = step with { Filter = Filter() };
+                _noNegation = false;
+                step = step with { Assignments = Assignments(Side.Bare, tag, withSource: false) };
                 var next = new SortedDictionary<long, FuzzRow>(_rows);
                 var updated = new List<long>();
                 foreach (var row in _rows.Values.Where(r => step.Filter!.Eval(r, null) == true))

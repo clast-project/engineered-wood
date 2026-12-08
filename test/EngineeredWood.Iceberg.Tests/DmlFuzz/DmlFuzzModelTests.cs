@@ -63,8 +63,8 @@ public sealed class DmlFuzzModelTests : IDisposable
         Assert.Contains(plan.Steps, s => s.Engine == FuzzEngine.Ew && s.ModeOverride is not null);
         Assert.Contains(plan.Steps, s => s.Engine == FuzzEngine.Spark && s.SetProperties.Count > 0);
         Assert.All(plan.Steps.Where(s => s.Command == FuzzCommand.Merge), s => Assert.Equal(s.Rows.Count, s.Rows.Select(r => r.Id).Distinct().Count()));
-        // #1124: a DELETE Spark runs has no negation in its filter; EW's still may.
-        Assert.All(plan.Steps.Where(s => s.Engine == FuzzEngine.Spark && s.Command == FuzzCommand.Delete), s =>
+        // #1124: a DELETE or UPDATE Spark runs has no negation in its filter; EW's still may.
+        Assert.All(plan.Steps.Where(s => s.Engine == FuzzEngine.Spark && s.Command is FuzzCommand.Delete or FuzzCommand.Update), s =>
         {
             string sql = s.Filter!.Sql(spark: true);
             Assert.DoesNotContain("<>", sql, StringComparison.Ordinal);
