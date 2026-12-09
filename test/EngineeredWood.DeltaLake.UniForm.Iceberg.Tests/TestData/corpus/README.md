@@ -36,7 +36,7 @@ it replaces a writer's directory, so this file lives one level up.
 - `wh/<table>/`: the Delta table (`_delta_log/`, its data files and deletion vectors) and `metadata/`. delta-spark
   writes a full rebuild to an orphan `00000-<uuid>.metadata.json` on every commit, with no history and no
   `version-hint.text`; only the last one is kept, with the manifest lists and manifests of every snapshot it keeps
-  (the V3 tables' keep several, and each must plan: `EverySnapshotDeltaSparkKept_IsInTheCorpus`). Its deletion vectors are
+  (the V3 tables keep several, and each must plan: `EverySnapshotDeltaSparkKept_IsInTheCorpus`). Its deletion vectors are
   listed as delete files pointing into Delta's own `.bin` files. Snapshot ids are random in OSS delta-spark, so
   nothing compares them.
 - `.gitattributes` keeps every file byte for byte.
