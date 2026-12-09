@@ -11,7 +11,7 @@ namespace EngineeredWood.Iceberg;
 
 /// <summary>
 /// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>, <see cref="DeleteFiles"/>,
-/// <see cref="OverwriteFiles"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
+/// <see cref="OverwriteFiles"/>, <see cref="RewriteFiles"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
 ///
 /// <para><see cref="ApplyAsync"/> computes the new table metadata from the current one, and can run more than
 /// once: <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> calls it again after losing a race. Some
