@@ -425,4 +425,42 @@ public sealed partial class IcebergConversionTests
             Assert.Equal("1", (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
         }
     }
+
+    [Theory]
+    [InlineData(false)] // the vector removed
+    [InlineData(true)]  // the vector replaced by one that deletes fewer rows
+    public async Task AFileListedAgainForItsLineage_LeavesItsOldDeletionVectorBehind(bool newVector)
+    {
+        var (converter, _) = Replaying(maxPendingCommits: 0);
+        var (table, failures) = await CreateV3Async(converter);
+        await using (table)
+        {
+            await table.WriteAsync([Ids(0, 10)]);
+            await table.DeleteAsync(Expressions.LessThan("id", LiteralValue.Of(3L)), RowDeleteMode.DeletionVector);
+            await AssertConvertedV3Async(table, failures);
+
+            // The same file, with other row ids: Iceberg lists it again.
+            var add = table.CurrentSnapshot.ActiveFiles.Values.Single();
+            Assert.Equal(3, add.DeletionVector!.Cardinality);
+            var vector = newVector ? await new DeletionVectorWriter(_fs).CreateAsync([5L]) : null;
+            await StageAsync(table, "RESTORE",
+                new RemoveFile
+                {
+                    Path = add.Path, DeletionTimestamp = 1, DataChange = true, Size = add.Size,
+                    DeletionVector = add.DeletionVector,
+                },
+                add with { DeletionVector = vector, BaseRowId = 100, DataChange = true },
+                new DomainMetadata
+                {
+                    Domain = RowTrackingConfig.DomainName, Configuration = "{\"rowIdHighWaterMark\":109}", Removed = false,
+                });
+            await AssertConvertedV3Async(table, failures);
+
+            var metadata = (await IcebergAsync()).Metadata;
+            var plan = await new IceExpressions.TableScan(metadata, _resolver).PlanFilesAsync();
+            var task = Assert.Single(plan.Tasks);
+            Assert.Equal(100, task.FirstRowId);
+            Assert.Equal(newVector ? new[] { 1L } : System.Array.Empty<long>(), task.Deletes.Select(d => d.File.RecordCount).ToArray());
+        }
+    }
 }
