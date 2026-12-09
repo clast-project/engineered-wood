@@ -352,6 +352,43 @@ public sealed class IcebergConversionTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnIcebergCompatTablesBooleans_AreWrittenPlain(bool icebergCompat)
+    {
+        // Iceberg Java's vectorized Parquet reader, Spark's default for Iceberg, refuses RLE booleans; the UniForm
+        // Spark reader tier found every UniForm table with a boolean column unreadable there. A table without
+        // IcebergCompat keeps the writer's default.
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("flag", BooleanType.Default, true))
+            .Build();
+        var batch = new RecordBatch(schema,
+            [new Int64Array.Builder().Append(1).Append(2).Append(3).Build(),
+             new BooleanArray.Builder().Append(true).AppendNull().Append(false).Build()], 3);
+
+        await using (var table = icebergCompat
+                         ? (await CreateAsync(schema: schema)).Table
+                         : await DeltaTable.CreateAsync(_fs, schema, new DeltaTableOptions()))
+        {
+            await table.WriteAsync([batch]);
+        }
+
+        string file = Directory.EnumerateFiles(_root, "*.parquet", SearchOption.AllDirectories)
+            .Single(f => !f.Contains(Path.DirectorySeparatorChar + "metadata" + Path.DirectorySeparatorChar));
+        await using var readFile = new LocalRandomAccessFile(file);
+        await using var reader = new EngineeredWood.Parquet.ParquetFileReader(readFile, ownsFile: false);
+        var metadata = await reader.ReadMetadataAsync();
+        var flag = metadata.RowGroups[0].Columns[1];
+        var dataPages = flag.MetaData!.EncodingStats!
+            .Where(e => e.PageType is EngineeredWood.Parquet.PageType.DataPage or EngineeredWood.Parquet.PageType.DataPageV2)
+            .ToList();
+        Assert.NotEmpty(dataPages);
+        var expected = icebergCompat ? EngineeredWood.Parquet.Encoding.Plain : EngineeredWood.Parquet.Encoding.Rle;
+        Assert.All(dataPages, e => Assert.Equal(expected, e.Encoding));
+    }
+
     // ── Schema changes ──
 
     [Fact]
@@ -444,38 +481,10 @@ public sealed class IcebergConversionTests : IDisposable
 
             // The files as a writer that writes no Parquet field ids leaves them: the same physical column names. (The
             // Delta reader now refuses them, as their sizes changed; the Iceberg reader takes sizes from the files.)
-            int rewritten = 0;
-            foreach (string file in Directory.EnumerateFiles(_root, "*.parquet", SearchOption.AllDirectories)
-                         .Where(f => !f.Contains(Path.DirectorySeparatorChar + "metadata" + Path.DirectorySeparatorChar)))
-            {
-                await StripFieldIdsAsync(file);
-                rewritten++;
-            }
-            Assert.True(rewritten > 0);
+            Assert.True(await ParquetFieldIds.StripAsync(_root) > 0);
 
             Assert.Equal(expected, await IcebergRowsAsync((await IcebergAsync()).Metadata));
         }
-    }
-
-    private static async Task StripFieldIdsAsync(string path)
-    {
-        var batches = new List<RecordBatch>();
-        var local = new LocalTableFileSystem(Path.GetDirectoryName(path)!);
-        string name = Path.GetFileName(path);
-        using (var reader = new EngineeredWood.Parquet.ParquetFileReader(await local.OpenReadAsync(name), ownsFile: true))
-        {
-            await foreach (var batch in reader.ReadAllAsync())
-                batches.Add(batch);
-        }
-        var schema = new Apache.Arrow.Schema(
-            batches[0].Schema.FieldsList.Select(f => new Field(f.Name, f.DataType, f.IsNullable)).ToList(), null);
-        Assert.DoesNotContain(schema.FieldsList, f => f.HasMetadata);
-        Assert.Contains(batches[0].Schema.FieldsList, f => f.HasMetadata && f.Metadata.ContainsKey("PARQUET:field_id"));
-        File.Delete(path);
-        await using var writer = new EngineeredWood.Parquet.ParquetFileWriter(await local.CreateAsync(name));
-        foreach (var batch in batches)
-            await writer.WriteBatchAsync(new RecordBatch(schema, Enumerable.Range(0, batch.ColumnCount).Select(batch.Column), batch.Length));
-        await writer.CloseAsync();
     }
 
     [Fact]

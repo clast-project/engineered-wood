@@ -17,7 +17,10 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 /// the whole run), and its commands are whole steps of a scenario. This tier runs nightly
 /// (<c>interop-nightly.yml</c>), not per commit.</para>
 ///
-/// <para><b>Setup.</b> A JDK 17+ (<c>JAVA_HOME</c>) and <c>pip install pyspark==4.1.2</c>. The Iceberg runtime
+/// <para><b>Setup.</b> A JDK 17+ (<c>JAVA_HOME</c>) and <c>pip install pyspark==4.1.2 pyarrow==24.0.0</c> (pyarrow for
+/// <see cref="ScanPath"/>, which hands rows over through <c>DataFrame.toArrow</c>), plus <c>tzdata</c> on Windows, which
+/// has no zone database for pyarrow to turn a timestamp inside a struct into a Python value with (MEASURED: without it
+/// pyarrow 24 reports "duplicate field names are present"). The Iceberg runtime
 /// comes from Maven through Ivy unless <c>EW_ICEBERG_SPARK_JAR</c> names a local jar. On Windows, <c>HADOOP_HOME</c>
 /// must hold <c>bin\winutils.exe</c> and <c>hadoop.dll</c>. <c>EW_ICEBERG_SPARK_PYTHON</c> names an interpreter to
 /// use instead of the one on PATH. Without these the tests skip, unless
@@ -33,7 +36,8 @@ internal static class IcebergSpark
     private static readonly InteropDriver Driver = new(
         scriptName: "iceberg_spark_driver.py",
         // The runtime jar is built for one Spark minor; another one fails deep inside the first command.
-        probeExpression: "import json, pyspark; "
+        probeExpression: "import json, sys, pyspark, pyarrow; "
+            + "assert sys.platform != 'win32' or __import__('importlib.util').util.find_spec('tzdata'), 'tzdata (Windows)'; "
             + "assert pyspark.__version__.startswith('4.1.'), 'pyspark 4.1.x (iceberg-spark-runtime-4.1)'; "
             + "print(json.dumps({'v': pyspark.__version__}))",
         requireEnvVar: "EW_REQUIRE_ICEBERG_SPARK_INTEROP",
@@ -89,6 +93,17 @@ internal static class IcebergSpark
     /// given.</summary>
     public static void RestWrite(Uri uri, string ns, string name, IEnumerable<long> ids, string? credential = null) =>
         Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray(), credential });
+
+    /// <summary>
+    /// Every row of a table read by path (<c>spark.read.format("iceberg").load(&lt;table&gt;)</c>), as a table no
+    /// catalog holds is read: through HadoopTables, which takes the current metadata file from
+    /// <c>version-hint.text</c>. <paramref name="metadataLocation"/> (<c>&lt;table&gt;/metadata/vN.metadata.json</c>)
+    /// names the file the caller expects that to be, and the driver fails if the hint leads elsewhere. With
+    /// <paramref name="where"/>, a Spark SQL predicate, only the rows it keeps. Rows come in the shape of the other
+    /// readers' scans (<see cref="ScanRows"/>).
+    /// </summary>
+    public static JsonElement ScanPath(string metadataLocation, string? where = null) =>
+        Driver.Invoke("scan_path", new { metadata_location = metadataLocation, where });
 
     /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
     public static JsonElement RestScan(Uri uri, string ns, string name, string? credential = null) =>

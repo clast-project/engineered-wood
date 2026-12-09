@@ -97,14 +97,21 @@ def _rows(table):
     return {"columns": columns, "rows": [list(row) for row in zip(*arrays)]}
 
 
+def _row_filter(args):
+    """The scan's row filter: `row_filter`, in pyiceberg's string syntax ("id > 7 AND s IS NULL"), or every row."""
+    return args.get("row_filter") or "true"
+
+
 def cmd_scan(args):
-    """Every row of the table whose metadata file is `metadata_location`, as of its current snapshot."""
+    """Every row of the table whose metadata file is `metadata_location`, as of its current snapshot; with
+    `row_filter`, the rows it keeps."""
     with _Registered(args["metadata_location"]) as table:
-        return _rows(table.scan().to_arrow())
+        return _rows(table.scan(row_filter=_row_filter(args)).to_arrow())
 
 
 def cmd_plan(args):
-    """pyiceberg's scan plan: each data file it reads and the delete files it applies to it."""
+    """pyiceberg's scan plan: each data file it reads and the delete files it applies to it; with `row_filter`, after
+    pruning by it."""
     with _Registered(args["metadata_location"]) as table:
         tasks = [
             {
@@ -112,7 +119,7 @@ def cmd_plan(args):
                 "record_count": task.file.record_count,
                 "deletes": sorted(d.file_path for d in task.delete_files),
             }
-            for task in table.scan().plan_files()
+            for task in table.scan(row_filter=_row_filter(args)).plan_files()
         ]
     return {"tasks": tasks}
 

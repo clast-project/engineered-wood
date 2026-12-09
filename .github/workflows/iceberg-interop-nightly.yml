@@ -24,6 +24,9 @@ on:
       - 'test/EngineeredWood.Iceberg.Tests/Rest/RestInteropTests.cs'
       - 'test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/**'
       - 'test/Shared/InteropDriver.cs'
+      # The UniForm converter's Spark reader tier (#1128), which reads its tables by path through the same driver.
+      - 'src/EngineeredWood.DeltaLake.UniForm.Iceberg/**'
+      - 'test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/Interop/**'
 
 jobs:
   # The Iceberg suite's Spark tier (#953 item 6): Spark 4.1 + iceberg-spark-runtime 1.12.0, the
@@ -62,8 +65,9 @@ jobs:
           python-version: '3.13'
 
       # Pinned: the oracle the assertions were established against (IcebergSpark.ValidatedAgainstVersion).
+      # pyarrow carries the rows of a by-path scan (IcebergSpark.ScanPath, DataFrame.toArrow); the probe requires it.
       - name: Install Spark
-        run: python -m pip install --disable-pip-version-check pyspark==4.1.2
+        run: python -m pip install --disable-pip-version-check pyspark==4.1.2 pyarrow==24.0.0
 
       # Resolves the runtime jar into the Ivy cache before the tests, so a Maven failure reads as one here
       # and the first test does not pay for the download inside its own timeout.
@@ -96,7 +100,9 @@ jobs:
           echo "EW_ICEBERG_REST_FIXTURE_DIR=$dir" >> "$GITHUB_ENV"
 
       - name: Build
-        run: dotnet build test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj -f net10.0 --configuration Release
+        run: |
+          dotnet build test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj -f net10.0 --configuration Release
+          dotnet build test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj -f net10.0 --configuration Release
 
       # EW_REQUIRE_*: an unreachable Spark or REST fixture is a failure, not a green run of skips. The
       # REST interop theory's other engines (pyiceberg, DuckDB) run per commit in ci.yml, so only its
@@ -126,6 +132,19 @@ jobs:
           echo "DML fuzz: $EW_ICEBERG_DML_FUZZ_SEEDS seeds from base $EW_ICEBERG_DML_FUZZ_SEED_BASE"
           dotnet test test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj             -f net10.0 --no-build --configuration Release             --filter "FullyQualifiedName~IcebergSparkInteropTests.DmlFuzz_Nightly"             --logger "console;verbosity=detailed"             --logger "trx;LogFileName=iceberg-dml-fuzz-results.trx"
 
+      # The UniForm converter's tables (#1128) read by Spark through Iceberg Java's HadoopTables, by path, as a table no
+      # catalog holds is read. Their pyiceberg, DuckDB and iceberg-go cases run per commit in ci.yml. Runs even when a
+      # step above failed: it tests another library.
+      - name: UniForm Spark reader tests
+        if: ${{ !cancelled() }}
+        env:
+          EW_REQUIRE_ICEBERG_SPARK_INTEROP: '1'
+        run: |
+          dotnet test test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj \
+            -f net10.0 --no-build --configuration Release \
+            --filter "FullyQualifiedName~UniFormReaderInteropTests&DisplayName~spark" \
+            --logger "trx;LogFileName=uniform-spark-results.trx"
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -134,3 +153,4 @@ jobs:
           path: |
             **/iceberg-spark-results.trx
             **/iceberg-dml-fuzz-results.trx
+            **/uniform-spark-results.trx

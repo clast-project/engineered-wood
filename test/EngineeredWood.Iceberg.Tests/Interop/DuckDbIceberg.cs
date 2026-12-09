@@ -60,6 +60,10 @@ internal static class DuckDbIceberg
     public static JsonElement RestScan(Uri uri, string ns, string name) =>
         Driver.Invoke("rest_scan", new { uri = uri.AbsoluteUri, @namespace = ns, name });
 
-    public static JsonElement Scan(string metadataLocation, bool rowLineage) =>
-        Driver.Invoke("scan", new { metadata_location = metadataLocation, row_lineage = rowLineage });
+    public static JsonElement Scan(string metadataLocation, bool rowLineage) => Scan(metadataLocation, rowLineage, where: null);
+
+    /// <summary>As <see cref="Scan(string, bool)"/>; with <paramref name="where"/>, a SQL predicate, only the rows it
+    /// keeps.</summary>
+    public static JsonElement Scan(string metadataLocation, bool rowLineage, string? where) =>
+        Driver.Invoke("scan", new { metadata_location = metadataLocation, row_lineage = rowLineage, where });
 }

@@ -635,6 +635,52 @@ def cmd_rest_scan(args):
     return {"rows": [[r.id, r.name] for r in _sql(f"SELECT id, name FROM {catalog}.{ns}.{name} ORDER BY id").collect()]}
 
 
+def _local_path(uri):
+    """A file: URI (file:/C:/x, file:///C:/x, file:/tmp/x) as a normalized local path, so two spellings compare."""
+    from urllib.parse import unquote, urlparse
+
+    path = unquote(urlparse(uri).path)
+    if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":":
+        path = path[1:]
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _arrow_rows(table):
+    """A pyarrow table as the iceberg-go, DuckDB and pyiceberg drivers report one: columns with their types, then rows
+    of JSON-native values, with timestamps and dates as integers in the column's own unit."""
+    import pyarrow as pa
+
+    columns = []
+    arrays = []
+    for field, column in zip(table.schema, table.columns):
+        columns.append({"name": field.name, "type": str(field.type)})
+        if pa.types.is_timestamp(field.type) or pa.types.is_date32(field.type):
+            column = column.cast(pa.int64() if pa.types.is_timestamp(field.type) else pa.int32())
+        arrays.append(column.to_pylist())
+    return {"columns": columns, "rows": [list(row) for row in zip(*arrays)]}
+
+
+def cmd_scan_path(args):
+    """Every row of a table read BY PATH, as Spark reads a table no catalog holds: `spark.read.format("iceberg")
+    .load(<table directory>)`, through HadoopTables, which finds the current metadata file through version-hint.text.
+    `metadata_location` names the metadata file the caller expects to be current; a table whose version hint leads
+    elsewhere is an error. With `where`, a Spark SQL predicate, only the rows it keeps, with Spark's own pruning.
+
+    The table directory is the metadata file's grandparent (<table>/metadata/vN.metadata.json), as in the Hadoop
+    layout. UniForm writes there, and nothing here needs a catalog."""
+    metadata = args["metadata_location"]
+    table_dir = metadata.rsplit("/", 2)[0]
+    spark = _spark()
+    log = spark.read.format("iceberg").load(table_dir + "#metadata_log_entries").orderBy("timestamp").collect()
+    current = log[-1].file if log else None
+    if current is None or _local_path(current) != _local_path(metadata):
+        raise ValueError(f"version-hint.text of {table_dir} leads to {current}, not {metadata}")
+    df = spark.read.format("iceberg").load(table_dir)
+    if args.get("where"):
+        df = df.where(args["where"])
+    return _arrow_rows(df.toArrow())
+
+
 COMMANDS = {
     "create": cmd_create,
     "describe": cmd_describe,
@@ -644,6 +690,7 @@ COMMANDS = {
     "steps": cmd_steps,
     "rest_scan": cmd_rest_scan,
     "rest_write": cmd_rest_write,
+    "scan_path": cmd_scan_path,
 }
 
 

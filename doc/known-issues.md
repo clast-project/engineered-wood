@@ -466,7 +466,12 @@ caller sets it, as delta-spark does; nothing reads it.
 *UniForm for Iceberg* (#1128) writes the Iceberg metadata under
 `<table>/metadata/` in the Hadoop layout (`vN.metadata.json` +
 `version-hint.text`), after each commit, for IcebergCompatV1 and V2 tables.
-It differs from delta-spark 4.4.1 in these ways:
+pyiceberg, DuckDB and iceberg-go read the tables it writes on every commit,
+and Spark (Iceberg Java, by path) nightly
+(`Interop/UniFormReaderInteropTests`). Its metrics are compared, field id by
+field id, with delta-spark 4.4.1's on a committed corpus of tables delta-spark
+wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
+4.4.1 in these ways:
 
 - Every conversion brings Iceberg's current snapshot to the Delta snapshot
   in ONE Iceberg snapshot, whatever version Iceberg was last converted at.
@@ -475,10 +480,17 @@ It differs from delta-spark 4.4.1 in these ways:
   never calls it; its ids are random), and sequence numbers are the Delta
   versions.
 - Metrics: EW writes BIGINT bounds (delta-spark writes none), raises a
-  timestamp maximum on a millisecond boundary by 999µs (Delta's statistics
-  truncate to the millisecond), drops NaN bounds and widens a zero bound to
-  cover both zeros. A file whose log records no row count gets it from the
-  Parquet footer; delta-spark writes -1.
+  timestamp maximum by 999µs (Delta's statistics truncate to the
+  millisecond), drops NaN bounds (delta-spark writes NaN as a maximum) and
+  widens a zero bound to cover both zeros (a lower +0 becomes -0, an upper -0
+  becomes +0). delta-spark also writes a null count under a top-level list's
+  or map's own field id, from Delta's statistics; EW writes none there, as
+  Iceberg Java's writers count only primitive fields. Every other metric is
+  byte for byte delta-spark's.
+- A file whose log records no row count gets it from the Parquet footer.
+  delta-spark cannot convert such a file at all: it refuses to commit one to
+  an IcebergCompat table, and enabling UniForm over a table that has one
+  fails ("Record count is required", from Iceberg's `DataFiles` builder).
 - The name mapping (`schema.name-mapping.default`, which a reader uses for a
   file without Parquet field ids) maps each field from its physical name as
   well as its logical name: Delta files name their columns physically, so a
@@ -497,8 +509,12 @@ It differs from delta-spark 4.4.1 in these ways:
   cannot change once written. delta-spark names its partition fields the same
   way, and its Iceberg library refuses the same schema.
 - `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
-  timestamp; delta-spark uses the commit file's modification time when there
-  is no in-commit timestamp.
+  timestamp. delta-spark converts before it commits, and without an
+  in-commit timestamp it writes `-1`.
+- An IcebergCompat table's data files are written with PLAIN booleans,
+  whatever `ParquetWriteOptions.BooleanEncoding` says: Iceberg Java's
+  vectorized Parquet reader (Spark's default for Iceberg) refuses RLE
+  booleans, so Spark could not read a UniForm table with a boolean column.
 - Column defaults are not converted (Iceberg defaults need format version 3).
 - IcebergCompatV3 tables, and so deletion vectors, are reported as a failed
   conversion (#1130). `delta.universalformat.config.iceberg.<key>` is copied

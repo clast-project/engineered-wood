@@ -257,8 +257,11 @@ pyspark **4.1.x**, since the runtime jar is built for one Spark minor. The jar c
 access the first time) unless `EW_ICEBERG_SPARK_JAR` names a local copy. The tests use the `python` on PATH unless
 `EW_ICEBERG_SPARK_PYTHON` names another interpreter:
 
+The interpreter also needs pyarrow (and, on Windows, `tzdata`) for the UniForm reader tier below, which hands rows
+over through `DataFrame.toArrow`; the tier's probe requires them, so without them every Spark Iceberg test skips:
+
 ```
-$env:EW_ICEBERG_SPARK_PYTHON = "…\spark41-py\Scripts\python.exe"   # pyspark==4.1.2
+$env:EW_ICEBERG_SPARK_PYTHON = "…\spark41-py\Scripts\python.exe"   # pyspark==4.1.2 pyarrow==24.0.0 tzdata
 $env:EW_ICEBERG_SPARK_JAR = "file:///C:/Users/<you>/.ivy2.5.2/jars/org.apache.iceberg_iceberg-spark-runtime-4.1_2.13-1.12.0.jar"
 ```
 
@@ -283,6 +286,28 @@ its seed and the steps up to the failing one. `DmlFuzz_Replay` reruns a single s
 
 `DmlFuzz/DmlFuzzModelTests` runs per commit without Spark: EW runs every step of four plans, checked against the
 same model.
+
+### UniForm for Iceberg
+
+`EngineeredWood.DeltaLake.UniForm.Iceberg.Tests` checks the Iceberg metadata the UniForm converter writes (#1128) in
+three ways:
+
+- `IcebergConversionTests` reads it with EW's own Iceberg reader. No tools needed.
+- `Interop/UniFormReaderInteropTests` has the Iceberg suite's readers read it: pyiceberg, DuckDB and iceberg-go, as
+  the `test` job runs them, and Spark by path (Iceberg Java's HadoopTables, which follows `version-hint.text`), as
+  `iceberg-interop-nightly.yml` runs it. The readers are the Iceberg suite's, linked into this project, so the setup,
+  the interpreter variables (`EW_ICEBERG_PYTHON`, `EW_ICEBERG_SPARK_PYTHON`, `EW_ICEBERG_GO_DRIVER`) and the
+  `EW_REQUIRE_ICEBERG_*` gates are the ones above. Every reader's rows must equal EW's read of the Delta table.
+- `Corpus/DeltaSparkMetricsCorpusTests` compares EW's metrics with delta-spark 4.4.1's on the committed tables in
+  `TestData/corpus/delta-spark-4.4.1`. No tools needed. The tables' README says what they hold.
+
+To regenerate the corpus (it replaces the directory, so every file name changes), run its generator with a JDK 17,
+`HADOOP_HOME` on Windows, and an interpreter with pyspark 4.2.x, delta-spark 4.4.1 and fastavro:
+
+```
+cd test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests
+…\spark42-py\Scripts\python.exe Interop/spark/generate_metrics_corpus.py --out TestData/corpus/delta-spark-4.4.1
+```
 
 ### Lance interop
 

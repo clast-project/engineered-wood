@@ -89,5 +89,27 @@ public class ScanRowsTests
 
     [Fact]
     public void AnUnmappedTypeFails() =>
-        Assert.Throws<Xunit.Sdk.XunitException>(() => ScanRows.LogicalType("list<item: int64>"));
+        Assert.Throws<Xunit.Sdk.XunitException>(() => ScanRows.LogicalType("duration[us]"));
+
+    [Theory]
+    [InlineData("list<element: int64>", "list<int64>")]
+    [InlineData("list<item: int64>", "list<int64>")]
+    [InlineData("large_list<item: int64, nullable>", "list<int64>")]
+    [InlineData("list<element: struct<a: int32, b: string>>", "list<struct<a: int32, b: string>>")]
+    [InlineData("map<string, int64>", "map<string, int64>")]
+    [InlineData("map<string, int64, items_nullable>", "map<string, int64>")]
+    [InlineData("map<string, list<element: timestamp[us, tz=UTC]>>", "map<string, list<timestamptz[us]>>")]
+    public void ListsAndMapsHaveOneLogicalType(string arrowType, string expected) =>
+        Assert.Equal(expected, ScanRows.LogicalType(arrowType));
+
+    [Fact]
+    public void AMapHasOneSpelling()
+    {
+        const string type = "map<string, int64>";
+        var pairs = Scan(type, """[["a", 1], ["b", null]]""").Canonical();
+        var entries = Scan(type, """[{"key": "a", "value": 1}, {"key": "b", "value": null}]""").Canonical();
+        var obj = Scan(type, """{"a": 1, "b": null}""").Canonical();
+        Assert.Equal(pairs, entries);
+        Assert.Equal(pairs, obj);
+    }
 }
