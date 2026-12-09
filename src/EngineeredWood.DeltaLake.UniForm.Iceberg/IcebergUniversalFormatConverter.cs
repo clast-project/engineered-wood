@@ -92,6 +92,23 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// </summary>
     public const string DeltaHighWaterMarkProperty = "delta-high-water-mark";
 
+    /// <summary>The Iceberg property bounding a snapshot's age when snapshots are expired.</summary>
+    public const string MaxSnapshotAgeProperty = "history.expire.max-snapshot-age-ms";
+
+    /// <summary>The Iceberg property for the snapshots expiry always keeps.</summary>
+    public const string MinSnapshotsToKeepProperty = "history.expire.min-snapshots-to-keep";
+
+    // Iceberg's defaults for the two (TableProperties.MAX_SNAPSHOT_AGE_MS_DEFAULT, MIN_SNAPSHOTS_TO_KEEP_DEFAULT).
+    private const long DefaultMaxSnapshotAgeMs = 432_000_000;
+    private const int DefaultMinSnapshotsToKeep = 1;
+
+    // Delta's defaults for delta.logRetentionDuration and delta.deletedFileRetentionDuration.
+    private static readonly TimeSpan DefaultLogRetention = TimeSpan.FromDays(30);
+    private static readonly TimeSpan DefaultDeletedFileRetention = TimeSpan.FromDays(7);
+
+    // The Delta operation after which a conversion expires snapshots, as delta-spark's does.
+    private const string OptimizeOperation = "OPTIMIZE";
+
     private const int FirstPartitionFieldId = 1000;
 
     private readonly Ice.FileSystemTables _tables;
@@ -191,7 +208,11 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         }
 
         var conversion = new Conversion(context, tableId, target, properties, formatVersion,
-            new DeletionVectorReader(context.Log.FileSystem, _tables.Resolver));
+            new DeletionVectorReader(context.Log.FileSystem, _tables.Resolver))
+        {
+            Expire = await OperationAsync(context.Log, snapshot.Version, cancellationToken).ConfigureAwait(false)
+                == OptimizeOperation,
+        };
         try
         {
             await _tables.CommitWithRetryAsync(
@@ -207,6 +228,20 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 ex.ConvertedVersion, snapshot.Version, IcebergConversionMode.AlreadyConverted,
                 IcebergFullConversionReason.None, 0));
             return;
+        }
+        // The expired snapshots' files, once the commit that drops them has landed: before it, a failed commit would
+        // leave the table naming files that are gone. A file left behind is only an orphan, so a failure to delete
+        // one is not the conversion's.
+        foreach (string file in conversion.ExpiredFiles)
+        {
+            try
+            {
+                var resolved = _tables.Resolver.Resolve(file);
+                await resolved.FileSystem.DeleteAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
         }
         Report(conversion.Result!);
     }
@@ -238,6 +273,12 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
         public DeletionVectorReader VectorReader { get; } = vectorReader;
         public IcebergConversionResult? Result { get; set; }
+
+        /// <summary>Whether the converted commit is an OPTIMIZE, after which snapshots are expired.</summary>
+        public bool Expire { get; set; }
+
+        /// <summary>The files the last attempt's expiry leaves unreferenced, under the table's metadata directory.</summary>
+        public IReadOnlyList<string> ExpiredFiles { get; set; } = [];
 
         // The deletion vectors written so far, by data file and Delta vector, kept across attempts so that a retry
         // does not copy them again.
@@ -291,11 +332,56 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             updated.Metadata = updated.Metadata with { NextRowId = checked(highWaterMark + 1) };
         }
 
+        int expired = 0;
+        conversion.ExpiredFiles = [];
+        if (conversion.Expire)
+            (updated.Metadata, expired) = await ExpireAsync(updated.Metadata, conversion, cancellationToken).ConfigureAwait(false);
+
         conversion.Result = new IcebergConversionResult(
             from, snapshot.Version,
             replay is not null ? IcebergConversionMode.Incremental : IcebergConversionMode.Full,
-            reason, updated.Snapshots);
+            reason, updated.Snapshots)
+        { SnapshotsExpired = expired };
         return updated.Metadata;
+    }
+
+    /// <summary>
+    /// <para>Expires the snapshots of <paramref name="metadata"/> older than <c>history.expire.max-snapshot-age-ms</c>
+    /// (5 days by default), keeping the last <c>history.expire.min-snapshots-to-keep</c> (1), in the commit that
+    /// converts an OPTIMIZE, as delta-spark's converter does (<c>IcebergConverter.expireIcebergSnapshot</c>).</para>
+    /// <para>Of the files no kept snapshot reaches, only those under the table's <c>metadata/</c> directory are to be
+    /// deleted (manifest lists, manifests, and the Puffin files this converter copies deletion vectors into), and
+    /// none when <c>write.metadata.path</c> moves the metadata elsewhere, as delta-spark deletes them: a data file is
+    /// the Delta table's, for VACUUM to delete.</para>
+    /// </summary>
+    private async ValueTask<(Ice.TableMetadata, int)> ExpireAsync(
+        Ice.TableMetadata metadata, Conversion conversion, CancellationToken cancellationToken)
+    {
+        long maxAge = metadata.Properties.TryGetValue(MaxSnapshotAgeProperty, out string? age)
+            && long.TryParse(age, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedAge)
+            ? parsedAge : DefaultMaxSnapshotAgeMs;
+        int minToKeep = metadata.Properties.TryGetValue(MinSnapshotsToKeepProperty, out string? keep)
+            && int.TryParse(keep, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedKeep)
+            ? parsedKeep : DefaultMinSnapshotsToKeep;
+
+        var plan = await new Ice.ExpireSnapshots()
+            .ExpireOlderThan(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - maxAge)
+            .RetainLast(minToKeep)
+            .PlanAsync(metadata, _tables.Resolver, cancellationToken).ConfigureAwait(false);
+        int expired = metadata.Snapshots.Count - plan.Metadata.Snapshots.Count;
+        if (expired == 0)
+            return (metadata, 0);
+
+        var metadataDirectory = _location.Combine("metadata");
+        bool defaultMetadataPath = !plan.Metadata.Properties.TryGetValue("write.metadata.path", out string? path)
+            || (StorageLocation.TryParse(path.TrimEnd('/'), out var configured) && configured == metadataDirectory);
+        if (defaultMetadataPath)
+        {
+            conversion.ExpiredFiles = plan.Files
+                .Where(file => StorageLocation.TryParse(file, out var location) && location!.IsUnder(metadataDirectory))
+                .ToList();
+        }
+        return (plan.Metadata, expired);
     }
 
     /// <summary>
@@ -1014,12 +1100,49 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     {
         var snapshot = context.Snapshot;
         var properties = CopiedProperties(snapshot.Metadata, schema);
+        if (MaxSnapshotAge(snapshot.Metadata.Configuration, properties) is { } maxSnapshotAge)
+            properties[MaxSnapshotAgeProperty] = maxSnapshotAge.ToString(CultureInfo.InvariantCulture);
         properties[DeltaVersionProperty] = snapshot.Version.ToString(CultureInfo.InvariantCulture);
         if (formatVersion >= 3 && RowTrackingConfig.TryReadHighWaterMark(snapshot.DomainMetadata) is { } highWaterMark)
             properties[DeltaHighWaterMarkProperty] = highWaterMark.ToString(CultureInfo.InvariantCulture);
         if (await CommitTimestampAsync(context.Log, snapshot, cancellationToken).ConfigureAwait(false) is { } ms)
             properties[DeltaTimestampProperty] = ms.ToString(CultureInfo.InvariantCulture);
         return properties;
+    }
+
+    /// <summary>
+    /// <para>The <c>history.expire.max-snapshot-age-ms</c> Delta's retention sets, as delta-spark's
+    /// <c>RetentionPeriodComputer</c> sets it: the shorter of <c>delta.logRetentionDuration</c> and
+    /// <c>delta.deletedFileRetentionDuration</c> where the table sets them, when that is under Iceberg's default of 5
+    /// days; otherwise null, and Iceberg's own (or the table's <c>delta.universalformat.config.iceberg.</c> one)
+    /// holds. Expiring a snapshot sooner than Delta keeps its files would leave Iceberg naming files VACUUM may
+    /// delete; later is harmless.</para>
+    /// <para>An Iceberg value longer than the shorter of the two retentions, defaults included (30 days and 7), is
+    /// refused, as delta-spark refuses it: Iceberg would keep snapshots whose data files Delta has deleted.</para>
+    /// </summary>
+    private static long? MaxSnapshotAge(IReadOnlyDictionary<string, string>? configuration, Dictionary<string, string> iceberg)
+    {
+        TimeSpan? Explicit(string key) =>
+            configuration is not null && configuration.TryGetValue(key, out string? raw)
+            && IntervalParser.TryParse(raw, out var parsed) && parsed > TimeSpan.Zero ? parsed : null;
+
+        var log = Explicit("delta.logRetentionDuration");
+        var deleted = Explicit("delta.deletedFileRetentionDuration");
+        long allowed = (long)Min(log ?? DefaultLogRetention, deleted ?? DefaultDeletedFileRetention).TotalMilliseconds;
+        if (iceberg.TryGetValue(MaxSnapshotAgeProperty, out string? set)
+            && long.TryParse(set, NumberStyles.Integer, CultureInfo.InvariantCulture, out long configured)
+            && configured > allowed)
+        {
+            throw new InvalidOperationException(
+                $"Uniform iceberg's {MaxSnapshotAgeProperty} should be no less than the min of delta's " +
+                $"delta.logRetentionDuration and delta.deletedFileRetentionDuration ({allowed} ms), but it is " +
+                $"{configured} ms.");
+        }
+
+        TimeSpan? computed = log is { } l && deleted is { } d ? Min(l, d) : log ?? deleted;
+        return computed is { } c && c.TotalMilliseconds < DefaultMaxSnapshotAgeMs ? (long)c.TotalMilliseconds : null;
+
+        static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
     }
 
     /// <summary>
@@ -1042,6 +1165,28 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         }
         properties[NameMappingProperty] = schema.NameMappingJson;
         return properties;
+    }
+
+    /// <summary>The operation the commit's <c>commitInfo</c> records, or null.</summary>
+    private static async ValueTask<string?> OperationAsync(
+        TransactionLog log, long version, CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var action in await log.ReadCommitAsync(version, cancellationToken).ConfigureAwait(false))
+            {
+                if (action is CommitInfo info
+                    && info.GetValue("operation") is { ValueKind: System.Text.Json.JsonValueKind.String } operation)
+                {
+                    return operation.GetString();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A commit file cleaned up since, or one that cannot be read: no expiry.
+        }
+        return null;
     }
 
     /// <summary>
