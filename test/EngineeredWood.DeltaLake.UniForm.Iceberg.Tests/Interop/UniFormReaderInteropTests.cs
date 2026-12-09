@@ -386,6 +386,65 @@ public sealed class UniFormReaderInteropTests : IDisposable
         await AssertReadsAsDeltaAsync(reader, table, failures);
     }
 
+    /// <summary>
+    /// #1129: commits converted in one catch-up, each its own Iceberg snapshot (an append, a delete, an overwrite, a
+    /// replace, and a schema change between them). Each snapshot reads as the Delta table did at its version: Spark
+    /// reads it by time travel (<c>versionAsOf</c>); the others, which take a metadata file, through a copy of the
+    /// metadata that makes it current.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task ACatchUp_EverySnapshotReadsAsItsDeltaVersion(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync(partitionColumns: ["part"]);
+        await using (table)
+            await table.WriteAsync([Rows([1, 2, 3, 4], id => id % 2 == 0 ? "a" : "b")]);              // v1
+
+        // Written while the conversion is not running.
+        var unconverted = new DeltaTableOptions { AllowWritesWithoutUniversalFormatConversion = true, CheckpointInterval = 0 };
+        await using (var missed = await DeltaTable.OpenAsync(_fs, unconverted))
+        {
+            await missed.WriteAsync([Rows([5, 6], _ => "c")]);                                         // v2: append
+            await missed.DeleteAsync(EngineeredWood.Expressions.Expressions.Equal(
+                "part", EngineeredWood.Expressions.LiteralValue.Of("c")));                             // v3: delete
+            await missed.DeleteAsync(b => IdIn(b, 2));                                                 // v4: overwrite
+            await missed.WriteAsync([Rows([7], _ => "a")]);                                            // v5: append
+            await missed.CompactAsync(new CompactionOptions { MinFileSize = long.MaxValue });          // v6: replace
+            await missed.AddColumnAsync(new Field("extra", Int64Type.Default, true));                  // v7: none
+        }
+
+        failures.Clear();
+        await using var reopened = await DeltaTable.OpenAsync(_fs, Options(failures));
+        await reopened.WriteAsync([Rows([8], _ => "b")]);                                              // v8: append
+
+        string current = await MetadataLocationAsync(reopened, failures);
+        var metadata = (await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location)).Metadata;
+        Assert.Equal(new[] { "append", "append", "delete", "overwrite", "append", "replace", "append" },
+            metadata.Snapshots.Select(s => s.Summary["operation"]));
+        Directory.CreateDirectory(Path.Combine(_root, "as-of"));
+        foreach (var snapshot in metadata.Snapshots)
+        {
+            var asOf = Ice.SnapshotRefs.SyncMainBranch(metadata with
+            {
+                CurrentSnapshotId = snapshot.SnapshotId,
+                CurrentSchemaId = snapshot.SchemaId!.Value,
+            });
+            string name = $"as-of/{snapshot.SequenceNumber}.metadata.json";
+            File.WriteAllText(Path.Combine(_root, name), Ice.Serialization.IcebergJsonSerializer.Serialize(asOf));
+            string location = StorageLocation.Parse(_location).Combine(name).ToString();
+
+            var expected = await DeltaScan.RowsAtVersionAsync(reopened, snapshot.SequenceNumber);
+            var actual = reader.Name == "spark"
+                ? ScanRows.From(IcebergSpark.ScanPath(current, snapshotId: snapshot.SnapshotId))
+                : reader.Scan(location, rowLineage: false);
+            Assert.Equal(expected.Schema, actual.Schema);
+            AssertSameRows(reader, expected, actual);
+        }
+    }
+
     [SkippableTheory]
     [MemberData(nameof(Readers))]
     public async Task AReplacedTable_ReadsAsTheDeltaTable(string readerName)

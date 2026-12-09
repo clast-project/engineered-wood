@@ -473,12 +473,29 @@ field id, with delta-spark 4.4.1's on a committed corpus of tables delta-spark
 wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
 4.4.1 in these ways:
 
-- Every conversion brings Iceberg's current snapshot to the Delta snapshot
-  in ONE Iceberg snapshot, whatever version Iceberg was last converted at.
-  delta-spark replays each missed commit; EW's replay is #1129. Snapshot
-  ids are the version + table-id hash delta-spark's generator defines (it
-  never calls it; its ids are random), and sequence numbers are the Delta
-  versions.
+- A conversion replays each Delta commit since the last one as its own
+  Iceberg snapshot (#1129), classified as delta-spark 4.4.1 classifies it
+  (append, delete, overwrite, replace, or none), with two differences: a
+  commit that mixes `dataChange` values is an overwrite (delta-spark fails
+  it, "Unsupported combination of actions for incremental conversion", and
+  as it converts before committing, the Delta commit is never written), and a file added again where
+  Iceberg lists it (COMPUTE STATS, a re-add with new statistics) is a
+  `replace` that gives it fresh metrics (delta-spark adds no snapshot). The
+  catch-up is one Iceberg commit, as delta-spark's one transaction.
+- It converts in ONE snapshot instead, by diffing the files, when more than
+  `IcebergConversionOptions.MaxPendingCommits` (100, delta-spark's default)
+  commits are pending, the table was never converted, UniForm or
+  IcebergCompat was off at a commit in between, or the replay would not end
+  at the Delta table's files (the Iceberg table was changed by another
+  writer). Where a commit file to replay is gone (log cleanup), it does too;
+  delta-spark fails the conversion there instead. A REPLACE is replayed as an
+  overwrite. `OnConverted` reports which and why. A file re-added with new
+  statistics keeps its old metrics through a conversion in one snapshot.
+- Snapshot ids are the version + table-id hash delta-spark's generator
+  defines (it never calls it; its ids are random), and sequence numbers are
+  the Delta versions, unless another Iceberg writer used one up. delta-spark
+  numbers its snapshots one after another, skipping the commits that add
+  none.
 - Metrics: EW writes BIGINT bounds (delta-spark writes none), raises a
   timestamp maximum by 999µs (Delta's statistics truncate to the
   millisecond), drops NaN bounds (delta-spark writes NaN as a maximum) and
@@ -497,8 +514,6 @@ wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
   file written before column mapping was enabled reads correctly after a
   rename. delta-spark maps logical names only. A logical name that is another
   field's physical name is left out.
-- A file re-added with the same path but new statistics keeps its old Iceberg
-  metrics until it is rewritten.
 - A REPLACE gives a path-based Delta table a new id (in delta-spark too); the
   Iceberg table keeps its `table-uuid` and history, as Iceberg's own REPLACE
   does, so after one the two ids differ. An Iceberg table at the location

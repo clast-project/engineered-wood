@@ -21,7 +21,7 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// #1128: a UniForm table written through the Delta table layer, its Iceberg metadata generated after each commit,
 /// and read back with this library's Iceberg reader. After every commit the Iceberg read must equal the Delta read.
 /// </summary>
-public sealed class IcebergConversionTests : IDisposable
+public sealed partial class IcebergConversionTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"uniform-iceberg-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
