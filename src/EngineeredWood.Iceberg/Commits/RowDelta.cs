@@ -238,6 +238,7 @@ public sealed class RowDelta : SnapshotProducer
     /// </summary>
     public RowDelta AddRows(DataFile file, long dataSequenceNumber)
     {
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AddRows(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
         return this;

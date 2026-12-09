@@ -183,6 +183,7 @@ public sealed class OverwriteFiles : SnapshotProducer
     /// </summary>
     public OverwriteFiles AddFile(DataFile file, long dataSequenceNumber)
     {
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AddFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
         return this;

@@ -265,6 +265,29 @@ public class RewriteFilesTests : IDisposable
         Assert.Equal((0L, 130L), (snapshot.FirstRowId!.Value, snapshot.AddedRows!.Value));
     }
 
+    /// <summary>A refused data sequence number adds nothing: the producer goes on without the file.</summary>
+    [Fact]
+    public async Task ARefusedDataSequenceNumber_LeavesTheFileOut()
+    {
+        var catalog = await CreateAsync("a");
+
+        var append = new AppendFiles(_resolver);
+        Assert.Throws<ArgumentOutOfRangeException>(() => append.AppendFile(File("b"), -1));
+        var table = await append.AppendFile(File("c")).CommitAsync(catalog, _id);
+
+        Assert.Equal([Data + "a.parquet", Data + "c.parquet"],
+            (await LiveDataFilesAsync(table.Metadata)).Keys.OrderBy(k => k, StringComparer.Ordinal));
+    }
+
+    /// <summary>Row ids are never negative: a file carrying a negative first row id is refused as it is added.</summary>
+    [Fact]
+    public void ANegativeFirstRowId_IsRefused()
+    {
+        var append = new AppendFiles(_resolver).KeepRowIds();
+        var ex = Assert.Throws<ArgumentException>(() => append.AppendFile(File("a") with { FirstRowId = -5 }));
+        Assert.Contains("negative", ex.Message);
+    }
+
     /// <summary>A file added without ids never inherits ids a kept file holds in the same snapshot.</summary>
     [Fact]
     public async Task AFileWithoutIds_DoesNotInheritTheIdsAKeptFileHolds()
@@ -314,6 +337,9 @@ public class RewriteFilesTests : IDisposable
             new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq with { FilePath = Data + "eq2.parquet" }, dataSequenceNumber: 9)
                 .CommitAsync(catalog, _id));
         Assert.Contains("data sequence number 9", ex.Message);
+        // But never 0, which conflict checks over the history do not read.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq with { FilePath = Data + "eq3.parquet" }, dataSequenceNumber: 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => new OverwriteFiles(_resolver).AddFile(File("b"), -1));
     }
 

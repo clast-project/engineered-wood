@@ -62,6 +62,7 @@ public sealed class AppendFiles : SnapshotProducer
     /// </summary>
     public AppendFiles AppendFile(DataFile file, long dataSequenceNumber)
     {
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AppendFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
         return this;

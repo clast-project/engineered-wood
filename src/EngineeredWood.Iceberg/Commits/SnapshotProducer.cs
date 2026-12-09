@@ -241,10 +241,27 @@ public abstract class SnapshotProducer
     private protected void SetDataSequenceNumber(DataFile file, long dataSequenceNumber)
     {
         ThrowIfApplied();
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
+        _dataSequenceNumbers[file] = dataSequenceNumber;
+    }
+
+    /// <summary>
+    /// Refuses <paramref name="dataSequenceNumber"/> for <paramref name="file"/>: below 0, or 0 for a delete file (0 is
+    /// only a file's from before sequence numbers, and conflict checks over the history read only what is above it, as
+    /// Iceberg Java's do). The overloads that take one check it before they add the file, so that a refused call adds
+    /// nothing.
+    /// </summary>
+    private protected static void ThrowIfInvalidDataSequenceNumber(DataFile file, long dataSequenceNumber)
+    {
+        if (file is null) throw new ArgumentNullException(nameof(file));
         if (dataSequenceNumber < 0)
             throw new ArgumentOutOfRangeException(
                 nameof(dataSequenceNumber), dataSequenceNumber, "A data sequence number cannot be negative.");
-        _dataSequenceNumbers[file] = dataSequenceNumber;
+        if (dataSequenceNumber == 0 && file.Content != FileContent.Data)
+            throw new ArgumentOutOfRangeException(
+                nameof(dataSequenceNumber), dataSequenceNumber,
+                $"'{file.FilePath}' is a {file.Content} file, which cannot be numbered 0: that is the sequence number of " +
+                "files from before sequence numbers, which conflict checks do not read.");
     }
 
     /// <summary>The data sequence number given to <paramref name="file"/>, or null when it takes the snapshot's.</summary>
@@ -1078,6 +1095,10 @@ public abstract class SnapshotProducer
             throw new ArgumentException(
                 $"Cannot add '{file.FilePath}': the data file it references, '{referenced}', must be an absolute " +
                 "location that does not end with a separator.", parameterName);
+        // Row ids are never negative; a kept one would otherwise be published as it is.
+        if (file.FirstRowId is < 0)
+            throw new ArgumentException(
+                $"Cannot add '{file.FilePath}': its first row id, {file.FirstRowId}, is negative.", parameterName);
 
         if (_base is { } table)
             ThrowIfNotFit(table, [file], _specId!.Value, atCommit: false);
