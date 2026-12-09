@@ -74,12 +74,13 @@ public enum IcebergFullConversionReason
     /// between were never meant to be read as Iceberg's.</summary>
     UniversalFormatEnabled,
 
-    /// <summary>Row tracking was enabled on an IcebergCompatV3 table whose Iceberg table is older than format version 3, as
-    /// delta-spark rebuilds for it (#1130).</summary>
+    /// <summary>Row tracking was enabled on an IcebergCompatV3 table whose Iceberg table is older than format version 3: the
+    /// table is upgraded to version 3 and its data files listed again with Delta's row ids, as delta-spark rebuilds it.</summary>
     RowTrackingEnabled,
 
-    /// <summary>The Iceberg table does not list the files the Delta table listed at the last converted version, lists a
-    /// delete file, or replaying the commits would not leave it listing the Delta table's files: its files were changed
-    /// by something other than this conversion.</summary>
+    /// <summary>The Iceberg table does not list the files the Delta table listed at the last converted version (with
+    /// their deletion vectors, and in format version 3 their row ids and data sequence numbers), lists a delete file
+    /// another writer committed, or replaying the commits would not leave it listing the Delta table's files: its files
+    /// were changed by something other than this conversion.</summary>
     ReplayDiverged,
 }

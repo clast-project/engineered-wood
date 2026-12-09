@@ -538,10 +538,19 @@ wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
   vectorized Parquet reader (Spark's default for Iceberg) refuses RLE
   booleans, so Spark could not read a UniForm table with a boolean column.
 - Column defaults are not converted (Iceberg defaults need format version 3).
-- IcebergCompatV3 tables, and so deletion vectors, are reported as a failed
-  conversion (#1130). `delta.universalformat.config.iceberg.<key>` is copied
-  to Iceberg as `<key>`, but a key removed from Delta is not removed from
-  Iceberg.
+- `delta.universalformat.config.iceberg.<key>` is copied to Iceberg as
+  `<key>`, but a key removed from Delta is not removed from Iceberg.
+- IcebergCompatV3 (#1130): the Iceberg table's `next-row-id` is past Delta's
+  high-water mark, but not always exactly one past it, as delta-spark makes
+  it: Iceberg's own counter also moves past the ids of each manifest it
+  writes, and a file listed again keeps its Delta row ids. Readers see the
+  same `_row_id` either way. Deletion vectors are copied into Puffin files
+  under `metadata/` (delta-spark lists the Delta `.bin` in place, which
+  pyiceberg refuses, and refuses inline vectors). Two delta-spark 4.4.1 bugs
+  this conversion does not share: after a CREATE TABLE AS SELECT with data
+  at version 0, every later conversion fails ("Invalid minimum data sequence
+  number: -1"), and OPTIMIZE on a V3 table fails ("Invalid snapshot with
+  sequence number 6 greater than last sequence number 5").
 
 *Column mapping under IcebergCompat* (#757): `CreateAsync` /
 `CreateOrReplaceAsync` turn on `name` mode when an IcebergCompat property is

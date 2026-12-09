@@ -23,6 +23,10 @@ internal enum IcebergCommitOperation
     /// <summary><c>replace</c>: files added and removed without changing the rows (OPTIMIZE, REORG, a file listed again
     /// with new statistics).</summary>
     Rewrite,
+
+    /// <summary>A row delta: data files and deletion vectors added and removed (a Delta DELETE, UPDATE or MERGE with
+    /// deletion vectors).</summary>
+    RowDelta,
 }
 
 /// <summary>Whether a commit's <c>add</c> and <c>remove</c> actions change data, as delta-spark reduces them.</summary>
@@ -42,7 +46,8 @@ internal enum DataChangeKind
 }
 
 /// <summary>
-/// One Delta commit to replay: the data files it adds and removes, as Iceberg locations, and the metadata it sets.
+/// One Delta commit to replay: the data files it adds and removes, as Iceberg locations, the metadata it sets, and,
+/// once <see cref="Apply"/> has run, what the Iceberg snapshot it becomes adds and removes.
 /// </summary>
 internal sealed class IcebergCommitReplay
 {
@@ -71,11 +76,26 @@ internal sealed class IcebergCommitReplay
     /// <summary>Whether its adds and removes change data.</summary>
     public DataChangeKind DataChange { get; }
 
-    /// <summary>The Iceberg locations Iceberg lists and the commit replaces: removed, or added again.</summary>
+    /// <summary>The data files Iceberg lists and the snapshot removes: removed, or listed again.</summary>
     public List<string> Deleted { get; } = [];
 
+    /// <summary>The data files the snapshot adds: new, or listed again (with their new statistics).</summary>
+    public List<string> Added { get; } = [];
+
+    /// <summary>The data files whose deletion vector the snapshot adds: a new file's, or a listed file's new one.</summary>
+    public List<string> AddedVectors { get; } = [];
+
+    /// <summary>The data files, still listed, whose deletion vector the snapshot removes, replaced or not. (A removed
+    /// data file's vector leaves with it.)</summary>
+    public List<string> RemovedVectors { get; } = [];
+
+    /// <summary>The data files listed again whose deletion vector is listed again with them, unchanged.</summary>
+    public List<string> RelistedVectors { get; } = [];
+
+    /// <summary>The rows the deletion vectors removed from Iceberg (<see cref="RemovedVectors"/>) delete.</summary>
+    public long RemovedCardinality { get; private set; }
+
     /// <summary>Reads the commit's actions. Change-data files, transactions and the rest have no Iceberg counterpart.</summary>
-    /// <exception cref="NotSupportedException">An add or remove carries a deletion vector (#1130).</exception>
     public static IcebergCommitReplay From(long version, IReadOnlyList<DeltaAction> actions, Func<string, string> location)
     {
         MetadataAction? metadata = null;
@@ -90,12 +110,10 @@ internal sealed class IcebergCommitReplay
                     metadata = m;
                     break;
                 case AddFile add:
-                    ThrowIfDeletionVector(version, add.Path, add.DeletionVector);
                     adds[location(add.Path)] = add;
                     (sawTrue, sawFalse) = (sawTrue || add.DataChange, sawFalse || !add.DataChange);
                     break;
                 case RemoveFile remove:
-                    ThrowIfDeletionVector(version, remove.Path, remove.DeletionVector);
                     removes.Add(location(remove.Path));
                     (sawTrue, sawFalse) = (sawTrue || remove.DataChange, sawFalse || !remove.DataChange);
                     break;
@@ -112,52 +130,99 @@ internal sealed class IcebergCommitReplay
     }
 
     /// <summary>
-    /// Applies the commit to <paramref name="live"/>, the locations Iceberg lists, and records in <see cref="Deleted"/>
-    /// those it replaces. A removed file Iceberg does not list is passed over.
+    /// Applies the commit to <paramref name="live"/>, the data files Iceberg lists with the Delta deletion vector each
+    /// one's Iceberg vector holds (null for none), and records what the snapshot adds and removes. A removed file
+    /// Iceberg does not list is passed over. A file added where Iceberg lists it, with another deletion vector, keeps
+    /// its Iceberg entry and only its vector changes, as delta-spark converts a Delta DELETE or UPDATE with deletion
+    /// vectors (its rows keep their data sequence number); with the same vector, it is listed again (new statistics).
+    /// Vectors are told apart by their Delta id: two of a data file's can delete as many rows (a RESTORE to before a
+    /// DELETE, then another DELETE).
     /// </summary>
-    public void Apply(HashSet<string> live)
+    public void Apply(Dictionary<string, DeletionVector?> live)
     {
         Deleted.Clear();
-        foreach (string path in Removes.Concat(Adds.Keys))
+        Added.Clear();
+        AddedVectors.Clear();
+        RemovedVectors.Clear();
+        RelistedVectors.Clear();
+        RemovedCardinality = 0;
+        foreach (string path in Removes.Where(p => !Adds.ContainsKey(p)))
         {
             if (live.Remove(path))
                 Deleted.Add(path);
         }
-        foreach (string path in Adds.Keys)
-            live.Add(path);
+        foreach (var entry in Adds)
+        {
+            string path = entry.Key;
+            var vector = entry.Value.DeletionVector;
+            if (live.TryGetValue(path, out var listed))
+            {
+                if (vector?.UniqueId != listed?.UniqueId)
+                {
+                    if (listed is not null)
+                    {
+                        RemovedVectors.Add(path);
+                        RemovedCardinality += listed.Cardinality;
+                    }
+                    if (vector is not null)
+                        AddedVectors.Add(path);
+                }
+                else
+                {
+                    Deleted.Add(path);
+                    Added.Add(path);
+                    if (vector is not null)
+                        RelistedVectors.Add(path);
+                }
+            }
+            else
+            {
+                Added.Add(path);
+                if (vector is not null)
+                    AddedVectors.Add(path);
+            }
+            live[path] = vector;
+        }
     }
 
     /// <summary>
-    /// The Iceberg snapshot the commit becomes, once <see cref="Apply"/> has found what it replaces. As delta-spark
+    /// <para>The Iceberg snapshot the commit becomes, once <see cref="Apply"/> has found what it replaces. As delta-spark
     /// classifies it (<c>IcebergConverter.runIcebergConversionForActions</c>, 4.4.1), with two differences. A commit that
     /// mixes <c>dataChange</c> values is refused by delta-spark unless it only removes files (a delete, whatever the
     /// flags); here, one that adds and removes is an overwrite, and one that only adds is an append, as it only adds
     /// new files (a file added again where Iceberg lists it counts as replaced). And a file added again where Iceberg
     /// lists it is a rewrite, so its new statistics reach Iceberg, where delta-spark commits nothing for an add without
-    /// a data change (and for <c>COMPUTE STATS</c>).
+    /// a data change (and for <c>COMPUTE STATS</c>).</para>
+    /// <para>A commit that adds or removes deletion vectors is a row delta, as in delta-spark, except one without a data
+    /// change whose new vectors delete no more rows than those it removes, which is a rewrite.</para>
     /// </summary>
     public IcebergCommitOperation Operation
     {
         get
         {
-            bool adds = Adds.Count > 0, deletes = Deleted.Count > 0;
+            if (AddedVectors.Count > 0 || RemovedVectors.Count > 0)
+            {
+                return DataChange == DataChangeKind.None && AddedCardinality <= RemovedCardinality && FitsRewrite
+                    ? IcebergCommitOperation.Rewrite
+                    : IcebergCommitOperation.RowDelta;
+            }
+            bool adds = Added.Count > 0, deletes = Deleted.Count > 0;
             if (!adds && !deletes)
                 return IcebergCommitOperation.None;
             if (!deletes)
-                return IcebergCommitOperation.Append;
+                return RelistedVectors.Count > 0 ? IcebergCommitOperation.RowDelta : IcebergCommitOperation.Append;
             if (!adds)
                 return IcebergCommitOperation.Delete;
-            return DataChange == DataChangeKind.None ? IcebergCommitOperation.Rewrite : IcebergCommitOperation.Overwrite;
+            if (DataChange == DataChangeKind.None)
+                return IcebergCommitOperation.Rewrite;
+            return RelistedVectors.Count > 0 ? IcebergCommitOperation.RowDelta : IcebergCommitOperation.Overwrite;
         }
     }
 
-    private static void ThrowIfDeletionVector(long version, string path, DeletionVector? dv)
-    {
-        if (dv is not null)
-        {
-            throw new NotSupportedException(
-                $"Version {version} gives data file '{path}' a deletion vector. Converting deletion vectors to Iceberg " +
-                "arrives with IcebergCompatV3 (#1130); IcebergCompatV1 and V2 tables cannot have them.");
-        }
-    }
+    /// <summary>The rows the new deletion vectors delete.</summary>
+    private long AddedCardinality => AddedVectors.Sum(p => Adds[p].DeletionVector!.Cardinality);
+
+    // Iceberg's rewrite (as Java's) must remove a data file to add one, and a delete file to add one.
+    private bool FitsRewrite =>
+        (Added.Count == 0 || Deleted.Count > 0) && (AddedVectors.Count == 0 || RemovedVectors.Count > 0);
 }
