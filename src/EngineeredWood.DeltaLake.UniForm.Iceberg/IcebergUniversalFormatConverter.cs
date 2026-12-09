@@ -329,6 +329,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             bool listedHere = listed.DataFiles.TryGetValue(path, out var known);
             if (!listedHere || (lineage && !SameLineage(known!, add)))
             {
+                // Listed again: its old vector, if any, leaves with the entry it removes (the producer drops the
+                // deletion vectors of the data files it removes), and Delta's, if any, comes with the new one.
                 if (listedHere)
                     changes.Deleted.Add(path);
                 var file = await ConvertDataFileAsync(add, path, target.Schema, defaultSpec, target.PartitionColumns,
