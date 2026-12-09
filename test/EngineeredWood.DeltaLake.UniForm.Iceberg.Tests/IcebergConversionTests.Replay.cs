@@ -477,6 +477,74 @@ public sealed partial class IcebergConversionTests
         await AssertEverySnapshotIsItsVersionAsync(replaced);
     }
 
+    /// <summary>
+    /// Another writer deletes an Iceberg file that Delta deletes later in the range: replayed, the commits would end at
+    /// Delta's files, but the snapshots between would lack the file. Iceberg's files are checked against Delta's at the
+    /// last conversion, so the table is mended in one snapshot instead.
+    /// </summary>
+    [Fact]
+    public async Task AFileAnotherWriterDeleted_ThatDeltaDeletesLater_IsMendedInOneSnapshot()
+    {
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(partitionColumns: ["part"], converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);                                      // v1
+            await table.WriteAsync([Rows((2, "b", 2, 2, "y"))]);                                      // v2
+            await AssertConvertedAsync(table, failures);
+            // The file v2 added, which v4 deletes.
+            var v1 = (await table.GetSnapshotAtVersionAsync(1)).ActiveFiles.Keys;
+            string added = Assert.Single(table.CurrentSnapshot.ActiveFiles.Keys.Except(v1));
+            string path = IcebergUniversalFormatConverter.DataFileLocation(StorageLocation.Parse(_location), added);
+            var tables = new Ice.FileSystemTables(_resolver);
+            await tables.CommitWithRetryAsync(_location,
+                (m, ct) => new Ice.DeleteFiles(_resolver).DeleteFile(path).ApplyAsync(m, ct), null, default);
+
+            converter.On = false;
+            await table.WriteAsync([Rows((3, "c", 3, 3, "z"))]);                                      // v3: append
+            await table.DeleteAsync(Expressions.Equal("part", LiteralValue.Of("y")));                  // v4: delete
+            failures.Clear();
+            results.Clear();
+            converter.On = true;
+            await table.WriteAsync([Rows((4, "d", 4, 4, "x"))]);                                      // v5: append
+            await AssertConvertedAsync(table, failures);
+
+            var result = Assert.Single(results);
+            Assert.Equal(IcebergConversionMode.Full, result.Mode);
+            Assert.Equal(IcebergFullConversionReason.ReplayDiverged, result.FullConversionReason);
+        }
+    }
+
+    /// <summary>
+    /// Another writer renames an Iceberg column, and Delta then only appends: each replayed snapshot carries the Delta
+    /// table's schema, not the other writer's.
+    /// </summary>
+    [Fact]
+    public async Task ASchemaAnotherWriterChanged_IsPutBackBeforeTheReplay()
+    {
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);                                      // v1
+            await AssertConvertedAsync(table, failures);
+            await new Ice.FileSystemTables(_resolver).CommitWithRetryAsync(_location,
+                (m, ct) => new ValueTask<Ice.TableMetadata>(new Ice.SchemaUpdate(m).RenameColumn("name", "label").Apply()),
+                null, default);
+
+            converter.On = false;
+            await table.WriteAsync([Rows((2, "b", 2, 2, "x"))]);                                      // v2: append
+            failures.Clear();
+            results.Clear();
+            converter.On = true;
+            await table.WriteAsync([Rows((3, "c", 3, 3, "x"))]);                                      // v3: append
+            await AssertConvertedAsync(table, failures);
+
+            Assert.Equal(IcebergConversionMode.Incremental, Assert.Single(results).Mode);
+            await AssertEverySnapshotIsItsVersionAsync(table);
+        }
+    }
+
     [Fact]
     public async Task AnIcebergTableChangedByAnotherWriter_IsMendedInOneSnapshot()
     {

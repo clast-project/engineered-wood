@@ -476,18 +476,24 @@ wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
 - A conversion replays each Delta commit since the last one as its own
   Iceberg snapshot (#1129), classified as delta-spark 4.4.1 classifies it
   (append, delete, overwrite, replace, or none), with two differences: a
-  commit that mixes `dataChange` values is an overwrite (delta-spark fails
-  it, "Unsupported combination of actions for incremental conversion", and
-  as it converts before committing, the Delta commit is never written), and a file added again where
+  commit that adds files and mixes `dataChange` values is an overwrite, or
+  an append if it removes none (delta-spark fails it, "Unsupported
+  combination of actions for incremental conversion", and as it converts
+  before committing, the Delta commit is never written; a commit that only
+  removes files is a delete in both, whatever its flags), and a file added again where
   Iceberg lists it (COMPUTE STATS, a re-add with new statistics) is a
   `replace` that gives it fresh metrics (delta-spark adds no snapshot). The
   catch-up is one Iceberg commit, as delta-spark's one transaction.
+- The replay starts from the Delta table at the last converted version, as
+  delta-spark's does: its schema and partitioning are put back first, in
+  case another Iceberg writer changed them.
 - It converts in ONE snapshot instead, by diffing the files, when more than
   `IcebergConversionOptions.MaxPendingCommits` (100, delta-spark's default)
   commits are pending, the table was never converted, UniForm or
-  IcebergCompat was off at a commit in between, or the replay would not end
-  at the Delta table's files (the Iceberg table was changed by another
-  writer). Where a commit file to replay is gone (log cleanup), it does too;
+  IcebergCompat was off at a commit in between, or the Iceberg table does
+  not list the files Delta listed at the last converted version (another
+  writer changed it). Where a commit file to replay, or the Delta table at
+  the last converted version, is gone (log cleanup), it does too;
   delta-spark fails the conversion there instead. A REPLACE is replayed as an
   overwrite. `OnConverted` reports which and why. A file re-added with new
   statistics keeps its old metrics through a conversion in one snapshot.

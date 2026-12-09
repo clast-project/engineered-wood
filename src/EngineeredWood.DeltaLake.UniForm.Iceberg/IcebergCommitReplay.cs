@@ -129,8 +129,10 @@ internal sealed class IcebergCommitReplay
 
     /// <summary>
     /// The Iceberg snapshot the commit becomes, once <see cref="Apply"/> has found what it replaces. As delta-spark
-    /// classifies it (<c>IcebergConverter.runIcebergConversionForActions</c>, 4.4.1), with two differences: a commit that
-    /// mixes <c>dataChange</c> values is an overwrite, where delta-spark refuses it; and a file added again where Iceberg
+    /// classifies it (<c>IcebergConverter.runIcebergConversionForActions</c>, 4.4.1), with two differences. A commit that
+    /// mixes <c>dataChange</c> values is refused by delta-spark unless it only removes files (a delete, whatever the
+    /// flags); here, one that adds and removes is an overwrite, and one that only adds is an append, as it only adds
+    /// new files (a file added again where Iceberg lists it counts as replaced). And a file added again where Iceberg
     /// lists it is a rewrite, so its new statistics reach Iceberg, where delta-spark commits nothing for an add without
     /// a data change (and for <c>COMPUTE STATS</c>).
     /// </summary>

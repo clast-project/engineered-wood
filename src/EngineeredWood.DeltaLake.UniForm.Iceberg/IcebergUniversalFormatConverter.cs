@@ -307,9 +307,13 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     private async ValueTask<(Ice.TableMetadata, int)> ReplayAsync(
         Ice.TableMetadata current, Guid uuid, Replay replay, Conversion conversion, CancellationToken cancellationToken)
     {
-        var metadata = current;
-        var schema = replay.InitialSchema;
-        var partitionColumns = replay.InitialPartitionColumns;
+        // The table as it was at the last conversion, before the first replayed snapshot: another Iceberg writer may
+        // have changed its schema since.
+        var initial = replay.Initial;
+        var schema = initial.Schema;
+        IReadOnlyList<string> partitionColumns = initial.PartitionColumns;
+        var metadata = ApplyTableUpdates(
+            current, schema, partitionColumns, CopiedProperties(initial.Snapshot.Metadata, schema), full: false);
         int snapshots = 0;
         foreach (var commit in replay.Commits)
         {
@@ -331,7 +335,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             foreach (var add in commit.Adds)
             {
                 added.Add(await IcebergDataFileConversion.ConvertAsync(
-                    add.Value, add.Key, schema!, spec, partitionColumns!, _tables.Resolver, cancellationToken)
+                    add.Value, add.Key, schema, spec, partitionColumns, _tables.Resolver, cancellationToken)
                     .ConfigureAwait(false));
             }
             var producer = Producer(operation, added, commit.Deleted, metadata);
@@ -461,11 +465,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
     // ── Planning a replay ──
 
-    /// <summary>The commits to replay, and the schema the first of them was written under.</summary>
-    private sealed record Replay(
-        IReadOnlyList<IcebergCommitReplay> Commits,
-        IcebergSchemaConversion? InitialSchema,
-        IReadOnlyList<string>? InitialPartitionColumns);
+    /// <summary>The commits to replay, and the Delta table at the last conversion, which the first was written on.</summary>
+    private sealed record Replay(IReadOnlyList<IcebergCommitReplay> Commits, Target Initial);
 
     /// <summary>
     /// The commits after <paramref name="from"/> to replay onto <paramref name="current"/>, or null and the reason to
@@ -516,23 +517,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             commits.Add(commit);
         }
 
-        // Replayed onto the files Iceberg lists, the commits must leave the files Delta lists; if not, the Iceberg
-        // table was changed by something else, and only a diff mends it.
-        var live = new HashSet<string>(listed, StringComparer.Ordinal);
-        foreach (var commit in commits)
-            commit.Apply(live);
-        var wanted = WantedDataFiles(target);
-        if (live.Count != wanted.Count || !live.All(wanted.ContainsKey))
-            return (null, IcebergFullConversionReason.ReplayDiverged);
-
-        // A commit before the first metadata change was written under the table state at the last conversion. With no
-        // metadata change in the range, that is the target's.
-        int firstChange = commits.FindIndex(c => c.Metadata is not null);
-        if (firstChange < 0)
-            return (new Replay(commits, conversion.Target.Schema, conversion.Target.PartitionColumns), default);
-        if (!commits.Take(firstChange).Any(c => c.Operation != IcebergCommitOperation.None))
-            return (new Replay(commits, null, null), default);
-
+        // The replay starts from the Delta table at the last conversion, as delta-spark's (getSnapshotAt): Iceberg
+        // must list that version's files, or something else changed the Iceberg table, and every snapshot replayed
+        // onto it would be wrong; only a diff mends it.
         DeltaSnapshot before;
         try
         {
@@ -543,9 +530,21 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         {
             return (null, IcebergFullConversionReason.CommitsMissing);
         }
-        var initial = Target.Of(before);
-        return (new Replay(commits, initial.Schema, initial.PartitionColumns), default);
+        if (!SameFiles(listed, WantedDataFiles(before)))
+            return (null, IcebergFullConversionReason.ReplayDiverged);
+
+        // And replayed, the commits must leave the files Delta lists now.
+        var live = new HashSet<string>(listed, StringComparer.Ordinal);
+        foreach (var commit in commits)
+            commit.Apply(live);
+        if (!SameFiles(live, WantedDataFiles(target)))
+            return (null, IcebergFullConversionReason.ReplayDiverged);
+
+        return (new Replay(commits, Target.Of(before)), default);
     }
+
+    private static bool SameFiles(HashSet<string> files, IReadOnlyDictionary<string, AddFile> wanted) =>
+        files.Count == wanted.Count && files.All(wanted.ContainsKey);
 
     /// <summary>The data files the Delta snapshot lists, by Iceberg location.</summary>
     private Dictionary<string, AddFile> WantedDataFiles(DeltaSnapshot snapshot)
