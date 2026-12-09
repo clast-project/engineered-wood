@@ -267,6 +267,7 @@ internal static class Decompressor
 
     private static int DecompressLz4Raw(ReadOnlySpan<byte> source, Span<byte> destination)
     {
+        Lz4BlockValidator.ThrowIfZeroMatchOffset(source);
         int decoded = LZ4Codec.Decode(source, destination);
         if (decoded < 0)
             throw new InvalidDataException("LZ4 decompression failed.");
@@ -319,6 +320,12 @@ internal static class Decompressor
             if (compSize == 0 || decompSize == 0 ||
                 srcOffset + (int)compSize > source.Length ||
                 dstOffset + (int)decompSize > destination.Length)
+                return false;
+
+            // A block with a zero match offset (K4os #118) fails like any other bad block here, and so
+            // does the raw-block fallback: its first token reads the high bytes of this header's size.
+            if (Lz4BlockValidator.IsEnabled &&
+                Lz4BlockValidator.HasZeroMatchOffset(source.Slice(srcOffset, (int)compSize)))
                 return false;
 
             int decoded = LZ4Codec.Decode(
