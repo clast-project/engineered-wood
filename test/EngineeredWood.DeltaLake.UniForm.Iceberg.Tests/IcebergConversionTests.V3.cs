@@ -122,7 +122,8 @@ public sealed partial class IcebergConversionTests
     [Fact]
     public async Task AV3Table_ReadsWithDeltasRowTracking_AndDeletionVectors_AfterEveryCommit()
     {
-        var (table, failures) = await CreateV3Async();
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateV3Async(converter);
         await using (table)
         {
             var created = (await IcebergAsync()).Metadata;
@@ -147,6 +148,8 @@ public sealed partial class IcebergConversionTests
             Assert.Equal(["append", "append", "delete", "delete", "overwrite", "replace", "delete"], Operations(metadata));
             // Each snapshot is numbered with its Delta version, as delta-spark numbers them.
             Assert.Equal([1L, 2, 3, 4, 5, 6, 7], metadata.Snapshots.Select(s => s.SequenceNumber));
+            // Every commit after the first is replayed: the conversion recognizes its own deletion vectors.
+            Assert.All(results.Skip(1), r => Assert.Equal(IcebergFullConversionReason.None, r.FullConversionReason));
         }
     }
 
