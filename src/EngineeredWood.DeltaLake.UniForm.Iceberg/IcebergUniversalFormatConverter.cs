@@ -242,6 +242,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         // does not copy them again.
         public Dictionary<(string DataFile, string Vector), IceManifest.DataFile> Vectors { get; } = [];
 
+        // The footers of the Puffin files read so far, by location, kept across attempts (a Puffin file never changes).
+        public Dictionary<string, Ice.Puffin.PuffinFile> Footers { get; } = new(StringComparer.Ordinal);
+
         // The commits read so far, by version, kept across attempts (a retry starts from a later version, or the same).
         public Dictionary<long, IReadOnlyList<DeltaAction>> Commits { get; } = [];
     }
@@ -277,6 +280,15 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         (Ice.TableMetadata Metadata, int Snapshots) updated = replay is not null
             ? await ReplayAsync(current, uuid, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
             : await ConvertFullAsync(current, uuid, listed, conversion, cancellationToken).ConfigureAwait(false);
+
+        // Delta has given out every row id up to its high-water mark, some perhaps to rows Iceberg never listed (added
+        // and removed in commits a full conversion passes over): Iceberg must not give them out again.
+        if (updated.Metadata.NextRowId is { } nextRowId
+            && RowTrackingConfig.TryReadHighWaterMark(snapshot.DomainMetadata) is { } highWaterMark
+            && nextRowId <= highWaterMark)
+        {
+            updated.Metadata = updated.Metadata with { NextRowId = checked(highWaterMark + 1) };
+        }
 
         conversion.Result = new IcebergConversionResult(
             from, snapshot.Version,
@@ -327,7 +339,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             }
 
             listed.Vectors.TryGetValue(path, out var vector);
-            if (vector?.RecordCount != add.DeletionVector?.Cardinality)
+            if (!await IsDeltasVectorAsync(conversion, vector, add.DeletionVector, cancellationToken).ConfigureAwait(false))
             {
                 if (vector is not null)
                     changes.RemovedDeletes.Add(vector);
@@ -470,6 +482,31 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     private static bool SameLineage(IceManifest.ManifestEntry known, AddFile add) =>
         (add.BaseRowId is not { } rowId || known.DataFile.FirstRowId == rowId)
         && (add.DefaultRowCommitVersion is not { } version || known.SequenceNumber == version);
+
+    /// <summary>Whether <paramref name="vector"/>, a deletion vector Iceberg lists for a data file (or null), is a copy
+    /// of <paramref name="delta"/>, the Delta vector of that file (or null). Only when they delete as many rows is the
+    /// Delta id its Puffin blob records read: a RESTORE to before a DELETE, then another DELETE, gives a data file two
+    /// vectors that delete as many rows.</summary>
+    private async ValueTask<bool> IsDeltasVectorAsync(
+        Conversion conversion, IceManifest.DataFile? vector, DeletionVector? delta, CancellationToken cancellationToken)
+    {
+        if (vector is null || delta is null)
+            return vector is null && delta is null;
+        if (vector.RecordCount != delta.Cardinality)
+            return false;
+        if (!conversion.Footers.TryGetValue(vector.FilePath, out var footer))
+        {
+            var resolved = _tables.Resolver.Resolve(vector.FilePath);
+            var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
+            using (var reader = new Ice.Puffin.PuffinReader(file))
+                footer = await reader.ReadFileMetadataAsync(cancellationToken).ConfigureAwait(false);
+            conversion.Footers[vector.FilePath] = footer;
+        }
+        var blob = footer.Blobs.FirstOrDefault(b => b.Offset == vector.ContentOffset);
+        return blob is not null
+            && blob.Properties.TryGetValue(IcebergDeletionVectorConversion.DeltaVectorProperty, out string? id)
+            && id == delta.UniqueId;
+    }
 
     /// <summary>Copies the deletion vectors of <paramref name="vectors"/> into a Puffin file, once per conversion.</summary>
     private async ValueTask<Dictionary<string, IceManifest.DataFile>> WriteVectorsAsync(
@@ -730,17 +767,18 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         // With its deletion vectors, and in format version 3 its row ids and data sequence numbers; and no delete file
         // another writer committed.
         var initial = WantedDataFiles(before);
-        var live = listed.Live();
-        if (listed.ForeignDeletes.Count > 0 || !SameFiles(live, initial)
+        if (listed.ForeignDeletes.Count > 0 || !SameFiles(listed.Live(), initial)
             || (current.FormatVersion >= 3 && listed.DataFiles.Any(e => !SameLineage(e.Value, initial[e.Key]))))
         {
             return (null, IcebergFullConversionReason.ReplayDiverged);
         }
+        // Each vector Iceberg lists is then a copy of that version's Delta vector of its data file.
+        var live = initial.ToDictionary(e => e.Key, e => e.Value.DeletionVector, StringComparer.Ordinal);
 
         // And replayed, the commits must leave the files Delta lists now.
         foreach (var commit in commits)
             commit.Apply(live);
-        if (!SameFiles(live, WantedDataFiles(target)))
+        if (!SameVectors(live, WantedDataFiles(target)))
             return (null, IcebergFullConversionReason.ReplayDiverged);
 
         return (new Replay(commits, Target.Of(before)), default);
@@ -751,6 +789,13 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     private static bool SameFiles(Dictionary<string, long?> live, IReadOnlyDictionary<string, AddFile> wanted) =>
         live.Count == wanted.Count
         && wanted.All(w => live.TryGetValue(w.Key, out long? vector) && vector == w.Value.DeletionVector?.Cardinality);
+
+    /// <summary>Whether <paramref name="live"/> (each data file with its Delta deletion vector) lists the files of
+    /// <paramref name="wanted"/> with their deletion vectors.</summary>
+    private static bool SameVectors(Dictionary<string, DeletionVector?> live, IReadOnlyDictionary<string, AddFile> wanted) =>
+        live.Count == wanted.Count
+        && wanted.All(w => live.TryGetValue(w.Key, out var vector)
+            && vector?.UniqueId == w.Value.DeletionVector?.UniqueId);
 
     /// <summary>The data files the Delta snapshot lists, by Iceberg location.</summary>
     private Dictionary<string, AddFile> WantedDataFiles(DeltaSnapshot snapshot)

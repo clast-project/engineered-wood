@@ -21,14 +21,18 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// every vector is copied, inline ones too (delta-spark refuses those). The blob's bytes are what Delta stores after
 /// the version byte: Delta's DVs and Iceberg's <c>deletion-vector-v1</c> share a layout.</para>
 /// <para>The files a conversion writes are named <c>delta-dv-&lt;version&gt;-&lt;uuid&gt;.puffin</c>. A conversion
-/// tells its own vectors from another writer's by that name; one of its own is Delta's vector of the same data file
-/// when its cardinality is Delta's. A data file's deletion vectors only grow, commit by commit (a RESTORE goes back to
-/// an earlier one), so no two of them delete the same number of rows.</para>
+/// tells its own vectors from another writer's by that name. Each blob records the Delta vector it was copied from
+/// (<see cref="DeltaVectorProperty"/>): two of a data file's vectors can delete as many rows (a RESTORE to before a
+/// DELETE, then another DELETE), so only that id tells them apart.</para>
 /// </remarks>
 internal static class IcebergDeletionVectorConversion
 {
     /// <summary>The name every Puffin file of a conversion starts with.</summary>
     public const string FilePrefix = "delta-dv-";
+
+    /// <summary>The blob property holding the id of the Delta deletion vector the blob was copied from
+    /// (<see cref="DeletionVector.UniqueId"/>).</summary>
+    public const string DeltaVectorProperty = "delta-deletion-vector";
 
     private const string BlobType = "deletion-vector-v1";
 
@@ -88,6 +92,7 @@ internal static class IcebergDeletionVectorConversion
                         {
                             ["referenced-data-file"] = data.FilePath,
                             ["cardinality"] = dv.Cardinality.ToString(CultureInfo.InvariantCulture),
+                            [DeltaVectorProperty] = dv.UniqueId,
                         },
                         cancellationToken: cancellationToken)
                     .ConfigureAwait(false);

@@ -130,15 +130,15 @@ internal sealed class IcebergCommitReplay
     }
 
     /// <summary>
-    /// Applies the commit to <paramref name="live"/>, the data files Iceberg lists with the cardinality of each one's
-    /// deletion vector (null for none), and records what the snapshot adds and removes. A removed file Iceberg does not
-    /// list is passed over. A file added where Iceberg lists it, with a deletion vector of another cardinality, keeps
+    /// Applies the commit to <paramref name="live"/>, the data files Iceberg lists with the Delta deletion vector each
+    /// one's Iceberg vector holds (null for none), and records what the snapshot adds and removes. A removed file
+    /// Iceberg does not list is passed over. A file added where Iceberg lists it, with another deletion vector, keeps
     /// its Iceberg entry and only its vector changes, as delta-spark converts a Delta DELETE or UPDATE with deletion
     /// vectors (its rows keep their data sequence number); with the same vector, it is listed again (new statistics).
-    /// A data file's vectors only grow (or, after a RESTORE, go back to an earlier one), so their cardinality tells
-    /// them apart.
+    /// Vectors are told apart by their Delta id: two of a data file's can delete as many rows (a RESTORE to before a
+    /// DELETE, then another DELETE).
     /// </summary>
-    public void Apply(Dictionary<string, long?> live)
+    public void Apply(Dictionary<string, DeletionVector?> live)
     {
         Deleted.Clear();
         Added.Clear();
@@ -154,15 +154,15 @@ internal sealed class IcebergCommitReplay
         foreach (var entry in Adds)
         {
             string path = entry.Key;
-            long? vector = entry.Value.DeletionVector?.Cardinality;
-            if (live.TryGetValue(path, out long? listed))
+            var vector = entry.Value.DeletionVector;
+            if (live.TryGetValue(path, out var listed))
             {
-                if (vector != listed)
+                if (vector?.UniqueId != listed?.UniqueId)
                 {
-                    if (listed is { } removed)
+                    if (listed is not null)
                     {
                         RemovedVectors.Add(path);
-                        RemovedCardinality += removed;
+                        RemovedCardinality += listed.Cardinality;
                     }
                     if (vector is not null)
                         AddedVectors.Add(path);

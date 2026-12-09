@@ -334,4 +334,50 @@ public sealed partial class IcebergConversionTests
             Assert.Contains(results, r => r.FullConversionReason == IcebergFullConversionReason.RowTrackingEnabled);
         }
     }
+
+    [Theory]
+    [InlineData(100)] // each commit replayed
+    [InlineData(0)]   // each commit converted in full
+    public async Task ADeletionVector_RestoredInPlaceOfOneThatDeletesAsManyRows_ReplacesIt(int maxPendingCommits)
+    {
+        var (converter, results) = Replaying(maxPendingCommits);
+        var (table, failures) = await CreateV3Async(converter);
+        await using (table)
+        {
+            await table.WriteAsync([Ids(0, 20)]);                                                       // v1
+            await table.DeleteAsync(b => Equals(b, "id", 3), RowDeleteMode.DeletionVector);              // v2: {3}
+            await AssertConvertedV3Async(table, failures);
+            await table.RestoreAsync(1);                                                                // v3: none
+            await AssertConvertedV3Async(table, failures);
+            await table.DeleteAsync(b => Equals(b, "id", 4), RowDeleteMode.DeletionVector);              // v4: {4}
+            await AssertConvertedV3Async(table, failures);
+            await table.RestoreAsync(2);                                                                // v5: {3} again
+            await AssertConvertedV3Async(table, failures);
+            Assert.All(results.Skip(1), r => Assert.Equal(
+                maxPendingCommits == 0 ? IcebergFullConversionReason.TooManyPendingCommits : IcebergFullConversionReason.None,
+                r.FullConversionReason));
+        }
+    }
+
+    [Fact]
+    public async Task AFullConversion_PassingOverAMissedAppendAndItsDelete_TakesNextRowIdPastTheirRowIds()
+    {
+        var (converter, results) = Replaying(maxPendingCommits: 0);
+        var (table, failures) = await CreateV3Async(converter);
+        await using (table)
+        {
+            converter.On = false;
+            await table.WriteAsync([Ids(0, 10)]);                                                       // row ids 0-9
+            await table.DeleteAsync(Expressions.LessThan("id", LiteralValue.Of(10L)));                   // file removed
+            converter.On = true;
+            failures.Clear();
+            await table.SetDomainMetadataAsync("test.nothing", "{}");
+            Assert.Equal(IcebergFullConversionReason.TooManyPendingCommits, results[^1].FullConversionReason);
+
+            var metadata = (await IcebergAsync()).Metadata;
+            Assert.Null(metadata.CurrentSnapshotId);
+            Assert.Equal(10, metadata.NextRowId);
+            await AssertConvertedV3Async(table, failures);
+        }
+    }
 }
