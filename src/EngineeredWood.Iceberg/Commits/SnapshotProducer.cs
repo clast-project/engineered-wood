@@ -232,18 +232,15 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// Gives a new data file the data sequence number <paramref name="dataSequenceNumber"/> rather than the snapshot's,
-    /// as Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> does: delete files apply to it as to a file committed
-    /// at that sequence number. An attempt is refused with <see cref="CommitValidationException"/> if the table is format
-    /// version 1, or the snapshot's sequence number is below it.
+    /// Gives a new file the data sequence number <paramref name="dataSequenceNumber"/> rather than the snapshot's, as
+    /// Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> and <c>addFile(DeleteFile, long)</c> do. Delete files apply
+    /// to a data file as to one committed at that sequence number; a delete file applies to the data files at or below
+    /// it (an equality delete: strictly below). An attempt is refused with <see cref="CommitValidationException"/> if the
+    /// table is format version 1, or the snapshot's sequence number is below it.
     /// </summary>
     private protected void SetDataSequenceNumber(DataFile file, long dataSequenceNumber)
     {
         ThrowIfApplied();
-        if (file.Content != FileContent.Data)
-            throw new ArgumentException(
-                $"'{file.FilePath}' is a {file.Content} file: only a data file takes a data sequence number of its own.",
-                nameof(file));
         if (dataSequenceNumber < 0)
             throw new ArgumentOutOfRangeException(
                 nameof(dataSequenceNumber), dataSequenceNumber, "A data sequence number cannot be negative.");
@@ -374,6 +371,18 @@ public abstract class SnapshotProducer
         // Per attempt: the sequence number of what this snapshot writes, and row ids for every data manifest without.
         var manifests = new List<ManifestListEntry>(planned.Count);
         long? firstRowId = nextRowId;
+        if (_keepRowIds && nextRowId is { } start)
+        {
+            // The manifests' ranges start past the ids the kept files hold, so that a file added without ids does not
+            // inherit one of theirs. The snapshot's range starts at the table's next-row-id all the same (as Iceberg
+            // Java requires), and covers the kept ids it skips.
+            foreach (var file in AddedDataFiles)
+            {
+                if (file.FirstRowId is { } keptId)
+                    start = Math.Max(start, checked(keptId + file.RecordCount));
+            }
+            nextRowId = start;
+        }
         foreach (var p in planned)
         {
             var entry = p.Entry;
@@ -394,16 +403,6 @@ public abstract class SnapshotProducer
                 nextRowId = next + entry.AddedRowsCount!.Value + entry.ExistingRowsCount!.Value;
             }
             manifests.Add(entry);
-        }
-        if (_keepRowIds && nextRowId is { } assigned)
-        {
-            // Past the ids the kept files hold, which may lie beyond those the manifests were given.
-            foreach (var file in AddedDataFiles)
-            {
-                if (file.FirstRowId is { } keptId)
-                    assigned = Math.Max(assigned, checked(keptId + file.RecordCount));
-            }
-            nextRowId = assigned;
         }
 
         int attempt = _attempt++;
@@ -465,9 +464,9 @@ public abstract class SnapshotProducer
             return;
         if (current.FormatVersion < 2)
             throw new CommitValidationException(
-                $"Cannot give data files their own data sequence numbers: table {current.TableUuid} is format version 1, " +
+                $"Cannot give files their own data sequence numbers: table {current.TableUuid} is format version 1, " +
                 "which has no sequence numbers.");
-        foreach (var file in AddedDataFiles)
+        foreach (var file in AddedDataFiles.Concat(AddedDeleteFiles))
         {
             if (DataSequenceNumberOf(file) is { } seq && seq > sequenceNumber)
                 throw new CommitValidationException(
