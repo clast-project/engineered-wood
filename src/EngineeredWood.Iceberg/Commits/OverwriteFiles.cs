@@ -10,7 +10,7 @@ namespace EngineeredWood.Iceberg;
 /// <summary>
 /// <para>Replaces data files in one snapshot, as Iceberg Java's <c>OverwriteFiles</c>: the files given to
 /// <see cref="DeleteFile"/>, and the files whose rows all match <see cref="OverwriteByRowFilter"/>, are removed, and
-/// those given to <see cref="AddFile"/> are added. The snapshot's operation is <c>delete</c> when files are only removed,
+/// those given to <see cref="AddFile(DataFile)"/> are added. The snapshot's operation is <c>delete</c> when files are only removed,
 /// <c>append</c> when they are only added, and <c>overwrite</c> otherwise, a change of nothing included.</para>
 ///
 /// <para>A manifest that holds a removed file is rewritten without it, and base manifests left with no live files are
@@ -170,6 +170,33 @@ public sealed class OverwriteFiles : SnapshotProducer
     {
         ThrowIfApplied();
         _validation.AddedFilesMatchOverwriteFilter = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a data file at data sequence number <paramref name="dataSequenceNumber"/> instead of the snapshot's, as
+    /// Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> does: delete files apply to it as to a file committed then,
+    /// and its rows' <c>_last_updated_sequence_number</c> (format version 3) inherits it. For a writer that keeps
+    /// sequence numbers in step with another format's versions. An attempt is refused with
+    /// <see cref="CommitValidationException"/> if the table is format version 1 or the snapshot's sequence number is
+    /// below it.
+    /// </summary>
+    public OverwriteFiles AddFile(DataFile file, long dataSequenceNumber)
+    {
+        AddFile(file);
+        SetDataSequenceNumber(file, dataSequenceNumber);
+        return this;
+    }
+
+    /// <summary>
+    /// In a format-version 3 table, keeps the <see cref="DataFile.FirstRowId"/> each data file added carries instead of
+    /// giving its rows new ids, so that rows keep the <c>_row_id</c> they have (a file listed again under its own
+    /// location, or rows a converter carries from another format). A file without one takes new ids as usual. The
+    /// table's <c>next-row-id</c> moves past every id kept; the caller answers for no two live files sharing one.
+    /// </summary>
+    public OverwriteFiles KeepRowIds()
+    {
+        SetKeepRowIds();
         return this;
     }
 

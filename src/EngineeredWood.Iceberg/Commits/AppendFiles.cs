@@ -53,6 +53,33 @@ public sealed class AppendFiles : SnapshotProducer
     }
 
     /// <summary>
+    /// Adds a data file at data sequence number <paramref name="dataSequenceNumber"/> instead of the snapshot's, as
+    /// Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> does: delete files apply to it as to a file committed then,
+    /// and its rows' <c>_last_updated_sequence_number</c> (format version 3) inherits it. For a writer that keeps
+    /// sequence numbers in step with another format's versions. An attempt is refused with
+    /// <see cref="CommitValidationException"/> if the table is format version 1 or the snapshot's sequence number is
+    /// below it.
+    /// </summary>
+    public AppendFiles AppendFile(DataFile file, long dataSequenceNumber)
+    {
+        AppendFile(file);
+        SetDataSequenceNumber(file, dataSequenceNumber);
+        return this;
+    }
+
+    /// <summary>
+    /// In a format-version 3 table, keeps the <see cref="DataFile.FirstRowId"/> each data file added carries instead of
+    /// giving its rows new ids, so that rows keep the <c>_row_id</c> they have (a file listed again under its own
+    /// location, or rows a converter carries from another format). A file without one takes new ids as usual. The
+    /// table's <c>next-row-id</c> moves past every id kept; the caller answers for no two live files sharing one.
+    /// </summary>
+    public AppendFiles KeepRowIds()
+    {
+        SetKeepRowIds();
+        return this;
+    }
+
+    /// <summary>
     /// Binds the change to <paramref name="table"/>, as loaded before the change's files were written for it. New
     /// files with no <see cref="DataFile.SpecId"/> take its default partition spec, even if another writer changes the
     /// default before the commit, and the change is refused if the table is dropped and re-created meanwhile. Without

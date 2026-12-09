@@ -27,7 +27,9 @@ namespace EngineeredWood.Iceberg;
 /// Every data manifest with no <c>first_row_id</c> gets one when the manifest list is written, in list order,
 /// taking as many ids as it has ADDED and EXISTING rows. That covers new manifests, rewritten ones, and ones
 /// written before the table was upgraded to v3. The snapshot's <c>added-rows</c> is the ids taken, and the
-/// table's <c>next-row-id</c> moves past them, whichever branch is committed to. A rewritten manifest's entries
+/// table's <c>next-row-id</c> moves past them, whichever branch is committed to. A new data file takes its row ids from
+/// its manifest, unless the change keeps the ids its files carry (<c>KeepRowIds</c>): the table's <c>next-row-id</c>
+/// then also moves past the last id of every file added with one. A rewritten manifest's entries
 /// keep the row ids they had, written out explicitly, so a row's <c>_row_id</c> does not change. Iceberg Java
 /// does the same, so a rewrite uses up ids for its EXISTING rows. Tables before v3 get no lineage.</para>
 ///
@@ -64,6 +66,8 @@ public abstract class SnapshotProducer
     // file the row filter matches, or leave a deletion vector dangling).
     private readonly Dictionary<(string Path, long? FirstRowId), ManifestRead> _reads = [];
     private readonly Dictionary<(string Path, long? FirstRowId, string Dropped), Rewrite> _rewrites = [];
+    private readonly Dictionary<DataFile, long> _dataSequenceNumbers = new(ReferenceEquality.Instance);
+    private bool _keepRowIds;
     private long? _snapshotId;
     private long? _sequenceNumber;
     private int? _specId;
@@ -213,6 +217,43 @@ public abstract class SnapshotProducer
         _sequenceNumber = sequenceNumber;
     }
 
+    /// <summary>
+    /// <para>Keeps the <see cref="DataFile.FirstRowId"/> each new data file carries, in a format-version 3 table, instead
+    /// of giving its rows new ids from its manifest: for a writer whose rows already have ids the table must keep (a
+    /// converter carrying another format's row ids, or a file listed again under its own location). A file without one
+    /// takes ids from its manifest as usual. The table's <c>next-row-id</c> moves past the last id of every file kept,
+    /// so later ids do not collide with them, and the snapshot's <c>added-rows</c> covers them.</para>
+    /// <para>The caller answers for the ids: no two live files may share one.</para>
+    /// </summary>
+    private protected void SetKeepRowIds()
+    {
+        ThrowIfApplied();
+        _keepRowIds = true;
+    }
+
+    /// <summary>
+    /// Gives a new data file the data sequence number <paramref name="dataSequenceNumber"/> rather than the snapshot's,
+    /// as Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> does: delete files apply to it as to a file committed
+    /// at that sequence number. An attempt is refused with <see cref="CommitValidationException"/> if the table is format
+    /// version 1, or the snapshot's sequence number is below it.
+    /// </summary>
+    private protected void SetDataSequenceNumber(DataFile file, long dataSequenceNumber)
+    {
+        ThrowIfApplied();
+        if (file.Content != FileContent.Data)
+            throw new ArgumentException(
+                $"'{file.FilePath}' is a {file.Content} file: only a data file takes a data sequence number of its own.",
+                nameof(file));
+        if (dataSequenceNumber < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(dataSequenceNumber), dataSequenceNumber, "A data sequence number cannot be negative.");
+        _dataSequenceNumbers[file] = dataSequenceNumber;
+    }
+
+    /// <summary>The data sequence number given to <paramref name="file"/>, or null when it takes the snapshot's.</summary>
+    private long? DataSequenceNumberOf(DataFile file) =>
+        _dataSequenceNumbers.TryGetValue(file, out long value) ? value : null;
+
     private protected void SetProperty(string key, string value)
     {
         ThrowIfApplied();
@@ -260,6 +301,7 @@ public abstract class SnapshotProducer
 
         var parent = BranchHead(current);
         long sequenceNumber = SequenceNumberFor(current);
+        ThrowIfDataSequenceNumbersInvalid(current, sequenceNumber);
         long snapshotId = SnapshotId;
         if (_snapshotId is { } chosen && current.Snapshots.Any(s => s.SnapshotId == chosen))
             throw new CommitValidationException(
@@ -353,6 +395,16 @@ public abstract class SnapshotProducer
             }
             manifests.Add(entry);
         }
+        if (_keepRowIds && nextRowId is { } assigned)
+        {
+            // Past the ids the kept files hold, which may lie beyond those the manifests were given.
+            foreach (var file in AddedDataFiles)
+            {
+                if (file.FirstRowId is { } keptId)
+                    assigned = Math.Max(assigned, checked(keptId + file.RecordCount));
+            }
+            nextRowId = assigned;
+        }
 
         int attempt = _attempt++;
         string manifestListPath = $"{metadataDir}/snap-{snapshotId}-{attempt}-{Guid.NewGuid():N}.avro";
@@ -407,6 +459,23 @@ public abstract class SnapshotProducer
     /// The sequence number an attempt on <paramref name="current"/> commits at: the one the change was given, if it may
     /// be (see <see cref="SetSequenceNumber"/>), else the table's last + 1 (or 0 in format version 1).
     /// </summary>
+    private void ThrowIfDataSequenceNumbersInvalid(TableMetadata current, long sequenceNumber)
+    {
+        if (_dataSequenceNumbers.Count == 0)
+            return;
+        if (current.FormatVersion < 2)
+            throw new CommitValidationException(
+                $"Cannot give data files their own data sequence numbers: table {current.TableUuid} is format version 1, " +
+                "which has no sequence numbers.");
+        foreach (var file in AddedDataFiles)
+        {
+            if (DataSequenceNumberOf(file) is { } seq && seq > sequenceNumber)
+                throw new CommitValidationException(
+                    $"Cannot add '{file.FilePath}' at data sequence number {seq}: the snapshot is numbered {sequenceNumber}, " +
+                    "and no file can be newer than the snapshot that adds it.");
+        }
+    }
+
     private long SequenceNumberFor(TableMetadata current)
     {
         if (_sequenceNumber is not { } chosen)
@@ -484,7 +553,9 @@ public abstract class SnapshotProducer
         foreach (var group in files.GroupBy(f => f.SpecId ?? pinnedSpecId).OrderBy(g => g.Key))
         {
             var entry = await NewManifestAsync(current, group.Key, content, group.ToList(), metadataDir, ct).ConfigureAwait(false);
-            result.Add(new Planned(entry, Written: true, null));
+            // A file given its own data sequence number lowers the manifest's least (all are at most the snapshot's).
+            long? least = group.Select(DataSequenceNumberOf).Where(s => s is not null).Min();
+            result.Add(new Planned(entry, Written: true, least));
         }
         return result;
     }
@@ -501,13 +572,16 @@ public abstract class SnapshotProducer
         if (_newManifests.TryGetValue((content, specId), out var cached) && cached.FormatVersion == current.FormatVersion)
             return cached.Entry;
 
+        bool keepRowIds = _keepRowIds && content == ManifestContent.Data && current.FormatVersion >= 3;
         var entries = files.Select(f => new ManifestEntry
         {
             Status = ManifestEntryStatus.Added,
             SnapshotId = SnapshotId,
-            // A new file takes its row ids from this manifest. One it carries from elsewhere (a record read from
-            // another table, say) would collide with the ids this table has already handed out.
-            DataFile = f.FirstRowId is null ? f : f with { FirstRowId = null },
+            // Null inherits the snapshot's when the manifest list is written.
+            SequenceNumber = DataSequenceNumberOf(f),
+            // A new file takes its row ids from this manifest unless the change keeps its own. One it carries from
+            // elsewhere (a record read from another table, say) would collide with the ids this table has handed out.
+            DataFile = f.FirstRowId is null || keepRowIds ? f : f with { FirstRowId = null },
         }).ToList();
         var options = ManifestWriteOptions.For(current, specId, content);
         string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
@@ -642,6 +716,12 @@ public abstract class SnapshotProducer
                     : manifest.MinSequenceNumber;
                 if (seq is { } value && value < min)
                     min = value;
+            }
+            // And the files it adds at a data sequence number of their own.
+            foreach (var file in AddedDataFiles)
+            {
+                if (DataSequenceNumberOf(file) is { } own && own < min)
+                    min = own;
             }
             minDataSequenceNumber = min;
         }
@@ -1005,6 +1085,16 @@ public abstract class SnapshotProducer
     }
 
     private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);
+
+    /// <summary>Compares files by reference: a data sequence number is given to the file added, not to an equal one.</summary>
+    private sealed class ReferenceEquality : IEqualityComparer<DataFile>
+    {
+        public static readonly ReferenceEquality Instance = new();
+
+        public bool Equals(DataFile? x, DataFile? y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(DataFile obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
 
     private sealed class Rewrite(IReadOnlyList<ManifestEntry> entries, long? minLiveSequenceNumber, IReadOnlyList<DataFile> removed)
     {
