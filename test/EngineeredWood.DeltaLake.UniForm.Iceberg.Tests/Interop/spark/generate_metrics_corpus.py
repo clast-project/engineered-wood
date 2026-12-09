@@ -121,7 +121,9 @@ def session(scratch):
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
         .config("spark.sql.warehouse.dir", "file:///" + os.path.join(scratch, "spark-warehouse").replace("\\", "/").lstrip("/"))
         .config("spark.driver.extraJavaOptions",
-                f"-Duser.name={CORPUS_USER} -Dderby.system.home={os.path.join(scratch, 'derby')}")
+                # Spark splits this as a shell would: quoted, a space in the path does not end it, and forward
+                # slashes are not eaten as escapes.
+                f"-Duser.name={CORPUS_USER} -Dderby.system.home=\"{os.path.join(scratch, 'derby').replace(os.sep, '/')}\"")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.shuffle.partitions", "1")
         .config("spark.default.parallelism", "1")
