@@ -664,7 +664,8 @@ def cmd_scan_path(args):
     """Every row of a table read BY PATH, as Spark reads a table no catalog holds: `spark.read.format("iceberg")
     .load(<table directory>)`, through HadoopTables, which finds the current metadata file through version-hint.text.
     `metadata_location` names the metadata file the caller expects to be current; a table whose version hint leads
-    elsewhere is an error. With `where`, a Spark SQL predicate, only the rows it keeps, with Spark's own pruning.
+    elsewhere is an error. With `where`, a Spark SQL predicate, only the rows it keeps, with Spark's own pruning. With
+    `snapshot_id`, the rows of that snapshot (Spark's `versionAsOf`, with the snapshot's schema) rather than the current one.
 
     The table directory is the metadata file's grandparent (<table>/metadata/vN.metadata.json), as in the Hadoop
     layout. UniForm writes there, and nothing here needs a catalog."""
@@ -675,7 +676,10 @@ def cmd_scan_path(args):
     current = log[-1].file if log else None
     if current is None or _local_path(current) != _local_path(metadata):
         raise ValueError(f"version-hint.text of {table_dir} leads to {current}, not {metadata}")
-    df = spark.read.format("iceberg").load(table_dir)
+    reader = spark.read.format("iceberg")
+    if args.get("snapshot_id") is not None:
+        reader = reader.option("versionAsOf", str(args["snapshot_id"]))
+    df = reader.load(table_dir)
     if args.get("where"):
         df = df.where(args["where"])
     return _arrow_rows(df.toArrow())

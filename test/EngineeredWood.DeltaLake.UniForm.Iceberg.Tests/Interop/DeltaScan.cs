@@ -19,10 +19,17 @@ using EngineeredWood.Iceberg.Tests.Interop;
 /// </summary>
 internal static class DeltaScan
 {
-    public static async Task<ScanRows> RowsAsync(DeltaTable table, Predicate? filter = null)
+    public static Task<ScanRows> RowsAsync(DeltaTable table, Predicate? filter = null) =>
+        RowsAsync(table.ReadAllAsync(null, filter));
+
+    /// <summary>The rows of <paramref name="table"/> as of <paramref name="version"/>.</summary>
+    public static Task<ScanRows> RowsAtVersionAsync(DeltaTable table, long version) =>
+        RowsAsync(table.ReadAtVersionAsync(version));
+
+    private static async Task<ScanRows> RowsAsync(IAsyncEnumerable<RecordBatch> read)
     {
         var batches = new List<RecordBatch>();
-        await foreach (var batch in table.ReadAllAsync(null, filter))
+        await foreach (var batch in read)
             batches.Add(batch);
 
         using var json = new MemoryStream();

@@ -99,11 +99,12 @@ internal static class IcebergSpark
     /// catalog holds is read: through HadoopTables, which takes the current metadata file from
     /// <c>version-hint.text</c>. <paramref name="metadataLocation"/> (<c>&lt;table&gt;/metadata/vN.metadata.json</c>)
     /// names the file the caller expects that to be, and the driver fails if the hint leads elsewhere. With
-    /// <paramref name="where"/>, a Spark SQL predicate, only the rows it keeps. Rows come in the shape of the other
-    /// readers' scans (<see cref="ScanRows"/>).
+    /// <paramref name="where"/>, a Spark SQL predicate, only the rows it keeps. With <paramref name="snapshotId"/>, the
+    /// rows of that snapshot, with its schema (Spark's <c>versionAsOf</c> read option). Rows come in the shape of the
+    /// other readers' scans (<see cref="ScanRows"/>).
     /// </summary>
-    public static JsonElement ScanPath(string metadataLocation, string? where = null) =>
-        Driver.Invoke("scan_path", new { metadata_location = metadataLocation, where });
+    public static JsonElement ScanPath(string metadataLocation, string? where = null, long? snapshotId = null) =>
+        Driver.Invoke("scan_path", new { metadata_location = metadataLocation, where, snapshot_id = snapshotId });
 
     /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
     public static JsonElement RestScan(Uri uri, string ns, string name, string? credential = null) =>
