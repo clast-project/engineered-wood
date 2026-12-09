@@ -1,14 +1,19 @@
 # Copyright (c) clast-project. All rights reserved.
 # Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
-"""Generates the committed delta-spark UniForm corpus: TestData/corpus/delta-spark-4.4.1.
+"""Generates the committed delta-spark UniForm corpora: TestData/corpus/delta-spark-<version>.
 
-Each table is a Delta table written by delta-spark 4.4.1 with UniForm Iceberg enabled, so delta-spark's own
-converter (io.delta:delta-iceberg_2.13:4.4.1) has written Iceberg metadata for it. The tests
-(Corpus/DeltaSparkMetricsCorpusTests.cs) convert the same Delta table with EW's converter and compare the
-Iceberg metrics of each data file with delta-spark's, field id by field id.
+Each table is a Delta table written by delta-spark with UniForm Iceberg enabled, so delta-spark's own converter
+(io.delta:delta-iceberg_2.13) has written Iceberg metadata for it. Two writers, one corpus each:
 
-What delta-spark 4.4.1 writes, and why only part of it is kept:
+- 4.3.1 on pyspark 4.1.2: IcebergCompatV1 and V2 (4.3.1 has V3, but does not enforce it).
+- 4.4.1 on pyspark 4.2.0: V1, V2 and V3, with and without deletion vectors.
+
+The tests (Corpus/) convert each Delta table with EW's converter, compare the Iceberg metrics of each data file
+with delta-spark's, field id by field id, and read both converters' Iceberg tables against the rows delta-spark
+reads from the Delta table (expected-rows.json; with row tracking, each row's row id and row commit version too).
+
+What delta-spark writes, and why only part of it is kept:
 - The conversion runs before each commit, and only for a catalog table, so every table here is an external
   table in the session catalog (CREATE TABLE ... LOCATION).
 - Without Unity Catalog every commit writes a FULL rebuild to metadata/00000-<uuid>.metadata.json, recorded
@@ -23,15 +28,22 @@ that prefix onto the committed copy. Delta's own log holds paths relative to the
 
 Run (Windows; JAVA_HOME = a JDK 17, HADOOP_HOME = a directory whose bin holds winutils.exe and hadoop.dll):
 
-    python generate_metrics_corpus.py --out <TestData/corpus/delta-spark-4.4.1>
+    python generate_metrics_corpus.py --delta 4.4.1 --out <TestData/corpus/delta-spark-4.4.1> [--tables v3,v3dv]
+    python generate_metrics_corpus.py --delta 4.4.1 --out <TestData/corpus/delta-spark-4.4.1> --rows-only
 
-The interpreter must carry pyspark 4.2.x, delta-spark 4.4.1 and fastavro. The Delta and delta-iceberg jars come
-from Maven through Ivy. delta-iceberg 4.4.1 depends on delta-spark_4.1, which is excluded: Spark 4.2 needs the
-_4.2 build, and the delta-iceberg classes run on it (MEASURED 12-06). The output directory is replaced, so every
-file name and table id changes on a rerun.
+The interpreter must carry the pyspark the version needs (above), the matching delta-spark, fastavro, pyarrow and,
+on Windows, tzdata. The Delta and delta-iceberg jars come from Maven through Ivy. delta-iceberg 4.4.1 depends on
+delta-spark_4.1, which is excluded: Spark 4.2 needs the _4.2 build, and the delta-iceberg classes run on it
+(MEASURED 12-06).
+
+Without --tables every table of the version is written and the output directory replaced, so every file name and
+table id changes. With --tables only the named tables are written, and the rest of the corpus is kept byte for
+byte. --rows-only writes nothing but expected-rows.json, read from the committed tables.
 """
 
 import argparse
+import base64
+import datetime
 import glob
 import json
 import os
@@ -42,8 +54,6 @@ from urllib.parse import unquote, urlparse
 
 WAREHOUSE_DIR = "/tmp/ew-uniform-corpus/delta-spark/wh"
 WAREHOUSE_URI = "file:" + WAREHOUSE_DIR
-DELTA_SPARK = "4.4.1"
-PACKAGES = f"io.delta:delta-spark_4.2_2.13:{DELTA_SPARK},io.delta:delta-iceberg_2.13:{DELTA_SPARK}"
 CORPUS_USER = "ew-corpus"
 
 UNIFORM = {
@@ -58,7 +68,15 @@ V1 = {
     "delta.columnMapping.mode": "name",
 }
 
+V3 = {
+    "delta.enableIcebergCompatV3": "true",
+    "delta.enableRowTracking": "true",
+    "delta.universalFormat.enabledFormats": "iceberg",
+    "delta.columnMapping.mode": "name",
+}
+
 spark = None
+writer = None  # The WRITERS entry being generated.
 
 
 def session(scratch):
@@ -71,11 +89,17 @@ def session(scratch):
     if hadoop_home:
         # winutils.exe and hadoop.dll must be on PATH, or every CREATE TABLE fails in NativeIO$Windows.access0.
         os.environ["PATH"] = os.path.join(hadoop_home, "bin") + os.pathsep + os.environ["PATH"]
-    return (
+    builder = (
         SparkSession.builder.master("local[1]")
         .appName("ew-uniform-corpus")
-        .config("spark.jars.packages", PACKAGES)
-        .config("spark.jars.excludes", "io.delta:delta-spark_4.1_2.13")
+        .config("spark.jars.packages", writer["packages"])
+    )
+    if writer.get("excludes"):
+        builder = builder.config("spark.jars.excludes", writer["excludes"])
+    for key, value in writer.get("confs", {}).items():
+        builder = builder.config(key, value)
+    return (
+        builder
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
         .config("spark.sql.warehouse.dir", "file:///" + os.path.join(scratch, "spark-warehouse").replace("\\", "/").lstrip("/"))
@@ -230,6 +254,34 @@ def table_history():
     sql("INSERT INTO history VALUES (6, 'f', 6)")
 
 
+def table_v3():
+    """IcebergCompatV3 (row tracking on), without deletion vectors: two INSERTs, an UPDATE and a MERGE, both
+    copy-on-write, so the files come from four commits and the rewritten rows keep their row ids (delta-spark
+    materializes them). No CREATE TABLE AS SELECT and no OPTIMIZE: delta-spark 4.4.1 fails every conversion after
+    data at version 0, and refuses OPTIMIZE on V3 (doc/known-issues.md)."""
+    create("v3", "id BIGINT, s STRING, d DOUBLE, ts TIMESTAMP", base=V3)
+    sql("""INSERT INTO v3 VALUES (1, 'a', 1.5, TIMESTAMP '2026-01-01 00:00:00.000001+00:00'),
+        (2, 'b', 2.5, NULL), (3, NULL, NULL, TIMESTAMP '2026-01-03 00:00:00+00:00')""")
+    sql("INSERT INTO v3 VALUES (4, 'd', 4.5, NULL), (5, 'e', 5.5, NULL)")
+    sql("UPDATE v3 SET d = d * 10 WHERE id = 2")
+    sql("""MERGE INTO v3 USING (SELECT * FROM VALUES (5, 'e2', 55.0), (6, 'f', 6.5) AS src(id, s, d)) src
+        ON v3.id = src.id
+        WHEN MATCHED THEN UPDATE SET s = src.s, d = src.d
+        WHEN NOT MATCHED THEN INSERT (id, s, d, ts) VALUES (src.id, src.s, src.d, NULL)""")
+
+
+def table_v3dv():
+    """IcebergCompatV3 with deletion vectors: a DELETE that marks one row of the first file, a second DELETE that
+    replaces that vector and starts one on the second file, and an UPDATE (a vector plus a new file). delta-spark
+    lists each vector as a Puffin delete file pointing into Delta's own .bin, which this corpus keeps."""
+    create("v3dv", "id BIGINT, s STRING, v INT", {"delta.enableDeletionVectors": "true"}, base=V3)
+    sql("INSERT INTO v3dv VALUES (1, 'a', 1), (2, 'b', 2), (3, 'c', 3), (4, 'd', 4), (5, 'e', 5), (6, 'f', 6)")
+    sql("INSERT INTO v3dv VALUES (7, 'g', 7), (8, 'h', 8), (9, NULL, 9)")
+    sql("DELETE FROM v3dv WHERE id = 2")
+    sql("DELETE FROM v3dv WHERE id IN (4, 8)")
+    sql("UPDATE v3dv SET s = 'g2', v = 70 WHERE id = 7")
+
+
 TABLES = {
     "types": table_types,
     "partitioned": table_partitioned,
@@ -238,7 +290,102 @@ TABLES = {
     "nostats": table_nostats,
     "v1": table_v1,
     "history": table_history,
+    "v3": table_v3,
+    "v3dv": table_v3dv,
 }
+
+# The writers, each with the tables it writes. 4.3.1 runs on Spark 4.1, which delta-iceberg 4.3.1 is built for; it
+# has IcebergCompatV3 but does not enforce its checks (#745), so its corpus is V1 and V2. 4.4.1 refuses V3 writes
+# unless the session enables them.
+WRITERS = {
+    "4.3.1": {
+        "pyspark": "4.1.",
+        "packages": "io.delta:delta-spark_4.1_2.13:4.3.1,io.delta:delta-iceberg_2.13:4.3.1",
+        "tables": ["types", "nested", "v1", "history"],
+    },
+    "4.4.1": {
+        "pyspark": "4.2.",
+        "packages": "io.delta:delta-spark_4.2_2.13:4.4.1,io.delta:delta-iceberg_2.13:4.4.1",
+        "excludes": "io.delta:delta-spark_4.1_2.13",
+        "confs": {"spark.databricks.delta.uniform.iceberg.v3.enabled": "true"},
+        "tables": ["types", "partitioned", "nested", "mapped", "nostats", "v1", "history", "v3", "v3dv"],
+    },
+}
+
+
+# ── Expected rows ──
+
+
+EPOCH = datetime.datetime(1970, 1, 1)
+EPOCH_DATE = datetime.date(1970, 1, 1)
+
+
+def canonical(value, arrow_type):
+    """A value as expected-rows.json holds it: JSON where JSON is exact, text where it is not. Integers are
+    numbers; floating-point values are Python's repr (shortest round trip; "nan", "-0.0") as text; decimals plain
+    text; binary base64; a date its days since the epoch; a timestamp its microseconds since the epoch (UTC, or
+    the wall clock for one without a zone); a struct an object; a list an array; a map an array of [key, value]."""
+    import pyarrow as pa
+    import pyarrow.types as t
+
+    if value is None:
+        return None
+    if t.is_boolean(arrow_type) or t.is_integer(arrow_type) or t.is_string(arrow_type) or t.is_large_string(arrow_type):
+        return value
+    if t.is_floating(arrow_type):
+        return repr(float(value))
+    if t.is_decimal(arrow_type):
+        return format(value, "f")
+    if t.is_binary(arrow_type) or t.is_large_binary(arrow_type):
+        return base64.b64encode(value).decode("ascii")
+    if t.is_date32(arrow_type):
+        return (value - EPOCH_DATE).days
+    if t.is_timestamp(arrow_type):
+        delta = value.replace(tzinfo=None) - EPOCH if value.tzinfo is None else value - EPOCH.replace(tzinfo=datetime.timezone.utc)
+        return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    if t.is_struct(arrow_type):
+        return {arrow_type.field(i).name: canonical(value[arrow_type.field(i).name], arrow_type.field(i).type)
+                for i in range(arrow_type.num_fields)}
+    if t.is_map(arrow_type):
+        return [[canonical(k, arrow_type.key_type), canonical(v, arrow_type.item_type)] for k, v in value]
+    if t.is_list(arrow_type) or t.is_large_list(arrow_type):
+        return [canonical(v, arrow_type.value_type) for v in value]
+    raise TypeError(f"no expected-row form for {arrow_type}")
+
+
+def expected_rows(table_dir):
+    """The rows delta-spark reads from the Delta table at its last version, each as an object by column name, in a
+    stable order. With row tracking, each row also carries `_row_id` and `_row_commit_version` (Delta's row id and
+    row commit version, which a V3 conversion's `_row_id` and `_last_updated_sequence_number` must equal)."""
+    path = table_dir.replace("\\", "/")
+    props = {r["key"]: r["value"] for r in sql(f"SHOW TBLPROPERTIES delta.`{path}`").collect()}
+    df = spark.read.format("delta").load(path)
+    if props.get("delta.enableRowTracking") == "true":
+        df = df.selectExpr("*", "_metadata.row_id AS _row_id", "_metadata.row_commit_version AS _row_commit_version")
+    arrow = df.toArrow()
+    rows = []
+    for record in arrow.to_pylist():
+        rows.append({f.name: canonical(record[f.name], f.type) for f in arrow.schema})
+    return sorted(rows, key=lambda r: json.dumps(r, sort_keys=True, ensure_ascii=False))
+
+
+def write_rows(out, tables):
+    """Merges the rows of `tables` (name -> rows) into <out>/expected-rows.json, one row per line."""
+    rows_file = os.path.join(out, "expected-rows.json")
+    merged = {}
+    if os.path.exists(rows_file):
+        with open(rows_file, encoding="utf-8") as fh:
+            merged = json.load(fh)["tables"]
+    merged.update(tables)
+    with open(rows_file, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write('{\n  "tables": {\n')
+        names = sorted(merged)
+        for n, name in enumerate(names):
+            fh.write(f"    {json.dumps(name)}: [\n")
+            lines = [json.dumps(r, ensure_ascii=False) for r in merged[name]]
+            fh.write(",\n".join("      " + line for line in lines))
+            fh.write("\n    ]" + ("," if n < len(names) - 1 else "") + "\n")
+        fh.write("  }\n}\n")
 
 
 # ── Keeping the last conversion ──
@@ -295,25 +442,44 @@ def prune_metadata(table_dir):
 
 
 def main():
-    global spark
+    global spark, writer
     parser = argparse.ArgumentParser()
+    parser.add_argument("--delta", required=True, choices=sorted(WRITERS))
     parser.add_argument("--out", required=True)
+    parser.add_argument("--tables", help="comma-separated: write only these, and keep the rest of the corpus")
+    parser.add_argument("--rows-only", action="store_true", help="only (re)write expected-rows.json")
     args = parser.parse_args()
 
+    writer = WRITERS[args.delta]
+    names = args.tables.split(",") if args.tables else list(writer["tables"])
+    unknown = [n for n in names if n not in writer["tables"]]
+    if unknown:
+        parser.error(f"delta-spark {args.delta} writes no table {unknown}; it writes {writer['tables']}")
+
+    import pyspark
+
+    if not pyspark.__version__.startswith(writer["pyspark"]):
+        parser.error(f"delta-spark {args.delta} needs pyspark {writer['pyspark']}x; this interpreter has {pyspark.__version__}")
+
+    out = os.path.abspath(args.out)
     warehouse = os.path.abspath(WAREHOUSE_DIR)
-    shutil.rmtree(warehouse, ignore_errors=True)
-    os.makedirs(warehouse)
     scratch = tempfile.mkdtemp(prefix="ew_uniform_corpus_")
     try:
         spark = session(scratch)
         spark.sparkContext.setLogLevel("ERROR")
-        import delta
-        import pyspark
 
+        if args.rows_only:
+            write_rows(out, {n: expected_rows(os.path.join(out, "wh", n)) for n in names})
+            spark.stop()
+            return
+
+        shutil.rmtree(warehouse, ignore_errors=True)
+        os.makedirs(warehouse)
         tables = {}
-        for name, build in TABLES.items():
+        rows = {}
+        for name in names:
             print(f"writing {name}", flush=True)
-            refusals = build()
+            refusals = TABLES[name]()
             table_dir = os.path.join(warehouse, name)
             if refusals:
                 tables[name] = {"metadata": None, "delta_version": last_delta_version(table_dir),
@@ -321,22 +487,36 @@ def main():
             else:
                 metadata, version = prune_metadata(table_dir)
                 tables[name] = {"metadata": f"metadata/{metadata}", "delta_version": version}
+            rows[name] = expected_rows(table_dir)
         spark.stop()
 
-        out = os.path.abspath(args.out)
-        shutil.rmtree(out, ignore_errors=True)
-        os.makedirs(out)
-        shutil.copytree(warehouse, os.path.join(out, "wh"))
-        for crc in glob.glob(os.path.join(out, "wh", "**", ".*.crc"), recursive=True):
-            os.remove(crc)  # Hadoop's checksum side files: noise, and nothing reads them.
+        info = {"tables": {}}
+        if args.tables:
+            with open(os.path.join(out, "corpus.json"), encoding="utf-8") as fh:
+                info = json.load(fh)
+            if info["writer"]["pyspark"] != pyspark.__version__:
+                raise RuntimeError(f"the corpus was written with pyspark {info['writer']['pyspark']}, "
+                                   f"not {pyspark.__version__}; regenerate all of it")
+            for name in names:
+                shutil.rmtree(os.path.join(out, "wh", name), ignore_errors=True)
+        else:
+            shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(os.path.join(out, "wh"), exist_ok=True)
+        for name in names:
+            shutil.copytree(os.path.join(warehouse, name), os.path.join(out, "wh", name))
+            for crc in glob.glob(os.path.join(out, "wh", name, "**", ".*.crc"), recursive=True):
+                os.remove(crc)  # Hadoop's checksum side files: noise, and nothing reads them.
+
+        merged = dict(info["tables"], **tables)
         info = {
-            "writer": {"pyspark": pyspark.__version__, "delta_spark": DELTA_SPARK, "delta_iceberg": DELTA_SPARK},
+            "writer": {"pyspark": pyspark.__version__, "delta_spark": args.delta, "delta_iceberg": args.delta},
             "warehouse_uri": WAREHOUSE_URI,
-            "tables": tables,
+            "tables": {n: merged[n] for n in writer["tables"] if n in merged},
         }
         with open(os.path.join(out, "corpus.json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(info, fh, indent=2)
             fh.write("\n")
+        write_rows(out, rows)
         print(json.dumps(info, indent=2))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

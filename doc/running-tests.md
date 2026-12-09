@@ -298,15 +298,22 @@ three ways:
   `iceberg-interop-nightly.yml` runs it. The readers are the Iceberg suite's, linked into this project, so the setup,
   the interpreter variables (`EW_ICEBERG_PYTHON`, `EW_ICEBERG_SPARK_PYTHON`, `EW_ICEBERG_GO_DRIVER`) and the
   `EW_REQUIRE_ICEBERG_*` gates are the ones above. Every reader's rows must equal EW's read of the Delta table.
-- `Corpus/DeltaSparkMetricsCorpusTests` compares EW's metrics with delta-spark 4.4.1's on the committed tables in
-  `TestData/corpus/delta-spark-4.4.1`. No tools needed. The tables' README says what they hold.
+- `Corpus/` checks EW's conversion of tables delta-spark wrote, committed in `TestData/corpus/delta-spark-4.3.1` and
+  `delta-spark-4.4.1`: `DeltaSparkMetricsCorpusTests` compares its metrics with delta-spark's own conversion, and
+  `DeltaSparkCorpusRowsTests` reads both conversions against the rows delta-spark reads (with row lineage on V3).
+  No tools needed. The corpora's README says what they hold. `Interop/UniFormReaderInteropTests` has the four readers
+  read the corpus tables as well.
 
-To regenerate the corpus (it replaces the directory, so every file name changes), run its generator with a JDK 17,
-`HADOOP_HOME` on Windows, and an interpreter with pyspark 4.2.x, delta-spark 4.4.1 and fastavro:
+To regenerate a corpus, run its generator with a JDK 17, `HADOOP_HOME` on Windows, and an interpreter with the
+writer's pyspark and delta-spark, fastavro, pyarrow and (on Windows) tzdata: pyspark 4.1.2 + delta-spark 4.3.1 for
+`--delta 4.3.1`, pyspark 4.2.x + delta-spark 4.4.1 for `--delta 4.4.1`. Without `--tables` it replaces the whole
+directory, so every file name changes; `--tables a,b` writes only those tables and keeps the rest byte for byte, and
+`--rows-only` rewrites `expected-rows.json` from the committed tables:
 
 ```
 cd test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests
-…\spark42-py\Scripts\python.exe Interop/spark/generate_metrics_corpus.py --out TestData/corpus/delta-spark-4.4.1
+…\spark41-py\Scripts\python.exe Interop/spark/generate_metrics_corpus.py --delta 4.3.1 --out TestData/corpus/delta-spark-4.3.1
+…\spark42-py\Scripts\python.exe Interop/spark/generate_metrics_corpus.py --delta 4.4.1 --out TestData/corpus/delta-spark-4.4.1 --tables v3,v3dv
 ```
 
 ### Lance interop

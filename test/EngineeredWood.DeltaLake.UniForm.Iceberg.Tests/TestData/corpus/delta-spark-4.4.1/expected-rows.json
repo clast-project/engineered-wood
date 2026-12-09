@@ -1,0 +1,62 @@
+{
+  "tables": {
+    "history": [
+      {"id": 1, "s": "a", "v": 1},
+      {"id": 3, "s": "c", "v": 13},
+      {"id": 4, "s": "d", "v": 4},
+      {"id": 5, "s": null, "v": null},
+      {"id": 6, "s": "f", "v": 6}
+    ],
+    "mapped": [
+      {"id": 4, "a2": "four", "c": null},
+      {"id": 1, "a2": "one", "c": null},
+      {"id": 3, "a2": "three", "c": 30},
+      {"id": 2, "a2": null, "c": null}
+    ],
+    "nested": [
+      {"id": 1, "st": {"a": 1, "b": "x", "inner": {"x": "1.5", "ts": 1767225600123456}}, "arr": [1, 2], "m": [["k", 1]]},
+      {"id": 3, "st": null, "arr": [], "m": null},
+      {"id": 2, "st": {"a": null, "b": "y", "inner": null}, "arr": null, "m": [["k", 2], ["j", null]]}
+    ],
+    "nostats": [
+      {"id": 1, "s": "a"},
+      {"id": 2, "s": "b"},
+      {"id": 3, "s": null},
+      {"id": 4, "s": "d"}
+    ],
+    "partitioned": [
+      {"id": 1, "p": "a", "dt": 20454, "v": "1.0"},
+      {"id": 2, "p": "a", "dt": 20454, "v": "2.0"},
+      {"id": 3, "p": "b", "dt": 20455, "v": "3.0"},
+      {"id": 4, "p": null, "dt": 20455, "v": null},
+      {"id": 5, "p": "b", "dt": null, "v": "5.0"}
+    ],
+    "types": [
+      {"id": 4, "b": -1, "sh": -1, "i": -1, "l": -1, "f": "-2.5", "d": "0.0", "dec": "-1.25", "dec38": "-1.000001", "s": "a😀", "bin": "AQI=", "flag": true, "dt": 0, "ts": 1500, "ntz": 951868799999000, "none": null},
+      {"id": 1, "b": -128, "sh": -32768, "i": -2147483648, "l": -9223372036854775808, "f": "nan", "d": "nan", "dec": "-99999999.99", "dec38": "-12345678901234567890123456789012.123456", "s": "abcdefghij", "bin": "AA==", "flag": false, "dt": -719162, "ts": -1, "ntz": 1, "none": null},
+      {"id": 3, "b": 0, "sh": 0, "i": 0, "l": 0, "f": "0.0", "d": "0.0", "dec": "0.00", "dec38": "0.000000", "s": "été", "bin": null, "flag": null, "dt": null, "ts": null, "ntz": null, "none": null},
+      {"id": 5, "b": 1, "sh": 1, "i": 1, "l": 1, "f": "0.0", "d": "-1.0", "dec": "1.25", "dec38": "1.000001", "s": "abcdefghx", "bin": "Aw==", "flag": false, "dt": -1, "ts": 0, "ntz": null, "none": null},
+      {"id": 2, "b": 127, "sh": 32767, "i": 2147483647, "l": 9223372036854775807, "f": "1.5", "d": "0.0", "dec": "99999999.99", "dec38": "12345678901234567890123456789012.123456", "s": "zzzzzzzzéé", "bin": "/w==", "flag": true, "dt": 2932896, "ts": 1796560496789123, "ntz": 1796560496789999, "none": null}
+    ],
+    "v1": [
+      {"id": 1, "s": "a", "ts": 1780308000250001},
+      {"id": 2, "s": null, "ts": null}
+    ],
+    "v3": [
+      {"id": 1, "s": "a", "d": "1.5", "ts": 1767225600000001, "_row_id": 0, "_row_commit_version": 1},
+      {"id": 3, "s": null, "d": null, "ts": 1767398400000000, "_row_id": 2, "_row_commit_version": 1},
+      {"id": 4, "s": "d", "d": "4.5", "ts": null, "_row_id": 3, "_row_commit_version": 2},
+      {"id": 2, "s": "b", "d": "25.0", "ts": null, "_row_id": 1, "_row_commit_version": 3},
+      {"id": 6, "s": "f", "d": "6.5", "ts": null, "_row_id": 10, "_row_commit_version": 4},
+      {"id": 5, "s": "e2", "d": "55.0", "ts": null, "_row_id": 4, "_row_commit_version": 4}
+    ],
+    "v3dv": [
+      {"id": 1, "s": "a", "v": 1, "_row_id": 0, "_row_commit_version": 1},
+      {"id": 3, "s": "c", "v": 3, "_row_id": 2, "_row_commit_version": 1},
+      {"id": 5, "s": "e", "v": 5, "_row_id": 4, "_row_commit_version": 1},
+      {"id": 6, "s": "f", "v": 6, "_row_id": 5, "_row_commit_version": 1},
+      {"id": 9, "s": null, "v": 9, "_row_id": 8, "_row_commit_version": 2},
+      {"id": 7, "s": "g2", "v": 70, "_row_id": 6, "_row_commit_version": 5}
+    ]
+  }
+}
