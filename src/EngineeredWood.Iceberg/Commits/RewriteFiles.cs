@@ -113,6 +113,7 @@ public sealed class RewriteFiles : SnapshotProducer
     /// </summary>
     public RewriteFiles AddFile(DataFile file, long dataSequenceNumber)
     {
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AddFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
         return this;
