@@ -44,8 +44,8 @@ internal static class IcebergDataFileConversion
 {
     private const long TicksPerMillisecond = TimeSpan.TicksPerMillisecond;
 
-    /// <summary>The Iceberg data file for <paramref name="add"/>, at <paramref name="location"/>.</summary>
-    /// <exception cref="NotSupportedException">The file has a deletion vector.</exception>
+    /// <summary>The Iceberg data file for <paramref name="add"/>, at <paramref name="location"/>. Its record count is
+    /// the file's, rows its deletion vector deletes included, as Iceberg counts a data file's records.</summary>
     public static async ValueTask<IceManifest.DataFile> ConvertAsync(
         AddFile add,
         string location,
@@ -55,13 +55,6 @@ internal static class IcebergDataFileConversion
         StorageResolver resolver,
         CancellationToken cancellationToken)
     {
-        if (add.DeletionVector is not null)
-        {
-            throw new NotSupportedException(
-                $"Data file '{add.Path}' has a deletion vector. Converting deletion vectors to Iceberg arrives with " +
-                "IcebergCompatV3 (#1130); IcebergCompatV1 and V2 tables cannot have them.");
-        }
-
         var stats = ColumnStats.Parse(add.GetStatsJson());
         long recordCount = add.GetNumRecords()
             ?? await FooterRowCountAsync(location, resolver, cancellationToken).ConfigureAwait(false);

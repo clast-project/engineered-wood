@@ -340,25 +340,6 @@ public sealed partial class IcebergConversionTests
         }
     }
 
-    [Fact]
-    public void ACommitWithADeletionVector_IsRefused()
-    {
-        var add = new AddFile
-        {
-            Path = "a.parquet",
-            PartitionValues = new Dictionary<string, string>(),
-            Size = 1,
-            ModificationTime = 1,
-            DataChange = true,
-            DeletionVector = new DeletionVector
-            {
-                StorageType = "u", PathOrInlineDv = "ab", Offset = 1, SizeInBytes = 10, Cardinality = 1,
-            },
-        };
-        var ex = Assert.Throws<NotSupportedException>(() => IcebergCommitReplay.From(3, [add], p => p));
-        Assert.Contains("#1130", ex.Message);
-    }
-
     // ── In one snapshot instead ──
 
     [Fact]

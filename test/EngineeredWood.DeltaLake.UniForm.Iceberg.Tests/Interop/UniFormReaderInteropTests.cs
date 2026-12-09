@@ -12,6 +12,7 @@ using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.Iceberg.Tests.Interop;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
 
@@ -124,11 +125,12 @@ public sealed class UniFormReaderInteropTests : IDisposable
 
     private async Task<(DeltaTable Table, List<PostCommitMaintenanceFailure> Failures)> CreateAsync(
         IReadOnlyList<string>? partitionColumns = null, Dictionary<string, string>? configuration = null,
-        Apache.Arrow.Schema? schema = null)
+        Apache.Arrow.Schema? schema = null, bool enableDeletionVectors = false)
     {
         var failures = new List<PostCommitMaintenanceFailure>();
         var table = await DeltaTable.CreateAsync(_fs, schema ?? Events, Options(failures),
-            partitionColumns: partitionColumns, configuration: configuration ?? UniForm());
+            partitionColumns: partitionColumns, configuration: configuration ?? UniForm(),
+            enableDeletionVectors: enableDeletionVectors);
         return (table, failures);
     }
 
@@ -484,6 +486,71 @@ public sealed class UniFormReaderInteropTests : IDisposable
     /// reads a file's footer at the size its manifest records, so a stale size fails the read ("Failed to fetch
     /// file"), where the other readers take the size from the file. Returns the new metadata file.
     /// </summary>
+    // ── IcebergCompatV3 (#1130) ──
+
+    /// <summary>
+    /// A V3 table's deletion vectors (copied into Puffin) and row lineage, read after every commit: the reader's rows
+    /// are the Delta table's, and where it reads row lineage, each row's <c>_row_id</c> and
+    /// <c>_last_updated_sequence_number</c> are its Delta row id and row commit version.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AnIcebergCompatV3Table_ReadsWithDeletionVectorsAndDeltasRowTracking(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync(
+            configuration: UniForm(Delta.IcebergCompat.EnableV3Key), enableDeletionVectors: true);
+        await using (table)
+        {
+            await table.WriteAsync([Rows(Enumerable.Range(1, 12).Select(i => (long)i))]);       // append
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+            await table.WriteAsync([Rows([20, 21, 22, 23])]);                                     // append
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+            await table.DeleteAsync(b => IdIn(b, 2, 21), RowDeleteMode.DeletionVector);           // DV delete
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+            await table.DeleteAsync(b => IdIn(b, 3), RowDeleteMode.DeletionVector);               // the DV grows
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+            await table.UpdateAsync(b => IdIn(b, 22), b => b, mode: RowDeleteMode.DeletionVector); // DV update
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+            await table.CompactAsync(new CompactionOptions { MinFileSize = long.MaxValue });     // optimize
+            await AssertReadsAsDeltaV3Async(reader, table, failures);
+        }
+    }
+
+    private async Task AssertReadsAsDeltaV3Async(
+        IcebergReader reader, DeltaTable table, List<PostCommitMaintenanceFailure> failures)
+    {
+        string metadata = await MetadataLocationAsync(table, failures);
+        var expected = await DeltaScan.RowsAsync(table);
+        var actual = reader.Scan(metadata, rowLineage: true);
+        Assert.Equal(expected.Schema, actual.Schema.Where(c => !c.StartsWith("_", StringComparison.Ordinal)));
+        var want = expected.Canonical();
+        var got = actual.Canonical(expected.Columns);
+        Assert.True(want.Count == got.Count, $"{reader}: {got.Count} rows, Delta {want.Count}");
+        for (int i = 0; i < want.Count; i++)
+            Assert.True(want[i] == got[i], $"{reader} row {i}:{Environment.NewLine}  Delta:  {want[i]}{Environment.NewLine}  reader: {got[i]}");
+        if (!reader.ReadsRowLineage)
+            return;
+
+        var lineage = new Dictionary<long, (long, long)>();
+        await foreach (var batch in table.ReadAsync(new DeltaReadOptions { Metadata = DeltaRowMetadata.RowTracking }))
+        {
+            var ids = (Int64Array)batch.Column(batch.Schema.GetFieldIndex("id"));
+            var rowIds = (Int64Array)batch.Column(batch.Schema.GetFieldIndex(
+                DeltaMetadataColumns.DefaultPrefix + DeltaMetadataColumns.RowIdSuffix));
+            var versions = (Int64Array)batch.Column(batch.Schema.GetFieldIndex(
+                DeltaMetadataColumns.DefaultPrefix + DeltaMetadataColumns.RowCommitVersionSuffix));
+            for (int i = 0; i < batch.Length; i++)
+                lineage.Add(ids.GetValue(i)!.Value, (rowIds.GetValue(i)!.Value, versions.GetValue(i)!.Value));
+        }
+        var read = actual.Rows.ToDictionary(
+            r => r["id"].GetInt64(),
+            r => (r["_row_id"].GetInt64(), r["_last_updated_sequence_number"].GetInt64()));
+        Assert.Equal(lineage.OrderBy(e => e.Key), read.OrderBy(e => e.Key));
+    }
+
     private async Task<string> RestateFileSizesAsync()
     {
         var tables = new Ice.FileSystemTables(_resolver);

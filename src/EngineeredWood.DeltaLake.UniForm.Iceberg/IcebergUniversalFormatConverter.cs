@@ -6,6 +6,7 @@ namespace EngineeredWood.DeltaLake.UniForm.Iceberg;
 using System.Globalization;
 using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Checkpoint;
+using EngineeredWood.DeltaLake.DeletionVectors;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.RowTracking;
 using EngineeredWood.DeltaLake.Snapshot;
@@ -23,7 +24,7 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// <remarks>
 /// <para><b>Use.</b> Register one per table in <c>DeltaTableOptions.UniversalFormatConverters</c> (or the log
 /// layer's <c>LogCommitOptions</c>), naming the table's location and a resolver that reaches it. The table must
-/// enable IcebergCompatV1 or V2, as delta-spark requires.</para>
+/// enable IcebergCompatV1, V2 or V3, as delta-spark requires.</para>
 ///
 /// <para><b>Layout.</b> The Iceberg metadata goes under <c>&lt;table&gt;/metadata/</c>, in the Hadoop layout
 /// (<c>vN.metadata.json</c> and <c>version-hint.text</c>), committed by create-if-absent. Any reader that opens a
@@ -32,7 +33,7 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 ///
 /// <para><b>What is converted.</b> The Iceberg table takes the Delta table's id as its <c>table-uuid</c> (and keeps it
 /// when the Delta table is replaced, which gives it a new id, as Iceberg's own REPLACE keeps a table's uuid), format
-/// version 2, the schema with the column-mapping ids as field ids (byte and short widened to int, Delta's
+/// version 2 (3 for IcebergCompatV3), the schema with the column-mapping ids as field ids (byte and short widened to int, Delta's
 /// <c>timestamp</c> as <c>timestamptz</c>), identity partitioning on the Delta partition columns (partition field ids
 /// from 1000), a name mapping, and the properties delta-spark sets: <c>delta-version</c>, <c>delta-timestamp</c>,
 /// <c>schema.name-mapping.default</c>, and each <c>delta.universalformat.config.iceberg.&lt;key&gt;</c> table
@@ -56,7 +57,17 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// Delta table's files. (A REPLACE of the Delta table is replayed like any commit: an overwrite, after its schema.) <see cref="IcebergConversionOptions.OnConverted"/> says which; see
 /// <see cref="IcebergFullConversionReason"/>.</para>
 ///
-/// <para><b>Not yet.</b> IcebergCompatV3 (row lineage, deletion vectors) is #1130.</para>
+/// <para><b>IcebergCompatV3.</b> The Iceberg table is format version 3, and its row lineage is Delta's row tracking:
+/// each data file's <c>first_row_id</c> is its <c>baseRowId</c>, and its data sequence number its
+/// <c>defaultRowCommitVersion</c>, so that a row's <c>_row_id</c> and <c>_last_updated_sequence_number</c> are its
+/// Delta row id and row commit version (materialized ones, after an UPDATE, are read from the file, as Iceberg reads
+/// its own). The table's <c>next-row-id</c> lies past Delta's high-water mark, which the property
+/// <c>delta-high-water-mark</c> holds. A Delta deletion vector, file-backed or inline, is copied into a Puffin file under
+/// <c>metadata/</c> (see <see cref="IcebergDeletionVectorConversion"/>), and a commit that changes one is a row delta
+/// (<c>delete</c> or <c>overwrite</c>); a vector-only change keeps the data file listed as it was. An Iceberg table
+/// older than version 3 is upgraded and its files listed again with Delta's row ids (a full conversion,
+/// <see cref="IcebergFullConversionReason.RowTrackingEnabled"/>). A first commit at version 0 that adds deletion vectors
+/// takes sequence number 1, since no delete file can be numbered 0; its files' data sequence numbers stay 0.</para>
 /// </remarks>
 public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 {
@@ -75,7 +86,12 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// </summary>
     public const string IcebergPropertyPrefix = "delta.universalformat.config.iceberg.";
 
-    private const int FormatVersion = 2;
+    /// <summary>
+    /// The Iceberg table property holding the Delta table's row-tracking high-water mark (the highest row id handed
+    /// out), on an IcebergCompatV3 table, as delta-spark writes it.
+    /// </summary>
+    public const string DeltaHighWaterMarkProperty = "delta-high-water-mark";
+
     private const int FirstPartitionFieldId = 1000;
 
     private readonly Ice.FileSystemTables _tables;
@@ -135,15 +151,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (compat == Delta.IcebergCompatVersion.None)
         {
             throw new InvalidOperationException(
-                "UniForm for Iceberg needs IcebergCompatV1 or V2 ('delta.enableIcebergCompatV2'), which keeps the " +
-                "data files readable as Iceberg's; this table enables neither.");
+                "UniForm for Iceberg needs IcebergCompatV1, V2 or V3 ('delta.enableIcebergCompatV2'), which keeps the " +
+                "data files readable as Iceberg's; this table enables none.");
         }
-        if (compat == Delta.IcebergCompatVersion.V3)
-        {
-            throw new NotSupportedException(
-                "Converting an IcebergCompatV3 table (format version 3, row lineage, deletion vectors) to Iceberg is " +
-                "not supported yet (#1130).");
-        }
+        int formatVersion = compat >= Delta.IcebergCompatVersion.V3 ? 3 : 2;
 
         if (!Guid.TryParse(metadata.Id, out var tableId))
         {
@@ -152,7 +163,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         }
 
         var target = Target.Of(snapshot);
-        var properties = await PropertiesAsync(context, target.Schema, cancellationToken).ConfigureAwait(false);
+        var properties = await PropertiesAsync(context, target.Schema, formatVersion, cancellationToken).ConfigureAwait(false);
         string location = _location.ToString();
 
         if (!await _tables.TableExistsAsync(location, cancellationToken).ConfigureAwait(false))
@@ -160,7 +171,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             try
             {
                 await _tables.CreateTableAsync(
-                    CreateMetadata(tableId, target.Schema, target.PartitionColumns, properties), cancellationToken)
+                    CreateMetadata(tableId, target.Schema, target.PartitionColumns, properties, formatVersion), cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Ice.TableAlreadyExistsException)
@@ -178,7 +189,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             return;
         }
 
-        var conversion = new Conversion(context, tableId, target, properties);
+        var conversion = new Conversion(context, tableId, target, properties, formatVersion,
+            new DeletionVectorReader(context.Log.FileSystem, _tables.Resolver));
         try
         {
             await _tables.CommitWithRetryAsync(
@@ -213,13 +225,22 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// <summary>One conversion, across the attempts that commit it; <see cref="Result"/> is the last attempt's.</summary>
     private sealed class Conversion(
         UniversalFormatConversionContext context, Guid tableId, Target target,
-        IReadOnlyDictionary<string, string> properties)
+        IReadOnlyDictionary<string, string> properties, int formatVersion, DeletionVectorReader vectorReader)
     {
         public UniversalFormatConversionContext Context { get; } = context;
         public Guid TableId { get; } = tableId;
         public Target Target { get; } = target;
         public IReadOnlyDictionary<string, string> Properties { get; } = properties;
+
+        /// <summary>The Iceberg format version the target takes: 3 for IcebergCompatV3, else 2.</summary>
+        public int FormatVersion { get; } = formatVersion;
+
+        public DeletionVectorReader VectorReader { get; } = vectorReader;
         public IcebergConversionResult? Result { get; set; }
+
+        // The deletion vectors written so far, by data file and Delta vector, kept across attempts so that a retry
+        // does not copy them again.
+        public Dictionary<(string DataFile, string Vector), IceManifest.DataFile> Vectors { get; } = [];
 
         // The commits read so far, by version, kept across attempts (a retry starts from a later version, or the same).
         public Dictionary<long, IReadOnlyList<DeltaAction>> Commits { get; } = [];
@@ -254,7 +275,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             .ConfigureAwait(false);
 
         (Ice.TableMetadata Metadata, int Snapshots) updated = replay is not null
-            ? await ReplayAsync(current, uuid, replay, conversion, cancellationToken).ConfigureAwait(false)
+            ? await ReplayAsync(current, uuid, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
             : await ConvertFullAsync(current, uuid, listed, conversion, cancellationToken).ConfigureAwait(false);
 
         conversion.Result = new IcebergConversionResult(
@@ -266,49 +287,80 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
     /// <summary>
     /// Brings <paramref name="current"/> to the target in one snapshot: the files Delta lists and Iceberg does not are
-    /// added, and the other way round.
+    /// added, and the other way round. In format version 3, a data file Iceberg lists with other row ids or another
+    /// data sequence number than Delta's row tracking gives it (an Iceberg table upgraded from version 2, say) is listed
+    /// again with Delta's. A deletion vector Iceberg lists that is not Delta's is replaced, and delete files another
+    /// writer committed are removed.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ConvertFullAsync(
-        Ice.TableMetadata current, Guid uuid, Listed listedFiles, Conversion conversion,
+        Ice.TableMetadata current, Guid uuid, Listed listed, Conversion conversion,
         CancellationToken cancellationToken)
     {
-        var listed = listedFiles.DataFiles;
         var target = conversion.Target;
         var snapshot = target.Snapshot;
 
-        // Schema, partitioning and properties first, so the snapshot below is written against them.
-        var metadata = ApplyTableUpdates(current, target.Schema, target.PartitionColumns, conversion.Properties, full: true);
+        // Schema, partitioning, properties and format version first, so the snapshot below is written against them.
+        var metadata = ApplyTableUpdates(
+            current, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion);
         var defaultSpec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
+        bool lineage = metadata.FormatVersion >= 3;
 
         var wanted = WantedDataFiles(snapshot);
-        var added = new List<IceManifest.DataFile>();
+        var changes = new Changes(lineage);
+        var vectors = new List<(IceManifest.DataFile Data, AddFile Add)>();
+        changes.RemovedDeletes.AddRange(listed.ForeignDeletes);
         foreach (var entry in wanted)
         {
-            if (listed.Contains(entry.Key))
+            string path = entry.Key;
+            var add = entry.Value;
+            bool listedHere = listed.DataFiles.TryGetValue(path, out var known);
+            if (!listedHere || (lineage && !SameLineage(known!, add)))
+            {
+                if (listedHere)
+                    changes.Deleted.Add(path);
+                var file = await ConvertDataFileAsync(add, path, target.Schema, defaultSpec, target.PartitionColumns,
+                    lineage, cancellationToken).ConfigureAwait(false);
+                changes.Added.Add(file);
+                if (add.DeletionVector is not null)
+                    vectors.Add((file.File, add));
                 continue;
-            added.Add(await IcebergDataFileConversion.ConvertAsync(
-                entry.Value, entry.Key, target.Schema, defaultSpec, target.PartitionColumns, _tables.Resolver,
-                cancellationToken).ConfigureAwait(false));
-        }
-        var removed = listed.Where(path => !wanted.ContainsKey(path)).ToList();
+            }
 
-        var deletes = listedFiles.DeleteFiles;
-        if (added.Count == 0 && removed.Count == 0 && deletes.Count == 0)
+            listed.Vectors.TryGetValue(path, out var vector);
+            if (vector?.RecordCount != add.DeletionVector?.Cardinality)
+            {
+                if (vector is not null)
+                    changes.RemovedDeletes.Add(vector);
+                if (add.DeletionVector is not null)
+                {
+                    var file = await ConvertDataFileAsync(add, path, target.Schema, defaultSpec, target.PartitionColumns,
+                        lineage, cancellationToken).ConfigureAwait(false);
+                    vectors.Add((file.File, add));
+                }
+            }
+        }
+        // A data file that leaves takes its deletion vector with it.
+        changes.Deleted.AddRange(listed.DataFiles.Keys.Where(path => !wanted.ContainsKey(path)));
+        changes.AddedDeletes.AddRange(
+            (await WriteVectorsAsync(conversion, vectors, snapshot.Version, cancellationToken).ConfigureAwait(false)).Values);
+
+        if (changes.IsEmpty)
             return (metadata, 0);
 
-        // Delete files another writer committed would delete rows Delta has; only a row delta removes them.
-        var producer = deletes.Count > 0 ? Mending(added, removed, deletes)
-            : removed.Count == 0 ? Producer(IcebergCommitOperation.Append, added, removed, metadata)
-            : Producer(IcebergCommitOperation.Overwrite, added, removed, metadata);
-        return (await CommitSnapshotAsync(producer, metadata, snapshot.Version, uuid, cancellationToken)
-            .ConfigureAwait(false), 1);
+        // Delete files only a row delta adds and removes.
+        var operation = changes.AddedDeletes.Count > 0 || changes.RemovedDeletes.Count > 0 ? IcebergCommitOperation.RowDelta
+            : changes.Deleted.Count == 0 ? IcebergCommitOperation.Append
+            : IcebergCommitOperation.Overwrite;
+        return (await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, snapshot.Version, uuid,
+            cancellationToken).ConfigureAwait(false), 1);
     }
 
     /// <summary>
     /// Replays <paramref name="replay"/> onto <paramref name="current"/>: each commit's table updates, then its snapshot.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ReplayAsync(
-        Ice.TableMetadata current, Guid uuid, Replay replay, Conversion conversion, CancellationToken cancellationToken)
+        Ice.TableMetadata current, Guid uuid, Replay replay, Listed listed, Conversion conversion,
+        CancellationToken cancellationToken)
     {
         // The table as it was at the last conversion, before the first replayed snapshot: another Iceberg writer may
         // have changed its schema since.
@@ -317,6 +369,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         IReadOnlyList<string> partitionColumns = initial.PartitionColumns;
         var metadata = ApplyTableUpdates(
             current, schema, partitionColumns, CopiedProperties(initial.Snapshot.Metadata, schema), full: false);
+        bool lineage = metadata.FormatVersion >= 3;
+        // The deletion vectors Iceberg lists, by data file, as the replay goes.
+        var vectors = new Dictionary<string, IceManifest.DataFile>(listed.Vectors, StringComparer.Ordinal);
         int snapshots = 0;
         foreach (var commit in replay.Commits)
         {
@@ -334,60 +389,139 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 continue;
 
             var spec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
-            var added = new List<IceManifest.DataFile>(commit.Adds.Count);
-            foreach (var add in commit.Adds)
+            var changes = new Changes(lineage);
+            var converted = new Dictionary<string, Converted>(StringComparer.Ordinal);
+            foreach (string path in commit.Added.Concat(commit.AddedVectors))
             {
-                added.Add(await IcebergDataFileConversion.ConvertAsync(
-                    add.Value, add.Key, schema, spec, partitionColumns, _tables.Resolver, cancellationToken)
-                    .ConfigureAwait(false));
+                if (!converted.ContainsKey(path))
+                {
+                    converted[path] = await ConvertDataFileAsync(
+                        commit.Adds[path], path, schema, spec, partitionColumns, lineage, cancellationToken)
+                        .ConfigureAwait(false);
+                }
             }
-            var producer = Producer(operation, added, commit.Deleted, metadata);
-            metadata = await CommitSnapshotAsync(producer, metadata, commit.Version, uuid, cancellationToken)
-                .ConfigureAwait(false);
+            changes.Added.AddRange(commit.Added.Select(path => converted[path]));
+            changes.Deleted.AddRange(commit.Deleted);
+            var written = await WriteVectorsAsync(
+                conversion, commit.AddedVectors.Select(path => (converted[path].File, commit.Adds[path])).ToList(),
+                commit.Version, cancellationToken).ConfigureAwait(false);
+            changes.AddedDeletes.AddRange(written.Values);
+            // A data file listed again lists its vector again too: it would otherwise leave with the file.
+            changes.RemovedDeletes.AddRange(commit.RemovedVectors.Concat(commit.RelistedVectors).Select(path => vectors[path]));
+            var relisted = commit.RelistedVectors.ToDictionary(path => path, path => vectors[path], StringComparer.Ordinal);
+            changes.AddedDeletes.AddRange(relisted.Values);
+
+            metadata = await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, commit.Version, uuid,
+                cancellationToken).ConfigureAwait(false);
             snapshots++;
+
+            foreach (string path in commit.Deleted.Concat(commit.RemovedVectors))
+                vectors.Remove(path);
+            foreach (var entry in relisted.Concat(written))
+                vectors[entry.Key] = entry.Value;
         }
 
         // The target's schema, partitioning and properties: delta-version and delta-timestamp, and anything the
         // commits' metadata did not set.
         var target = conversion.Target;
-        metadata = ApplyTableUpdates(metadata, target.Schema, target.PartitionColumns, conversion.Properties, full: true);
+        metadata = ApplyTableUpdates(
+            metadata, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion);
         return (metadata, snapshots);
     }
 
-    /// <summary>A row delta that adds <paramref name="added"/> and removes <paramref name="removed"/> and every delete
-    /// file in <paramref name="deletes"/>.</summary>
-    private Ice.RowDelta Mending(
-        List<IceManifest.DataFile> added, List<string> removed, List<IceManifest.DataFile> deletes)
+    /// <summary>A data file to add, and the data sequence number it keeps (format version 3), if any.</summary>
+    private sealed record Converted(IceManifest.DataFile File, long? DataSequenceNumber);
+
+    /// <summary>What one snapshot adds and removes.</summary>
+    private sealed class Changes(bool lineage)
     {
-        var delta = new Ice.RowDelta(_tables.Resolver);
-        foreach (var file in added)
-            delta.AddRows(file);
-        foreach (string path in removed)
-            delta.RemoveRows(Named(path));
-        foreach (var file in deletes)
-            delta.RemoveDeletes(file);
-        return delta;
+        /// <summary>Whether the table is format version 3: added data files keep their row ids and data sequence
+        /// numbers.</summary>
+        public bool Lineage { get; } = lineage;
+        public List<Converted> Added { get; } = [];
+        public List<string> Deleted { get; } = [];
+        public List<IceManifest.DataFile> AddedDeletes { get; } = [];
+        public List<IceManifest.DataFile> RemovedDeletes { get; } = [];
+
+        public bool IsEmpty => Added.Count == 0 && Deleted.Count == 0 && AddedDeletes.Count == 0 && RemovedDeletes.Count == 0;
     }
+
+    /// <summary>
+    /// The Iceberg data file for <paramref name="add"/>. In format version 3 it carries Delta's row tracking: its
+    /// <c>baseRowId</c> as its first row id, and its <c>defaultRowCommitVersion</c> as its data sequence number, so that
+    /// its rows' <c>_row_id</c> and <c>_last_updated_sequence_number</c> are Delta's row id and row commit version (as
+    /// delta-spark gives them, measured: it numbers each snapshot with the Delta version and lists each file under the
+    /// version that added it).
+    /// </summary>
+    private async ValueTask<Converted> ConvertDataFileAsync(
+        AddFile add, string path, IcebergSchemaConversion schema, Ice.PartitionSpec spec,
+        IReadOnlyList<string> partitionColumns, bool lineage, CancellationToken cancellationToken)
+    {
+        var file = await IcebergDataFileConversion.ConvertAsync(
+            add, path, schema, spec, partitionColumns, _tables.Resolver, cancellationToken).ConfigureAwait(false);
+        return lineage
+            ? new Converted(file with { FirstRowId = add.BaseRowId }, add.DefaultRowCommitVersion)
+            : new Converted(file, null);
+    }
+
+    /// <summary>Whether Iceberg lists <paramref name="known"/> with the row ids and data sequence number Delta's row
+    /// tracking gives <paramref name="add"/>. A file Delta gives none of either (added before row tracking was
+    /// enabled, and not yet given its ids) keeps whatever Iceberg gave it.</summary>
+    private static bool SameLineage(IceManifest.ManifestEntry known, AddFile add) =>
+        (add.BaseRowId is not { } rowId || known.DataFile.FirstRowId == rowId)
+        && (add.DefaultRowCommitVersion is not { } version || known.SequenceNumber == version);
+
+    /// <summary>Copies the deletion vectors of <paramref name="vectors"/> into a Puffin file, once per conversion.</summary>
+    private async ValueTask<Dictionary<string, IceManifest.DataFile>> WriteVectorsAsync(
+        Conversion conversion, IReadOnlyList<(IceManifest.DataFile Data, AddFile Add)> vectors, long version,
+        CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<string, IceManifest.DataFile>(StringComparer.Ordinal);
+        var missing = new List<(IceManifest.DataFile Data, AddFile Add)>();
+        foreach (var vector in vectors)
+        {
+            if (conversion.Vectors.TryGetValue((vector.Data.FilePath, vector.Add.DeletionVector!.UniqueId), out var done))
+                result[vector.Data.FilePath] = done;
+            else
+                missing.Add(vector);
+        }
+        var written = await IcebergDeletionVectorConversion.WriteAsync(
+            missing, version, conversion.VectorReader, _tables.Resolver, MetadataDirectory, cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var vector in missing)
+        {
+            var file = written[vector.Data.FilePath];
+            conversion.Vectors[(vector.Data.FilePath, vector.Add.DeletionVector!.UniqueId)] = file;
+            result[vector.Data.FilePath] = file;
+        }
+        return result;
+    }
+
+    /// <summary>The table's metadata directory, with a trailing <c>/</c>, as its files' locations spell it.</summary>
+    private string MetadataDirectory => _location.Combine("metadata").ToString() + "/";
 
     private static IceManifest.DataFile Named(string path) => new() { FilePath = path, RecordCount = 0, FileSizeInBytes = 0 };
 
-    private Ice.SnapshotProducer Producer(
-        IcebergCommitOperation operation, List<IceManifest.DataFile> added, IReadOnlyList<string> deleted,
-        Ice.TableMetadata metadata)
+    private Ice.SnapshotProducer Producer(IcebergCommitOperation operation, Changes changes, Ice.TableMetadata metadata)
     {
         switch (operation)
         {
             case IcebergCommitOperation.Append:
             {
                 var append = new Ice.AppendFiles(_tables.Resolver);
-                foreach (var file in added)
-                    append.AppendFile(file);
+                if (changes.Lineage)
+                    append.KeepRowIds();
+                foreach (var file in changes.Added)
+                {
+                    if (file.DataSequenceNumber is { } seq) append.AppendFile(file.File, seq);
+                    else append.AppendFile(file.File);
+                }
                 return append;
             }
             case IcebergCommitOperation.Delete:
             {
                 var delete = new Ice.DeleteFiles(_tables.Resolver);
-                foreach (string path in deleted)
+                foreach (string path in changes.Deleted)
                     delete.DeleteFile(path);
                 return delete;
             }
@@ -396,10 +530,19 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 // As delta-spark's RewriteHelper: no delete file may have come to apply to the files it replaces since
                 // the snapshot it read.
                 var rewrite = new Ice.RewriteFiles(_tables.Resolver);
-                foreach (var file in added)
-                    rewrite.AddFile(file);
-                foreach (string path in deleted)
+                if (changes.Lineage)
+                    rewrite.KeepRowIds();
+                foreach (var file in changes.Added)
+                {
+                    if (file.DataSequenceNumber is { } seq) rewrite.AddFile(file.File, seq);
+                    else rewrite.AddFile(file.File);
+                }
+                foreach (string path in changes.Deleted)
                     rewrite.DeleteFile(Named(path));
+                foreach (var file in changes.RemovedDeletes)
+                    rewrite.DeleteFile(file);
+                foreach (var file in changes.AddedDeletes)
+                    rewrite.AddFile(file);
                 if (metadata.CurrentSnapshotId is { } read)
                     rewrite.ValidateFromSnapshot(read);
                 return rewrite;
@@ -407,11 +550,34 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             case IcebergCommitOperation.Overwrite:
             {
                 var overwrite = new Ice.OverwriteFiles(_tables.Resolver);
-                foreach (var file in added)
-                    overwrite.AddFile(file);
-                foreach (string path in deleted)
+                if (changes.Lineage)
+                    overwrite.KeepRowIds();
+                foreach (var file in changes.Added)
+                {
+                    if (file.DataSequenceNumber is { } seq) overwrite.AddFile(file.File, seq);
+                    else overwrite.AddFile(file.File);
+                }
+                foreach (string path in changes.Deleted)
                     overwrite.DeleteFile(Named(path));
                 return overwrite;
+            }
+            case IcebergCommitOperation.RowDelta:
+            {
+                var delta = new Ice.RowDelta(_tables.Resolver);
+                if (changes.Lineage)
+                    delta.KeepRowIds();
+                foreach (var file in changes.Added)
+                {
+                    if (file.DataSequenceNumber is { } seq) delta.AddRows(file.File, seq);
+                    else delta.AddRows(file.File);
+                }
+                foreach (string path in changes.Deleted)
+                    delta.RemoveRows(Named(path));
+                foreach (var file in changes.RemovedDeletes)
+                    delta.RemoveDeletes(file);
+                foreach (var file in changes.AddedDeletes)
+                    delta.AddDeletes(file);
+                return delta;
             }
             default:
                 throw new ArgumentOutOfRangeException(nameof(operation), operation, null);
@@ -422,7 +588,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// Commits <paramref name="producer"/>'s snapshot to <paramref name="metadata"/> at sequence number
     /// <paramref name="version"/>, with the id derived from the version (keyed on the Iceberg table's uuid, which
     /// outlives a REPLACE of the Delta table) unless the table holds it already. If another Iceberg writer has used
-    /// that sequence number up, the snapshot takes the table's next one, as any Iceberg commit would.
+    /// that sequence number up, the snapshot takes the table's next one, as any Iceberg commit would; so does a first
+    /// snapshot at version 0 that adds deletion vectors, since no delete file may be numbered 0. In format version 3
+    /// the data files carry their own data sequence numbers, so their rows' lineage does not depend on the snapshot's.
     /// </summary>
     private static async ValueTask<Ice.TableMetadata> CommitSnapshotAsync(
         Ice.SnapshotProducer producer, Ice.TableMetadata metadata, long version, Guid uuid,
@@ -431,7 +599,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         long? snapshotId = IcebergSnapshotIds.For(version, uuid);
         if (snapshotId is { } id && metadata.Snapshots.Any(s => s.SnapshotId == id))
             snapshotId = null;
-        bool first = version == 0 && metadata.LastSequenceNumber == 0 && metadata.Snapshots.Count == 0;
+        bool addsDeletes = producer is Ice.RowDelta or Ice.RewriteFiles;
+        bool first = version == 0 && metadata.LastSequenceNumber == 0 && metadata.Snapshots.Count == 0 && !addsDeletes;
         long? sequenceNumber = version > metadata.LastSequenceNumber || first ? version : null;
         switch (producer)
         {
@@ -460,14 +629,19 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     }
 
     /// <summary>
-    /// <paramref name="current"/> with the schema, partitioning and properties set. A full update also removes a
+    /// <paramref name="current"/> with the schema, partitioning and properties set, and the format version raised to
+    /// <paramref name="formatVersion"/> if it is below. A full update also removes a
     /// <c>delta-timestamp</c> the target has none for; a commit's own, part way through a replay, only sets.
     /// </summary>
     private static Ice.TableMetadata ApplyTableUpdates(
         Ice.TableMetadata current, IcebergSchemaConversion schema, IReadOnlyList<string> partitionColumns,
-        IReadOnlyDictionary<string, string> properties, bool full)
+        IReadOnlyDictionary<string, string> properties, bool full, int formatVersion = 0)
     {
         var updates = new List<Ice.TableUpdate>();
+        // IcebergCompatV3 on a table converted before as version 2 (delta-spark rebuilds it). An Iceberg table cannot go
+        // back down, so a version 3 one stays so.
+        if (formatVersion > current.FormatVersion)
+            updates.Add(new Ice.TableUpdate.UpgradeFormatVersion(formatVersion));
         ThrowIfPartitionNameTaken(current, schema);
         AddSchemaUpdates(current, schema, updates);
         var spec = PartitionSpec(current, schema, partitionColumns);
@@ -496,10 +670,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// convert in one snapshot instead.
     /// </summary>
     private async ValueTask<(Replay? Replay, IcebergFullConversionReason Reason)> PlanReplayAsync(
-        Ice.TableMetadata current, long? from, Listed listedFiles, Conversion conversion,
+        Ice.TableMetadata current, long? from, Listed listed, Conversion conversion,
         CancellationToken cancellationToken)
     {
-        var listed = listedFiles.DataFiles;
         var target = conversion.Target.Snapshot;
         if (from is not { } last)
             return (null, IcebergFullConversionReason.NotYetConverted);
@@ -509,7 +682,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             && RowTrackingConfig.IsEnabled(target.Metadata.Configuration)
             && current.FormatVersion <= 2)
         {
-            // delta-spark's isRowTrackingJustEnabled (#1130: V3 is refused before this, for now).
+            // delta-spark's isRowTrackingJustEnabled: every data file must be listed again with Delta's row ids.
             return (null, IcebergFullConversionReason.RowTrackingEnabled);
         }
 
@@ -554,11 +727,17 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         {
             return (null, IcebergFullConversionReason.CommitsMissing);
         }
-        if (listedFiles.DeleteFiles.Count > 0 || !SameFiles(listed, WantedDataFiles(before)))
+        // With its deletion vectors, and in format version 3 its row ids and data sequence numbers; and no delete file
+        // another writer committed.
+        var initial = WantedDataFiles(before);
+        var live = listed.Live();
+        if (listed.ForeignDeletes.Count > 0 || !SameFiles(live, initial)
+            || (current.FormatVersion >= 3 && listed.DataFiles.Any(e => !SameLineage(e.Value, initial[e.Key]))))
+        {
             return (null, IcebergFullConversionReason.ReplayDiverged);
+        }
 
         // And replayed, the commits must leave the files Delta lists now.
-        var live = new HashSet<string>(listed, StringComparer.Ordinal);
         foreach (var commit in commits)
             commit.Apply(live);
         if (!SameFiles(live, WantedDataFiles(target)))
@@ -567,8 +746,11 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         return (new Replay(commits, Target.Of(before)), default);
     }
 
-    private static bool SameFiles(HashSet<string> files, IReadOnlyDictionary<string, AddFile> wanted) =>
-        files.Count == wanted.Count && files.All(wanted.ContainsKey);
+    /// <summary>Whether <paramref name="live"/> (each data file with its deletion vector's cardinality) lists the
+    /// files of <paramref name="wanted"/> with their deletion vectors.</summary>
+    private static bool SameFiles(Dictionary<string, long?> live, IReadOnlyDictionary<string, AddFile> wanted) =>
+        live.Count == wanted.Count
+        && wanted.All(w => live.TryGetValue(w.Key, out long? vector) && vector == w.Value.DeletionVector?.Cardinality);
 
     /// <summary>The data files the Delta snapshot lists, by Iceberg location.</summary>
     private Dictionary<string, AddFile> WantedDataFiles(DeltaSnapshot snapshot)
@@ -600,7 +782,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         Guid tableId,
         IcebergSchemaConversion schema,
         IReadOnlyList<string> partitionColumns,
-        IReadOnlyDictionary<string, string> properties)
+        IReadOnlyDictionary<string, string> properties,
+        int formatVersion)
     {
         // Created without delta-version: the first conversion's commit sets it, with the snapshot.
         var initial = properties.Where(p => p.Key != DeltaVersionProperty)
@@ -610,7 +793,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             [new Ice.TableRequirement.AssertCreate()],
             [
                 new Ice.TableUpdate.AssignUuid(tableId.ToString("D")),
-                new Ice.TableUpdate.UpgradeFormatVersion(FormatVersion),
+                new Ice.TableUpdate.UpgradeFormatVersion(formatVersion),
                 new Ice.TableUpdate.AddSchema(new Ice.Schema(0, schema.Fields)),
                 new Ice.TableUpdate.SetCurrentSchema(Ice.TableUpdate.LastAdded),
                 new Ice.TableUpdate.AddPartitionSpec(spec),
@@ -767,11 +950,14 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     // ── Properties ──
 
     private static async ValueTask<IReadOnlyDictionary<string, string>> PropertiesAsync(
-        UniversalFormatConversionContext context, IcebergSchemaConversion schema, CancellationToken cancellationToken)
+        UniversalFormatConversionContext context, IcebergSchemaConversion schema, int formatVersion,
+        CancellationToken cancellationToken)
     {
         var snapshot = context.Snapshot;
         var properties = CopiedProperties(snapshot.Metadata, schema);
         properties[DeltaVersionProperty] = snapshot.Version.ToString(CultureInfo.InvariantCulture);
+        if (formatVersion >= 3 && RowTrackingConfig.TryReadHighWaterMark(snapshot.DomainMetadata) is { } highWaterMark)
+            properties[DeltaHighWaterMarkProperty] = highWaterMark.ToString(CultureInfo.InvariantCulture);
         if (await CommitTimestampAsync(context.Log, snapshot, cancellationToken).ConfigureAwait(false) is { } ms)
             properties[DeltaTimestampProperty] = ms.ToString(CultureInfo.InvariantCulture);
         return properties;
@@ -877,17 +1063,30 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         return root.Combine(location.RelativeTo(root)).ToString();
     }
 
-    /// <summary>The files the current Iceberg snapshot lists: its data files, by location, and its delete files.</summary>
-    private sealed record Listed(HashSet<string> DataFiles, List<IceManifest.DataFile> DeleteFiles);
+    /// <summary>The files the current Iceberg snapshot lists.</summary>
+    /// <param name="DataFiles">Its data files, by location, with their data sequence numbers and row ids.</param>
+    /// <param name="Vectors">The deletion vectors a conversion wrote, by the data file each applies to.</param>
+    /// <param name="ForeignDeletes">Every other delete file: another writer's.</param>
+    private sealed record Listed(
+        Dictionary<string, IceManifest.ManifestEntry> DataFiles,
+        Dictionary<string, IceManifest.DataFile> Vectors,
+        List<IceManifest.DataFile> ForeignDeletes)
+    {
+        /// <summary>Each data file with the cardinality of its deletion vector, or null.</summary>
+        public Dictionary<string, long?> Live() => DataFiles.Keys.ToDictionary(
+            path => path, path => Vectors.TryGetValue(path, out var vector) ? vector.RecordCount : (long?)null,
+            StringComparer.Ordinal);
+    }
 
-    /// <summary>The files the current Iceberg snapshot lists. A conversion writes no delete files (IcebergCompat V1 and
-    /// V2 tables have no deletion vectors), so any it finds were committed by another writer.</summary>
+    /// <summary>The files the current Iceberg snapshot lists, with the data sequence numbers and row ids its data files
+    /// inherit from their manifests.</summary>
     private async ValueTask<Listed> ListedFilesAsync(Ice.TableMetadata metadata, CancellationToken cancellationToken)
     {
-        var files = new HashSet<string>(StringComparer.Ordinal);
+        var files = new Dictionary<string, IceManifest.ManifestEntry>(StringComparer.Ordinal);
         var deletes = new List<IceManifest.DataFile>();
+        var listed = new Listed(files, new Dictionary<string, IceManifest.DataFile>(StringComparer.Ordinal), []);
         if (metadata.CurrentSnapshotId is not { } currentId)
-            return new Listed(files, deletes);
+            return listed;
         var snapshot = metadata.Snapshots.First(s => s.SnapshotId == currentId);
 
         var list = _tables.Resolver.Resolve(snapshot.ManifestList);
@@ -898,16 +1097,44 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             var resolved = _tables.Resolver.Resolve(manifest.ManifestPath);
             var entries = await IceManifest.ManifestIO.ReadManifestAsync(resolved.FileSystem, resolved.Path, cancellationToken)
                 .ConfigureAwait(false);
+            // Inherited as the spec says: an ADDED entry's sequence number from its manifest, and a data file's row ids
+            // from the manifest's first_row_id, in order, past those of the files before it with none of their own.
+            long? nextRowId = manifest.Content == IceManifest.ManifestContent.Data ? manifest.FirstRowId : null;
             foreach (var entry in entries)
             {
                 if (entry.Status == IceManifest.ManifestEntryStatus.Deleted)
                     continue;
-                if (manifest.Content == IceManifest.ManifestContent.Data)
-                    files.Add(entry.DataFile.FilePath);
-                else
+                if (manifest.Content != IceManifest.ManifestContent.Data)
+                {
                     deletes.Add(entry.DataFile);
+                    continue;
+                }
+                var file = entry.DataFile;
+                if (file.FirstRowId is null && nextRowId is { } rowId)
+                {
+                    file = file with { FirstRowId = rowId };
+                    nextRowId = rowId + file.RecordCount;
+                }
+                long? sequenceNumber = entry.SequenceNumber
+                    ?? (entry.Status == IceManifest.ManifestEntryStatus.Added ? manifest.SequenceNumber : null);
+                files[file.FilePath] = entry with { DataFile = file, SequenceNumber = sequenceNumber };
             }
         }
-        return new Listed(files, deletes);
+
+        // A conversion's own vector of a listed data file (the first, should there be two) is Delta's to match; any
+        // other delete file another writer's.
+        foreach (var file in deletes)
+        {
+            if (IcebergDeletionVectorConversion.IsOwn(file, MetadataDirectory) && files.ContainsKey(file.ReferencedDataFile!)
+                && !listed.Vectors.ContainsKey(file.ReferencedDataFile!))
+            {
+                listed.Vectors[file.ReferencedDataFile!] = file;
+            }
+            else
+            {
+                listed.ForeignDeletes.Add(file);
+            }
+        }
+        return listed;
     }
 }

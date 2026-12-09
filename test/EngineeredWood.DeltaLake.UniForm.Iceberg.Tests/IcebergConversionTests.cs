@@ -83,11 +83,13 @@ public sealed partial class IcebergConversionTests : IDisposable
         IReadOnlyList<string>? partitionColumns = null,
         Dictionary<string, string>? configuration = null,
         Apache.Arrow.Schema? schema = null,
-        IUniversalFormatConverter? converter = null)
+        IUniversalFormatConverter? converter = null,
+        bool enableDeletionVectors = false)
     {
         var failures = new List<PostCommitMaintenanceFailure>();
         var table = await DeltaTable.CreateAsync(_fs, schema ?? Events, Options(failures, converter ?? Converter()),
-            partitionColumns: partitionColumns, configuration: configuration ?? UniForm());
+            partitionColumns: partitionColumns, configuration: configuration ?? UniForm(),
+            enableDeletionVectors: enableDeletionVectors);
         return (table, failures);
     }
 
@@ -655,18 +657,6 @@ public sealed partial class IcebergConversionTests : IDisposable
         {
             await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);
             await AssertConvertedAsync(table, failures);
-        }
-    }
-
-    [Fact]
-    public async Task AnIcebergCompatV3Table_IsReported_NotConverted()
-    {
-        var (table, failures) = await CreateAsync(configuration: UniForm(Delta.IcebergCompat.EnableV3Key));
-        await using (table)
-        {
-            var failure = Assert.Single(failures);
-            Assert.IsType<NotSupportedException>(failure.Exception);
-            Assert.Contains("#1130", failure.Exception.Message);
         }
     }
 
