@@ -47,6 +47,9 @@
     <None Include="..\EngineeredWood.Iceberg.Tests\Interop\pyiceberg_driver.py" Link="Interop\pyiceberg_driver.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\EngineeredWood.Iceberg.Tests\Interop\duckdb_iceberg_driver.py" Link="Interop\duckdb_iceberg_driver.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\EngineeredWood.Iceberg.Tests\Interop\iceberg_spark_driver.py" Link="Interop\iceberg_spark_driver.py" CopyToOutputDirectory="PreserveNewest" />
+    <!-- delta-spark writing to EW's tables (Interop/UniFormDeltaSparkInteropTests.cs), resolved under Interop/ as the
+         linked drivers are. -->
+    <None Include="Interop\spark\uniform_delta_spark_driver.py" Link="Interop\uniform_delta_spark_driver.py" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\*.go;..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\go.mod;..\EngineeredWood.Iceberg.Tests\Interop\iceberg-go\go.sum" Link="Interop\iceberg-go\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

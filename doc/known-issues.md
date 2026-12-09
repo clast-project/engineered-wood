@@ -534,6 +534,14 @@ delta-spark 4.4.1 in these ways:
   partition field, in old specs too, against the current schema, and a spec
   cannot change once written. delta-spark names its partition fields the same
   way, and its Iceberg library refuses the same schema.
+- Data files are named under the table location as the caller spelled it
+  when registering the converter. Iceberg removes a file by its path's
+  text, so another converter that commits on top of EW's metadata must spell
+  it the same way: delta-spark names local files `file:/C:/x` or
+  `file:/tmp/x` (Hadoop) and S3 files `s3a://`, and given EW's metadata under
+  `file:///C:/x`, its DELETE removed nothing and the rewritten file was
+  listed twice (MEASURED with delta-spark 4.3.1, #1131). Readers are not
+  affected.
 - `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
   timestamp. delta-spark converts before it commits, and without an
   in-commit timestamp it writes `-1`.
