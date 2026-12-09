@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
@@ -256,11 +257,29 @@ public class RewriteFilesTests : IDisposable
 
         var live = await LiveDataFilesAsync(table.Metadata);
         Assert.Equal(100, live[Data + "a.parquet"].DataFile.FirstRowId);
-        // b takes ids from its manifest, which starts at the table's next-row-id (0) and skips a's kept ids.
-        Assert.Equal(0, live[Data + "b.parquet"].DataFile.FirstRowId);
-        Assert.Equal(110, table.Metadata.NextRowId);
+        // b takes ids from its manifest, whose range starts past a's kept ids; the manifest counts a's rows too.
+        Assert.Equal(110, live[Data + "b.parquet"].DataFile.FirstRowId);
+        Assert.Equal(130, table.Metadata.NextRowId);
+        // The snapshot's range starts at the table's next-row-id (0), as Java requires, and covers everything after.
         var snapshot = Current(table.Metadata);
-        Assert.Equal((0L, 110L), (snapshot.FirstRowId!.Value, snapshot.AddedRows!.Value));
+        Assert.Equal((0L, 130L), (snapshot.FirstRowId!.Value, snapshot.AddedRows!.Value));
+    }
+
+    /// <summary>A file added without ids never inherits ids a kept file holds in the same snapshot.</summary>
+    [Fact]
+    public async Task AFileWithoutIds_DoesNotInheritTheIdsAKeptFileHolds()
+    {
+        var catalog = await CreateV3Async();
+
+        var table = await new AppendFiles(_resolver).KeepRowIds()
+            .AppendFile(File("a") with { FirstRowId = 0 }).AppendFile(File("b"))
+            .CommitAsync(catalog, _id);
+
+        var live = await LiveDataFilesAsync(table.Metadata);
+        Assert.Equal(0, live[Data + "a.parquet"].DataFile.FirstRowId);
+        Assert.True(live[Data + "b.parquet"].DataFile.FirstRowId >= 10,
+            $"b inherited row id {live[Data + "b.parquet"].DataFile.FirstRowId}, inside a's [0, 10)");
+        Assert.True(table.Metadata.NextRowId >= live[Data + "b.parquet"].DataFile.FirstRowId + 10);
     }
 
     [Fact]
@@ -288,8 +307,13 @@ public class RewriteFilesTests : IDisposable
         await Assert.ThrowsAsync<CommitValidationException>(() =>
             new AppendFiles(_resolver).AppendFile(File("b"), dataSequenceNumber: 0).CommitAsync(catalog, v1));
 
-        var dv = Dv("a");
-        Assert.Throws<ArgumentException>(() => new RewriteFiles(_resolver).AddFile(dv, dataSequenceNumber: 1));
+        // A delete file takes one too (Java's addFile(DeleteFile, long)), under the same rule.
+        var eq = File("eq") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        await new RowDelta(_resolver).AddDeletes(eq).CommitAsync(catalog, _id);
+        ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq with { FilePath = Data + "eq2.parquet" }, dataSequenceNumber: 9)
+                .CommitAsync(catalog, _id));
+        Assert.Contains("data sequence number 9", ex.Message);
         Assert.Throws<ArgumentOutOfRangeException>(() => new OverwriteFiles(_resolver).AddFile(File("b"), -1));
     }
 
@@ -309,6 +333,30 @@ public class RewriteFilesTests : IDisposable
         var entry = Assert.Single(await LiveDataFilesAsync(table.Metadata)).Value;
         Assert.Equal(1, entry.SequenceNumber);
         Assert.Equal(eq.FilePath, Assert.Single(await LiveDeleteFilesAsync(table.Metadata)).DataFile.FilePath);
+    }
+
+    /// <summary>
+    /// a at 1, an equality delete at 2, c at 3. Written again at the rewrite's sequence number (4), the delete would
+    /// apply to c too, which it never did; at its own (2) it applies to a alone, as before.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityDeleteWrittenAgain_KeepsItsDataSequenceNumber_SoItDeletesNoNewerRows()
+    {
+        var catalog = await CreateAsync("a");
+        var eq = File("eq") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        await new RowDelta(_resolver).AddDeletes(eq).CommitAsync(catalog, _id);
+        await new AppendFiles(_resolver).AppendFile(File("c")).CommitAsync(catalog, _id);
+
+        var eq2 = File("eq2") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        var table = await new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq2, dataSequenceNumber: 2)
+            .CommitAsync(catalog, _id);
+
+        Assert.Equal(4, Current(table.Metadata).SequenceNumber);
+        var delete = Assert.Single(await LiveDeleteFilesAsync(table.Metadata));
+        Assert.Equal((eq2.FilePath, 2L), (delete.DataFile.FilePath, delete.SequenceNumber!.Value));
+        var plan = await new TableScan(table.Metadata, _resolver).PlanFilesAsync();
+        Assert.Equal([eq2.FilePath], plan.Tasks.Single(t => t.File.FilePath == Data + "a.parquet").Deletes.Select(d => d.File.FilePath));
+        Assert.Empty(plan.Tasks.Single(t => t.File.FilePath == Data + "c.parquet").Deletes);
     }
 
     [Fact]

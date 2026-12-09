@@ -51,9 +51,13 @@ public sealed class RewriteFiles : SnapshotProducer
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
     private protected override CommitValidation? Validation => _validation;
 
-    /// <summary>Adds a data file or a delete file. It goes under its own spec (<see cref="DataFile.SpecId"/>; for a
-    /// position delete or deletion vector, the spec of the data file it applies to), or, with none, under the spec the
-    /// change is bound to (see <c>BasedOn</c>).</summary>
+    /// <summary>Adds a data file or a delete file, at the snapshot's sequence number. It goes under its own spec
+    /// (<see cref="DataFile.SpecId"/>; for a position delete or deletion vector, the spec of the data file it applies
+    /// to), or, with none, under the spec the change is bound to (see <c>BasedOn</c>).</summary>
+    /// <remarks>An equality delete added again here applies to every data file committed before this snapshot,
+    /// including those committed after the delete it replaces, which it would then delete rows of; as in Iceberg Java,
+    /// keep its data sequence number with <see cref="AddFile(DataFile, long)"/>. A position delete or deletion vector
+    /// only applies to the files it names, so a newer sequence number changes nothing.</remarks>
     /// <exception cref="ArgumentException"><paramref name="file"/> is a deletion vector for a data file the rewrite
     /// already adds one for.</exception>
     public RewriteFiles AddFile(DataFile file)
@@ -99,10 +103,11 @@ public sealed class RewriteFiles : SnapshotProducer
     }
 
     /// <summary>
-    /// Adds a data file at data sequence number <paramref name="dataSequenceNumber"/> instead of the snapshot's, as
-    /// Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> does: delete files apply to it as to a file committed then,
-    /// and its rows' <c>_last_updated_sequence_number</c> (format version 3) inherits it. For a writer that keeps
-    /// sequence numbers in step with another format's versions. An attempt is refused with
+    /// Adds a data file or a delete file at data sequence number <paramref name="dataSequenceNumber"/> instead of the
+    /// snapshot's, as Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> and <c>addFile(DeleteFile, long)</c> do.
+    /// Delete files apply to a data file as to one committed then, and its rows' <c>_last_updated_sequence_number</c>
+    /// (format version 3) inherits it. A delete file applies to the data files at or below it (an equality delete:
+    /// strictly below), so an equality delete written again keeps the one it replaces. An attempt is refused with
     /// <see cref="CommitValidationException"/> if the table is format version 1 or the snapshot's sequence number is
     /// below it.
     /// </summary>
