@@ -103,8 +103,12 @@ internal static class IcebergSpark
     /// rows of that snapshot, with its schema (Spark's <c>versionAsOf</c> read option). Rows come in the shape of the
     /// other readers' scans (<see cref="ScanRows"/>).
     /// </summary>
-    public static JsonElement ScanPath(string metadataLocation, string? where = null, long? snapshotId = null) =>
-        Driver.Invoke("scan_path", new { metadata_location = metadataLocation, where, snapshot_id = snapshotId });
+    public static JsonElement ScanPath(
+        string metadataLocation, string? where = null, long? snapshotId = null, bool rowLineage = false) =>
+        Driver.Invoke("scan_path", new
+        {
+            metadata_location = metadataLocation, where, snapshot_id = snapshotId, row_lineage = rowLineage,
+        });
 
     /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
     public static JsonElement RestScan(Uri uri, string ns, string name, string? credential = null) =>

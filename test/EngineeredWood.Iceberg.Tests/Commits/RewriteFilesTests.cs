@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
@@ -139,13 +140,249 @@ public class RewriteFilesTests : IDisposable
         Assert.Single((await catalog.LoadTableAsync(_id)).Metadata.Snapshots);
     }
 
-    [Fact]
-    public void DeleteFiles_CannotBeRewrittenYet()
+    private static DataFile Dv(string dataFile, long rows = 2, long offset = 4) => new()
     {
-        var delete = File("pos-a") with { Content = FileContent.PositionDeletes, ReferencedDataFile = Data + "a.parquet" };
-        var rewrite = new RewriteFiles(_resolver);
-        Assert.Throws<ArgumentException>(() => rewrite.DeleteFile(delete));
-        Assert.Throws<ArgumentException>(() => rewrite.AddFile(delete));
+        Content = FileContent.PositionDeletes,
+        FilePath = Data + "dv-" + dataFile + "-" + offset + ".puffin",
+        FileFormat = FileFormat.Puffin,
+        RecordCount = rows,
+        FileSizeInBytes = 500,
+        ReferencedDataFile = Data + dataFile + ".parquet",
+        ContentOffset = offset,
+        ContentSizeInBytes = 44,
+    };
+
+    private async Task<ValidatingFileSystemCatalog> CreateV3Async()
+    {
+        var catalog = TestCatalogs.FileSystem(_fs);
+        await catalog.CreateNamespaceAsync(_ns);
+        await catalog.CreateTableAsync(_id, _schema, properties: TestCatalogs.FormatVersion(3));
+        return catalog;
+    }
+
+    /// <summary>The live delete files of the current snapshot, with their entries.</summary>
+    private async Task<List<ManifestEntry>> LiveDeleteFilesAsync(TableMetadata md)
+    {
+        var io = TestResolvers.Io(_fs);
+        var snapshot = Current(md);
+        var live = new List<ManifestEntry>();
+        foreach (var manifest in await ManifestIO.ReadManifestListAsync(io, snapshot.ManifestList))
+        {
+            if (manifest.Content != ManifestContent.Deletes)
+                continue;
+            live.AddRange((await ManifestIO.ReadSnapshotManifestAsync(io, md, snapshot, manifest, default))
+                .Where(e => e.Status != ManifestEntryStatus.Deleted));
+        }
+        return live;
+    }
+
+    [Fact]
+    public async Task AddedFilesOfAKind_NeedAFileOfThatKindDeleted_AsJavaRequires()
+    {
+        var catalog = await CreateAsync("a");
+        var pos = File("pos-a") with { Content = FileContent.PositionDeletes, ReferencedDataFile = Data + "a.parquet" };
+        await new RowDelta(_resolver).AddDeletes(pos).CommitAsync(catalog, _id);
+
+        var data = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(pos).AddFile(File("b")).CommitAsync(catalog, _id));
+        Assert.Contains("Data files to add must be empty because there's no data file to be rewritten", data.Message);
+        var deletes = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(File("a")).AddFile(File("a2")).AddFile(pos with { FilePath = Data + "pos2.parquet" })
+                .CommitAsync(catalog, _id));
+        Assert.Contains("Delete files to add must be empty because there's no delete file to be rewritten", deletes.Message);
+    }
+
+    [Fact]
+    public async Task PositionDeletes_RewrittenAsADeletionVector_LeaveOnlyTheVector()
+    {
+        var catalog = await CreateV3Async();
+        await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
+        var pos = File("pos-a", rows: 2) with { Content = FileContent.PositionDeletes, ReferencedDataFile = Data + "a.parquet" };
+        await new RowDelta(_resolver).AddDeletes(pos).CommitAsync(catalog, _id);
+
+        var table = await new RewriteFiles(_resolver).DeleteFile(pos).AddFile(Dv("a")).CommitAsync(catalog, _id);
+
+        var summary = Current(table.Metadata).Summary;
+        Assert.Equal(("replace", "1", "1"), (summary["operation"], summary["added-dvs"], summary["removed-position-delete-files"]));
+        Assert.Equal(Dv("a").FilePath, Assert.Single(await LiveDeleteFilesAsync(table.Metadata)).DataFile.FilePath);
+    }
+
+    [Fact]
+    public async Task AFileListedAgainWithItsVector_KeepsItsRowIdsSequenceNumberAndVector()
+    {
+        // As UniForm lists a Delta file again (#1130): same location, new metrics, the row ids and data sequence number
+        // it had, and its deletion vector, which would otherwise leave with the file it applies to.
+        var catalog = await CreateV3Async();
+        await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
+        await new RowDelta(_resolver).AddDeletes(Dv("a")).CommitAsync(catalog, _id);
+        var before = await catalog.LoadTableAsync(_id);
+        var listed = Assert.Single(await LiveDataFilesAsync(before.Metadata)).Value;
+        Assert.Equal((1L, 0L), (listed.SequenceNumber, listed.DataFile.FirstRowId));
+
+        var refreshed = File("a") with { FirstRowId = 0, NullValueCounts = new Dictionary<int, long> { [1] = 0 } };
+        var table = await new RewriteFiles(_resolver).KeepRowIds().ValidateFromSnapshot(before.Metadata.CurrentSnapshotId!.Value)
+            .DeleteFile(File("a")).AddFile(refreshed, dataSequenceNumber: 1)
+            .DeleteFile(Dv("a")).AddFile(Dv("a"))
+            .CommitAsync(catalog, _id);
+
+        var entry = Assert.Single(await LiveDataFilesAsync(table.Metadata)).Value;
+        Assert.Equal((ManifestEntryStatus.Added, 1L, 0L), (entry.Status, entry.SequenceNumber, entry.DataFile.FirstRowId));
+        Assert.Equal(0, entry.DataFile.NullValueCounts![1]);
+        var dv = Assert.Single(await LiveDeleteFilesAsync(table.Metadata));
+        Assert.Equal((Dv("a").FilePath, 3L), (dv.DataFile.FilePath, dv.SequenceNumber));
+        // The kept ids are below the table's next-row-id, which does not move back.
+        Assert.True(table.Metadata.NextRowId >= before.Metadata.NextRowId);
+    }
+
+    [Fact]
+    public async Task WithoutKeepRowIds_AFileListedAgainTakesNewRowIds()
+    {
+        var catalog = await CreateV3Async();
+        await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
+
+        var table = await new RewriteFiles(_resolver).DeleteFile(File("a")).AddFile(File("a") with { FirstRowId = 0 })
+            .CommitAsync(catalog, _id);
+
+        Assert.Equal(10, Assert.Single(await LiveDataFilesAsync(table.Metadata)).Value.DataFile.FirstRowId);
+    }
+
+    [Fact]
+    public async Task KeptRowIds_MoveTheNextRowIdPastThem()
+    {
+        var catalog = await CreateV3Async();
+
+        var table = await new AppendFiles(_resolver).KeepRowIds()
+            .AppendFile(File("a") with { FirstRowId = 100 }).AppendFile(File("b"))
+            .CommitAsync(catalog, _id);
+
+        var live = await LiveDataFilesAsync(table.Metadata);
+        Assert.Equal(100, live[Data + "a.parquet"].DataFile.FirstRowId);
+        // b takes ids from its manifest, whose range starts past a's kept ids; the manifest counts a's rows too.
+        Assert.Equal(110, live[Data + "b.parquet"].DataFile.FirstRowId);
+        Assert.Equal(130, table.Metadata.NextRowId);
+        // The snapshot's range starts at the table's next-row-id (0), as Java requires, and covers everything after.
+        var snapshot = Current(table.Metadata);
+        Assert.Equal((0L, 130L), (snapshot.FirstRowId!.Value, snapshot.AddedRows!.Value));
+    }
+
+    /// <summary>A refused data sequence number adds nothing: the producer goes on without the file.</summary>
+    [Fact]
+    public async Task ARefusedDataSequenceNumber_LeavesTheFileOut()
+    {
+        var catalog = await CreateAsync("a");
+
+        var append = new AppendFiles(_resolver);
+        Assert.Throws<ArgumentOutOfRangeException>(() => append.AppendFile(File("b"), -1));
+        var table = await append.AppendFile(File("c")).CommitAsync(catalog, _id);
+
+        Assert.Equal([Data + "a.parquet", Data + "c.parquet"],
+            (await LiveDataFilesAsync(table.Metadata)).Keys.OrderBy(k => k, StringComparer.Ordinal));
+    }
+
+    /// <summary>Row ids are never negative: a file carrying a negative first row id is refused as it is added.</summary>
+    [Fact]
+    public void ANegativeFirstRowId_IsRefused()
+    {
+        var append = new AppendFiles(_resolver).KeepRowIds();
+        var ex = Assert.Throws<ArgumentException>(() => append.AppendFile(File("a") with { FirstRowId = -5 }));
+        Assert.Contains("negative", ex.Message);
+    }
+
+    /// <summary>A file added without ids never inherits ids a kept file holds in the same snapshot.</summary>
+    [Fact]
+    public async Task AFileWithoutIds_DoesNotInheritTheIdsAKeptFileHolds()
+    {
+        var catalog = await CreateV3Async();
+
+        var table = await new AppendFiles(_resolver).KeepRowIds()
+            .AppendFile(File("a") with { FirstRowId = 0 }).AppendFile(File("b"))
+            .CommitAsync(catalog, _id);
+
+        var live = await LiveDataFilesAsync(table.Metadata);
+        Assert.Equal(0, live[Data + "a.parquet"].DataFile.FirstRowId);
+        Assert.True(live[Data + "b.parquet"].DataFile.FirstRowId >= 10,
+            $"b inherited row id {live[Data + "b.parquet"].DataFile.FirstRowId}, inside a's [0, 10)");
+        Assert.True(table.Metadata.NextRowId >= live[Data + "b.parquet"].DataFile.FirstRowId + 10);
+    }
+
+    [Fact]
+    public async Task KeptRowIds_AreDropped_BeforeFormatVersion3()
+    {
+        var catalog = await CreateAsync();
+
+        var table = await new AppendFiles(_resolver).KeepRowIds().AppendFile(File("a") with { FirstRowId = 100 })
+            .CommitAsync(catalog, _id);
+
+        Assert.Null(Assert.Single(await LiveDataFilesAsync(table.Metadata)).Value.DataFile.FirstRowId);
+        Assert.Null(table.Metadata.NextRowId);
+    }
+
+    [Fact]
+    public async Task ADataSequenceNumber_AboveTheSnapshots_OrInFormatVersion1_IsRefused()
+    {
+        var catalog = await CreateAsync("a");
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new AppendFiles(_resolver).AppendFile(File("b"), dataSequenceNumber: 5).UseSequenceNumber(4).CommitAsync(catalog, _id));
+        Assert.Contains("data sequence number 5", ex.Message);
+
+        var v1 = new TableIdentifier(_ns, "v1");
+        await catalog.CreateTableAsync(v1, _schema, properties: TestCatalogs.FormatVersion(1));
+        await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new AppendFiles(_resolver).AppendFile(File("b"), dataSequenceNumber: 0).CommitAsync(catalog, v1));
+
+        // A delete file takes one too (Java's addFile(DeleteFile, long)), under the same rule.
+        var eq = File("eq") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        await new RowDelta(_resolver).AddDeletes(eq).CommitAsync(catalog, _id);
+        ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq with { FilePath = Data + "eq2.parquet" }, dataSequenceNumber: 9)
+                .CommitAsync(catalog, _id));
+        Assert.Contains("data sequence number 9", ex.Message);
+        // But never 0, which conflict checks over the history do not read.
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq with { FilePath = Data + "eq3.parquet" }, dataSequenceNumber: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new OverwriteFiles(_resolver).AddFile(File("b"), -1));
+    }
+
+    [Fact]
+    public async Task AnOlderDataSequenceNumber_KeepsTheDeletesThatApplyToIt()
+    {
+        // a at 1, an equality delete at 2, c at 3. Replacing a and c with b at data sequence number 1 leaves no data
+        // file of the base at or below 2, but b is, so the delete still applies and must stay.
+        var catalog = await CreateAsync("a");
+        var eq = File("eq") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        await new RowDelta(_resolver).AddDeletes(eq).CommitAsync(catalog, _id);
+        await new AppendFiles(_resolver).AppendFile(File("c")).CommitAsync(catalog, _id);
+
+        var table = await new OverwriteFiles(_resolver).DeleteFile(File("a")).DeleteFile(File("c"))
+            .AddFile(File("b", rows: 20), dataSequenceNumber: 1).CommitAsync(catalog, _id);
+
+        var entry = Assert.Single(await LiveDataFilesAsync(table.Metadata)).Value;
+        Assert.Equal(1, entry.SequenceNumber);
+        Assert.Equal(eq.FilePath, Assert.Single(await LiveDeleteFilesAsync(table.Metadata)).DataFile.FilePath);
+    }
+
+    /// <summary>
+    /// a at 1, an equality delete at 2, c at 3. Written again at the rewrite's sequence number (4), the delete would
+    /// apply to c too, which it never did; at its own (2) it applies to a alone, as before.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityDeleteWrittenAgain_KeepsItsDataSequenceNumber_SoItDeletesNoNewerRows()
+    {
+        var catalog = await CreateAsync("a");
+        var eq = File("eq") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        await new RowDelta(_resolver).AddDeletes(eq).CommitAsync(catalog, _id);
+        await new AppendFiles(_resolver).AppendFile(File("c")).CommitAsync(catalog, _id);
+
+        var eq2 = File("eq2") with { Content = FileContent.EqualityDeletes, EqualityIds = [1] };
+        var table = await new RewriteFiles(_resolver).DeleteFile(eq).AddFile(eq2, dataSequenceNumber: 2)
+            .CommitAsync(catalog, _id);
+
+        Assert.Equal(4, Current(table.Metadata).SequenceNumber);
+        var delete = Assert.Single(await LiveDeleteFilesAsync(table.Metadata));
+        Assert.Equal((eq2.FilePath, 2L), (delete.DataFile.FilePath, delete.SequenceNumber!.Value));
+        var plan = await new TableScan(table.Metadata, _resolver).PlanFilesAsync();
+        Assert.Equal([eq2.FilePath], plan.Tasks.Single(t => t.File.FilePath == Data + "a.parquet").Deletes.Select(d => d.File.FilePath));
+        Assert.Empty(plan.Tasks.Single(t => t.File.FilePath == Data + "c.parquet").Deletes);
     }
 
     [Fact]

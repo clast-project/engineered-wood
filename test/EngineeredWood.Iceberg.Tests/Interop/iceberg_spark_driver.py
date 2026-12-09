@@ -666,6 +666,7 @@ def cmd_scan_path(args):
     `metadata_location` names the metadata file the caller expects to be current; a table whose version hint leads
     elsewhere is an error. With `where`, a Spark SQL predicate, only the rows it keeps, with Spark's own pruning. With
     `snapshot_id`, the rows of that snapshot (Spark's `versionAsOf`, with the snapshot's schema) rather than the current one.
+    With `row_lineage`, the v3 metadata columns _row_id and _last_updated_sequence_number as well.
 
     The table directory is the metadata file's grandparent (<table>/metadata/vN.metadata.json), as in the Hadoop
     layout. UniForm writes there, and nothing here needs a catalog."""
@@ -682,6 +683,8 @@ def cmd_scan_path(args):
     df = reader.load(table_dir)
     if args.get("where"):
         df = df.where(args["where"])
+    if args.get("row_lineage"):
+        df = df.select("*", "_row_id", "_last_updated_sequence_number")
     return _arrow_rows(df.toArrow())
 
 

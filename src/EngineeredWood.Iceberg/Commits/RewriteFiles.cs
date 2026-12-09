@@ -19,8 +19,14 @@ namespace EngineeredWood.Iceberg;
 /// time) applies to a file it deletes: those rows would come back in the files that replace it. The new files take the
 /// snapshot's sequence number.</para>
 ///
-/// <para>Only data files can be rewritten so far: Java's rewrite of delete files, and its <c>dataSequenceNumber</c>,
-/// are not supported.</para>
+/// <para>Delete files can be rewritten too, as in Java: position deletes merged into a deletion vector, or a data file's
+/// deletion vector listed again with the file. The delete files a rewrite adds must delete exactly the rows of those it
+/// deletes: as in Java, other writers' conflict checks do not read <c>replace</c> snapshots for new delete files, so
+/// rows must be deleted with <see cref="RowDelta"/>, <see cref="OverwriteFiles"/> or <see cref="DeleteFiles"/>. A data
+/// file's deletion vector leaves the table with it, unless the
+/// rewrite adds one for its replacement. As Java requires, a rewrite that adds data files must delete one, and one that
+/// adds delete files must delete one. A new data file can keep an older data sequence number
+/// (<see cref="AddFile(DataFile, long)"/>), so that delete files committed since still apply to it.</para>
 /// </summary>
 /// <example>
 /// A compaction of two files that a scan of snapshot <c>s</c> read:
@@ -33,6 +39,8 @@ namespace EngineeredWood.Iceberg;
 public sealed class RewriteFiles : SnapshotProducer
 {
     private readonly List<DataFile> _added = [];
+    private readonly List<DataFile> _addedDeletes = [];
+    private readonly Dictionary<string, DataFile> _addedDvsByDataFile = new(StringComparer.Ordinal);
     private readonly List<DataFile> _removed = [];
     private readonly RewriteValidation _validation = new();
 
@@ -42,27 +50,46 @@ public sealed class RewriteFiles : SnapshotProducer
     private protected override string Operation => "replace";
     private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
-    private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
+    private protected override IReadOnlyList<DataFile> AddedDeleteFiles => _addedDeletes;
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
     private protected override CommitValidation? Validation => _validation;
 
-    /// <summary>Adds a data file. It goes under its own spec (<see cref="DataFile.SpecId"/>), or, with none, under the spec
-    /// the change is bound to (see <c>BasedOn</c>).</summary>
+    /// <summary>Adds a data file or a delete file, at the snapshot's sequence number. It goes under its own spec
+    /// (<see cref="DataFile.SpecId"/>; for a position delete or deletion vector, the spec of the data file it applies
+    /// to), or, with none, under the spec the change is bound to (see <c>BasedOn</c>).</summary>
+    /// <remarks>An equality delete added again here applies to every data file committed before this snapshot,
+    /// including those committed after the delete it replaces, which it would then delete rows of; as in Iceberg Java,
+    /// keep its data sequence number with <see cref="AddFile(DataFile, long)"/>. A position delete or deletion vector
+    /// only applies to the files it names, so a newer sequence number changes nothing.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="file"/> is a deletion vector for a data file the rewrite
+    /// already adds one for.</exception>
     public RewriteFiles AddFile(DataFile file)
     {
         ThrowIfApplied();
         ValidateNewFile(file, nameof(file));
-        ThrowIfNotData(file);
-        _added.Add(file);
+        if (file.Content == FileContent.Data)
+        {
+            _added.Add(file);
+            return this;
+        }
+        if (IsDeletionVector(file))
+        {
+            if (_addedDvsByDataFile.TryGetValue(file.ReferencedDataFile!, out var other))
+                throw new ArgumentException(
+                    $"Cannot add two deletion vectors for {file.ReferencedDataFile} ({ConflictValidator.DvDescription(other)} " +
+                    $"and {ConflictValidator.DvDescription(file)}): a data file has at most one.", nameof(file));
+            _addedDvsByDataFile.Add(file.ReferencedDataFile!, file);
+        }
+        _addedDeletes.Add(file);
         return this;
     }
 
-    /// <summary>Removes a data file the table holds, matched by its location.</summary>
+    /// <summary>Removes a data file or delete file the table holds, matched by its location (and, for a deletion
+    /// vector, its offset in the Puffin file).</summary>
     public RewriteFiles DeleteFile(DataFile file)
     {
         ThrowIfApplied();
         if (file is null) throw new ArgumentNullException(nameof(file));
-        ThrowIfNotData(file);
         _removed.Add(file);
         return this;
     }
@@ -75,6 +102,35 @@ public sealed class RewriteFiles : SnapshotProducer
     {
         ThrowIfApplied();
         _validation.StartingSnapshotId = snapshotId;
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a data file or a delete file at data sequence number <paramref name="dataSequenceNumber"/> instead of the
+    /// snapshot's, as Iceberg Java's <c>RewriteFiles.dataSequenceNumber</c> and <c>addFile(DeleteFile, long)</c> do.
+    /// Delete files apply to a data file as to one committed then, and its rows' <c>_last_updated_sequence_number</c>
+    /// (format version 3) inherits it. A delete file applies to the data files at or below it (an equality delete:
+    /// strictly below), so an equality delete written again keeps the one it replaces. An attempt is refused with
+    /// <see cref="CommitValidationException"/> if the table is format version 1 or the snapshot's sequence number is
+    /// below it.
+    /// </summary>
+    public RewriteFiles AddFile(DataFile file, long dataSequenceNumber)
+    {
+        ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
+        AddFile(file);
+        SetDataSequenceNumber(file, dataSequenceNumber);
+        return this;
+    }
+
+    /// <summary>
+    /// In a format-version 3 table, keeps the <see cref="DataFile.FirstRowId"/> each data file added carries instead of
+    /// giving its rows new ids, so that rows keep the <c>_row_id</c> they have (a file listed again under its own
+    /// location, or rows a converter carries from another format). A file without one takes new ids as usual. The
+    /// table's <c>next-row-id</c> moves past every id kept; the caller answers for no two live files sharing one.
+    /// </summary>
+    public RewriteFiles KeepRowIds()
+    {
+        SetKeepRowIds();
         return this;
     }
 
@@ -126,17 +182,15 @@ public sealed class RewriteFiles : SnapshotProducer
 
     private protected override void ValidateInputs()
     {
-        // Java's validateReplacedAndAddedFiles, for data files.
+        // Java's validateReplacedAndAddedFiles.
         if (_removed.Count == 0)
-            throw new InvalidOperationException("Files to delete cannot be empty: a rewrite replaces at least one data file.");
-    }
-
-    private static void ThrowIfNotData(DataFile file)
-    {
-        if (file.Content != FileContent.Data)
-            throw new ArgumentException(
-                $"Cannot rewrite '{file.FilePath}': it is a {file.Content} file, and only data files can be rewritten.",
-                nameof(file));
+            throw new InvalidOperationException("Files to delete cannot be empty: a rewrite replaces at least one file.");
+        if (_added.Count > 0 && !_removed.Any(f => f.Content == FileContent.Data))
+            throw new InvalidOperationException(
+                "Data files to add must be empty because there's no data file to be rewritten.");
+        if (_addedDeletes.Count > 0 && _removed.All(f => f.Content == FileContent.Data))
+            throw new InvalidOperationException(
+                "Delete files to add must be empty because there's no delete file to be rewritten.");
     }
 
     /// <summary>Java's <c>BaseRewriteFiles.validate</c>: no new delete file may apply to a replaced data file.</summary>

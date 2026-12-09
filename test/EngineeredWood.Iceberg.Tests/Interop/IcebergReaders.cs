@@ -44,10 +44,11 @@ internal sealed class IcebergReader
     /// Spark reading a table BY PATH, through Iceberg's HadoopTables, which finds the current metadata file through
     /// <c>version-hint.text</c> (<see cref="IcebergSpark.ScanPath"/>). So a table read this way must be in the
     /// Hadoop layout, <c>&lt;table&gt;/metadata/vN.metadata.json</c>, and its version hint must name the metadata
-    /// file given. Lineage columns are not selected.
+    /// file given. With lineage, the v3 metadata columns <c>_row_id</c> and <c>_last_updated_sequence_number</c> too.
     /// </summary>
     public static readonly IcebergReader SparkByPath = new(
-        "spark", IcebergSpark.Require, (md, _, filter) => IcebergSpark.ScanPath(md, filter), readsRowLineage: false, filters: true);
+        "spark", IcebergSpark.Require, (md, lineage, filter) => IcebergSpark.ScanPath(md, filter, rowLineage: lineage),
+        readsRowLineage: true, filters: true);
 
     public static IcebergReader Named(string name) => name switch
     {

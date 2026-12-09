@@ -19,7 +19,8 @@ namespace EngineeredWood.Iceberg.Tests.Lineage;
 ///   <item>Every data manifest of a new v3 snapshot has a <c>first_row_id</c>. Those assigned by this commit lie inside
 ///     the snapshot's range and do not overlap.</item>
 ///   <item>Every live data file of a new v3 snapshot resolves a row id, and no two files' id ranges overlap.</item>
-///   <item>A file live in both the parent and the new snapshot keeps its row id, so its rows keep their <c>_row_id</c>.</item>
+///   <item>A file live in both the parent and the new snapshot keeps its row id, so its rows keep their <c>_row_id</c>,
+///     unless the new snapshot removed it and added it again (a rewrite listing it anew), which may give it new ids.</item>
 ///   <item>Manifests written by the commit have the table's format version in their header.</item>
 ///   <item>The format version never goes down, and no commit adds a reserved property (such as <c>format-version</c>).</item>
 /// </list>
@@ -93,7 +94,8 @@ internal static class LineageValidator
             foreach (var m in await ManifestIO.ReadManifestListAsync(fs, parent.ManifestList).ConfigureAwait(false))
                 parentFirstRowIds[m.ManifestPath] = m.FirstRowId;
         }
-        var files = await LiveDataFilesAsync(fs, table, snapshot, problems, parentFirstRowIds).ConfigureAwait(false);
+        var addedHere = new HashSet<string>(StringComparer.Ordinal);
+        var files = await LiveDataFilesAsync(fs, table, snapshot, problems, parentFirstRowIds, addedHere).ConfigureAwait(false);
 
         if (!v3)
         {
@@ -119,9 +121,11 @@ internal static class LineageValidator
         // Carried-over files keep their row ids.
         if (parent is not null)
         {
-            var before = await LiveDataFilesAsync(fs, table, parent, problems, parentFirstRowIds: null).ConfigureAwait(false);
+            var before = await LiveDataFilesAsync(fs, table, parent, problems, parentFirstRowIds: null, addedBy: null).ConfigureAwait(false);
             foreach (var (path, file) in files)
             {
+                if (addedHere.Contains(path))
+                    continue;
                 if (before.TryGetValue(path, out var old) && old.FirstRowId is { } oldId && file.FirstRowId != oldId)
                     problems.Add($"snapshot {snapshot.SnapshotId}: carried-over file '{path}' changed row id from {oldId} " +
                                  $"to {file.FirstRowId?.ToString() ?? "null"}, so its rows' _row_id changed");
@@ -137,7 +141,7 @@ internal static class LineageValidator
     /// (the snapshot being validated), its manifests are checked too.</summary>
     private static async Task<Dictionary<string, DataFile>> LiveDataFilesAsync(
         ITableFileSystem fs, TableMetadata table, Snapshot snapshot, List<string> problems,
-        IReadOnlyDictionary<string, long?>? parentFirstRowIds)
+        IReadOnlyDictionary<string, long?>? parentFirstRowIds, HashSet<string>? addedBy)
     {
         bool checkWrittenManifests = parentFirstRowIds is not null;
         var result = new Dictionary<string, DataFile>(StringComparer.Ordinal);
@@ -176,7 +180,11 @@ internal static class LineageValidator
             foreach (var entry in ManifestCodec.Inherit(decoded, manifest))
             {
                 if (entry.Status != ManifestEntryStatus.Deleted && entry.DataFile.Content == FileContent.Data)
+                {
                     result[entry.DataFile.FilePath] = entry.DataFile;
+                    if (entry.Status == ManifestEntryStatus.Added && entry.SnapshotId == snapshot.SnapshotId)
+                        addedBy?.Add(entry.DataFile.FilePath);
+                }
             }
         }
 
