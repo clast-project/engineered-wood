@@ -525,7 +525,7 @@ public sealed class UniFormReaderInteropTests : IDisposable
 
         await Corpus.DeltaSparkCorpus.For(version).ConvertWithEwAsync(tableName, _root);
         await using var table = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions());
-        if (table.CurrentSnapshot.Metadata.Configuration.TryGetValue(Delta.IcebergCompat.EnableV3Key, out string? v3) && v3 == "true")
+        if (Delta.IcebergCompat.GetVersion(table.CurrentSnapshot.Metadata.Configuration) == Delta.IcebergCompatVersion.V3)
             await AssertReadsAsDeltaV3Async(reader, table, []);
         else
             await AssertReadsAsDeltaAsync(reader, table, []);
