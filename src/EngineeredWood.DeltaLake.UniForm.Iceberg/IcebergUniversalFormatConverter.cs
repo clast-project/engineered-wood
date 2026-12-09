@@ -151,8 +151,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (compat == Delta.IcebergCompatVersion.None)
         {
             throw new InvalidOperationException(
-                "UniForm for Iceberg needs IcebergCompatV1, V2 or V3 ('delta.enableIcebergCompatV2'), which keeps the " +
-                "data files readable as Iceberg's; this table enables none.");
+                "UniForm for Iceberg needs IcebergCompatV1, V2 or V3 ('delta.enableIcebergCompatV1', " +
+                "'delta.enableIcebergCompatV2' or 'delta.enableIcebergCompatV3'), which keeps the data files readable " +
+                "as Iceberg's; this table enables none.");
         }
         int formatVersion = compat >= Delta.IcebergCompatVersion.V3 ? 3 : 2;
 
@@ -171,7 +172,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             try
             {
                 await _tables.CreateTableAsync(
-                    CreateMetadata(tableId, target.Schema, target.PartitionColumns, properties, formatVersion), cancellationToken)
+                    CreateMetadata(tableId, target, properties, formatVersion), cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (Ice.TableAlreadyExistsException)
@@ -469,6 +470,14 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         AddFile add, string path, IcebergSchemaConversion schema, Ice.PartitionSpec spec,
         IReadOnlyList<string> partitionColumns, bool lineage, CancellationToken cancellationToken)
     {
+        // Iceberg has deletion vectors from format version 3 (IcebergCompatV3), and IcebergCompatV1 and V2 forbid them;
+        // converted below it, the rows the vector deletes would come back.
+        if (add.DeletionVector is not null && !lineage)
+        {
+            throw new NotSupportedException(
+                $"Data file '{add.Path}' has a deletion vector, which an Iceberg table below format version 3 cannot " +
+                "hold: deletion vectors convert with IcebergCompatV3, and IcebergCompatV1 and V2 forbid them.");
+        }
         var file = await IcebergDataFileConversion.ConvertAsync(
             add, path, schema, spec, partitionColumns, _tables.Resolver, cancellationToken).ConfigureAwait(false);
         return lineage
@@ -824,17 +833,14 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     // ── Creation ──
 
     private Ice.TableMetadata CreateMetadata(
-        Guid tableId,
-        IcebergSchemaConversion schema,
-        IReadOnlyList<string> partitionColumns,
-        IReadOnlyDictionary<string, string> properties,
-        int formatVersion)
+        Guid tableId, Target target, IReadOnlyDictionary<string, string> properties, int formatVersion)
     {
+        var (schema, partitionColumns) = (target.Schema, target.PartitionColumns);
         // Created without delta-version: the first conversion's commit sets it, with the snapshot.
         var initial = properties.Where(p => p.Key != DeltaVersionProperty)
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         var spec = PartitionSpec(current: null, schema, partitionColumns);
-        return new Ice.TableCommit(
+        var created = new Ice.TableCommit(
             [new Ice.TableRequirement.AssertCreate()],
             [
                 new Ice.TableUpdate.AssignUuid(tableId.ToString("D")),
@@ -848,6 +854,12 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 new Ice.TableUpdate.SetLocation(_location.ToString()),
                 new Ice.TableUpdate.SetProperties(initial),
             ]).Apply(null);
+        // Past every row id Delta has given out, from the start: another Iceberg writer may append before the first
+        // conversion's snapshot lands.
+        return created.NextRowId is not null
+            && RowTrackingConfig.TryReadHighWaterMark(target.Snapshot.DomainMetadata) is { } highWaterMark
+            ? created with { NextRowId = checked(highWaterMark + 1) }
+            : created;
     }
 
     // ── Schema ──

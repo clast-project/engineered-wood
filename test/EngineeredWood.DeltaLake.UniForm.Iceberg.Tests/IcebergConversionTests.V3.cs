@@ -380,4 +380,49 @@ public sealed partial class IcebergConversionTests
             await AssertConvertedV3Async(table, failures);
         }
     }
+
+    [Fact]
+    public async Task AV3IcebergTable_IsCreated_WithItsNextRowIdPastTheHighWaterMark()
+    {
+        var (converter, _) = Replaying();
+        converter.On = false;
+        var (table, failures) = await CreateV3Async(converter);
+        await using (table)
+        {
+            await table.WriteAsync([Ids(0, 10)]);                                                       // row ids 0-9
+            converter.On = true;
+            failures.Clear();
+            await table.WriteAsync([Ids(100, 5)]);                                                      // row ids 10-14
+            await AssertConvertedV3Async(table, failures);
+
+            // The table as created, before the conversion's snapshot.
+            var created = (await IcebergAsync()).Metadata.MetadataLog[0].MetadataFile;
+            var resolved = _resolver.Resolve(created);
+            using var json = System.Text.Json.JsonDocument.Parse(await resolved.FileSystem.ReadAllBytesAsync(resolved.Path));
+            Assert.False(json.RootElement.TryGetProperty("current-snapshot-id", out var current)
+                && current.ValueKind == System.Text.Json.JsonValueKind.Number);
+            Assert.Equal(15, json.RootElement.GetProperty("next-row-id").GetInt64());
+        }
+    }
+
+    [Fact]
+    public async Task ADeletionVector_InAnIcebergCompatV2Table_IsRefused_NotConvertedWithoutIt()
+    {
+        var (table, failures) = await CreateAsync();
+        await using (table)
+        {
+            await table.WriteAsync([Ids(0, 10)]);
+            await AssertConvertedAsync(table, failures);
+            var add = table.CurrentSnapshot.ActiveFiles.Values.Single();
+            var dv = await new DeletionVectorWriter(_fs).CreateAsync([1L, 2]);
+            await StageAsync(table, "DELETE",
+                new RemoveFile { Path = add.Path, DeletionTimestamp = 1, DataChange = true, Size = add.Size },
+                add with { DeletionVector = dv, DataChange = true });
+
+            var failure = Assert.Single(failures);
+            Assert.IsType<NotSupportedException>(failure.Exception);
+            Assert.Contains("deletion vector", failure.Exception.Message);
+            Assert.Equal("1", (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
+        }
+    }
 }
