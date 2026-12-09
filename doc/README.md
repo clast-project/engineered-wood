@@ -9,6 +9,7 @@ These describe current behaviour.
 | [known-issues.md](known-issues.md) | Known gaps and interop caveats, per package |
 | [embedding-host-guide.md](embedding-host-guide.md) | Using the Delta log layer from a host engine that brings its own data plane |
 | [delta-concurrency.md](delta-concurrency.md) | Delta optimistic concurrency: conflicts, retries, rebase |
+| [delta-uniform-iceberg.md](delta-uniform-iceberg.md) | Delta UniForm for Iceberg: enabling it, registering the converter, failures, snapshot expiry, differences from delta-spark |
 | [running-tests.md](running-tests.md) | Running the test suites and the interop tiers (PySpark, delta-rs, DuckDB, cloud emulators) |
 | [releasing.md](releasing.md) | Cutting a release: the API compatibility check, tagging, trusted publishing |
 | [lance.md](lance.md) | Lance format, type and encoding coverage |

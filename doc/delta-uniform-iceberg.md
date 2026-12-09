@@ -1,0 +1,201 @@
+# Delta UniForm for Iceberg
+
+A Delta table with UniForm for Iceberg also carries Iceberg metadata, so Iceberg readers (Spark, pyiceberg, DuckDB,
+iceberg-go, Trino, ...) can read it as an Iceberg table. The data files are shared: the Delta writer writes them
+once, and the Iceberg metadata names the same files.
+
+EngineeredWood generates that metadata with `IcebergUniversalFormatConverter`, in the
+`EngineeredWood.DeltaLake.UniForm.Iceberg` package. It runs after each Delta commit and brings the Iceberg table up
+to that commit. delta-spark does the same job with its `delta-iceberg` module. The two converters produce
+equivalent tables, and each can carry on from metadata the other wrote. The differences are listed
+[below](#differences-from-delta-spark).
+
+The gaps that remain are in [known-issues.md](known-issues.md#delta-lake), under *UniForm for Iceberg*.
+
+## Enabling UniForm
+
+UniForm is two table properties:
+
+| Property | Value |
+|---|---|
+| `delta.universalFormat.enabledFormats` | `iceberg` |
+| one of `delta.enableIcebergCompatV1`, `delta.enableIcebergCompatV2`, `delta.enableIcebergCompatV3` | `true` |
+
+IcebergCompat keeps the data files readable as Iceberg's: column mapping, field ids in the Parquet files, partition
+values written into the files, and (V1) no deletion vectors. Choose a version as follows:
+
+- **V2** is the usual choice. It produces an Iceberg format-version 2 table, and the table may use deletion
+  vectors.
+- **V3** produces an Iceberg format-version 3 table. Delta's row tracking (`delta.enableRowTracking`) becomes
+  Iceberg's row lineage (`_row_id`, `_last_updated_sequence_number`), and deletion vectors become Iceberg deletion
+  vectors. Readers need Iceberg v3 support.
+- **V1** is accepted for tables delta-spark created with it.
+
+Set the properties when you create the table. `CreateAsync` turns on `name` column mapping, and for V3 row tracking,
+when you leave them out, as delta-spark does:
+
+```csharp
+using EngineeredWood.DeltaLake.Log;
+using EngineeredWood.DeltaLake.Table;
+using EngineeredWood.DeltaLake.UniForm.Iceberg;
+using EngineeredWood.IO;
+using EngineeredWood.IO.Local;
+
+var fs = new LocalTableFileSystem(@"C:\data\events");
+var resolver = new StorageResolver().Register(fs);
+
+var converter = new IcebergUniversalFormatConverter(resolver, fs.Location.ToString());
+var options = new DeltaTableOptions
+{
+    UniversalFormatConverters = [converter],
+    OnPostCommitMaintenanceFailure = failure => logger.LogWarning(
+        failure.Exception, "{Step} failed after version {Version}", failure.Step, failure.Version),
+};
+
+await using var table = await DeltaTable.CreateAsync(fs, schema, options, configuration: new Dictionary<string, string>
+{
+    ["delta.universalFormat.enabledFormats"] = "iceberg",
+    ["delta.enableIcebergCompatV2"] = "true",
+});
+```
+
+EngineeredWood has no call yet that changes an existing table's properties. To turn UniForm on for a table that
+already exists, set the properties with delta-spark (`ALTER TABLE ... SET TBLPROPERTIES`), or replace the table
+with `CreateOrReplaceAsync`. Then open it with a converter registered. The first conversion lists every data file
+the table has (`IcebergFullConversionReason.NotYetConverted`).
+
+## Registering the converter
+
+A converter is registered per table handle, in `DeltaTableOptions.UniversalFormatConverters`. Register it everywhere
+you open the table for writing, with `OpenAsync`, `CreateAsync` or `CreateOrReplaceAsync`:
+
+- A commit to a table whose `enabledFormats` names a format that no registered converter covers is **refused**
+  (`DELTA_UNIVERSAL_FORMAT_NOT_MAINTAINED`). Otherwise the other format would silently fall behind.
+  `DeltaTableOptions.AllowWritesWithoutUniversalFormatConversion = true` allows such writes.
+- Reads, checkpoints and VACUUM do not need a converter.
+- Only one converter per format may be registered.
+
+`IcebergUniversalFormatConverter(resolver, tableLocation, options)`:
+
+- **`resolver`** reaches the table's location. The converter writes the Iceberg metadata there, and reads it back
+  on the next conversion.
+- **`tableLocation`** is the table's root as an absolute location: `file:/...`, `s3://...`, `abfss://...`.
+  Iceberg records every file by absolute location, so give the location readers will use. It is written as
+  given. When delta-spark also converts the table (see [below](#working-alongside-delta-spark)), spell it the way
+  delta-spark does.
+- **`IcebergConversionOptions.MaxPendingCommits`** (default 100, delta-spark's default) is the most commits a
+  conversion replays one by one. Past it, the conversion brings the table up to date in a single snapshot.
+- **`IcebergConversionOptions.OnConverted`** is told what each conversion did (see below).
+
+The Iceberg table lives under `<table>/metadata/` in the Hadoop layout: `v<N>.metadata.json` plus
+`version-hint.text`. Read it by path:
+
+| Reader | How |
+|---|---|
+| Spark | `spark.read.format("iceberg").load("<table>")` (Iceberg's `HadoopTables`) |
+| pyiceberg | `StaticTable.from_metadata("<table>/metadata/v<N>.metadata.json")` |
+| DuckDB | `iceberg_scan('<table>/metadata/v<N>.metadata.json')` |
+| EngineeredWood | `new FileSystemTables(resolver).LoadTableAsync("<table>")` |
+
+## When conversion fails, and how to tell what it did
+
+Conversion runs synchronously after the Delta commit is durable, on every write path: appends, DML, compaction,
+schema changes. A failed conversion **does not fail the write**:
+
+- The exception goes to `DeltaTableOptions.OnPostCommitMaintenanceFailure`, as a `PostCommitMaintenanceFailure`
+  with `Step = UniversalFormatConversion`, `Format = "iceberg"`, the Delta `Version`, and the `Exception`. Keep
+  the listener synchronous: an `async` lambda is `async void`, and what it throws is lost.
+- Iceberg readers keep seeing the last version that converted.
+- The next commit's conversion catches up, replaying every commit since that version.
+
+What a conversion refuses, and why:
+
+- **A table with no IcebergCompat version enabled.** IcebergCompat keeps the data files readable as Iceberg's.
+- **A Delta table id that is not a UUID.** The id becomes the Iceberg `table-uuid`.
+- **An Iceberg table at the location that no conversion wrote** (it has no `delta-version` property). It is
+  left alone.
+- **`history.expire.max-snapshot-age-ms` set longer than Delta keeps files** (see
+  [snapshot expiry](#snapshot-expiry)).
+- **A partition column renamed, then its old name given to another column.** Iceberg refuses the schema.
+
+`IcebergConversionOptions.OnConverted` gets an `IcebergConversionResult` after each conversion that commits, or
+finds its version already converted:
+
+| Member | Meaning |
+|---|---|
+| `FromVersion`, `ToVersion` | The Delta version the Iceberg table was at (null if never converted), and the version it is at now |
+| `Mode` | `Incremental`: each commit became its own Iceberg snapshot (a commit that changes no data file adds none). `Full`: one snapshot from a diff of the files. `AlreadyConverted`: another writer's conversion got there first |
+| `FullConversionReason` | Why the conversion was `Full` (below), or `None` |
+| `SnapshotsAdded` | The Iceberg snapshots committed |
+| `SnapshotsExpired` | The snapshots expired after an OPTIMIZE |
+
+The `FullConversionReason` values:
+
+| Value | When |
+|---|---|
+| `NotYetConverted` | The Iceberg table was just created, or has no `delta-version` |
+| `TooManyPendingCommits` | More commits are pending than `MaxPendingCommits` |
+| `CommitsMissing` | A commit to replay, or the table at the last converted version, is gone (log cleanup). delta-spark fails the conversion here instead |
+| `UniversalFormatEnabled` | UniForm or IcebergCompat was off at some commit in between |
+| `RowTrackingEnabled` | Row tracking was turned on for a V3 table whose Iceberg table predates format version 3 |
+| `ReplayDiverged` | The Iceberg table's files are not the ones the last conversion left: another writer changed them |
+
+A `Full` conversion is correct, only coarser: the Iceberg history shows one snapshot where Delta has several
+commits. Frequent `ReplayDiverged` means something other than a converter is writing to the Iceberg table.
+
+## Snapshot expiry
+
+Snapshots are expired as delta-spark expires them:
+
+- **When:** only in the conversion of an `OPTIMIZE` (`CompactAsync`), inside the same Iceberg commit.
+- **What expires:** snapshots older than `history.expire.max-snapshot-age-ms` (default 5 days). The newest
+  `history.expire.min-snapshots-to-keep` (default 1) are always kept.
+- **What is deleted:** once the commit has landed, only the unreferenced files under `<table>/metadata/`. These
+  are manifest lists, manifests, and the Puffin files deletion vectors were copied into.
+  - Data files belong to Delta, and VACUUM deletes them.
+  - Old `metadata.json` files are kept.
+  - Nothing is deleted when `write.metadata.path` moves the metadata elsewhere.
+
+`history.expire.max-snapshot-age-ms` follows Delta's retention:
+
+- **Default:** it is set to the shorter of `delta.logRetentionDuration` and `delta.deletedFileRetentionDuration`,
+  counting only those the table sets, when that is under 5 days.
+- **Overriding:** you can set it yourself with `delta.universalformat.config.iceberg.history.expire.max-snapshot-age-ms`.
+  A value longer than the shorter of the two retentions (defaults 30 days and 7 days) is refused. Otherwise Iceberg
+  would keep snapshots whose data files VACUUM has already deleted.
+
+Any other Iceberg property can be set the same way: `delta.universalformat.config.iceberg.<key>` becomes `<key>`.
+
+## Differences from delta-spark
+
+| | delta-spark (`delta-iceberg` 4.3 / 4.4) | EngineeredWood |
+|---|---|---|
+| **Catalog pointer** | Only Unity Catalog records where the metadata is. Without it, every commit rebuilds the Iceberg table from scratch into a new `metadata/00000-<uuid>.metadata.json` that nothing points at, with no history and no `version-hint.text` | No catalog. Writes `metadata/v<N>.metadata.json` and `version-hint.text`, which every reader can load by path. Register the table in a catalog yourself if you want one |
+| **When it converts** | Before the Delta commit (4.3+, pre-commit), so a failed conversion fails the write | After the Delta commit is durable. A failed conversion is reported, and the next commit catches up. Iceberg readers can briefly lag Delta |
+| **Deletion vectors** (V3) | Lists the Delta `.bin` file in place. pyiceberg refuses it, and inline vectors are refused | Copies each vector into a real Puffin deletion-vector file under `metadata/`, which every v3 reader reads |
+| **Snapshot ids** | Random | The `version + table-id hash` delta-spark's generator defines. Sequence numbers are the Delta versions |
+| **Metrics** | 4.4.1: as below. 4.3.1: record counts only, no null counts or bounds | Adds BIGINT bounds, raises a timestamp maximum by 999 µs (Delta truncates to milliseconds), drops NaN bounds, widens a zero bound to cover both zeros, writes no null count under a list's or map's own field id |
+| **Files with no row count in the log** | Refused ("Record count is required") | The count is read from the Parquet footer |
+| **Commits that are gone** | The conversion fails | Converts in one snapshot (`CommitsMissing`) |
+| **Name mapping** | Logical names | Logical and physical names, so files written before column mapping still read after a rename |
+| **`delta-timestamp`** | `-1` without in-commit timestamps | The in-commit or `commitInfo` timestamp |
+| **CTAS, then any write** (V3, 4.4.1) | Every later conversion fails ("Invalid minimum data sequence number: -1") | Converts |
+| **OPTIMIZE** (V3, 4.4.1) | Fails ("Invalid snapshot with sequence number ...") | Converts, and expires snapshots |
+
+## Working alongside delta-spark
+
+EngineeredWood and delta-spark can write the same UniForm table, each converting its own commits on top of the
+other's metadata. The nightly lane (`UniFormDeltaSparkInteropTests`) checks this with delta-spark 4.3.1: the two
+writers take turns with appends, DELETE, UPDATE, MERGE and OPTIMIZE, and Spark's Iceberg reader reads every
+conversion. Two things to get right:
+
+- **Spell the location as delta-spark does.** Iceberg removes a file by the text of its path. delta-spark names
+  local files `file:/C:/x` or `file:/tmp/x`, and S3 files `s3a://`. Measured with delta-spark 4.3.1: when EW's
+  metadata named the files `file:///C:/x`, delta-spark's DELETE removed nothing, and Iceberg listed the rewritten
+  file twice. Register the converter with the same spelling delta-spark uses.
+- **delta-spark carries on only from what its catalog points at.** It reads the last converted version and metadata
+  file from the catalog (`deltaUniformIceberg.convertedDeltaVersion` and `.metadataLocation`), never from
+  `version-hint.text`. Without Unity Catalog nothing records them, so each delta-spark commit writes an orphan
+  rebuild that readers by path never see. That is harmless: EW's metadata is left as it was, and EW's next
+  conversion replays delta-spark's commits. The nightly lane points delta-spark's session catalog at EW's metadata
+  to test the case where a catalog does.

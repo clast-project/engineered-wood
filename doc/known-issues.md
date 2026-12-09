@@ -450,7 +450,7 @@ is deleted); `delta.enableIcebergCompatV1` / `V2` / `V3` (below);
 *Refused unless a converter is registered or the caller opts in:*
 `delta.universalFormat.enabledFormats` (UniForm). The Iceberg converter is
 `IcebergUniversalFormatConverter` in `EngineeredWood.DeltaLake.UniForm.Iceberg`
-(#1128); there is no Hudi converter
+(#1128; user guide: [delta-uniform-iceberg.md](delta-uniform-iceberg.md)); there is no Hudi converter
 ([#490](https://github.com/clast-project/engineered-wood/issues/490)).
 A host can register an `IUniversalFormatConverter` per format in
 `DeltaTableOptions.UniversalFormatConverters`; it runs after each commit, and
