@@ -308,7 +308,9 @@ To regenerate a corpus, run its generator with a JDK 17, `HADOOP_HOME` on Window
 writer's pyspark and delta-spark, fastavro, pyarrow and (on Windows) tzdata: pyspark 4.1.2 + delta-spark 4.3.1 for
 `--delta 4.3.1`, pyspark 4.2.x + delta-spark 4.4.1 for `--delta 4.4.1`. Without `--tables` it replaces the whole
 directory, so every file name changes; `--tables a,b` writes only those tables and keeps the rest byte for byte, and
-`--rows-only` rewrites `expected-rows.json` from the committed tables:
+`--rows-only` rewrites `expected-rows.json` from the committed tables. The generator puts the writer's Delta jars on
+the classpath from the Ivy cache (`~/.ivy2.5.2/jars`, or `EW_IVY_JARS_DIR`) when they are there, and resolves them
+from Maven otherwise; on Windows, resolving them in the session can hang while Spark copies them to its executor:
 
 ```
 cd test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests

@@ -79,6 +79,22 @@ spark = None
 writer = None  # The WRITERS entry being generated.
 
 
+def local_jars():
+    """The writer's Delta jars from this machine's Ivy cache, or None. On the driver's classpath they need no
+    fetching: with spark.jars.packages the local executor fetches each jar from the driver's file server, and on
+    Windows that fetch can hang for good (NettyRpcEnv$FileDownloadChannel; seen 12-09)."""
+    names = []
+    for package in writer["packages"].split(","):
+        group, artifact, version = package.split(":")
+        names.append(f"{group}_{artifact}-{version}.jar")
+        if artifact.startswith("delta-spark"):
+            names.append(f"{group}_delta-storage-{version}.jar")
+    for ivy in (os.environ.get("EW_IVY_JARS_DIR"), os.path.expanduser("~/.ivy2.5.2/jars"), os.path.expanduser("~/.ivy2/jars")):
+        if ivy and all(os.path.isfile(os.path.join(ivy, n)) for n in names):
+            return [os.path.join(ivy, n) for n in names]
+    return None
+
+
 def session(scratch):
     from pyspark.sql import SparkSession
 
@@ -89,13 +105,14 @@ def session(scratch):
     if hadoop_home:
         # winutils.exe and hadoop.dll must be on PATH, or every CREATE TABLE fails in NativeIO$Windows.access0.
         os.environ["PATH"] = os.path.join(hadoop_home, "bin") + os.pathsep + os.environ["PATH"]
-    builder = (
-        SparkSession.builder.master("local[1]")
-        .appName("ew-uniform-corpus")
-        .config("spark.jars.packages", writer["packages"])
-    )
-    if writer.get("excludes"):
-        builder = builder.config("spark.jars.excludes", writer["excludes"])
+    builder = SparkSession.builder.master("local[1]").appName("ew-uniform-corpus")
+    jars = local_jars()
+    if jars:
+        builder = builder.config("spark.driver.extraClassPath", os.pathsep.join(jars))
+    else:
+        builder = builder.config("spark.jars.packages", writer["packages"])
+        if writer.get("excludes"):
+            builder = builder.config("spark.jars.excludes", writer["excludes"])
     for key, value in writer.get("confs", {}).items():
         builder = builder.config(key, value)
     return (
@@ -406,7 +423,8 @@ def last_delta_version(table_dir):
 
 
 def prune_metadata(table_dir):
-    """Keeps the metadata file of the last Delta version and the Avro files its current snapshot reaches; returns
+    """Keeps the metadata file of the last Delta version and the Avro files its snapshots reach, every snapshot it
+    keeps and not only the current one (a V3 conversion replays several commits into several snapshots); returns
     its name and Delta version."""
     import fastavro
 
@@ -423,9 +441,7 @@ def prune_metadata(table_dir):
     kept_file, md = candidates[0]
 
     keep = {os.path.normcase(kept_file)}
-    current = md.get("current-snapshot-id")
-    snapshot = next((s for s in md.get("snapshots", []) if s["snapshot-id"] == current), None)
-    if snapshot is not None:
+    for snapshot in md.get("snapshots", []):
         manifest_list = local_path(snapshot["manifest-list"])
         keep.add(os.path.normcase(manifest_list))
         with open(manifest_list, "rb") as fh:

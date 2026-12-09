@@ -54,6 +54,18 @@ public sealed class DeltaSparkCorpusRowsTests : IDisposable
         await AssertRowsAsync(corpus, table, corpus.DeltaSparkMetadata(table), corpus.Resolver);
     }
 
+    /// <summary>Every snapshot delta-spark's metadata keeps, not only the current one, can be planned: the corpus holds
+    /// its manifest list and manifests (a V3 conversion replays several commits into several snapshots).</summary>
+    [Theory]
+    [MemberData(nameof(DeltaSparkCorpus.ConvertedTables), MemberType = typeof(DeltaSparkCorpus))]
+    public async Task EverySnapshotDeltaSparkKept_IsInTheCorpus(string version, string table)
+    {
+        var corpus = DeltaSparkCorpus.For(version);
+        var metadata = corpus.DeltaSparkMetadata(table);
+        foreach (var snapshot in metadata.Snapshots)
+            await new IceExpressions.TableScan(metadata, corpus.Resolver).UseSnapshot(snapshot.SnapshotId).PlanFilesAsync();
+    }
+
     /// <summary>The corpus holds what the tests above are meant to cover: V3 tables with row lineage, one with deletion
     /// vectors, in the corpus that can write them.</summary>
     [Fact]
