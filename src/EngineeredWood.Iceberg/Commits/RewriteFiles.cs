@@ -20,7 +20,10 @@ namespace EngineeredWood.Iceberg;
 /// snapshot's sequence number.</para>
 ///
 /// <para>Delete files can be rewritten too, as in Java: position deletes merged into a deletion vector, or a data file's
-/// deletion vector listed again with the file. A data file's deletion vector leaves the table with it, unless the
+/// deletion vector listed again with the file. The delete files a rewrite adds must delete exactly the rows of those it
+/// deletes: as in Java, other writers' conflict checks do not read <c>replace</c> snapshots for new delete files, so
+/// rows must be deleted with <see cref="RowDelta"/>, <see cref="OverwriteFiles"/> or <see cref="DeleteFiles"/>. A data
+/// file's deletion vector leaves the table with it, unless the
 /// rewrite adds one for its replacement. As Java requires, a rewrite that adds data files must delete one, and one that
 /// adds delete files must delete one. A new data file can keep an older data sequence number
 /// (<see cref="AddFile(DataFile, long)"/>), so that delete files committed since still apply to it.</para>
