@@ -69,7 +69,7 @@ def _spark():
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
             .config("spark.sql.warehouse.dir", warehouse)
-            .config("spark.driver.extraJavaOptions", f"-Dderby.system.home={os.path.join(_scratch, 'derby')}")
+            .config("spark.driver.extraJavaOptions", f"-Dderby.system.home={_java_option_path(os.path.join(_scratch, 'derby'))}")
             .config("spark.sql.session.timeZone", "UTC")
             .config("spark.sql.shuffle.partitions", "1")
             .config("spark.default.parallelism", "1")
@@ -183,9 +183,18 @@ def cmd_write(args):
     return {"results": results}
 
 
+def _java_option_path(path):
+    """`path` as one value inside spark.driver.extraJavaOptions, which Spark splits as a shell would: quoted, so a
+    space does not end it, with forward slashes, which the splitting does not eat as escapes."""
+    return '"' + path.replace("\\", "/") + '"'
+
+
 def cmd_forget(args):
-    """Drops `name` from the session catalog; the table's files stay."""
-    spark = _spark()
+    """Drops `name` from the session catalog; the table's files stay. Without a session there is no catalog entry to
+    drop, and none is started for it."""
+    if _session is None:
+        return {}
+    spark = _session
     ident = spark._jvm.org.apache.spark.sql.catalyst.TableIdentifier.apply(args["name"])
     spark._jsparkSession.sessionState().catalog().dropTable(ident, True, False)
     return {}

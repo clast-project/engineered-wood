@@ -47,6 +47,10 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
     private readonly StorageResolver _resolver;
     private readonly string _location;
     private readonly string _name = "t_" + Guid.NewGuid().ToString("N").Substring(0, 12);
+
+    // Whether delta-spark's session catalog holds the table: a skipped test never starts delta-spark, and must not
+    // start it to drop a table it never registered.
+    private bool _registered;
     private readonly List<IcebergConversionResult> _conversions = [];
     private readonly List<PostCommitMaintenanceFailure> _failures = [];
 
@@ -60,7 +64,10 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
 
     public void Dispose()
     {
-        try { DeltaSparkUniForm.Forget(_name); } catch (Exception) { }
+        if (_registered)
+        {
+            try { DeltaSparkUniForm.Forget(_name); } catch (Exception) { }
+        }
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
@@ -131,6 +138,7 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
     {
         var iceberg = await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location);
         long converted = await EwsConvertedVersionAsync();
+        _registered = true;
         var steps = DeltaSparkUniForm.Write(_root, _name, statements, converted, iceberg.MetadataLocation);
         Assert.Equal(statements.Length, steps.Count);
         await table.RefreshAsync();
