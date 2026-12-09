@@ -140,7 +140,9 @@ jobs:
       # catalog holds is read, the delta-spark corpus tables among them. Their pyiceberg, DuckDB and iceberg-go cases run
       # per commit in ci.yml. Then EW and delta-spark 4.3.1 (with its own UniForm converter, io.delta:delta-iceberg)
       # take turns writing one table, and Spark reads each one's conversion (#1131). Runs even when a step above failed:
-      # it tests another library.
+      # it tests another library. The reader cases are selected by their quoted "spark" argument (%22 is the quote,
+      # which MSBuild refuses raw in a filter): a bare spark also matches the other readers' cases of
+      # ADeltaSparkTable_ConvertedByEw_ReadsAsTheDeltaTable.
       - name: UniForm Spark reader tests
         if: ${{ !cancelled() }}
         env:
@@ -148,7 +150,7 @@ jobs:
         run: |
           dotnet test test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj \
             -f net10.0 --no-build --configuration Release \
-            --filter "(FullyQualifiedName~UniFormReaderInteropTests&DisplayName~spark)|FullyQualifiedName~UniFormDeltaSparkInteropTests" \
+            --filter "(FullyQualifiedName~UniFormReaderInteropTests&DisplayName~%22spark%22)|FullyQualifiedName~UniFormDeltaSparkInteropTests" \
             --logger "trx;LogFileName=uniform-spark-results.trx"
 
       - name: Upload test results
