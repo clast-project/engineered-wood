@@ -249,7 +249,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (from >= snapshot.Version)
             throw new AlreadyConvertedException(from);
 
-        var listed = await ListedDataFilesAsync(current, cancellationToken).ConfigureAwait(false);
+        var listed = await ListedFilesAsync(current, cancellationToken).ConfigureAwait(false);
         var (replay, reason) = await PlanReplayAsync(current, from, listed, conversion, cancellationToken)
             .ConfigureAwait(false);
 
@@ -269,9 +269,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// added, and the other way round.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ConvertFullAsync(
-        Ice.TableMetadata current, Guid uuid, HashSet<string> listed, Conversion conversion,
+        Ice.TableMetadata current, Guid uuid, Listed listedFiles, Conversion conversion,
         CancellationToken cancellationToken)
     {
+        var listed = listedFiles.DataFiles;
         var target = conversion.Target;
         var snapshot = target.Snapshot;
 
@@ -291,11 +292,13 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         }
         var removed = listed.Where(path => !wanted.ContainsKey(path)).ToList();
 
-        if (added.Count == 0 && removed.Count == 0)
+        var deletes = listedFiles.DeleteFiles;
+        if (added.Count == 0 && removed.Count == 0 && deletes.Count == 0)
             return (metadata, 0);
 
-        var producer = removed.Count == 0
-            ? Producer(IcebergCommitOperation.Append, added, removed, metadata)
+        // Delete files another writer committed would delete rows Delta has; only a row delta removes them.
+        var producer = deletes.Count > 0 ? Mending(added, removed, deletes)
+            : removed.Count == 0 ? Producer(IcebergCommitOperation.Append, added, removed, metadata)
             : Producer(IcebergCommitOperation.Overwrite, added, removed, metadata);
         return (await CommitSnapshotAsync(producer, metadata, snapshot.Version, uuid, cancellationToken)
             .ConfigureAwait(false), 1);
@@ -351,11 +354,27 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         return (metadata, snapshots);
     }
 
+    /// <summary>A row delta that adds <paramref name="added"/> and removes <paramref name="removed"/> and every delete
+    /// file in <paramref name="deletes"/>.</summary>
+    private Ice.RowDelta Mending(
+        List<IceManifest.DataFile> added, List<string> removed, List<IceManifest.DataFile> deletes)
+    {
+        var delta = new Ice.RowDelta(_tables.Resolver);
+        foreach (var file in added)
+            delta.AddRows(file);
+        foreach (string path in removed)
+            delta.RemoveRows(Named(path));
+        foreach (var file in deletes)
+            delta.RemoveDeletes(file);
+        return delta;
+    }
+
+    private static IceManifest.DataFile Named(string path) => new() { FilePath = path, RecordCount = 0, FileSizeInBytes = 0 };
+
     private Ice.SnapshotProducer Producer(
         IcebergCommitOperation operation, List<IceManifest.DataFile> added, IReadOnlyList<string> deleted,
         Ice.TableMetadata metadata)
     {
-        static IceManifest.DataFile Named(string path) => new() { FilePath = path, RecordCount = 0, FileSizeInBytes = 0 };
         switch (operation)
         {
             case IcebergCommitOperation.Append:
@@ -432,6 +451,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 if (sequenceNumber is { } so) overwrite.UseSequenceNumber(so);
                 if (snapshotId is { } o) overwrite.UseSnapshotId(o);
                 break;
+            case Ice.RowDelta rowDelta:
+                if (sequenceNumber is { } sm) rowDelta.UseSequenceNumber(sm);
+                if (snapshotId is { } m) rowDelta.UseSnapshotId(m);
+                break;
         }
         return await producer.ApplyAsync(metadata, cancellationToken).ConfigureAwait(false);
     }
@@ -473,9 +496,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// convert in one snapshot instead.
     /// </summary>
     private async ValueTask<(Replay? Replay, IcebergFullConversionReason Reason)> PlanReplayAsync(
-        Ice.TableMetadata current, long? from, HashSet<string> listed, Conversion conversion,
+        Ice.TableMetadata current, long? from, Listed listedFiles, Conversion conversion,
         CancellationToken cancellationToken)
     {
+        var listed = listedFiles.DataFiles;
         var target = conversion.Target.Snapshot;
         if (from is not { } last)
             return (null, IcebergFullConversionReason.NotYetConverted);
@@ -530,7 +554,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         {
             return (null, IcebergFullConversionReason.CommitsMissing);
         }
-        if (!SameFiles(listed, WantedDataFiles(before)))
+        if (listedFiles.DeleteFiles.Count > 0 || !SameFiles(listed, WantedDataFiles(before)))
             return (null, IcebergFullConversionReason.ReplayDiverged);
 
         // And replayed, the commits must leave the files Delta lists now.
@@ -853,13 +877,17 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         return root.Combine(location.RelativeTo(root)).ToString();
     }
 
-    /// <summary>The data files the current Iceberg snapshot lists.</summary>
-    private async ValueTask<HashSet<string>> ListedDataFilesAsync(
-        Ice.TableMetadata metadata, CancellationToken cancellationToken)
+    /// <summary>The files the current Iceberg snapshot lists: its data files, by location, and its delete files.</summary>
+    private sealed record Listed(HashSet<string> DataFiles, List<IceManifest.DataFile> DeleteFiles);
+
+    /// <summary>The files the current Iceberg snapshot lists. A conversion writes no delete files (IcebergCompat V1 and
+    /// V2 tables have no deletion vectors), so any it finds were committed by another writer.</summary>
+    private async ValueTask<Listed> ListedFilesAsync(Ice.TableMetadata metadata, CancellationToken cancellationToken)
     {
         var files = new HashSet<string>(StringComparer.Ordinal);
+        var deletes = new List<IceManifest.DataFile>();
         if (metadata.CurrentSnapshotId is not { } currentId)
-            return files;
+            return new Listed(files, deletes);
         var snapshot = metadata.Snapshots.First(s => s.SnapshotId == currentId);
 
         var list = _tables.Resolver.Resolve(snapshot.ManifestList);
@@ -867,17 +895,19 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             .ConfigureAwait(false);
         foreach (var manifest in manifests)
         {
-            if (manifest.Content != IceManifest.ManifestContent.Data)
-                continue;
             var resolved = _tables.Resolver.Resolve(manifest.ManifestPath);
             var entries = await IceManifest.ManifestIO.ReadManifestAsync(resolved.FileSystem, resolved.Path, cancellationToken)
                 .ConfigureAwait(false);
             foreach (var entry in entries)
             {
-                if (entry.Status != IceManifest.ManifestEntryStatus.Deleted)
+                if (entry.Status == IceManifest.ManifestEntryStatus.Deleted)
+                    continue;
+                if (manifest.Content == IceManifest.ManifestContent.Data)
                     files.Add(entry.DataFile.FilePath);
+                else
+                    deletes.Add(entry.DataFile);
             }
         }
-        return files;
+        return new Listed(files, deletes);
     }
 }

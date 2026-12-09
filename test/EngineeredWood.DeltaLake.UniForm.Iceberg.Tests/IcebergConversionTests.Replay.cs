@@ -15,6 +15,7 @@ using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
 using IceData = global::EngineeredWood.Iceberg.Data;
 using IceExpressions = global::EngineeredWood.Iceberg.Expressions;
+using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 
 /// <summary>
 /// #1129: the commits since the last conversion replayed one by one, each as its own Iceberg snapshot classified as
@@ -512,6 +513,49 @@ public sealed partial class IcebergConversionTests
             var result = Assert.Single(results);
             Assert.Equal(IcebergConversionMode.Full, result.Mode);
             Assert.Equal(IcebergFullConversionReason.ReplayDiverged, result.FullConversionReason);
+        }
+    }
+
+    /// <summary>
+    /// Another writer commits a position-delete file: the data files still match Delta's, but the delete would hide a
+    /// row Delta has from every snapshot replayed onto it. The table is mended in one snapshot, which removes it.
+    /// </summary>
+    [Fact]
+    public async Task ADeleteFileAnotherWriterCommitted_IsRemovedInOneSnapshot()
+    {
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"), (2, "b", 2, 2, "x"))]);                   // v1
+            await AssertConvertedAsync(table, failures);
+            var tables = new Ice.FileSystemTables(_resolver);
+            var data = Assert.Single(await IcebergFilesAsync((await tables.LoadTableAsync(_location)).Metadata));
+            var delete = new IceManifest.DataFile
+            {
+                Content = IceManifest.FileContent.PositionDeletes,
+                FilePath = data.FilePath.Replace(".parquet", "-deletes.parquet"),
+                FileFormat = IceManifest.FileFormat.Parquet,
+                RecordCount = 1,
+                FileSizeInBytes = 600,
+                ReferencedDataFile = data.FilePath,
+            };
+            await tables.CommitWithRetryAsync(_location,
+                (m, ct) => new Ice.RowDelta(_resolver).AddDeletes(delete).ApplyAsync(m, ct), null, default);
+            var withDelete = await new IceExpressions.TableScan(
+                (await tables.LoadTableAsync(_location)).Metadata, _resolver).PlanFilesAsync();
+            Assert.NotEmpty(Assert.Single(withDelete.Tasks).Deletes);
+
+            results.Clear();
+            await table.WriteAsync([Rows((3, "c", 3, 3, "x"))]);                                      // v2
+            await AssertConvertedAsync(table, failures);
+
+            var result = Assert.Single(results);
+            Assert.Equal(IcebergConversionMode.Full, result.Mode);
+            Assert.Equal(IcebergFullConversionReason.ReplayDiverged, result.FullConversionReason);
+            var plan = await new IceExpressions.TableScan((await IcebergAsync()).Metadata, _resolver).PlanFilesAsync();
+            Assert.Equal(2, plan.Tasks.Count);
+            Assert.All(plan.Tasks, t => Assert.Empty(t.Deletes));
         }
     }
 

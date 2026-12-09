@@ -491,8 +491,9 @@ wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
   `IcebergConversionOptions.MaxPendingCommits` (100, delta-spark's default)
   commits are pending, the table was never converted, UniForm or
   IcebergCompat was off at a commit in between, or the Iceberg table does
-  not list the files Delta listed at the last converted version (another
-  writer changed it). Where a commit file to replay, or the Delta table at
+  not list the files Delta listed at the last converted version or lists a
+  delete file (another writer changed it; a conversion in one snapshot
+  removes such delete files). Where a commit file to replay, or the Delta table at
   the last converted version, is gone (log cleanup), it does too;
   delta-spark fails the conversion there instead. A REPLACE is replayed as an
   overwrite. `OnConverted` reports which and why. A file re-added with new

@@ -78,8 +78,8 @@ public enum IcebergFullConversionReason
     /// delta-spark rebuilds for it (#1130).</summary>
     RowTrackingEnabled,
 
-    /// <summary>The Iceberg table does not list the files the Delta table listed at the last converted version, or
-    /// replaying the commits would not leave it listing the Delta table's files: its files were changed by something
-    /// other than this conversion.</summary>
+    /// <summary>The Iceberg table does not list the files the Delta table listed at the last converted version, lists a
+    /// delete file, or replaying the commits would not leave it listing the Delta table's files: its files were changed
+    /// by something other than this conversion.</summary>
     ReplayDiverged,
 }
