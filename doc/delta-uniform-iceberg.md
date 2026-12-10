@@ -159,10 +159,13 @@ Snapshots are expired as delta-spark expires them:
 `history.expire.max-snapshot-age-ms` follows Delta's retention:
 
 - **Default:** it is set to the shorter of `delta.logRetentionDuration` and `delta.deletedFileRetentionDuration`,
-  counting only those the table sets, when that is under 5 days.
+  counting only those the table sets, when that is under 5 days. A retention of zero counts, as VACUUM honours it:
+  expiry then keeps only `history.expire.min-snapshots-to-keep`.
 - **Overriding:** you can set it yourself with `delta.universalformat.config.iceberg.history.expire.max-snapshot-age-ms`.
   A value longer than the shorter of the two retentions (defaults 30 days and 7 days) is refused. Otherwise Iceberg
   would keep snapshots whose data files VACUUM has already deleted.
+- **Leftover values:** removing a property from Delta does not remove it from Iceberg, so a value an earlier
+  conversion wrote can outlive a later, shorter retention. Expiry caps it at Delta's retention rather than refusing it.
 
 Any other Iceberg property can be set the same way: `delta.universalformat.config.iceberg.<key>` becomes `<key>`.
 
