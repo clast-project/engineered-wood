@@ -17,11 +17,18 @@ public class SparkJsonNumbersTests
     [InlineData(123456789.5, "123456789.5", VariantPrimitiveType.Decimal8)]
     [InlineData(1.234567891, "1.234567891", VariantPrimitiveType.Decimal8)]
     [InlineData(0.0000000001, "0.0000000001", VariantPrimitiveType.Decimal8)]
+    [InlineData(0.30000000000000004, "0.30000000000000004", VariantPrimitiveType.Decimal8)]
+    [InlineData(1e-19, "0.0000000000000000001", VariantPrimitiveType.Decimal16)]
+    [InlineData(-1234567890.123456789, "-1234567890.1234567", VariantPrimitiveType.Decimal8)]
     public void IsTheNarrowestDecimalHoldingTheLiteral(double value, string expected, VariantPrimitiveType type)
     {
         var v = SparkJsonNumbers.Decimal(value);
-
         Assert.Equal(type, v.PrimitiveType);
-        Assert.Equal(expected, v.AsDecimal().ToString(CultureInfo.InvariantCulture));
+
+        // Through the encoding too: a value the type cannot hold is written malformed, not refused.
+        var (metadata, bytes) = new VariantBuilder().Encode(v);
+        var read = new VariantReader(metadata, bytes).ToVariantValue();
+        Assert.Equal(type, read.PrimitiveType);
+        Assert.Equal(expected, read.AsSqlDecimal().ToString());
     }
 }

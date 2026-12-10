@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Data.SqlTypes;
 using System.Globalization;
 using Apache.Arrow.Scalars.Variant;
 
@@ -30,6 +31,6 @@ internal static class SparkJsonNumbers
         int precision = Math.Max(digits, scale);
         return precision <= 9 ? VariantValue.FromDecimal4(d)
             : precision <= 18 ? VariantValue.FromDecimal8(d)
-            : throw new ArgumentOutOfRangeException(nameof(value), value, "needs a decimal16; no test row does");
+            : VariantValue.FromDecimal16(new SqlDecimal(d)); // a System.Decimal has at most 29 digits, under 38
     }
 }
