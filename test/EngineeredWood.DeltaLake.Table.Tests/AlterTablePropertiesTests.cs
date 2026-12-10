@@ -198,6 +198,31 @@ public class AlterTablePropertiesTests : IDisposable
     }
 
     [Fact]
+    public async Task AKeyCreatedInAnotherSpelling_IsReplacedAndUnsetInAnySpelling()
+    {
+        // CreateAsync keeps a key as the caller spelled it; ALTER stores Spark's spelling.
+        await using var table = await CreateAsync(Props(
+            ("delta.universalformat.config.iceberg.Write.Thing", "a"),
+            ("delta.UniversalFormat.Config.Iceberg.Other", "b"),
+            ("delta.APPENDONLY", "false"),
+            ("Unrelated.Key", "c")));
+
+        // SET replaces the old spelling instead of leaving both.
+        await table.AlterTablePropertiesAsync(Props(("delta.appendOnly", "true")));
+        var config = table.CurrentSnapshot.Metadata.Configuration!;
+        Assert.Equal("true", config["delta.appendOnly"]);
+        Assert.False(config.ContainsKey("delta.APPENDONLY"));
+
+        // UNSET finds the key in its original spelling, and in the canonical one.
+        await table.AlterTablePropertiesAsync(null, ["delta.universalformat.config.iceberg.Write.Thing"]);
+        await table.AlterTablePropertiesAsync(null, ["delta.universalformat.config.iceberg.other"]);
+
+        config = table.CurrentSnapshot.Metadata.Configuration!;
+        Assert.DoesNotContain(config.Keys, k => k.StartsWith("delta.universalformat.config", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("c", config["Unrelated.Key"]);
+    }
+
+    [Fact]
     public async Task Comment_SetsAndClearsTheDescription()
     {
         await using var table = await CreateAsync();

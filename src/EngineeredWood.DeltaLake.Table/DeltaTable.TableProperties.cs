@@ -165,7 +165,7 @@ public sealed partial class DeltaTable
 
         foreach (string key in toUnset)
         {
-            bool existed = key == CommentProperty ? description is not null : configuration.Remove(key);
+            bool existed = key == CommentProperty ? description is not null : RemoveEverySpelling(configuration, key);
             if (key == CommentProperty)
                 description = null;
             if (!existed && !ifExists)
@@ -186,7 +186,10 @@ public sealed partial class DeltaTable
             else if (TableFeatureProperties.IsProtocolProperty(pair.Key))
                 protocolProperties[pair.Key] = pair.Value;
             else
+            {
+                RemoveEverySpelling(configuration, pair.Key);
                 configuration[pair.Key] = pair.Value;
+            }
         }
         var declaredFeatures = TableFeatureProperties.Extract(protocolProperties);
         var (requestedReader, requestedWriter) = TableFeatureProperties.ExtractRequestedVersions(protocolProperties);
@@ -438,6 +441,25 @@ public sealed partial class DeltaTable
     /// The keys to set and unset, each in the spelling Spark stores it under; refuses an empty call, an empty key and
     /// a key named on both sides.
     /// </summary>
+    /// <summary>
+    /// Removes <paramref name="canonicalKey"/> from <paramref name="configuration"/> in every spelling that canonicalizes
+    /// to it. <see cref="CreateAsync"/> keeps a key as the caller spelled it, so a table may hold, say,
+    /// <c>delta.universalformat.config.iceberg.Write.Thing</c>: a SET or UNSET of that key, in any spelling, then
+    /// replaces or removes it rather than leaving it beside the canonical spelling. Keys the call does not name stay as
+    /// they are.
+    /// </summary>
+    /// <returns>Whether any spelling was present.</returns>
+    private static bool RemoveEverySpelling(Dictionary<string, string> configuration, string canonicalKey)
+    {
+        bool removed = configuration.Remove(canonicalKey);
+        foreach (string existing in configuration.Keys.ToList())
+        {
+            if (TablePropertyKeys.Canonical(existing) == canonicalKey)
+                removed |= configuration.Remove(existing);
+        }
+        return removed;
+    }
+
     private static (Dictionary<string, string> Set, List<string> Unset) CanonicalPropertyChange(
         IReadOnlyDictionary<string, string>? set, IReadOnlyCollection<string>? unset)
     {
