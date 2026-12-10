@@ -316,12 +316,15 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             throw new AlreadyConvertedException(from);
 
         var listed = await ListedFilesAsync(current, cancellationToken).ConfigureAwait(false);
-        var (replay, reason) = await PlanReplayAsync(current, from, listed, conversion, cancellationToken)
+        var (replay, reason, previous) = await PlanReplayAsync(current, from, listed, conversion, cancellationToken)
             .ConfigureAwait(false);
+        // The Delta metadata at the last conversion, to remove what it gave Iceberg and Delta no longer does.
+        if (previous is null && from is { } lastConverted)
+            previous = await MetadataAtAsync(conversion.Context.Log, lastConverted, cancellationToken).ConfigureAwait(false);
 
         (Ice.TableMetadata Metadata, int Snapshots) updated = replay is not null
             ? await ReplayAsync(current, uuid, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
-            : await ConvertFullAsync(current, uuid, listed, conversion, cancellationToken).ConfigureAwait(false);
+            : await ConvertFullAsync(current, uuid, listed, conversion, previous, cancellationToken).ConfigureAwait(false);
 
         // Delta has given out every row id up to its high-water mark, some perhaps to rows Iceberg never listed (added
         // and removed in commits a full conversion passes over): Iceberg must not give them out again.
@@ -391,7 +394,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// writer committed are removed.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ConvertFullAsync(
-        Ice.TableMetadata current, Guid uuid, Listed listed, Conversion conversion,
+        Ice.TableMetadata current, Guid uuid, Listed listed, Conversion conversion, MetadataAction? previous,
         CancellationToken cancellationToken)
     {
         var target = conversion.Target;
@@ -399,7 +402,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
         // Schema, partitioning, properties and format version first, so the snapshot below is written against them.
         var metadata = ApplyTableUpdates(
-            current, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion);
+            current, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion,
+            DerivedProperties(previous));
         var defaultSpec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
         bool lineage = metadata.FormatVersion >= 3;
 
@@ -470,6 +474,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         var metadata = ApplyTableUpdates(
             current, schema, partitionColumns, CopiedProperties(initial.Snapshot.Metadata, schema), full: false);
         bool lineage = metadata.FormatVersion >= 3;
+        // The Delta metadata the Iceberg properties were last derived from, as the replay goes.
+        var lastMetadata = initial.Snapshot.Metadata;
         // The deletion vectors Iceberg lists, by data file, as the replay goes.
         var vectors = new Dictionary<string, IceManifest.DataFile>(listed.Vectors, StringComparer.Ordinal);
         int snapshots = 0;
@@ -481,7 +487,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                     Delta.DeltaSchemaSerializer.Parse(changed.SchemaString), Delta.ColumnMapping.GetMode(changed.Configuration));
                 partitionColumns = changed.PartitionColumns ?? [];
                 metadata = ApplyTableUpdates(
-                    metadata, schema, partitionColumns, CopiedProperties(changed, schema), full: false);
+                    metadata, schema, partitionColumns, CopiedProperties(changed, schema), full: false,
+                    derivedBefore: DerivedProperties(lastMetadata));
+                lastMetadata = changed;
             }
 
             var operation = commit.Operation;
@@ -525,7 +533,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         // commits' metadata did not set.
         var target = conversion.Target;
         metadata = ApplyTableUpdates(
-            metadata, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion);
+            metadata, target.Schema, target.PartitionColumns, conversion.Properties, full: true, conversion.FormatVersion,
+            DerivedProperties(initial.Snapshot.Metadata));
         return (metadata, snapshots);
     }
 
@@ -764,11 +773,14 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// <summary>
     /// <paramref name="current"/> with the schema, partitioning and properties set, and the format version raised to
     /// <paramref name="formatVersion"/> if it is below. A full update also removes a
-    /// <c>delta-timestamp</c> the target has none for; a commit's own, part way through a replay, only sets.
+    /// <c>delta-timestamp</c> the target has none for; a commit's own, part way through a replay, only sets. Either
+    /// removes each property of <paramref name="derivedBefore"/> (what the Delta metadata the Iceberg table was last
+    /// brought to gave it) that <paramref name="properties"/> no longer sets, as delta-spark's converter removes them.
     /// </summary>
     private static Ice.TableMetadata ApplyTableUpdates(
         Ice.TableMetadata current, IcebergSchemaConversion schema, IReadOnlyList<string> partitionColumns,
-        IReadOnlyDictionary<string, string> properties, bool full, int formatVersion = 0)
+        IReadOnlyDictionary<string, string> properties, bool full, int formatVersion = 0,
+        IReadOnlyCollection<string>? derivedBefore = null)
     {
         var updates = new List<Ice.TableUpdate>();
         // IcebergCompatV3 on a table converted before as version 2 (delta-spark rebuilds it). An Iceberg table cannot go
@@ -790,6 +802,11 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             if (changed.Count > 0)
                 updates.Add(new Ice.TableUpdate.SetProperties(changed));
         }
+        var removed = (derivedBefore ?? [])
+            .Where(key => !properties.ContainsKey(key) && current.Properties.ContainsKey(key))
+            .ToList();
+        if (removed.Count > 0)
+            updates.Add(new Ice.TableUpdate.RemoveProperties(removed));
         return updates.Count > 0 ? new Ice.TableCommit([], updates).Apply(current) : current;
     }
 
@@ -802,21 +819,21 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// The commits after <paramref name="from"/> to replay onto <paramref name="current"/>, or null and the reason to
     /// convert in one snapshot instead.
     /// </summary>
-    private async ValueTask<(Replay? Replay, IcebergFullConversionReason Reason)> PlanReplayAsync(
+    private async ValueTask<(Replay? Replay, IcebergFullConversionReason Reason, MetadataAction? Previous)> PlanReplayAsync(
         Ice.TableMetadata current, long? from, Listed listed, Conversion conversion,
         CancellationToken cancellationToken)
     {
         var target = conversion.Target.Snapshot;
         if (from is not { } last)
-            return (null, IcebergFullConversionReason.NotYetConverted);
+            return (null, IcebergFullConversionReason.NotYetConverted, null);
         if (target.Version - last > _options.MaxPendingCommits)
-            return (null, IcebergFullConversionReason.TooManyPendingCommits);
+            return (null, IcebergFullConversionReason.TooManyPendingCommits, null);
         if (Delta.IcebergCompat.GetVersion(target.Metadata.Configuration) >= Delta.IcebergCompatVersion.V3
             && RowTrackingConfig.IsEnabled(target.Metadata.Configuration)
             && current.FormatVersion <= 2)
         {
             // delta-spark's isRowTrackingJustEnabled: every data file must be listed again with Delta's row ids.
-            return (null, IcebergFullConversionReason.RowTrackingEnabled);
+            return (null, IcebergFullConversionReason.RowTrackingEnabled, null);
         }
 
         var log = conversion.Context.Log;
@@ -831,7 +848,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 }
                 catch (FileNotFoundException)
                 {
-                    return (null, IcebergFullConversionReason.CommitsMissing);
+                    return (null, IcebergFullConversionReason.CommitsMissing, null);
                 }
                 conversion.Commits[version] = actions;
             }
@@ -841,7 +858,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 if (!Delta.UniversalFormat.GetEnabledFormats(metadata.Configuration).Contains(Format)
                     || Delta.IcebergCompat.GetVersion(metadata.Configuration) == Delta.IcebergCompatVersion.None)
                 {
-                    return (null, IcebergFullConversionReason.UniversalFormatEnabled);
+                    return (null, IcebergFullConversionReason.UniversalFormatEnabled, null);
                 }
             }
             commits.Add(commit);
@@ -858,7 +875,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         }
         catch (Exception ex) when (ex is FileNotFoundException or DeltaFormatException or InvalidOperationException)
         {
-            return (null, IcebergFullConversionReason.CommitsMissing);
+            return (null, IcebergFullConversionReason.CommitsMissing, null);
         }
         // With its deletion vectors, and in format version 3 its row ids and data sequence numbers; and no delete file
         // another writer committed.
@@ -866,7 +883,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (listed.ForeignDeletes.Count > 0 || !SameFiles(listed.Live(), initial)
             || (current.FormatVersion >= 3 && listed.DataFiles.Any(e => !SameLineage(e.Value, initial[e.Key]))))
         {
-            return (null, IcebergFullConversionReason.ReplayDiverged);
+            return (null, IcebergFullConversionReason.ReplayDiverged, before.Metadata);
         }
         // Each vector Iceberg lists is then a copy of that version's Delta vector of its data file.
         var live = initial.ToDictionary(e => e.Key, e => e.Value.DeletionVector, StringComparer.Ordinal);
@@ -875,9 +892,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         foreach (var commit in commits)
             commit.Apply(live);
         if (!SameVectors(live, WantedDataFiles(target)))
-            return (null, IcebergFullConversionReason.ReplayDiverged);
+            return (null, IcebergFullConversionReason.ReplayDiverged, before.Metadata);
 
-        return (new Replay(commits, Target.Of(before)), default);
+        return (new Replay(commits, Target.Of(before)), default, before.Metadata);
     }
 
     /// <summary>Whether <paramref name="live"/> (each data file with its deletion vector's cardinality) lists the
@@ -1121,7 +1138,6 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// </summary>
     private static long? MaxSnapshotAge(IReadOnlyDictionary<string, string>? configuration, Dictionary<string, string> iceberg)
     {
-        var (log, deleted) = Retentions(configuration);
         long allowed = AllowedMaxSnapshotAgeMs(configuration);
         if (iceberg.TryGetValue(MaxSnapshotAgeProperty, out string? set)
             && long.TryParse(set, NumberStyles.Integer, CultureInfo.InvariantCulture, out long configured)
@@ -1133,6 +1149,14 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 $"{configured} ms.");
         }
 
+        return ComputedMaxSnapshotAgeMs(configuration);
+    }
+
+    /// <summary>The <c>history.expire.max-snapshot-age-ms</c> Delta's retention sets, or null; see
+    /// <see cref="MaxSnapshotAge"/>.</summary>
+    private static long? ComputedMaxSnapshotAgeMs(IReadOnlyDictionary<string, string>? configuration)
+    {
+        var (log, deleted) = Retentions(configuration);
         TimeSpan? computed = log is { } l && deleted is { } d ? Min(l, d) : log ?? deleted;
         return computed is { } c && c.TotalMilliseconds < DefaultMaxSnapshotAgeMs ? (long)c.TotalMilliseconds : null;
     }
@@ -1154,10 +1178,11 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// <summary>
     /// The snapshot age expiry uses: the Iceberg table's <c>history.expire.max-snapshot-age-ms</c> (5 days by default),
     /// but never longer than Delta's retention allows. The value is checked against Delta's retention when a conversion
-    /// copies it, but one an earlier conversion wrote stays in Iceberg once Delta stops setting it (a property removed
-    /// from Delta is not removed from Iceberg), so it may since have outgrown the retention. Refusing it would stop every
-    /// conversion over a property no Delta change can remove; capping it keeps Iceberg from naming files VACUUM may have
-    /// deleted.
+    /// copies it, and a conversion removes it once Delta stops giving it, but Iceberg can still hold one Delta's retention
+    /// no longer allows: set on the Iceberg table directly, by another converter, or left by a conversion that could not
+    /// read the Delta version it last converted (or by one before this library removed such properties). Refusing it
+    /// would stop every conversion over a property no Delta change can remove; capping it keeps Iceberg from naming
+    /// files VACUUM may have deleted.
     /// </summary>
     internal static long EffectiveMaxSnapshotAgeMs(
         IReadOnlyDictionary<string, string> iceberg, IReadOnlyDictionary<string, string>? delta)
@@ -1184,6 +1209,15 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// </summary>
     private static Dictionary<string, string> CopiedProperties(MetadataAction metadata, IcebergSchemaConversion schema)
     {
+        var properties = ConfiguredProperties(metadata);
+        properties[NameMappingProperty] = schema.NameMappingJson;
+        return properties;
+    }
+
+    /// <summary>Each <c>delta.universalformat.config.iceberg.&lt;key&gt;</c> of <paramref name="metadata"/>, as
+    /// <c>&lt;key&gt;</c>.</summary>
+    private static Dictionary<string, string> ConfiguredProperties(MetadataAction metadata)
+    {
         var properties = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var entry in metadata.Configuration ?? new Dictionary<string, string>())
         {
@@ -1196,8 +1230,41 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                     properties[key] = entry.Value;
             }
         }
-        properties[NameMappingProperty] = schema.NameMappingJson;
         return properties;
+    }
+
+    /// <summary>
+    /// The Iceberg properties a conversion takes from <paramref name="metadata"/> and nowhere else: its
+    /// <c>delta.universalformat.config.iceberg.</c> ones, and the <c>history.expire.max-snapshot-age-ms</c> its
+    /// retention sets. When a later Delta version no longer gives one, the conversion removes it from Iceberg. The
+    /// properties every conversion sets (<c>delta-version</c>, the name mapping, ...) are not among them, nor is one set
+    /// on the Iceberg table directly. Empty when <paramref name="metadata"/> is unknown: nothing is removed then.
+    /// </summary>
+    private static IReadOnlyCollection<string> DerivedProperties(MetadataAction? metadata)
+    {
+        if (metadata is null)
+            return [];
+        var keys = new HashSet<string>(ConfiguredProperties(metadata).Keys, StringComparer.Ordinal);
+        if (ComputedMaxSnapshotAgeMs(metadata.Configuration) is not null)
+            keys.Add(MaxSnapshotAgeProperty);
+        return keys;
+    }
+
+    /// <summary>The Delta table's <c>metaData</c> at <paramref name="version"/>, or null when the log no longer has
+    /// that version.</summary>
+    private static async ValueTask<MetadataAction?> MetadataAtAsync(
+        TransactionLog log, long version, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var snapshot = await SnapshotBuilder.BuildAsync(
+                log, new CheckpointReader(log.FileSystem), atVersion: version, cancellationToken).ConfigureAwait(false);
+            return snapshot.Metadata;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DeltaFormatException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The operation the commit's <c>commitInfo</c> records, or null.</summary>

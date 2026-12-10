@@ -554,9 +554,12 @@ delta-spark 4.4.1 in these ways:
   the table sets them (zero included, as VACUUM takes it) and that is under
   5 days, and an Iceberg value longer than the shorter of the two (defaults
   30 days and 7) is refused, as delta-spark's `RetentionPeriodComputer`
-  does. One an earlier conversion wrote, which stays in Iceberg once Delta
-  stops setting it, is capped at that retention when snapshots expire
-  rather than refused (delta-spark would trust it). Old `metadata.json` files are
+  does. A value Delta no longer gives is removed from Iceberg (#1147), but
+  one Iceberg still holds that the retention does not allow (set on the
+  Iceberg table directly, by another converter, or left by a conversion
+  that could not read the Delta version it last converted) is capped at
+  that retention when snapshots expire rather than refused (delta-spark
+  would trust it). Old `metadata.json` files are
   kept. `OnConverted` reports `SnapshotsExpired`.
 - `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
   timestamp. delta-spark converts before it commits, and without an
@@ -567,7 +570,14 @@ delta-spark 4.4.1 in these ways:
   booleans, so Spark could not read a UniForm table with a boolean column.
 - Column defaults are not converted (Iceberg defaults need format version 3).
 - `delta.universalformat.config.iceberg.<key>` is copied to Iceberg as
-  `<key>`, but a key removed from Delta is not removed from Iceberg.
+  `<key>`, and removed from Iceberg once Delta no longer sets it, as
+  delta-spark removes it (#1147). So is the
+  `history.expire.max-snapshot-age-ms` a Delta retention set, as
+  delta-spark 4.3.1 removes it too (measured,
+  `UniFormDeltaSparkInteropTests`). Like delta-spark, a
+  conversion only knows what to remove from the Delta version it last
+  converted: when the log no longer has that version, nothing is removed.
+  Properties set on the Iceberg table directly are left alone.
 - IcebergCompatV3 (#1130): the Iceberg table's `next-row-id` is past Delta's
   high-water mark, but not always exactly one past it, as delta-spark makes
   it: Iceberg's own counter also moves past the ids of each manifest it
