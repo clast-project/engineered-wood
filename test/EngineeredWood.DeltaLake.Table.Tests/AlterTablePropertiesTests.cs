@@ -288,6 +288,30 @@ public class AlterTablePropertiesTests : IDisposable
     }
 
     [Fact]
+    public async Task TwoSpellingsOfOneUnsetKey_AreAnArgumentError()
+    {
+        await using var table = await CreateAsync();
+        await table.AlterTablePropertiesAsync(Props(("delta.appendOnly", "false")));
+        long before = table.CurrentSnapshot.Version;
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await table.AlterTablePropertiesAsync(null, ["delta.appendOnly", "DELTA.APPENDONLY"]));
+        Assert.Equal("unset", ex.ParamName);
+        Assert.Equal(before, table.CurrentSnapshot.Version);
+        Assert.Equal("false", table.CurrentSnapshot.Metadata.Configuration!["delta.appendOnly"]);
+    }
+
+    [Fact]
+    public async Task TheSameUnsetKeyTwice_IsUnsetOnce()
+    {
+        await using var table = await CreateAsync();
+        await table.AlterTablePropertiesAsync(Props(("delta.appendOnly", "false")));
+
+        await table.AlterTablePropertiesAsync(null, ["delta.appendOnly", "delta.appendOnly"]);
+        Assert.False(table.CurrentSnapshot.Metadata.Configuration?.ContainsKey("delta.appendOnly") ?? false);
+    }
+
+    [Fact]
     public async Task Comment_SetsAndClearsTheDescription()
     {
         await using var table = await CreateAsync();

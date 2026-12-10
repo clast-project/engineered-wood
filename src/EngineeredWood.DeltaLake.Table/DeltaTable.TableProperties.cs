@@ -491,6 +491,7 @@ public sealed partial class DeltaTable
         var toSet = TablePropertyKeys.Canonicalize(set ?? new Dictionary<string, string>(), nameof(set));
 
         var toUnset = new List<string>();
+        var unsetGivenAs = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (string? key in unset ?? [])
         {
             if (string.IsNullOrEmpty(key))
@@ -501,8 +502,19 @@ public sealed partial class DeltaTable
                 throw new ArgumentException(
                     $"Property '{canonical}' is both set and unset.", nameof(unset));
             }
-            if (!toUnset.Contains(canonical))
-                toUnset.Add(canonical);
+            if (unsetGivenAs.TryGetValue(canonical, out string? other))
+            {
+                // The same key twice is harmless; two spellings of it are refused, as they are in set.
+                if (!string.Equals(other, key, StringComparison.Ordinal))
+                {
+                    throw new ArgumentException(
+                        $"'{other}' and '{key}' are two spellings of the table property '{canonical}'. Give it once.",
+                        nameof(unset));
+                }
+                continue;
+            }
+            unsetGivenAs.Add(canonical, key!);
+            toUnset.Add(canonical);
         }
 
         if (toSet.Count == 0 && toUnset.Count == 0)
