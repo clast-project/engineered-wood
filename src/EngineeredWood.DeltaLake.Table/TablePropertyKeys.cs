@@ -4,7 +4,8 @@
 namespace EngineeredWood.DeltaLake.Table;
 
 /// <summary>
-/// The spelling delta-spark stores a table property under, for <see cref="DeltaTable.AlterTablePropertiesAsync"/>.
+/// The spelling delta-spark stores a table property under, for table creation and
+/// <see cref="DeltaTable.AlterTablePropertiesAsync"/> (#1149).
 /// </summary>
 /// <remarks>
 /// <para>delta-spark's catalog runs <c>DeltaConfigs.validateConfigurations</c> over the properties an
@@ -102,5 +103,33 @@ internal static class TablePropertyKeys
             return key.ToLowerInvariant();
         }
         return Known.TryGetValue(key.Substring(DeltaPrefix.Length), out string? canonical) ? canonical : key;
+    }
+
+    /// <summary>
+    /// <paramref name="properties"/> with every key in its <see cref="Canonical"/> spelling, for table creation and
+    /// <see cref="DeltaTable.AlterTablePropertiesAsync"/> alike.
+    /// </summary>
+    /// <exception cref="ArgumentException">Two keys are spellings of the same property, such as
+    /// <c>delta.appendOnly</c> and <c>DELTA.APPENDONLY</c>. Spark accepts that and keeps one of the values, but not
+    /// the same one in every version (measured: 4.0.0 keeps the last one given, 4.4.1 kept the same one in either
+    /// order), so which one the caller meant cannot be known.</exception>
+    public static Dictionary<string, string> Canonicalize(
+        IReadOnlyDictionary<string, string> properties, string paramName)
+    {
+        var canonical = new Dictionary<string, string>(properties.Count, StringComparer.Ordinal);
+        var givenAs = new Dictionary<string, string>(properties.Count, StringComparer.Ordinal);
+        foreach (var pair in properties)
+        {
+            string key = Canonical(pair.Key);
+            if (givenAs.TryGetValue(key, out string? other))
+            {
+                throw new ArgumentException(
+                    $"'{other}' and '{pair.Key}' are two spellings of the table property '{key}'. Give it once.",
+                    paramName);
+            }
+            givenAs[key] = pair.Key;
+            canonical[key] = pair.Value;
+        }
+        return canonical;
     }
 }

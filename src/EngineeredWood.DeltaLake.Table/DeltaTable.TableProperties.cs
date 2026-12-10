@@ -44,8 +44,8 @@ public sealed partial class DeltaTable
     /// <para><b>Keys.</b> A <c>delta.</c> key naming one of delta-spark's table configs is stored in that config's
     /// own spelling, whatever case it is given in, and a <c>delta.universalformat.config.</c> key is stored
     /// lower-cased, as Spark stores them. Other keys are kept as given, an unknown <c>delta.</c> one included (Spark
-    /// refuses that). <c>comment</c> sets or clears the table's description rather than a property, as in Spark. A
-    /// key may not be both set and unset.</para>
+    /// refuses that). <c>comment</c> sets or clears the table's description rather than a property, as in Spark. Two
+    /// spellings of one key may not be given, nor may a key be both set and unset.</para>
     ///
     /// <para><b>Features.</b> A property that enables a table feature declares it in the protocol, as at creation:
     /// deletion vectors, change data feed, in-commit timestamps (stamped with the version they start at), type
@@ -99,7 +99,7 @@ public sealed partial class DeltaTable
     /// <param name="commitProperties">The caller's own metadata for the commit.</param>
     /// <returns>The committed version.</returns>
     /// <exception cref="ArgumentException">Neither <paramref name="set"/> nor <paramref name="unset"/> names a key, a
-    /// key is null or empty, or a key is both set and unset.</exception>
+    /// key is null or empty, two keys are spellings of one property, or a key is both set and unset.</exception>
     /// <exception cref="DeltaFormatException">The change is refused; see above.</exception>
     /// <exception cref="DeltaConflictException">A concurrent commit changed the table's metadata or protocol.</exception>
     public async ValueTask<long> AlterTablePropertiesAsync(
@@ -223,15 +223,7 @@ public sealed partial class DeltaTable
             if (!configuration.ContainsKey(rowTrackingKey))
                 configuration[rowTrackingKey] = "true";
         }
-        // CheckOnlySingleVersionEnabled refuses any two versions; IcebergCompat.Validate covers pairs with V3 in them.
-        // Only where this call makes the pair, so a table already holding one is not stopped from being altered.
-        if (EnablesBothV1AndV2(configuration) && !EnablesBothV1AndV2(baseConfiguration))
-        {
-            throw new DeltaFormatException(
-                DeltaErrorCodes.IcebergCompatViolation,
-                $"Only one IcebergCompat version can be enabled: '{IcebergCompat.EnableV1Key}' and "
-                + $"'{IcebergCompat.EnableV2Key}' are both true.");
-        }
+        EnsureSingleIcebergCompatVersion(baseConfiguration, configuration);
         var formats = UniversalFormat.GetEnabledFormats(configuration);
         if (baseCompat != IcebergCompatVersion.None && compat == IcebergCompatVersion.None
             && formats.Contains(IcebergFormat))
@@ -391,9 +383,10 @@ public sealed partial class DeltaTable
 
     /// <summary>
     /// Refuses a log retention shorter than the deleted-file retention, defaults included (30 days and 7), as Spark
-    /// refuses it on every property change (measured on 4.4.1: "The table property delta.logRetentionDuration(2 days)
-    /// needs to be greater than or equal to delta.deletedFileRetentionDuration(7 days)"). Only where the call changes
-    /// either, and only for values this library can parse.
+    /// refuses it at creation and on every property change (measured on 4.4.1: "The table property
+    /// delta.logRetentionDuration(2 days) needs to be greater than or equal to delta.deletedFileRetentionDuration(7
+    /// days)"; 4.3.1 refuses it too, 4.0.0 accepts it). Only where the call changes either, and only for values this
+    /// library can parse.
     /// </summary>
     private static void EnsureRetentionOrder(
         IReadOnlyDictionary<string, string> baseConfiguration, IReadOnlyDictionary<string, string> configuration)
@@ -423,6 +416,24 @@ public sealed partial class DeltaTable
             : null;
     }
 
+    /// <summary>
+    /// Refuses IcebergCompat V1 and V2 together, as delta-spark's CheckOnlySingleVersionEnabled does at creation and on
+    /// every property change (measured on 4.0.0 and 4.4.1). <see cref="IcebergCompat.Validate"/> covers the pairs with
+    /// V3 in them. Only where <paramref name="configuration"/> makes the pair, so that a table already holding one is
+    /// not stopped from being altered.
+    /// </summary>
+    private static void EnsureSingleIcebergCompatVersion(
+        IReadOnlyDictionary<string, string> baseConfiguration, IReadOnlyDictionary<string, string> configuration)
+    {
+        if (EnablesBothV1AndV2(configuration) && !EnablesBothV1AndV2(baseConfiguration))
+        {
+            throw new DeltaFormatException(
+                DeltaErrorCodes.IcebergCompatViolation,
+                $"Only one IcebergCompat version can be enabled: '{IcebergCompat.EnableV1Key}' and "
+                + $"'{IcebergCompat.EnableV2Key}' are both true.");
+        }
+    }
+
     private static bool EnablesBothV1AndV2(IReadOnlyDictionary<string, string> configuration)
     {
         static bool On(IReadOnlyDictionary<string, string> c, string key) =>
@@ -445,15 +456,11 @@ public sealed partial class DeltaTable
             : 0;
 
     /// <summary>
-    /// The keys to set and unset, each in the spelling Spark stores it under; refuses an empty call, an empty key and
-    /// a key named on both sides.
-    /// </summary>
-    /// <summary>
     /// Removes <paramref name="canonicalKey"/> from <paramref name="configuration"/> in every spelling that canonicalizes
-    /// to it. <see cref="CreateAsync"/> keeps a key as the caller spelled it, so a table may hold, say,
-    /// <c>delta.universalformat.config.iceberg.Write.Thing</c>: a SET or UNSET of that key, in any spelling, then
-    /// replaces or removes it rather than leaving it beside the canonical spelling. Keys the call does not name stay as
-    /// they are.
+    /// to it. Versions of this library before #1149 kept a key at creation as the caller spelled it, so a table may
+    /// hold, say, <c>delta.universalformat.config.iceberg.Write.Thing</c>: a SET or UNSET of that key, in any spelling,
+    /// then replaces or removes it rather than leaving it beside the canonical spelling. Keys the call does not name
+    /// stay as they are.
     /// </summary>
     /// <returns>Whether any spelling was present.</returns>
     private static bool RemoveEverySpelling(Dictionary<string, string> configuration, string canonicalKey)
@@ -467,18 +474,21 @@ public sealed partial class DeltaTable
         return removed;
     }
 
+    /// <summary>
+    /// The keys to set and unset, each in the spelling Spark stores it under; refuses an empty call, an empty key, two
+    /// spellings of one key and a key named on both sides.
+    /// </summary>
     private static (Dictionary<string, string> Set, List<string> Unset) CanonicalPropertyChange(
         IReadOnlyDictionary<string, string>? set, IReadOnlyCollection<string>? unset)
     {
-        var toSet = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var pair in set ?? new Dictionary<string, string>())
         {
             if (string.IsNullOrEmpty(pair.Key))
                 throw new ArgumentException("A property key is null or empty.", nameof(set));
             if (pair.Value is null)
                 throw new ArgumentException($"Property '{pair.Key}' has a null value.", nameof(set));
-            toSet[TablePropertyKeys.Canonical(pair.Key)] = pair.Value;
         }
+        var toSet = TablePropertyKeys.Canonicalize(set ?? new Dictionary<string, string>(), nameof(set));
 
         var toUnset = new List<string>();
         foreach (string? key in unset ?? [])

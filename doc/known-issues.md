@@ -716,10 +716,16 @@ they enable, checked against delta-spark 4.4.1 by
   here it fails with `DELTA_METADATA_CHANGED` and must be retried.
 - *Unknown `delta.` keys are kept.* Spark refuses them
   (`DELTA_UNKNOWN_CONFIGURATION`); EW stores them, as `CreateAsync` does.
-- *Checked on ALTER only.* Two IcebergCompat versions at once, and a
-  `delta.logRetentionDuration` shorter than `delta.deletedFileRetentionDuration`,
-  are refused here, as Spark refuses them; `CreateAsync` does not check
-  either yet.
+- *Two spellings of one key are refused.* Here and in `CreateAsync`, where
+  known configs are also stored in Spark's spelling (#1149), keys like
+  `delta.appendOnly` and `DELTA.APPENDONLY` in one call are an
+  `ArgumentException`. Spark accepts them and keeps one value, but which one
+  depends on its version. Both paths also refuse two IcebergCompat versions
+  at once, and a `delta.logRetentionDuration` shorter than
+  `delta.deletedFileRetentionDuration`, as delta-spark 4.3 and later do.
+  delta-spark 4.0 accepts that second one at creation.
+- *`delta.columnMapping.mode` is stored lower-case.* Spark reads the value
+  without regard to case and stores it as given (`NAME`).
 - *History.* A call that both sets and unsets is recorded as `SET
   TBLPROPERTIES` with the unset keys under `unsetProperties`, a shape Spark
   never writes. `ifExists` is recorded as a string.
