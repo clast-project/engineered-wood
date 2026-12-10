@@ -1044,8 +1044,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // deletion vectors, V1 also array/map columns; V3 requires row tracking, declared above) so that an
         // external converter — UniForm — can generate Iceberg metadata over the very same parquet files.
         // Declaring it is what tells a foreign writer it must honor them too; the full constraint set is
-        // validated against the finished commit-0 actions below. The highest version is declared if a caller
-        // enables several (matching IcebergCompat.GetVersion); Validate refuses that where V3 is one of them.
+        // validated against the finished commit-0 actions below. Only one version can be enabled: V1 with V2 was
+        // refused above (EnsureSingleIcebergCompatVersion), and Validate refuses any pair with V3 in it.
         if (icebergCompatVersion != IcebergCompatVersion.None)
         {
             minWriterVersion = 7;

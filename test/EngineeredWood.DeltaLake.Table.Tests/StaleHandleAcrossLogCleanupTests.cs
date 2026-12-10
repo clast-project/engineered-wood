@@ -79,9 +79,15 @@ public class StaleHandleAcrossLogCleanupTests : IDisposable
     /// <param name="cleanUpLog">False sets <c>delta.enableExpiredLogCleanup = false</c>, so a checkpoint removes no
     /// commit on its own: under the one-second retention which commits it would remove depends on how fast the
     /// machine wrote them.</param>
+    /// <remarks>The deleted-file retention is set to the same value: creation refuses a log retention shorter than it,
+    /// as delta-spark 4.3+ does (#1149). Nothing here vacuums by the property.</remarks>
     private async Task CreateAsync(string retention, bool cleanUpLog = true)
     {
-        var configuration = new Dictionary<string, string> { ["delta.logRetentionDuration"] = retention };
+        var configuration = new Dictionary<string, string>
+        {
+            ["delta.logRetentionDuration"] = retention,
+            ["delta.deletedFileRetentionDuration"] = retention,
+        };
         if (!cleanUpLog)
             configuration["delta.enableExpiredLogCleanup"] = "false";
         await using var writer = await DeltaTable.CreateAsync(Fs, TableSchema, Options, configuration: configuration);
@@ -348,7 +354,11 @@ public class StaleHandleAcrossLogCleanupTests : IDisposable
 
         await AssertRefusedAsync(async () => await DeltaTable.CreateOrReplaceAsync(
             racing, TableSchema, [Rows(100)], Options,
-            configuration: new Dictionary<string, string> { ["delta.logRetentionDuration"] = ShortRetention }));
+            configuration: new Dictionary<string, string>
+            {
+                ["delta.logRetentionDuration"] = ShortRetention,
+                ["delta.deletedFileRetentionDuration"] = ShortRetention,
+            }));
 
         Assert.True(racing.Raced);
         AssertNothingWrittenBelowTheCheckpoint();

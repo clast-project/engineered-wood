@@ -152,15 +152,17 @@ public sealed partial class IcebergConversionTests
         }
     }
 
+    // Creation refuses a log retention shorter than the deleted-file one, defaults included (#1149), so every row here
+    // has the log retention at least as long; the shorter-log cases are below.
     [Theory]
-    [InlineData("interval 1 day", null, "86400000")]
+    [InlineData("interval 1 day", "interval 1 day", "86400000")]
     [InlineData(null, "interval 2 days", "172800000")]
     [InlineData("interval 1 day", "interval 2 hours", "7200000")]
-    [InlineData("interval 6 days", null, null)]
+    [InlineData("interval 6 days", "interval 6 days", null)]
     [InlineData(null, "interval 5 days", null)]
     [InlineData(null, null, null)]
     [InlineData(null, "interval 0 seconds", "0")]       // VACUUM honours a zero retention, so expiry does too
-    [InlineData("interval 0 seconds", "interval 1 day", "0")]
+    [InlineData("interval 1 day", "interval 0 seconds", "0")]
     [InlineData(null, "interval -1 day", null)]         // a negative retention is no retention
     public async Task MaxSnapshotAge_IsTheShorterRetentionTheTableSets_WhenUnderFiveDays(
         string? log, string? deleted, string? expected)
@@ -179,6 +181,23 @@ public sealed partial class IcebergConversionTests
         }
     }
 
+    /// <summary>
+    /// A log retention shorter than the deleted-file one, which this library and delta-spark 4.3+ refuse but
+    /// delta-spark 4.0 and earlier versions of this library created: the shorter one still wins.
+    /// </summary>
+    [Theory]
+    [InlineData("interval 1 day", null, 86_400_000L)]
+    [InlineData("interval 6 days", null, null)]
+    [InlineData("interval 0 seconds", "interval 1 day", 0L)]
+    public void MaxSnapshotAge_IsTheShorterRetention_OnATableWithTheLogRetentionShorter(
+        string log, string? deleted, long? expected)
+    {
+        var configuration = new Dictionary<string, string> { [LogRetention] = log };
+        if (deleted is not null)
+            configuration[DeletedFileRetention] = deleted;
+        Assert.Equal(expected, IcebergUniversalFormatConverter.ComputedMaxSnapshotAgeMs(configuration));
+    }
+
     [Fact]
     public async Task MaxSnapshotAge_DeltaRetentionOverridesTheIcebergProperty()
     {
@@ -186,6 +205,7 @@ public sealed partial class IcebergConversionTests
         [
             (IcebergUniversalFormatConverter.IcebergPropertyPrefix + IcebergUniversalFormatConverter.MaxSnapshotAgeProperty, "3600000"),
             (LogRetention, "interval 2 hours"),
+            (DeletedFileRetention, "interval 2 hours"),
         ]));
         await using (table)
         {

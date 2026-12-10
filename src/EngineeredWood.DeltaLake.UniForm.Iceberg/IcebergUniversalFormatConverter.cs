@@ -1154,7 +1154,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
     /// <summary>The <c>history.expire.max-snapshot-age-ms</c> Delta's retention sets, or null; see
     /// <see cref="MaxSnapshotAge"/>.</summary>
-    private static long? ComputedMaxSnapshotAgeMs(IReadOnlyDictionary<string, string>? configuration)
+    internal static long? ComputedMaxSnapshotAgeMs(IReadOnlyDictionary<string, string>? configuration)
     {
         var (log, deleted) = Retentions(configuration);
         TimeSpan? computed = log is { } l && deleted is { } d ? Min(l, d) : log ?? deleted;
