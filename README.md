@@ -58,6 +58,7 @@ Two goals, equally important:
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
 | `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin read and write | Core, Avro, Expressions, TableFormat |
 | `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
+| `EngineeredWood.DeltaLake.UniForm.Iceberg` | Delta UniForm: Iceberg metadata for a Delta table, after each commit | DeltaLake, Iceberg, Parquet |
 | `EngineeredWood.Iceberg.Rest` | Iceberg REST catalog client, as Iceberg Java's `RESTCatalog` speaks the protocol, with its OAuth2 and token auth | Iceberg |
 
 ## Parquet
@@ -129,8 +130,9 @@ feature it doesn't implement, rather than misreading it.
 - **Concurrency:** optimistic concurrency with conflict detection and automatic rebase where it is safe
   ([doc/delta-concurrency.md](https://github.com/clast-project/engineered-wood/blob/main/doc/delta-concurrency.md)); `DeltaTransaction` stages several operations
   into one commit.
-- **IcebergCompat V1–V3:** enforces what an external converter needs to produce valid Iceberg metadata.
-  EngineeredWood doesn't write the Iceberg metadata itself.
+- **UniForm for Iceberg:** IcebergCompat V1–V3 tables carry Iceberg metadata, which
+  `EngineeredWood.DeltaLake.UniForm.Iceberg` writes after each commit, so Iceberg readers can read the table
+  ([doc/delta-uniform-iceberg.md](https://github.com/clast-project/engineered-wood/blob/main/doc/delta-uniform-iceberg.md)).
 
 **Reader features:** `columnMapping`, `deletionVectors`, `timestampNtz`, `typeWidening`, `v2Checkpoint`,
 `vacuumProtocolCheck`, `variantType`.
