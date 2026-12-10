@@ -198,8 +198,9 @@ public sealed partial class IcebergConversionTests
 
     /// <summary>
     /// Expiry never keeps a snapshot longer than Delta keeps files, whatever <c>history.expire.max-snapshot-age-ms</c>
-    /// the Iceberg table holds: a value an earlier conversion wrote stays once Delta stops setting it, and may have
-    /// outgrown the retention since. It is capped, not refused, as no Delta change could remove it.
+    /// the Iceberg table holds: one set on Iceberg directly, or left by a conversion that could not read the Delta
+    /// version it last converted, may have outgrown the retention. It is capped, not refused, as no Delta change could
+    /// remove it.
     /// </summary>
     [Theory]
     [InlineData(null, null, 432_000_000L)]                                  // Iceberg's 5 days, within Delta's 7

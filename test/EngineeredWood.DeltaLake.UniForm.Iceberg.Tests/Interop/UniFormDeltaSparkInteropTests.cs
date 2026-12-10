@@ -130,11 +130,81 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
         Assert.Empty(_failures.Select(f => f.Exception.ToString()));
     }
 
+    /// <summary>
+    /// #1147: a property Delta stops giving leaves Iceberg, whichever converter sees it go. delta-spark unsets a copied
+    /// <c>delta.universalformat.config.iceberg.</c> property and the log retention that set
+    /// <c>history.expire.max-snapshot-age-ms</c>, converting on top of EW's metadata; EW then unsets another copied
+    /// property, replaying delta-spark's commit. Both Iceberg tables lose what Delta no longer gives and keep the rest.
+    /// </summary>
+    [SkippableFact]
+    public async Task PropertiesUnsetInDelta_LeaveIceberg_AsDeltaSparkRemovesThem()
+    {
+        IcebergSpark.Require();
+        DeltaSparkUniForm.Require();
+
+        const string prefix = IcebergUniversalFormatConverter.IcebergPropertyPrefix;
+        const string maxAge = IcebergUniversalFormatConverter.MaxSnapshotAgeProperty;
+        await using var table = await DeltaTable.CreateAsync(_fs, Schema, new DeltaTableOptions
+        {
+            UniversalFormatConverters =
+            [
+                new IcebergUniversalFormatConverter(_resolver, HadoopLocation(_root), new IcebergConversionOptions { OnConverted = _conversions.Add }),
+            ],
+            OnPostCommitMaintenanceFailure = _failures.Add,
+            CheckpointInterval = 0,
+        }, partitionColumns: ["part"], configuration: new Dictionary<string, string>
+        {
+            [Delta.IcebergCompat.EnableV2Key] = "true",
+            [Delta.UniversalFormat.EnabledFormatsKey] = "iceberg",
+            [prefix + "write.target-file-size-bytes"] = "1048576",
+            [prefix + "write.parquet.row-group-size-bytes"] = "2097152",
+            [prefix + "commit.retry.num-retries"] = "7",
+            ["delta.logRetentionDuration"] = "interval 2 hours",
+        });
+        await table.WriteAsync([Rows(1, 2, 3, 4)]);
+        await AssertSparkReadsEwsAsync(table);
+        var ews = (await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location)).Metadata.Properties;
+        Assert.Equal("7200000", ews[maxAge]);
+        Assert.Equal("7", ews["commit.retry.num-retries"]);
+
+        // delta-spark unsets one copied property and the retention, on top of EW's metadata.
+        var steps = await DeltaSparkWritesAsync(table,
+            $"ALTER TABLE {{table}} UNSET TBLPROPERTIES ('{prefix}write.parquet.row-group-size-bytes', 'delta.logRetentionDuration')");
+        var sparks = MetadataProperties(steps[0].Metadata!);
+        Assert.False(sparks.ContainsKey("write.parquet.row-group-size-bytes"), "delta-spark kept the unset property");
+        Assert.Equal("1048576", sparks["write.target-file-size-bytes"]);
+        Assert.Equal("7", sparks["commit.retry.num-retries"]);
+        Assert.False(sparks.ContainsKey(maxAge), $"delta-spark kept {maxAge}");
+
+        // EW unsets another, replaying delta-spark's commit as well.
+        await table.RefreshAsync();
+        await table.AlterTablePropertiesAsync(null, [prefix + "commit.retry.num-retries"]);
+        await table.WriteAsync([Rows(5, 6)]);
+        await AssertSparkReadsEwsAsync(table);
+        Assert.Equal(IcebergConversionMode.Incremental, _conversions[^1].Mode);
+        ews = (await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location)).Metadata.Properties;
+        Assert.False(ews.ContainsKey("write.parquet.row-group-size-bytes"));
+        Assert.False(ews.ContainsKey("commit.retry.num-retries"));
+        Assert.False(ews.ContainsKey(maxAge));
+        Assert.Equal("1048576", ews["write.target-file-size-bytes"]);
+
+        Assert.Empty(_failures.Select(f => f.Exception.ToString()));
+    }
+
+    /// <summary>The <c>properties</c> of the Iceberg metadata file at <paramref name="metadata"/>.</summary>
+    private static Dictionary<string, string> MetadataProperties(string metadata)
+    {
+        string path = metadata.StartsWith("file:", StringComparison.Ordinal) ? new Uri(metadata).LocalPath : metadata;
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.GetProperty("properties").EnumerateObject()
+            .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
+    }
+
     // ── Turns ──
 
     /// <summary>delta-spark runs <paramref name="statements"/>, its conversion pointed at EW's last metadata, and Spark
     /// reads the metadata it wrote for each as EW reads the Delta table at that version.</summary>
-    private async Task DeltaSparkWritesAsync(DeltaTable table, params string[] statements)
+    private async Task<IReadOnlyList<DeltaSparkUniForm.Step>> DeltaSparkWritesAsync(DeltaTable table, params string[] statements)
     {
         var iceberg = await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location);
         long converted = await EwsConvertedVersionAsync();
@@ -153,6 +223,7 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
             AssertSameRows($"delta-spark's conversion of '{step.Statement}'", expected,
                 ScanRows.From(IcebergSpark.ScanMetadataFile(step.Metadata!)));
         }
+        return steps;
     }
 
     /// <summary>Spark reads EW's current conversion, by path, as EW reads the Delta table.</summary>

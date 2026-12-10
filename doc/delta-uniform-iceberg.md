@@ -197,10 +197,15 @@ Snapshots are expired as delta-spark expires them:
   would keep snapshots whose data files VACUUM has already deleted.
 - **Precedence:** when the table sets a Delta retention under 5 days, the value computed from it replaces yours,
   even a shorter one, as delta-spark does. Your value takes effect only when no such retention is set.
-- **Leftover values:** removing a property from Delta does not remove it from Iceberg, so a value an earlier
-  conversion wrote can outlive a later, shorter retention. Expiry caps it at Delta's retention rather than refusing it.
+- **Removed with Delta's:** when Delta stops giving a value (you unset the property, or the retention that set it),
+  the next conversion removes it from Iceberg, and Iceberg's 5-day default holds again.
+- **Values Delta did not give:** one set on the Iceberg table directly, or one a conversion could not remove because
+  the Delta log no longer had the version it last converted, can outlive a shorter retention. Expiry caps it at
+  Delta's retention rather than refusing it.
 
 Any other Iceberg property can be set the same way: `delta.universalformat.config.iceberg.<key>` becomes `<key>`.
+Unsetting it in Delta (`AlterTablePropertiesAsync(null, ["delta.universalformat.config.iceberg.<key>"])`) removes it
+from Iceberg at the next conversion, as delta-spark does. Properties set on the Iceberg table directly are left alone.
 
 ## Differences from delta-spark
 
