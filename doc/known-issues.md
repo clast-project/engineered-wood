@@ -550,9 +550,12 @@ delta-spark 4.4.1 in these ways:
   includes the Puffin files deletion vectors were copied into; data files are
   Delta's, for VACUUM. `history.expire.max-snapshot-age-ms` is the shorter of
   `delta.logRetentionDuration` and `delta.deletedFileRetentionDuration` where
-  the table sets them and that is under 5 days, and an Iceberg value longer
-  than the shorter of the two (defaults 30 days and 7) is refused, as
-  delta-spark's `RetentionPeriodComputer` does. Old `metadata.json` files are
+  the table sets them (zero included, as VACUUM takes it) and that is under
+  5 days, and an Iceberg value longer than the shorter of the two (defaults
+  30 days and 7) is refused, as delta-spark's `RetentionPeriodComputer`
+  does. One an earlier conversion wrote, which stays in Iceberg once Delta
+  stops setting it, is capped at that retention when snapshots expire
+  rather than refused (delta-spark would trust it). Old `metadata.json` files are
   kept. `OnConverted` reports `SnapshotsExpired`.
 - `delta-timestamp` is the in-commit timestamp, or the `commitInfo`
   timestamp. delta-spark converts before it commits, and without an
