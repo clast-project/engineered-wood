@@ -38,6 +38,14 @@
     "history": {
       "metadata": "metadata/00000-a4f3193c-c003-4da6-9771-99fbe0906ce3.metadata.json",
       "delta_version": 7
+    },
+    "v3": {
+      "metadata": "metadata/00000-37698745-3b80-4b16-9448-f035abd6658b.metadata.json",
+      "delta_version": 4
+    },
+    "v3dv": {
+      "metadata": "metadata/00000-de693396-f819-4758-9f31-ffc724fdde50.metadata.json",
+      "delta_version": 5
     }
   }
 }

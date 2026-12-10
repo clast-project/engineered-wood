@@ -14,8 +14,8 @@ using Ice = global::EngineeredWood.Iceberg;
 using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 
 /// <summary>
-/// <para>#1128: EW's Iceberg metrics against delta-spark 4.4.1's, on Delta tables delta-spark wrote with UniForm on
-/// (<see cref="DeltaSparkCorpus"/>). EW converts each corpus table afresh, and every data file's metrics are compared
+/// <para>#1128, #1131: EW's Iceberg metrics against delta-spark's (4.3.1 and 4.4.1), on Delta tables delta-spark wrote
+/// with UniForm on (<see cref="DeltaSparkCorpus"/>). EW converts each corpus table afresh, and every data file's metrics are compared
 /// with those delta-spark's converter wrote for it, field id by field id: the record count, null counts, lower and
 /// upper bounds, and the counts neither converter writes (value, NaN and column sizes). The partition tuples and the
 /// schemas are compared as well, since a metric keyed by the wrong id would be meaningless.</para>
@@ -30,6 +30,10 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// <item>A list or map column: delta-spark writes a null count under the list's or map's own field id (Delta's
 /// statistics count a top-level array or map column's nulls); EW writes none there, as Iceberg Java's writers
 /// record metrics for primitive fields only. FOUND by this corpus.</item>
+/// <item>delta-spark 4.3.1 (on Spark 4.1.2) writes the record count and no column metrics at all: no null counts and
+/// no bounds, on every file. Its jar has the statistics conversion 4.4.1 uses, and logs no failure; the cause is
+/// unexamined. MEASURED (#1131). So the 4.3.1 corpus checks the schema, record counts and partitions, and EW's
+/// metrics are checked against 4.4.1's.</item>
 /// </list>
 /// <para>The fourth documented difference, a file whose log records no row count, has no delta-spark conversion to
 /// compare with: delta-spark refuses to convert such a file (<see cref="AFileWithoutStatistics_DeltaSparkRefuses_EwCountsItsFooter"/>).
@@ -37,8 +41,6 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// </summary>
 public sealed class DeltaSparkMetricsCorpusTests : IDisposable
 {
-    private static readonly DeltaSparkCorpus Corpus = DeltaSparkCorpus.Instance;
-
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"uniform-corpus-{Guid.NewGuid():N}");
 
     public void Dispose()
@@ -57,17 +59,27 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
         NaNBoundDropped,
         ZeroBoundWidened,
         ListMapNullCounts,
+        NoColumnMetrics,
     }
+
+    /// <summary>The differences each corpus shows: delta-spark 4.3.1 writes no column metrics to differ in.</summary>
+    private static readonly Dictionary<string, Difference[]> ExpectedDifferences = new(StringComparer.Ordinal)
+    {
+        ["4.3.1"] = [Difference.NoColumnMetrics],
+        ["4.4.1"] = [Difference.BigintBounds, Difference.TimestampMaxPlus999Micros, Difference.NaNBoundDropped,
+            Difference.ZeroBoundWidened, Difference.ListMapNullCounts],
+    };
 
     [Theory]
     [MemberData(nameof(DeltaSparkCorpus.ConvertedTables), MemberType = typeof(DeltaSparkCorpus))]
-    public async Task EachFilesMetrics_AreDeltaSparks_OrDifferAsDocumented(string table)
+    public async Task EachFilesMetrics_AreDeltaSparks_OrDifferAsDocumented(string version, string table)
     {
-        var ew = await ConvertAsync(table);
-        var deltaSpark = Corpus.DeltaSparkMetadata(table);
+        var corpus = DeltaSparkCorpus.For(version);
+        var ew = await ConvertAsync(corpus, table);
+        var deltaSpark = corpus.DeltaSparkMetadata(table);
 
         Assert.Equal(Describe(SchemaOf(deltaSpark)), Describe(SchemaOf(ew.Metadata)));
-        Assert.Equal(2, ew.Metadata.FormatVersion);
+        Assert.Equal(table.StartsWith("v3", StringComparison.Ordinal) ? 3 : 2, ew.Metadata.FormatVersion);
         Assert.Equal(deltaSpark.FormatVersion, ew.Metadata.FormatVersion);
         Assert.Equal(deltaSpark.Properties["delta-version"], ew.Metadata.Properties["delta-version"]);
         // delta-spark converts before the commit, so without an in-commit timestamp it has no commit time to record.
@@ -75,26 +87,29 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
         Assert.Equal("-1", deltaSpark.Properties["delta-timestamp"]);
         Assert.True(long.Parse(ew.Metadata.Properties["delta-timestamp"], System.Globalization.CultureInfo.InvariantCulture) > 0);
 
-        var expected = await Corpus.DeltaSparkFilesAsync(table);
+        var expected = await corpus.DeltaSparkFilesAsync(table);
         Assert.Equal(expected.Keys.OrderBy(k => k, StringComparer.Ordinal), ew.Files.Keys.OrderBy(k => k, StringComparer.Ordinal));
         foreach (var (path, dsFile) in expected.Select(kv => (kv.Key, kv.Value)))
-            await CompareAsync(table, path, dsFile, ew.Files[path], SchemaOf(ew.Metadata), ew.Directory);
+            await CompareAsync(version, table, path, dsFile, ew.Files[path], SchemaOf(ew.Metadata), ew.Directory);
     }
 
-    /// <summary>Each documented difference occurs somewhere in the corpus, so the comparison above has really checked
+    /// <summary>Each documented difference occurs somewhere in each corpus, so the comparison above has really checked
     /// its shape: a regenerated corpus that lost one fails here rather than passing by having nothing to compare.</summary>
-    [Fact]
-    public async Task EveryDocumentedDifference_OccursInTheCorpus()
+    [Theory]
+    [InlineData("4.3.1")]
+    [InlineData("4.4.1")]
+    public async Task EveryDocumentedDifference_OccursInTheCorpus(string version)
     {
+        var corpus = DeltaSparkCorpus.For(version);
         var seen = new HashSet<Difference>();
-        foreach (string table in Corpus.ConvertedTableNames)
+        foreach (string table in corpus.ConvertedTableNames)
         {
-            var ew = await ConvertAsync(table);
-            foreach (var (path, dsFile) in (await Corpus.DeltaSparkFilesAsync(table)).Select(kv => (kv.Key, kv.Value)))
-                seen.UnionWith(await CompareAsync(table, path, dsFile, ew.Files[path], SchemaOf(ew.Metadata), ew.Directory));
+            var ew = await ConvertAsync(corpus, table);
+            foreach (var (path, dsFile) in (await corpus.DeltaSparkFilesAsync(table)).Select(kv => (kv.Key, kv.Value)))
+                seen.UnionWith(await CompareAsync(version, table, path, dsFile, ew.Files[path], SchemaOf(ew.Metadata), ew.Directory));
         }
 
-        Assert.Equal(Enum.GetValues(typeof(Difference)).Cast<Difference>().OrderBy(d => d), seen.OrderBy(d => d));
+        Assert.Equal(ExpectedDifferences[version].OrderBy(d => d), seen.OrderBy(d => d));
     }
 
     /// <summary>
@@ -107,16 +122,17 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
     [Fact]
     public async Task AFileWithoutStatistics_DeltaSparkRefuses_EwCountsItsFooter()
     {
-        var refused = Corpus.Table("nostats").GetProperty("delta_spark_refused");
+        var corpus = DeltaSparkCorpus.For("4.4.1");
+        var refused = corpus.Table("nostats").GetProperty("delta_spark_refused");
         Assert.Contains("IcebergCompatV1 requires all AddFiles to contain the numRecords statistic",
             refused.GetProperty("insert_without_stats_V1").GetString());
         Assert.Contains("IcebergCompatV2 requires all AddFiles to contain the numRecords statistic",
             refused.GetProperty("insert_without_stats_V2").GetString());
         Assert.Contains("Record count is required", refused.GetProperty("enable_v1_over_file_without_stats").GetString());
-        Assert.False(Directory.Exists(Path.Combine(Corpus.WarehouseDirectory, "nostats", "metadata")));
+        Assert.False(Directory.Exists(Path.Combine(corpus.WarehouseDirectory, "nostats", "metadata")));
 
         string directory = Path.Combine(_root, "nostats");
-        Corpus.CopyDeltaTable("nostats", directory);
+        corpus.CopyDeltaTable("nostats", directory);
         var fs = new LocalTableFileSystem(directory);
         var resolver = new StorageResolver().Register(fs);
         await using var table = await DeltaTable.OpenAsync(fs, new DeltaTableOptions());
@@ -139,35 +155,20 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
 
     private sealed record Converted(Ice.TableMetadata Metadata, IReadOnlyDictionary<string, IceManifest.DataFile> Files, string Directory);
 
-    private async Task<Converted> ConvertAsync(string table)
+    private async Task<Converted> ConvertAsync(DeltaSparkCorpus corpus, string table)
     {
-        string directory = Path.Combine(_root, table);
-        Corpus.CopyDeltaTable(table, directory);
-        var fs = new LocalTableFileSystem(directory);
-        var resolver = new StorageResolver().Register(fs);
-        string location = fs.Location.ToString();
-
-        await using (var delta = await DeltaTable.OpenAsync(fs, new DeltaTableOptions()))
-        {
-            Assert.Equal(Corpus.Table(table).GetProperty("delta_version").GetInt64(), delta.CurrentSnapshot.Version);
-            await new IcebergUniversalFormatConverter(resolver, location).ConvertAsync(new UniversalFormatConversionContext
-            {
-                Log = new TransactionLog(fs),
-                CommittedVersion = delta.CurrentSnapshot.Version,
-                Snapshot = delta.CurrentSnapshot,
-            }, CancellationToken.None);
-        }
-
-        var metadata = (await new Ice.FileSystemTables(resolver).LoadTableAsync(location)).Metadata;
+        string directory = Path.Combine(_root, corpus.Version, table);
+        var (metadata, resolver) = await corpus.ConvertWithEwAsync(table, directory);
         return new Converted(metadata, await DeltaSparkCorpus.FilesAsync(metadata, resolver), directory);
     }
 
     // ── Comparing one file ──
 
     private static async Task<IReadOnlyCollection<Difference>> CompareAsync(
-        string table, string path, IceManifest.DataFile deltaSpark, IceManifest.DataFile ew, Ice.Schema schema, string directory)
+        string version, string table, string path, IceManifest.DataFile deltaSpark, IceManifest.DataFile ew, Ice.Schema schema,
+        string directory)
     {
-        string where = $"{table}/{path}";
+        string where = $"{version}/{table}/{path}";
         Assert.True(deltaSpark.RecordCount == ew.RecordCount, $"{where}: record count {deltaSpark.RecordCount} vs EW {ew.RecordCount}");
         Assert.True(Equals(deltaSpark.Partition, ew.Partition), $"{where}: partition {deltaSpark.Partition} vs EW {ew.Partition}");
         AssertSameCounts(where, "value_counts", deltaSpark.ValueCounts, ew.ValueCounts);
@@ -176,6 +177,17 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
 
         var seen = new HashSet<Difference>();
         var types = FieldTypes(schema);
+
+        if (version == "4.3.1")
+        {
+            // No column metrics at all, on every file: nothing left to compare.
+            Assert.True(deltaSpark.NullValueCounts is null || deltaSpark.NullValueCounts.Count == 0, $"{where}: delta-spark 4.3.1 wrote null counts");
+            Assert.True(deltaSpark.LowerBounds is null || deltaSpark.LowerBounds.Count == 0, $"{where}: delta-spark 4.3.1 wrote lower bounds");
+            Assert.True(deltaSpark.UpperBounds is null || deltaSpark.UpperBounds.Count == 0, $"{where}: delta-spark 4.3.1 wrote upper bounds");
+            Assert.True(ew.NullValueCounts is { Count: > 0 }, $"{where}: EW wrote no null counts");
+            seen.Add(Difference.NoColumnMetrics);
+            return seen;
+        }
 
         // Null counts: the same, except that delta-spark also counts a list's or map's own nulls under its id.
         var dsNulls = deltaSpark.NullValueCounts?.ToDictionary(c => c.Key, c => c.Value) ?? new Dictionary<int, long>();

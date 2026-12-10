@@ -46,7 +46,18 @@ public sealed class UniFormReaderInteropTests : IDisposable
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    public static TheoryData<string> Readers => ["pyiceberg", "duckdb", "iceberg-go", "spark"];
+    private static readonly string[] ReaderNames = ["pyiceberg", "duckdb", "iceberg-go", "spark"];
+
+    public static TheoryData<string> Readers
+    {
+        get
+        {
+            var data = new TheoryData<string>();
+            foreach (string name in ReaderNames)
+                data.Add(name);
+            return data;
+        }
+    }
 
     /// <summary>The readers that take a filter (iceberg-go's driver does not).</summary>
     public static TheoryData<string> FilteringReaders => ["pyiceberg", "duckdb", "spark"];
@@ -477,6 +488,47 @@ public sealed class UniFormReaderInteropTests : IDisposable
             await table.WriteAsync([Rows([5])]);
             await AssertReadsAsDeltaAsync(reader, table, failures);
         }
+    }
+
+    // ── The delta-spark corpus (#1131) ──
+
+    /// <summary>
+    /// Every reader with every table of the delta-spark corpora (<see cref="Corpus.DeltaSparkCorpus"/>) but
+    /// <c>types</c>: its NaN and binary values have no form in the readers' row transport (JSON, shared with the
+    /// Iceberg suite). <c>Corpus/DeltaSparkCorpusRowsTests</c> reads that table's every value through EW's reader.
+    /// </summary>
+    public static TheoryData<string, string, string> ReadersByCorpusTable()
+    {
+        var data = new TheoryData<string, string, string>();
+        foreach (string reader in ReaderNames)
+        {
+            foreach (var row in Corpus.DeltaSparkCorpus.ConvertedTables())
+            {
+                if ((string)row[1] != "types")
+                    data.Add(reader, (string)row[0], (string)row[1]);
+            }
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// The tables delta-spark wrote, converted by EW, read as EW reads the Delta table: data files Spark wrote (its
+    /// types, nested ids, partition values and statistics), and in 4.4.1 its row tracking and deletion vectors.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(ReadersByCorpusTable))]
+    public async Task ADeltaSparkTable_ConvertedByEw_ReadsAsTheDeltaTable(string readerName, string version, string tableName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        await Corpus.DeltaSparkCorpus.For(version).ConvertWithEwAsync(tableName, _root);
+        await using var table = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions());
+        if (Delta.IcebergCompat.GetVersion(table.CurrentSnapshot.Metadata.Configuration) == Delta.IcebergCompatVersion.V3)
+            await AssertReadsAsDeltaV3Async(reader, table, []);
+        else
+            await AssertReadsAsDeltaAsync(reader, table, []);
     }
 
     // ── Helpers ──

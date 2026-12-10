@@ -1,0 +1,26 @@
+{
+  "writer": {
+    "pyspark": "4.1.2",
+    "delta_spark": "4.3.1",
+    "delta_iceberg": "4.3.1"
+  },
+  "warehouse_uri": "file:/tmp/ew-uniform-corpus/delta-spark/wh",
+  "tables": {
+    "types": {
+      "metadata": "metadata/00000-af4bc16b-c08c-42ec-904a-1e4b0b106560.metadata.json",
+      "delta_version": 2
+    },
+    "nested": {
+      "metadata": "metadata/00000-afa7092e-ebe5-41a9-a4bd-4d9f27a8de85.metadata.json",
+      "delta_version": 1
+    },
+    "v1": {
+      "metadata": "metadata/00000-51e074ff-1cdd-4266-b5b2-4b793574b920.metadata.json",
+      "delta_version": 1
+    },
+    "history": {
+      "metadata": "metadata/00000-29a9b8d2-2a9b-44ec-8fe6-718791401538.metadata.json",
+      "delta_version": 7
+    }
+  }
+}

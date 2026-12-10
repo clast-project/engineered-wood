@@ -470,8 +470,12 @@ pyiceberg, DuckDB and iceberg-go read the tables it writes on every commit,
 and Spark (Iceberg Java, by path) nightly
 (`Interop/UniFormReaderInteropTests`). Its metrics are compared, field id by
 field id, with delta-spark 4.4.1's on a committed corpus of tables delta-spark
-wrote (`Corpus/DeltaSparkMetricsCorpusTests`). It differs from delta-spark
-4.4.1 in these ways:
+wrote (`Corpus/DeltaSparkMetricsCorpusTests`), and both converters' tables
+are read against the rows delta-spark reads, row lineage included
+(`Corpus/DeltaSparkCorpusRowsTests`); a second corpus comes from delta-spark
+4.3.1, which writes each file's record count and no column metrics at all
+(no null counts, no bounds; MEASURED, cause unexamined). It differs from
+delta-spark 4.4.1 in these ways:
 
 - A conversion replays each Delta commit since the last one as its own
   Iceberg snapshot (#1129), classified as delta-spark 4.4.1 classifies it

@@ -3,7 +3,10 @@
 
 namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.Corpus;
 
+using System.Collections.Concurrent;
 using System.Text.Json;
+using EngineeredWood.DeltaLake.Log;
+using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using Ice = global::EngineeredWood.Iceberg;
@@ -11,9 +14,9 @@ using IceExpressions = global::EngineeredWood.Iceberg.Expressions;
 using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 
 /// <summary>
-/// The committed corpus in <c>TestData/corpus/delta-spark-4.4.1</c>: Delta tables written by delta-spark 4.4.1 with
-/// UniForm Iceberg on, each with the Iceberg metadata delta-spark's converter wrote for its last version
-/// (<c>Interop/spark/generate_metrics_corpus.py</c>).
+/// One committed corpus in <c>TestData/corpus/delta-spark-&lt;version&gt;</c>: Delta tables written by that delta-spark
+/// with UniForm Iceberg on, each with the Iceberg metadata delta-spark's converter wrote for its last version and the
+/// rows delta-spark reads from it (<c>Interop/spark/generate_metrics_corpus.py</c>).
 /// </summary>
 /// <remarks>
 /// delta-spark wrote its Iceberg metadata under a neutral location, recorded as <c>warehouse_uri</c> in
@@ -22,17 +25,27 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// </remarks>
 internal sealed class DeltaSparkCorpus
 {
-    public static readonly DeltaSparkCorpus Instance = new();
+    /// <summary>The delta-spark versions with a corpus: 4.3.1 on Spark 4.1 (V1, V2) and 4.4.1 on Spark 4.2 (V1-V3).</summary>
+    public static readonly IReadOnlyList<string> Versions = ["4.3.1", "4.4.1"];
+
+    private static readonly ConcurrentDictionary<string, DeltaSparkCorpus> Loaded = new(StringComparer.Ordinal);
 
     private readonly string _root;
+    private readonly JsonElement _rows;
 
-    private DeltaSparkCorpus()
+    private DeltaSparkCorpus(string version)
     {
-        _root = SourceDirectory();
+        Version = version;
+        _root = SourceDirectory(version);
         Info = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "corpus.json"))).RootElement;
+        _rows = JsonDocument.Parse(File.ReadAllText(Path.Combine(_root, "expected-rows.json"))).RootElement.GetProperty("tables");
         WarehouseUri = Info.GetProperty("warehouse_uri").GetString()!.TrimEnd('/');
         Resolver = new StorageResolver().Register(StorageLocation.Parse(WarehouseUri), new LocalTableFileSystem(WarehouseDirectory));
     }
+
+    public static DeltaSparkCorpus For(string version) => Loaded.GetOrAdd(version, v => new DeltaSparkCorpus(v));
+
+    public string Version { get; }
 
     public JsonElement Info { get; }
 
@@ -51,12 +64,20 @@ internal sealed class DeltaSparkCorpus
     public IEnumerable<string> ConvertedTableNames =>
         Tables.Where(t => Table(t).GetProperty("metadata").ValueKind == JsonValueKind.String);
 
-    /// <summary><see cref="ConvertedTableNames"/>, as theory data.</summary>
-    public static TheoryData<string> ConvertedTables()
+    /// <summary>The rows delta-spark reads from the table at its last version (<see cref="CorpusRows"/> says how each
+    /// value is written).</summary>
+    public IReadOnlyList<JsonElement> ExpectedRows(string table) => _rows.GetProperty(table).EnumerateArray().ToList();
+
+    /// <summary>Every corpus's converted tables, as (version, table) theory data.</summary>
+    public static TheoryData<string, string> ConvertedTables()
     {
-        var data = new TheoryData<string>();
-        foreach (string name in Instance.ConvertedTableNames)
-            data.Add(name);
+        var data = new TheoryData<string, string>();
+        foreach (string version in Versions)
+        {
+            foreach (string name in For(version).ConvertedTableNames)
+                data.Add(version, name);
+        }
+
         return data;
     }
 
@@ -75,8 +96,8 @@ internal sealed class DeltaSparkCorpus
         return await FilesAsync(metadata, Resolver);
     }
 
-    /// <summary>A copy of the Delta table alone (its log and data files, not delta-spark's Iceberg metadata) in
-    /// <paramref name="directory"/>, which a conversion can then write into.</summary>
+    /// <summary>A copy of the Delta table alone (its log, data files and deletion vectors, not delta-spark's Iceberg
+    /// metadata) in <paramref name="directory"/>, which a conversion can then write into.</summary>
     public void CopyDeltaTable(string table, string directory)
     {
         string source = Path.Combine(WarehouseDirectory, table);
@@ -89,6 +110,31 @@ internal sealed class DeltaSparkCorpus
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(file, target);
         }
+    }
+
+    /// <summary>
+    /// Copies the Delta table into <paramref name="directory"/> and converts its last version with EW's converter, as
+    /// a first conversion (in one snapshot). Returns the Iceberg metadata and a resolver for the copy.
+    /// </summary>
+    public async Task<(Ice.TableMetadata Metadata, StorageResolver Resolver)> ConvertWithEwAsync(string table, string directory)
+    {
+        CopyDeltaTable(table, directory);
+        var fs = new LocalTableFileSystem(directory);
+        var resolver = new StorageResolver().Register(fs);
+        string location = fs.Location.ToString();
+
+        await using (var delta = await DeltaTable.OpenAsync(fs, new DeltaTableOptions()))
+        {
+            Assert.Equal(Table(table).GetProperty("delta_version").GetInt64(), delta.CurrentSnapshot.Version);
+            await new IcebergUniversalFormatConverter(resolver, location).ConvertAsync(new UniversalFormatConversionContext
+            {
+                Log = new TransactionLog(fs),
+                CommittedVersion = delta.CurrentSnapshot.Version,
+                Snapshot = delta.CurrentSnapshot,
+            }, CancellationToken.None);
+        }
+
+        return ((await new Ice.FileSystemTables(resolver).LoadTableAsync(location)).Metadata, resolver);
     }
 
     /// <summary>A table's live data files, keyed by their path relative to the table's location, unescaped: the
@@ -113,16 +159,17 @@ internal sealed class DeltaSparkCorpus
     /// The corpus in the source tree, found by walking up from the test output. It is not copied to the output: a
     /// column-mapped table's paths are long already, and a test copies the table it converts anyway.
     /// </summary>
-    private static string SourceDirectory()
+    private static string SourceDirectory(string version)
     {
+        string name = "delta-spark-" + version;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            string candidate = Path.Combine(dir.FullName, "TestData", "corpus", "delta-spark-4.4.1");
+            string candidate = Path.Combine(dir.FullName, "TestData", "corpus", name);
             if (Directory.Exists(candidate) && File.Exists(Path.Combine(dir.FullName, "EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj")))
                 return candidate;
         }
 
         throw new DirectoryNotFoundException(
-            "test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/TestData/corpus/delta-spark-4.4.1 not found above " + AppContext.BaseDirectory);
+            $"test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/TestData/corpus/{name} not found above " + AppContext.BaseDirectory);
     }
 }
