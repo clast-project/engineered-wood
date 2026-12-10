@@ -547,8 +547,8 @@ delta-spark 4.4.1 in these ways:
   beyond the last `history.expire.min-snapshots-to-keep`, and of the files no
   kept snapshot reaches only those under `metadata/` are deleted (none when
   `write.metadata.path` moves the metadata), after the commit lands. That
-  includes the Puffin files deletion vectors were copied into; data files are
-  Delta's, for VACUUM. `history.expire.max-snapshot-age-ms` is the shorter of
+  includes the Puffin files deletion vectors were copied into and expired
+  snapshots' statistics files; data files are Delta's, for VACUUM. `history.expire.max-snapshot-age-ms` is the shorter of
   `delta.logRetentionDuration` and `delta.deletedFileRetentionDuration` where
   the table sets them (zero included, as VACUUM takes it) and that is under
   5 days, and an Iceberg value longer than the shorter of the two (defaults

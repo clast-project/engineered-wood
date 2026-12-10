@@ -350,7 +350,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// (5 days by default), keeping the last <c>history.expire.min-snapshots-to-keep</c> (1), in the commit that
     /// converts an OPTIMIZE, as delta-spark's converter does (<c>IcebergConverter.expireIcebergSnapshot</c>).</para>
     /// <para>Of the files no kept snapshot reaches, only those under the table's <c>metadata/</c> directory are to be
-    /// deleted (manifest lists, manifests, and the Puffin files this converter copies deletion vectors into), and
+    /// deleted (manifest lists, manifests, the Puffin files this converter copies deletion vectors into, and expired
+    /// snapshots' statistics files), and
     /// none when <c>write.metadata.path</c> moves the metadata elsewhere, as delta-spark deletes them: a data file is
     /// the Delta table's, for VACUUM to delete.</para>
     /// </summary>
