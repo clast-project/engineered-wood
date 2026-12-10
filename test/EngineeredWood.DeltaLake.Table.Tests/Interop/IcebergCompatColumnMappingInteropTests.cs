@@ -117,13 +117,16 @@ public class IcebergCompatColumnMappingInteropTests : IDisposable
             .Except(["changeDataFeed", "checkConstraints", "generatedColumns"]));
         Assert.Equal(7, ew.GetProperty("detail").GetProperty("min_writer_version").GetInt32());
 
-        // delta-spark 4.3+ also writes delta.universalFormat.iceberg.atomicConversion.supported, which matters only to
-        // a UniForm converter; EW does not write it (#745, doc/known-issues.md).
+        // EW writes delta.universalFormat.iceberg.atomicConversion.supported = true on every IcebergCompat table, as
+        // delta-spark 4.3+ does; delta-spark 4.0 does not write it, so the comparison leaves it out on both sides.
         var ewProperties = Properties(ew);
+        Assert.Equal("true", ewProperties[IcebergCompat.AtomicConversionSupportedKey]);
         Assert.Equal(sparkProperties.Keys
-                .Where(k => k != "delta.universalFormat.iceberg.atomicConversion.supported")
+                .Where(k => k != IcebergCompat.AtomicConversionSupportedKey)
                 .OrderBy(k => k, StringComparer.Ordinal),
-            ewProperties.Keys.OrderBy(k => k, StringComparer.Ordinal));
+            ewProperties.Keys
+                .Where(k => k != IcebergCompat.AtomicConversionSupportedKey)
+                .OrderBy(k => k, StringComparer.Ordinal));
         Assert.Equal("name", ewProperties[ColumnMapping.ModeKey]);
         Assert.Equal(sparkProperties[ColumnMapping.MaxColumnIdKey], ewProperties[ColumnMapping.MaxColumnIdKey]);
     }

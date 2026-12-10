@@ -261,13 +261,14 @@ public class AlterTablePropertiesInteropTests : IDisposable
     [InlineData("delta.columnMapping.mode=name;delta.enableIcebergCompatV1=true;delta.enableIcebergCompatV2=true",
         DeltaErrorCodes.IcebergCompatViolation, "DELTA_ICEBERG_COMPAT_VIOLATION")]
     [InlineData("delta.constraints.c=id > 0", DeltaTableErrorCodes.UseAddConstraints, "DELTA_ADD_CONSTRAINTS")]
+    // delta-spark 4.0.0 accepts a log retention below the deleted-file retention; 4.3.1 and 4.4.1 refuse it.
     [InlineData("delta.logRetentionDuration=interval 2 days", DeltaTableErrorCodes.LogRetentionBelowDeletedFileRetention,
-        "needs to be greater than or equal to delta.deletedFileRetentionDuration")]
+        "needs to be greater than or equal to delta.deletedFileRetentionDuration", 3)]
     [InlineData("delta.feature.clustering=supported", DeltaTableErrorCodes.AlterClusteringFeatureViaProperty,
         "DELTA_ALTER_TABLE_SET_CLUSTERING_TABLE_FEATURE_NOT_ALLOWED")]
-    public async Task Refusals_MatchSpark(string spec, string ourCode, string sparkText)
+    public async Task Refusals_MatchSpark(string spec, string ourCode, string sparkText, int sparkMinMinor = 0)
     {
-        Spark.Require();
+        RequireDeltaSpark(sparkMinMinor);
         await CreateTwinsAsync();
         var set = Parse(spec);
 
