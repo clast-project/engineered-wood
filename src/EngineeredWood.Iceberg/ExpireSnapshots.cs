@@ -155,7 +155,7 @@ public sealed class ExpireSnapshots
         // validated from the expired snapshot still sees that the history since then is complete (#1065).
         var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
 
-        // The statistics files kept snapshots name. A content file one of them also is stays too.
+        // The statistics files kept snapshots name. A content file that is also one of them stays too.
         var keptStatistics = new HashSet<string>(
             (metadata.Statistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
             .Concat((metadata.PartitionStatistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)),
