@@ -32,9 +32,12 @@ jobs:
     # on Linux a JDK is the whole prerequisite.
     #
     # The cost is that net472 cannot be built here (no .NET Framework reference
-    # assemblies), so this runs net10.0 only. That is not a real gap: the interop
-    # drivers are subprocesses and the assertions are framework-independent — net472
-    # coverage of the same tests comes from the per-commit build on Windows.
+    # assemblies); net472 coverage of the same tests comes from running them locally.
+    #
+    # The assertions are NOT runtime-independent. .NET 11 made (decimal)double exact,
+    # and a test helper built on the old rounding wrote a malformed variant only on
+    # net11.0 (#1152), which no lane saw because every lane ran net10.0. So the newest
+    # Spark lane runs once per runtime; the other lanes stay on net10.0.
     #
     # Three Spark lanes. 4.0 and 4.1 write different VARIANT layouts and EW must keep both
     # working; 4.2 tracks the newest Delta (see Spark.ValidatedAgainstVersion):
@@ -48,7 +51,7 @@ jobs:
     #              The cases that need 4.1 (or delta-spark 4.3) skip honestly; the healthy result is 10 skipped.
     # The delta-rs and DuckDB tiers run in every lane. They are cheap, and keeping the lanes
     # identical except for the two Spark pins means a difference between them is Spark's.
-    name: interop (${{ matrix.lane }})
+    name: interop (${{ matrix.lane }}, ${{ matrix.tfm }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -58,12 +61,19 @@ jobs:
           - lane: spark-4.2
             pyspark: '4.2.0'
             delta-spark: '4.4.1'
+            tfm: net10.0
+          - lane: spark-4.2
+            pyspark: '4.2.0'
+            delta-spark: '4.4.1'
+            tfm: net11.0
           - lane: spark-4.1
             pyspark: '4.1.2'
             delta-spark: '4.3.1'
+            tfm: net10.0
           - lane: spark-4.0
             pyspark: '4.0.4'
             delta-spark: '4.0.0'
+            tfm: net10.0
 
     steps:
       - name: Checkout
@@ -74,7 +84,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          # 11.0.x for the SDK (Core targets net11.0); the tests below run on net10.0.
+          # 11.0.x for the SDK (Core targets net11.0) and the net11.0 lane's runtime.
           dotnet-version: |
             10.0.x
             11.0.x
@@ -146,7 +156,7 @@ jobs:
           PY
 
       - name: Build
-        run: dotnet build test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj -f net10.0 --configuration Release
+        run: dotnet build test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj -f ${{ matrix.tfm }} --configuration Release
 
       # EW_REQUIRE_* makes an unreachable toolchain a FAILURE rather than a skip.
       # The tests self-report honestly now ([SkippableFact] + X.Require()), but an
@@ -161,7 +171,7 @@ jobs:
           EW_REQUIRE_DUCKDB_INTEROP: '1'
         run: |
           dotnet test test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj \
-            -f net10.0 --no-build --configuration Release \
+            -f ${{ matrix.tfm }} --no-build --configuration Release \
             --filter "FullyQualifiedName~Interop" \
             --logger "trx;LogFileName=interop-results.trx"
 
@@ -169,5 +179,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: interop-results-${{ matrix.lane }}
+          name: interop-results-${{ matrix.lane }}-${{ matrix.tfm }}
           path: '**/interop-results.trx'
