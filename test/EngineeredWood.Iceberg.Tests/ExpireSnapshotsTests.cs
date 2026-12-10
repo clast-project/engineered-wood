@@ -207,6 +207,45 @@ public class ExpireSnapshotsTests : IDisposable
         Assert.DoesNotContain(outside.FilePath, plan.Files);
     }
 
+    /// <summary>
+    /// One Puffin file can hold an expired snapshot's statistics and a kept snapshot's deletion vectors, or the other
+    /// way round: a file a kept snapshot reaches either way is not planned for deletion.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]   // the expired snapshot's statistics file is a kept snapshot's delete file
+    [InlineData(false)]  // an expired snapshot's delete file is a kept snapshot's statistics file
+    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire)
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var location = StorageLocation.Parse(metadata.Location);
+        string puffin = location.Combine("metadata").Combine("shared.puffin").ToString();
+        var data = new DataFile { FilePath = location.Combine("data").Combine("d.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var vector = new DataFile
+        {
+            Content = FileContent.PositionDeletes, FilePath = puffin, RecordCount = 1, FileSizeInBytes = 10,
+            ReferencedDataFile = data.FilePath,
+        };
+
+        metadata = await _ops.AppendFilesAsync(metadata, [data]);                       // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.AppendDeleteFilesAsync(metadata, [vector]);               // s1: lists the vector
+        var s1 = metadata.Snapshots[^1];
+        if (!statisticsExpire)
+            metadata = await _ops.OverwriteFilesAsync(metadata, [vector], []);          // s2: the vector is gone
+        long statisticsSnapshot = statisticsExpire ? s0.SnapshotId : metadata.Snapshots[^1].SnapshotId;
+        metadata = metadata with
+        {
+            Statistics = [new StatisticsFile(statisticsSnapshot, puffin, 10, 4, [])],
+        };
+
+        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId);
+        if (!statisticsExpire)
+            expire.ExpireSnapshotId(s1.SnapshotId);
+        var plan = await expire.PlanAsync(metadata, TestResolvers.For(_fs));
+
+        Assert.DoesNotContain(puffin, plan.Files);
+    }
+
     [Fact]
     public async Task ExpireSnapshots_PreservesSharedManifests()
     {

@@ -150,6 +150,16 @@ public sealed class ExpireSnapshots
         // Collect files referenced by kept snapshots. Files are compared as locations, not strings: two snapshots
         // can name one manifest in two spellings (file:/t/m.avro and file:///t/m.avro, s3a:// and s3://).
         var keptManifestLists = new HashSet<string>(keptSnapshots.Select(s => s.ManifestList), LocationComparer.Instance);
+
+        // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
+        // validated from the expired snapshot still sees that the history since then is complete (#1065).
+        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
+
+        // The statistics files kept snapshots name. A content file one of them also is stays too.
+        var keptStatistics = new HashSet<string>(
+            (metadata.Statistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
+            .Concat((metadata.PartitionStatistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)),
+            LocationComparer.Instance);
         var keptManifestPaths = new HashSet<string>(LocationComparer.Instance);
         // The data and delete files a kept manifest lists as live. One it lists as deleted is no kept snapshot's to
         // read, as Java's ReachableFileCleanup reads only live entries (ManifestFiles.readPaths).
@@ -207,7 +217,7 @@ public sealed class ExpireSnapshots
                             .ConfigureAwait(false))
                         {
                             string file = entry.DataFile.FilePath;
-                            if (!keptContent.Contains(file) && candidates.Add(file))
+                            if (!keptContent.Contains(file) && !keptStatistics.Contains(file) && candidates.Add(file))
                                 deletedFiles.Add(file);
                         }
                     }
@@ -215,21 +225,15 @@ public sealed class ExpireSnapshots
             }
         }
 
-        // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
-        // validated from the expired snapshot still sees that the history since then is complete (#1065).
-        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
-
         if (contentFiles)
         {
-            // The statistics files of the expired snapshots, unless a kept snapshot's entry names the same file.
-            var keptStatistics = new HashSet<string>(
-                (metadata.Statistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
-                .Concat((metadata.PartitionStatistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)),
-                LocationComparer.Instance);
+            // The statistics files of the expired snapshots, unless a kept snapshot still reaches the same file, as a
+            // statistics file or as a content file: one Puffin file may hold both a snapshot's statistics and
+            // deletion vectors.
             foreach (string file in (metadata.Statistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
                 .Concat((metadata.PartitionStatistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)))
             {
-                if (!keptStatistics.Contains(file) && candidates.Add(file))
+                if (!keptStatistics.Contains(file) && !keptContent.Contains(file) && candidates.Add(file))
                     deletedFiles.Add(file);
             }
         }

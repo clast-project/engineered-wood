@@ -357,9 +357,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     private async ValueTask<(Ice.TableMetadata, int)> ExpireAsync(
         Ice.TableMetadata metadata, Conversion conversion, CancellationToken cancellationToken)
     {
-        long maxAge = metadata.Properties.TryGetValue(MaxSnapshotAgeProperty, out string? age)
-            && long.TryParse(age, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedAge)
-            ? parsedAge : DefaultMaxSnapshotAgeMs;
+        long maxAge = EffectiveMaxSnapshotAgeMs(metadata.Properties, conversion.Target.Snapshot.Metadata.Configuration);
         int minToKeep = metadata.Properties.TryGetValue(MinSnapshotsToKeepProperty, out string? keep)
             && int.TryParse(keep, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedKeep)
             ? parsedKeep : DefaultMinSnapshotsToKeep;
@@ -1122,13 +1120,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// </summary>
     private static long? MaxSnapshotAge(IReadOnlyDictionary<string, string>? configuration, Dictionary<string, string> iceberg)
     {
-        TimeSpan? Explicit(string key) =>
-            configuration is not null && configuration.TryGetValue(key, out string? raw)
-            && IntervalParser.TryParse(raw, out var parsed) && parsed > TimeSpan.Zero ? parsed : null;
-
-        var log = Explicit("delta.logRetentionDuration");
-        var deleted = Explicit("delta.deletedFileRetentionDuration");
-        long allowed = (long)Min(log ?? DefaultLogRetention, deleted ?? DefaultDeletedFileRetention).TotalMilliseconds;
+        var (log, deleted) = Retentions(configuration);
+        long allowed = AllowedMaxSnapshotAgeMs(configuration);
         if (iceberg.TryGetValue(MaxSnapshotAgeProperty, out string? set)
             && long.TryParse(set, NumberStyles.Integer, CultureInfo.InvariantCulture, out long configured)
             && configured > allowed)
@@ -1141,9 +1134,48 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
         TimeSpan? computed = log is { } l && deleted is { } d ? Min(l, d) : log ?? deleted;
         return computed is { } c && c.TotalMilliseconds < DefaultMaxSnapshotAgeMs ? (long)c.TotalMilliseconds : null;
-
-        static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
     }
+
+    /// <summary>
+    /// The retentions the table sets: <c>delta.logRetentionDuration</c> and <c>delta.deletedFileRetentionDuration</c>,
+    /// each null when unset, unparseable or negative. Zero is a retention: VACUUM honours <c>interval 0 seconds</c>,
+    /// collecting a just-orphaned file at once (measured against delta-spark 4.0.0), so Iceberg must keep no snapshot
+    /// for it either.
+    /// </summary>
+    private static (TimeSpan? Log, TimeSpan? DeletedFile) Retentions(IReadOnlyDictionary<string, string>? configuration)
+    {
+        TimeSpan? Explicit(string key) =>
+            configuration is not null && configuration.TryGetValue(key, out string? raw)
+            && IntervalParser.TryParse(raw, out var parsed) && parsed >= TimeSpan.Zero ? parsed : null;
+        return (Explicit("delta.logRetentionDuration"), Explicit("delta.deletedFileRetentionDuration"));
+    }
+
+    /// <summary>
+    /// The snapshot age expiry uses: the Iceberg table's <c>history.expire.max-snapshot-age-ms</c> (5 days by default),
+    /// but never longer than Delta's retention allows. The value is checked against Delta's retention when a conversion
+    /// copies it, but one an earlier conversion wrote stays in Iceberg once Delta stops setting it (a property removed
+    /// from Delta is not removed from Iceberg), so it may since have outgrown the retention. Refusing it would stop every
+    /// conversion over a property no Delta change can remove; capping it keeps Iceberg from naming files VACUUM may have
+    /// deleted.
+    /// </summary>
+    internal static long EffectiveMaxSnapshotAgeMs(
+        IReadOnlyDictionary<string, string> iceberg, IReadOnlyDictionary<string, string>? delta)
+    {
+        long maxAge = iceberg.TryGetValue(MaxSnapshotAgeProperty, out string? age)
+            && long.TryParse(age, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
+            ? parsed : DefaultMaxSnapshotAgeMs;
+        return Math.Min(maxAge, AllowedMaxSnapshotAgeMs(delta));
+    }
+
+    /// <summary>The longest <c>history.expire.max-snapshot-age-ms</c> Delta's retention allows: the shorter of the two
+    /// retentions, defaults included (30 days and 7).</summary>
+    private static long AllowedMaxSnapshotAgeMs(IReadOnlyDictionary<string, string>? configuration)
+    {
+        var (log, deleted) = Retentions(configuration);
+        return (long)Min(log ?? DefaultLogRetention, deleted ?? DefaultDeletedFileRetention).TotalMilliseconds;
+    }
+
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
     /// <summary>
     /// The Iceberg properties a Delta <c>metaData</c> sets: each <c>delta.universalformat.config.iceberg.&lt;key&gt;</c>

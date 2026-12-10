@@ -159,6 +159,9 @@ public sealed partial class IcebergConversionTests
     [InlineData("interval 6 days", null, null)]
     [InlineData(null, "interval 5 days", null)]
     [InlineData(null, null, null)]
+    [InlineData(null, "interval 0 seconds", "0")]       // VACUUM honours a zero retention, so expiry does too
+    [InlineData("interval 0 seconds", "interval 1 day", "0")]
+    [InlineData(null, "interval -1 day", null)]         // a negative retention is no retention
     public async Task MaxSnapshotAge_IsTheShorterRetentionTheTableSets_WhenUnderFiveDays(
         string? log, string? deleted, string? expected)
     {
@@ -191,6 +194,26 @@ public sealed partial class IcebergConversionTests
             Assert.Equal("7200000",
                 (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.MaxSnapshotAgeProperty]);
         }
+    }
+
+    /// <summary>
+    /// Expiry never keeps a snapshot longer than Delta keeps files, whatever <c>history.expire.max-snapshot-age-ms</c>
+    /// the Iceberg table holds: a value an earlier conversion wrote stays once Delta stops setting it, and may have
+    /// outgrown the retention since. It is capped, not refused, as no Delta change could remove it.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, 432_000_000L)]                                  // Iceberg's 5 days, within Delta's 7
+    [InlineData("691200000", null, 604_800_000L)]                           // 8 days, capped at the default 7
+    [InlineData("691200000", "interval 10 days", 691_200_000L)]             // 8 days, within a 10-day retention
+    [InlineData(null, "interval 0 seconds", 0L)]
+    [InlineData("3600000", "interval 2 days", 3_600_000L)]                  // shorter than Delta's is kept
+    public void TheAgeExpiryUses_IsCappedAtDeltasRetention(string? iceberg, string? deletedFileRetention, long expected)
+    {
+        var icebergProperties = new Dictionary<string, string>();
+        if (iceberg is not null) icebergProperties[IcebergUniversalFormatConverter.MaxSnapshotAgeProperty] = iceberg;
+        var delta = new Dictionary<string, string>();
+        if (deletedFileRetention is not null) delta[DeletedFileRetention] = deletedFileRetention;
+        Assert.Equal(expected, IcebergUniversalFormatConverter.EffectiveMaxSnapshotAgeMs(icebergProperties, delta));
     }
 
     [Theory]
