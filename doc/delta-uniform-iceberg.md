@@ -7,7 +7,9 @@ once, and the Iceberg metadata names the same files.
 EngineeredWood generates that metadata with `IcebergUniversalFormatConverter`, in the
 `EngineeredWood.DeltaLake.UniForm.Iceberg` package. It runs after each Delta commit and brings the Iceberg table up
 to that commit. delta-spark does the same job with its `delta-iceberg` module. The two converters produce
-equivalent tables, and each can carry on from metadata the other wrote. The differences are listed
+equivalent tables, and both can write to the same table: EW's converter replays delta-spark's Delta commits, while
+delta-spark carries on from EW's Iceberg metadata only when its catalog points at it (see
+[Working alongside delta-spark](#working-alongside-delta-spark)). The differences are listed
 [below](#differences-from-delta-spark).
 
 The gaps that remain are in [known-issues.md](known-issues.md#delta-lake), under *UniForm for Iceberg*.
@@ -152,7 +154,9 @@ Snapshots are expired as delta-spark expires them:
 - **What expires:** snapshots older than `history.expire.max-snapshot-age-ms` (default 5 days). The newest
   `history.expire.min-snapshots-to-keep` (default 1) are always kept.
 - **What is deleted:** once the commit has landed, only the unreferenced files under `<table>/metadata/`. These
-  are manifest lists, manifests, and the Puffin files deletion vectors were copied into.
+  are manifest lists, manifests, the Puffin files deletion vectors were copied into, and the statistics and
+  partition-statistics files of expired snapshots (another Iceberg writer's, say), unless a kept snapshot still uses
+  the same file.
   - Data files belong to Delta, and VACUUM deletes them.
   - Old `metadata.json` files are kept.
   - Nothing is deleted when `write.metadata.path` moves the metadata elsewhere.
