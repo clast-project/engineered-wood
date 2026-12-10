@@ -22,18 +22,14 @@ internal static class SparkJsonNumbers
     {
         decimal d = decimal.Parse(value.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float,
             CultureInfo.InvariantCulture);
-        int scale = (decimal.GetBits(d)[3] >> 16) & 0xFF;
-        int digits = Math.Abs(d * Pow10(scale)).ToString(CultureInfo.InvariantCulture).Length;
+        int[] bits = decimal.GetBits(d);
+        int scale = (bits[3] >> 16) & 0xFF;
+        // The unscaled magnitude as a scale-0 decimal, so its text is exactly its digits (multiplying `d` up
+        // would keep the scale and count trailing fractional zeros).
+        int digits = new decimal(bits[0], bits[1], bits[2], false, 0).ToString(CultureInfo.InvariantCulture).Length;
         int precision = Math.Max(digits, scale);
         return precision <= 9 ? VariantValue.FromDecimal4(d)
             : precision <= 18 ? VariantValue.FromDecimal8(d)
             : throw new ArgumentOutOfRangeException(nameof(value), value, "needs a decimal16; no test row does");
-
-        static decimal Pow10(int n)
-        {
-            decimal p = 1m;
-            for (int i = 0; i < n; i++) p *= 10m;
-            return p;
-        }
     }
 }
