@@ -544,6 +544,81 @@ public static class DeltaTableErrorCodes
     /// <remarks>This library's own code: delta-spark has no such option, so no refusal to borrow one from.</remarks>
     public const string ShreddingWithoutVariantAnnotation = "DELTA_SHREDDING_WITHOUT_VARIANT_ANNOTATION";
 
+    // ── Table properties (AlterTablePropertiesAsync) ──
+
+    /// <summary>
+    /// A property being unset is not one the table has, and the call did not pass <c>ifExists</c>. Nothing is
+    /// committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_UNSET_NON_EXISTENT_PROPERTY</c>. Spark's SQL always passes <c>IF EXISTS</c>, so
+    /// only a programmatic caller sees it there.</remarks>
+    public const string UnsetNonExistentProperty = "DELTA_UNSET_NON_EXISTENT_PROPERTY";
+
+    /// <summary>
+    /// A property being set or unset is one the table manages itself: the column-mapping high-water mark, the
+    /// in-commit-timestamp enablement pair, the row-tracking materialized column names, or a key that is not a table
+    /// property at all (<c>location</c>, <c>provider</c>, <c>clusteringColumns</c>). Nothing is committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_CANNOT_MODIFY_TABLE_PROPERTY</c>. Spark refuses <c>location</c> and
+    /// <c>provider</c> with codes of their own (<c>DELTA_CANNOT_CHANGE_LOCATION</c>,
+    /// <c>DELTA_CANNOT_CHANGE_PROVIDER</c>).</remarks>
+    public const string CannotModifyTableProperty = "DELTA_CANNOT_MODIFY_TABLE_PROPERTY";
+
+    /// <summary>
+    /// A <c>delta.constraints.*</c> property is being set. A CHECK constraint is added with
+    /// <see cref="DeltaTable.AddConstraintAsync"/>, which checks the rows the table already holds. Nothing is
+    /// committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_ADD_CONSTRAINTS</c> ("Please use ALTER TABLE ADD CONSTRAINT").</remarks>
+    public const string UseAddConstraints = "DELTA_ADD_CONSTRAINTS";
+
+    /// <summary>
+    /// <c>delta.feature.clustering</c> is being set on an existing table. Clustering is declared with
+    /// <see cref="DeltaTable.SetClusteringColumnsAsync"/>. Nothing is committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_ALTER_TABLE_SET_CLUSTERING_TABLE_FEATURE_NOT_ALLOWED</c>.</remarks>
+    public const string AlterClusteringFeatureViaProperty = "DELTA_ALTER_TABLE_SET_CLUSTERING_TABLE_FEATURE_NOT_ALLOWED";
+
+    /// <summary>
+    /// <c>delta.columnMapping.mode</c> is being changed in a way delta-spark never allows on an existing table:
+    /// from <c>none</c> to <c>id</c>, or between <c>name</c> and <c>id</c>. Nothing is committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE</c>.</remarks>
+    public const string UnsupportedColumnMappingModeChange = "DELTA_UNSUPPORTED_COLUMN_MAPPING_MODE_CHANGE";
+
+    /// <summary>
+    /// Column mapping is being turned off (<c>delta.columnMapping.mode</c> unset, or set to <c>none</c>) on a table
+    /// that has it. delta-spark does this by rewriting every data file under its logical column names; this library
+    /// cannot. Nothing is committed.
+    /// </summary>
+    /// <remarks>This library's own code: Spark allows the change (<c>RemoveColumnMappingCommand</c>).</remarks>
+    public const string ColumnMappingRemovalNotSupported = "DELTA_COLUMN_MAPPING_REMOVAL_NOT_SUPPORTED";
+
+    /// <summary>
+    /// Row tracking is being enabled, or its table feature declared, on a table with data files that carry no row
+    /// ids (<c>baseRowId</c>). delta-spark gives them ids first, by re-committing each file
+    /// (<c>RowTrackingBackfillCommand</c>); this library cannot. A table that supported row tracking from its
+    /// creation has ids on every file and can turn it on. Nothing is committed.
+    /// </summary>
+    /// <remarks>This library's own code: Spark backfills instead.</remarks>
+    public const string RowTrackingBackfillNotSupported = "DELTA_ROW_TRACKING_BACKFILL_NOT_SUPPORTED";
+
+    /// <summary>
+    /// <c>delta.universalFormat.enabledFormats</c> names <c>iceberg</c> on a table that enables no IcebergCompat
+    /// version, which UniForm Iceberg requires. Nothing is committed.
+    /// </summary>
+    /// <remarks>delta-spark: <c>DELTA_UNIVERSAL_FORMAT_VIOLATION</c>.</remarks>
+    public const string UniversalFormatViolation = "DELTA_UNIVERSAL_FORMAT_VIOLATION";
+
+    /// <summary>
+    /// A property change leaves <c>delta.logRetentionDuration</c> shorter than
+    /// <c>delta.deletedFileRetentionDuration</c> (defaults 30 days and 7). A checkpoint older than the log
+    /// retention could then name files VACUUM has already deleted. Nothing is committed.
+    /// </summary>
+    /// <remarks>This library's own code. delta-spark refuses the same change with a bare requirement failure, which
+    /// its catalog reports as <c>UNSUPPORTED_TABLE_CHANGE</c>.</remarks>
+    public const string LogRetentionBelowDeletedFileRetention = "DELTA_LOG_RETENTION_BELOW_DELETED_FILE_RETENTION";
+
     // ── Data files ──
 
     /// <summary>

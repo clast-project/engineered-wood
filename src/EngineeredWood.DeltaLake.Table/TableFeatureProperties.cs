@@ -188,16 +188,37 @@ internal static class TableFeatureProperties
                 features.Add(canonical);
         }
 
+        AddRequired(features);
+        return features;
+    }
+
+    /// <summary>
+    /// Appends to <paramref name="features"/> (canonical names) every feature they require, transitively, after
+    /// the ones given: <c>rowTracking</c> brings <c>domainMetadata</c>, an IcebergCompat version brings
+    /// <c>columnMapping</c>, and so on.
+    /// </summary>
+    public static void AddRequired(List<string> features)
+    {
         for (int i = 0; i < features.Count; i++)
         {
-            foreach (string required in Known[features[i]].Requires)
+            if (!Known.TryGetValue(features[i], out var known))
+                continue;
+            foreach (string required in known.Requires)
             {
                 if (!features.Contains(required))
                     features.Add(required);
             }
         }
-        return features;
     }
+
+    /// <summary>
+    /// Removes <c>delta.minReaderVersion</c> / <c>delta.minWriterVersion</c> from <paramref name="configuration"/>
+    /// and returns the versions they ask for, each null when not given. Unlike <see cref="ExtractProtocolFloor"/>,
+    /// which picks a new table's starting protocol, these are the raw requests, for raising an EXISTING protocol:
+    /// Spark merges them into the table's, raising and never lowering it.
+    /// </summary>
+    public static (int? Reader, int? Writer) ExtractRequestedVersions(Dictionary<string, string>? configuration) =>
+        (TakeVersion(configuration, MinReaderVersionKey, 3), TakeVersion(configuration, MinWriterVersionKey, 7));
 
     /// <summary>
     /// <paramref name="protocol"/> with <paramref name="features"/> (from <see cref="Extract"/>) supported as

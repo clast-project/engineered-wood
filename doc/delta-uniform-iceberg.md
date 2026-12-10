@@ -62,10 +62,36 @@ await using var table = await DeltaTable.CreateAsync(fs, schema, options, config
 });
 ```
 
-EngineeredWood has no call yet that changes an existing table's properties. To turn UniForm on for a table that
-already exists, set the properties with delta-spark (`ALTER TABLE ... SET TBLPROPERTIES`), or replace the table
-with `CreateOrReplaceAsync`. Then open it with a converter registered. The first conversion lists every data file
-the table has (`IcebergFullConversionReason.NotYetConverted`).
+To turn UniForm on for a table that already exists, set the properties with `AlterTablePropertiesAsync`, from a
+handle with a converter registered. Unlike creation, it does not turn column mapping on for you, as delta-spark does
+not on an existing table: set `delta.columnMapping.mode` to `name` in the same call. The files already written keep
+their column names, which become the physical names:
+
+```csharp
+await using var table = await DeltaTable.OpenAsync(fs, options);
+await table.AlterTablePropertiesAsync(new Dictionary<string, string>
+{
+    ["delta.columnMapping.mode"] = "name",
+    ["delta.enableIcebergCompatV2"] = "true",
+    ["delta.universalFormat.enabledFormats"] = "iceberg",
+});
+```
+
+The first conversion then lists every data file the table has (`IcebergFullConversionReason.NotYetConverted`). Some
+tables cannot be converted this way:
+
+- V1 and V2 are refused while deletion vectors are enabled, or while any data file still carries one. Turn
+  `delta.enableDeletionVectors` off, and rewrite those files (OPTIMIZE) first.
+- V3 needs row tracking, which EngineeredWood turns on only for a table whose every data file already has row ids: an
+  empty table, or one that supported row tracking from its creation. delta-spark backfills the ids instead.
+- A table with column mapping in `id` mode stays as it is; a change of mode is refused, as delta-spark refuses it.
+
+Files written before IcebergCompat may not contain the partition columns. delta-spark's own `ALTER TABLE` leaves them
+so too, and the Iceberg spec has a reader take an identity partition's value from the manifest when a file lacks the
+column. To have every file carry them, replace the table with `CreateOrReplaceAsync` instead.
+
+`AlterTablePropertiesAsync` also turns UniForm off: unsetting `delta.enableIcebergCompatV2` (or V1) drops `iceberg`
+from `delta.universalFormat.enabledFormats`, as delta-spark does. IcebergCompatV3 cannot be turned off.
 
 ## Registering the converter
 
