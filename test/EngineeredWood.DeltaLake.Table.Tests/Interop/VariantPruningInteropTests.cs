@@ -93,7 +93,7 @@ public class VariantPruningInteropTests : IDisposable
 
         static VariantValue Decimals(VariantValue v) =>
             v.IsObject ? VariantValue.FromObject(v.AsObject().ToDictionary(f => f.Key, f => Decimals(f.Value)))
-            : v.PrimitiveType == VariantPrimitiveType.Double ? VariantValue.FromDecimal4((decimal)v.AsDouble())
+            : v.PrimitiveType == VariantPrimitiveType.Double ? SparkJsonNumbers.Decimal(v.AsDouble())
             : v;
     }
 

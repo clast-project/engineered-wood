@@ -108,7 +108,7 @@ public class VariantRowEvaluationInteropTests : IDisposable
         static VariantValue Decimals(VariantValue v) =>
             v.IsObject ? VariantValue.FromObject(v.AsObject().ToDictionary(f => f.Key, f => Decimals(f.Value)))
             : v.IsArray ? VariantValue.FromArray(v.AsArray().Select(Decimals).ToList())
-            : v.PrimitiveType == VariantPrimitiveType.Double ? VariantValue.FromDecimal4((decimal)v.AsDouble())
+            : v.PrimitiveType == VariantPrimitiveType.Double ? SparkJsonNumbers.Decimal(v.AsDouble())
             : v;
     }
 
