@@ -55,6 +55,36 @@ public sealed class ExpireSnapshots
         CancellationToken ct = default)
     {
         ITableFileSystem? fs = resolver is null ? null : new LocationFileSystem(resolver);
+        var (updated, files, outside) = await ExpireAsync(metadata, fs, contentFiles: false, ct).ConfigureAwait(false);
+        if (fs is not null)
+        {
+            foreach (var file in files)
+                await fs.DeleteAsync(file, ct).ConfigureAwait(false);
+        }
+        return new ExpireResult(updated, files) { FilesOutsideTable = outside };
+    }
+
+    /// <summary>
+    /// <para>Plans the expiration and deletes nothing: the caller commits <see cref="ExpirePlan.Metadata"/>, and only
+    /// once that commit has landed deletes <see cref="ExpirePlan.Files"/>. Deleting first, as
+    /// <see cref="ApplyAsync"/> does, leaves a table whose commit then fails naming files that are gone.</para>
+    /// <para>The files are those no kept snapshot reaches, under the table's location, as Iceberg Java's
+    /// <c>cleanExpiredFiles(true)</c> reaches them: the expired snapshots' manifest lists and manifests, the data and
+    /// delete files (Puffin deletion vectors among them) that only their manifests list, and their statistics files.
+    /// The caller may delete fewer: delta-spark's UniForm converter deletes only those under <c>metadata/</c>.</para>
+    /// </summary>
+    public async ValueTask<ExpirePlan> PlanAsync(
+        TableMetadata metadata, StorageResolver resolver, CancellationToken ct = default)
+    {
+        if (resolver is null) throw new ArgumentNullException(nameof(resolver));
+        var (updated, files, outside) = await ExpireAsync(
+            metadata, new LocationFileSystem(resolver), contentFiles: true, ct).ConfigureAwait(false);
+        return new ExpirePlan(updated, files, outside);
+    }
+
+    private async ValueTask<(TableMetadata Metadata, List<string> Files, List<string> Outside)> ExpireAsync(
+        TableMetadata metadata, ITableFileSystem? fs, bool contentFiles, CancellationToken ct)
+    {
         // Expiry rewrites the table's metadata and deletes its files, so it is a write: refuse an encrypted
         // table up front, whatever would be expired and whether or not a file system is given.
         metadata.ThrowIfNotWritable();
@@ -112,7 +142,7 @@ public sealed class ExpireSnapshots
         }).ToList();
 
         if (expired.Count == 0)
-            return new ExpireResult(metadata, []);
+            return (metadata, [], []);
 
         var expiredIds = new HashSet<long>(expired.Select(s => s.SnapshotId));
         var keptSnapshots = allSnapshots.Where(s => !expiredIds.Contains(s.SnapshotId)).ToList();
@@ -120,7 +150,20 @@ public sealed class ExpireSnapshots
         // Collect files referenced by kept snapshots. Files are compared as locations, not strings: two snapshots
         // can name one manifest in two spellings (file:/t/m.avro and file:///t/m.avro, s3a:// and s3://).
         var keptManifestLists = new HashSet<string>(keptSnapshots.Select(s => s.ManifestList), LocationComparer.Instance);
+
+        // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
+        // validated from the expired snapshot still sees that the history since then is complete (#1065).
+        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
+
+        // The statistics files kept snapshots name. A content file that is also one of them stays too.
+        var keptStatistics = new HashSet<string>(
+            (metadata.Statistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
+            .Concat((metadata.PartitionStatistics ?? []).Where(f => keptIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)),
+            LocationComparer.Instance);
         var keptManifestPaths = new HashSet<string>(LocationComparer.Instance);
+        // The data and delete files a kept manifest lists as live. One it lists as deleted is no kept snapshot's to
+        // read, as Java's ReachableFileCleanup reads only live entries (ManifestFiles.readPaths).
+        var keptContent = new HashSet<string>(LocationComparer.Instance);
 
         if (fs is not null)
         {
@@ -132,7 +175,17 @@ public sealed class ExpireSnapshots
                     .ConfigureAwait(false);
                 ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
                 foreach (var e in entries)
-                    keptManifestPaths.Add(e.ManifestPath);
+                {
+                    if (keptManifestPaths.Add(e.ManifestPath) && contentFiles)
+                    {
+                        foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
+                            .ConfigureAwait(false))
+                        {
+                            if (entry.Status != Manifest.ManifestEntryStatus.Deleted)
+                                keptContent.Add(entry.DataFile.FilePath);
+                        }
+                    }
+                }
             }
         }
 
@@ -155,37 +208,45 @@ public sealed class ExpireSnapshots
                     ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
                     foreach (var e in entries)
                     {
-                        if (!keptManifestPaths.Contains(e.ManifestPath) && candidates.Add(e.ManifestPath))
-                            deletedFiles.Add(e.ManifestPath);
+                        if (keptManifestPaths.Contains(e.ManifestPath) || !candidates.Add(e.ManifestPath))
+                            continue;
+                        deletedFiles.Add(e.ManifestPath);
+                        if (!contentFiles)
+                            continue;
+                        foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
+                            .ConfigureAwait(false))
+                        {
+                            string file = entry.DataFile.FilePath;
+                            if (!keptContent.Contains(file) && !keptStatistics.Contains(file) && candidates.Add(file))
+                                deletedFiles.Add(file);
+                        }
                     }
                 }
             }
         }
 
-        // Perform deletions, under the table's location only.
+        if (contentFiles)
+        {
+            // The statistics files of the expired snapshots, unless a kept snapshot still reaches the same file, as a
+            // statistics file or as a content file: one Puffin file may hold both a snapshot's statistics and
+            // deletion vectors.
+            foreach (string file in (metadata.Statistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
+                .Concat((metadata.PartitionStatistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)))
+            {
+                if (!keptStatistics.Contains(file) && !keptContent.Contains(file) && candidates.Add(file))
+                    deletedFiles.Add(file);
+            }
+        }
+
+        // Deletions, under the table's location only.
         var outside = new List<string>();
-        var outsideSet = new HashSet<string>(StringComparer.Ordinal);
         if (fs is not null)
         {
             var tableLocation = StorageLocation.Parse(metadata.Location);
-            foreach (var file in deletedFiles)
-            {
-                if (!StorageLocation.Parse(file).IsUnder(tableLocation))
-                {
-                    outside.Add(file);
-                    outsideSet.Add(file);
-                    continue;
-                }
-
-                await fs.DeleteAsync(file, ct).ConfigureAwait(false);
-            }
-
+            outside.AddRange(deletedFiles.Where(file => !StorageLocation.Parse(file).IsUnder(tableLocation)));
+            var outsideSet = new HashSet<string>(outside, StringComparer.Ordinal);
             deletedFiles.RemoveAll(outsideSet.Contains);
         }
-
-        // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
-        // validated from the expired snapshot still sees that the history since then is complete (#1065).
-        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
 
         // As Java's TableMetadata.Builder trims the snapshot log when snapshots are removed: an entry for a removed
         // snapshot goes, and so does all history before it, which can no longer show what was current then.
@@ -203,8 +264,8 @@ public sealed class ExpireSnapshots
         }
 
         // Statistics computed for an expired snapshot describe a snapshot that no longer exists, so their
-        // entries go with it, as Java's RemoveSnapshots drops them. Their files are not deleted yet: the
-        // Puffin- and statistics-aware cleanup is Phase 4 (doc/iceberg-v3-plan.md, #957).
+        // entries go with it, as Java's RemoveSnapshots drops them. ApplyAsync leaves their files in place (the
+        // Puffin- and statistics-aware cleanup is Phase 4, doc/iceberg-v3-plan.md, #957); PlanAsync lists them.
         var updatedMetadata = metadata with
         {
             Snapshots = keptSnapshots,
@@ -214,9 +275,20 @@ public sealed class ExpireSnapshots
             LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
 
-        return new ExpireResult(updatedMetadata, deletedFiles) { FilesOutsideTable = outside };
+        return (updatedMetadata, deletedFiles, outside);
     }
 }
+
+/// <summary>
+/// A planned snapshot expiration (<see cref="ExpireSnapshots.PlanAsync"/>): the metadata to commit, and the files to
+/// delete once it is committed.
+/// </summary>
+/// <param name="Metadata">The table's metadata without the expired snapshots; unchanged when none expire.</param>
+/// <param name="Files">The files no kept snapshot reaches, under the table's location.</param>
+/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location, which may be
+/// another table's, and so are not to be deleted.</param>
+public sealed record ExpirePlan(
+    TableMetadata Metadata, IReadOnlyList<string> Files, IReadOnlyList<string> FilesOutsideTable);
 
 /// <summary>
 /// The result of a snapshot expiration operation, containing the updated metadata and paths of deleted files

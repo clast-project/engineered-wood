@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using EngineeredWood.Iceberg.Tests.Lineage;
+using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Iceberg.Manifest;
 
@@ -154,6 +155,95 @@ public class ExpireSnapshotsTests : IDisposable
 
         // Manifest list for expired snapshot should be deleted
         Assert.False(await TestResolvers.Io(_fs).ExistsAsync(expiredSnap.ManifestList));
+    }
+
+    /// <summary>
+    /// A plan deletes nothing, and lists what no kept snapshot reaches: the expired snapshots' manifest lists and
+    /// manifests, and the data and delete files only their manifests list as live, under the table's location; one
+    /// outside it apart. A file a kept snapshot's manifest lists only as deleted is not reached.
+    /// </summary>
+    [Fact]
+    public async Task PlanAsync_DeletesNothing_AndListsTheFilesNoKeptSnapshotReaches()
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var data = StorageLocation.Parse(metadata.Location).Combine("data");
+        DataFile File(string name, FileContent content = FileContent.Data) => new()
+        {
+            Content = content,
+            FilePath = data.Combine(name).ToString(),
+            RecordCount = 1,
+            FileSizeInBytes = 10,
+            ReferencedDataFile = content == FileContent.PositionDeletes ? data.Combine("kept.parquet").ToString() : null,
+        };
+        var gone = File("gone.parquet");
+        var kept = File("kept.parquet");
+        var outside = new DataFile { FilePath = "s3://elsewhere/t/data/x.parquet", RecordCount = 1, FileSizeInBytes = 10 };
+        var deletes = File("deletes.parquet", FileContent.PositionDeletes);
+
+        metadata = await _ops.AppendFilesAsync(metadata, [gone, kept, outside]);  // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.AppendDeleteFilesAsync(metadata, [deletes]);        // s1
+        var s1 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [gone, outside], []);  // s2: still lists deletes as live
+        var s2 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [deletes], []);        // s3
+
+        var plan = await new ExpireSnapshots()
+            .ExpireSnapshotId(s0.SnapshotId)
+            .ExpireSnapshotId(s1.SnapshotId)
+            .ExpireSnapshotId(s2.SnapshotId)
+            .PlanAsync(metadata, TestResolvers.For(_fs));
+
+        Assert.Single(plan.Metadata.Snapshots);
+        var io = TestResolvers.Io(_fs);
+        Assert.Contains(s0.ManifestList, plan.Files);
+        Assert.Contains(s1.ManifestList, plan.Files);
+        Assert.All(plan.Files.Where(f => f.EndsWith(".avro", StringComparison.Ordinal)),
+            f => Assert.True(io.ExistsAsync(f).AsTask().Result, f));
+        Assert.Contains(gone.FilePath, plan.Files);
+        Assert.Contains(deletes.FilePath, plan.Files);
+        Assert.DoesNotContain(kept.FilePath, plan.Files);
+        Assert.Equal([outside.FilePath], plan.FilesOutsideTable);
+        Assert.DoesNotContain(outside.FilePath, plan.Files);
+    }
+
+    /// <summary>
+    /// One Puffin file can hold an expired snapshot's statistics and a kept snapshot's deletion vectors, or the other
+    /// way round: a file a kept snapshot reaches either way is not planned for deletion.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]   // the expired snapshot's statistics file is a kept snapshot's delete file
+    [InlineData(false)]  // an expired snapshot's delete file is a kept snapshot's statistics file
+    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire)
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var location = StorageLocation.Parse(metadata.Location);
+        string puffin = location.Combine("metadata").Combine("shared.puffin").ToString();
+        var data = new DataFile { FilePath = location.Combine("data").Combine("d.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var vector = new DataFile
+        {
+            Content = FileContent.PositionDeletes, FilePath = puffin, RecordCount = 1, FileSizeInBytes = 10,
+            ReferencedDataFile = data.FilePath,
+        };
+
+        metadata = await _ops.AppendFilesAsync(metadata, [data]);                       // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.AppendDeleteFilesAsync(metadata, [vector]);               // s1: lists the vector
+        var s1 = metadata.Snapshots[^1];
+        if (!statisticsExpire)
+            metadata = await _ops.OverwriteFilesAsync(metadata, [vector], []);          // s2: the vector is gone
+        long statisticsSnapshot = statisticsExpire ? s0.SnapshotId : metadata.Snapshots[^1].SnapshotId;
+        metadata = metadata with
+        {
+            Statistics = [new StatisticsFile(statisticsSnapshot, puffin, 10, 4, [])],
+        };
+
+        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId);
+        if (!statisticsExpire)
+            expire.ExpireSnapshotId(s1.SnapshotId);
+        var plan = await expire.PlanAsync(metadata, TestResolvers.For(_fs));
+
+        Assert.DoesNotContain(puffin, plan.Files);
     }
 
     [Fact]

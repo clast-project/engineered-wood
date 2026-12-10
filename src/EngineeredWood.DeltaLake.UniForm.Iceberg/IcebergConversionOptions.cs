@@ -39,7 +39,15 @@ public sealed record IcebergConversionResult(
     long ToVersion,
     IcebergConversionMode Mode,
     IcebergFullConversionReason FullConversionReason,
-    int SnapshotsAdded);
+    int SnapshotsAdded)
+{
+    /// <summary>
+    /// The Iceberg snapshots the conversion expired: after a Delta OPTIMIZE, those older than
+    /// <c>history.expire.max-snapshot-age-ms</c> beyond the last <c>history.expire.min-snapshots-to-keep</c>, as
+    /// delta-spark's converter expires them. Their files under the table's <c>metadata/</c> directory are deleted.
+    /// </summary>
+    public int SnapshotsExpired { get; init; }
+}
 
 /// <summary>How a conversion brought the Iceberg table up to date.</summary>
 public enum IcebergConversionMode
