@@ -21,14 +21,15 @@ UniForm is two table properties:
 | `delta.universalFormat.enabledFormats` | `iceberg` |
 | one of `delta.enableIcebergCompatV1`, `delta.enableIcebergCompatV2`, `delta.enableIcebergCompatV3` | `true` |
 
-IcebergCompat keeps the data files readable as Iceberg's: column mapping, field ids in the Parquet files, partition
-values written into the files, and (V1) no deletion vectors. Choose a version as follows:
+IcebergCompat keeps the data files readable as Iceberg's: column mapping, field ids in the Parquet files, and
+partition values written into the files. V1 and V2 also forbid deletion vectors: enabling
+`delta.enableDeletionVectors` is refused, as delta-spark refuses it. Choose a version as follows:
 
-- **V2** is the usual choice. It produces an Iceberg format-version 2 table, and the table may use deletion
-  vectors.
-- **V3** produces an Iceberg format-version 3 table. Delta's row tracking (`delta.enableRowTracking`) becomes
-  Iceberg's row lineage (`_row_id`, `_last_updated_sequence_number`), and deletion vectors become Iceberg deletion
-  vectors. Readers need Iceberg v3 support.
+- **V2** is the usual choice. It produces an Iceberg format-version 2 table. DELETE, UPDATE and MERGE rewrite files
+  (copy-on-write).
+- **V3** produces an Iceberg format-version 3 table, and is the version for deletion vectors: they become Iceberg
+  deletion vectors. Delta's row tracking (`delta.enableRowTracking`) becomes Iceberg's row lineage (`_row_id`,
+  `_last_updated_sequence_number`). Readers need Iceberg v3 support.
 - **V1** is accepted for tables delta-spark created with it.
 
 Set the properties when you create the table. `CreateAsync` turns on `name` column mapping, and for V3 row tracking,
@@ -164,6 +165,8 @@ Snapshots are expired as delta-spark expires them:
 - **Overriding:** you can set it yourself with `delta.universalformat.config.iceberg.history.expire.max-snapshot-age-ms`.
   A value longer than the shorter of the two retentions (defaults 30 days and 7 days) is refused. Otherwise Iceberg
   would keep snapshots whose data files VACUUM has already deleted.
+- **Precedence:** when the table sets a Delta retention under 5 days, the value computed from it replaces yours,
+  even a shorter one, as delta-spark does. Your value takes effect only when no such retention is set.
 - **Leftover values:** removing a property from Delta does not remove it from Iceberg, so a value an earlier
   conversion wrote can outlive a later, shorter retention. Expiry caps it at Delta's retention rather than refusing it.
 
