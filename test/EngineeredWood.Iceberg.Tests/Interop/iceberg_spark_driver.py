@@ -669,18 +669,24 @@ def cmd_scan_path(args):
     With `row_lineage`, the v3 metadata columns _row_id and _last_updated_sequence_number as well.
 
     The table directory is the metadata file's grandparent (<table>/metadata/vN.metadata.json), as in the Hadoop
-    layout. UniForm writes there, and nothing here needs a catalog."""
+    layout. UniForm writes there, and nothing here needs a catalog.
+
+    With `static`, the metadata file itself is read (HadoopTables loads a location naming a metadata file through
+    StaticTableOperations), whatever version-hint.text says: the file delta-spark's UniForm converter writes is
+    recorded nowhere (#1131)."""
     metadata = args["metadata_location"]
     table_dir = metadata.rsplit("/", 2)[0]
     spark = _spark()
-    log = spark.read.format("iceberg").load(table_dir + "#metadata_log_entries").orderBy("timestamp").collect()
-    current = log[-1].file if log else None
-    if current is None or _local_path(current) != _local_path(metadata):
-        raise ValueError(f"version-hint.text of {table_dir} leads to {current}, not {metadata}")
+    source = metadata if args.get("static") else table_dir
+    if not args.get("static"):
+        log = spark.read.format("iceberg").load(table_dir + "#metadata_log_entries").orderBy("timestamp").collect()
+        current = log[-1].file if log else None
+        if current is None or _local_path(current) != _local_path(metadata):
+            raise ValueError(f"version-hint.text of {table_dir} leads to {current}, not {metadata}")
     reader = spark.read.format("iceberg")
     if args.get("snapshot_id") is not None:
         reader = reader.option("versionAsOf", str(args["snapshot_id"]))
-    df = reader.load(table_dir)
+    df = reader.load(source)
     if args.get("where"):
         df = df.where(args["where"])
     if args.get("row_lineage"):

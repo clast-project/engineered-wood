@@ -298,6 +298,14 @@ three ways:
   `iceberg-interop-nightly.yml` runs it. The readers are the Iceberg suite's, linked into this project, so the setup,
   the interpreter variables (`EW_ICEBERG_PYTHON`, `EW_ICEBERG_SPARK_PYTHON`, `EW_ICEBERG_GO_DRIVER`) and the
   `EW_REQUIRE_ICEBERG_*` gates are the ones above. Every reader's rows must equal EW's read of the Delta table.
+- `Interop/UniFormDeltaSparkInteropTests` has EW and delta-spark 4.3.1 (with its own converter,
+  `io.delta:delta-iceberg_2.13:4.3.1`) take turns writing one IcebergCompatV1 or V2 table, and Spark's Iceberg reader
+  read each one's conversion, as `iceberg-interop-nightly.yml` runs it. delta-spark runs in a session of its own
+  (`Interop/spark/uniform_delta_spark_driver.py`) on the Spark reader's interpreter (`EW_ICEBERG_SPARK_PYTHON`, pyspark
+  4.1.2), under the same gate. It puts the Delta jars on its classpath from the Ivy cache (`~/.ivy2.5.2/jars`, or
+  `EW_IVY_JARS_DIR`) when they are there, and resolves them from Maven otherwise; on Windows, resolving them in the
+  session can hang for good while Spark copies the jars to its executor, so warm the cache first (as the nightly job
+  does), and set `EW_ICEBERG_SPARK_JAR` to the Iceberg runtime jar in it for the reader.
 - `Corpus/` checks EW's conversion of tables delta-spark wrote, committed in `TestData/corpus/delta-spark-4.3.1` and
   `delta-spark-4.4.1`: `DeltaSparkMetricsCorpusTests` compares its metrics with delta-spark's own conversion, and
   `DeltaSparkCorpusRowsTests` reads both conversions against the rows delta-spark reads (with row lineage on V3).

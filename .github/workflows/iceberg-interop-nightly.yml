@@ -72,12 +72,15 @@ jobs:
 
       # Resolves the runtime jar into the Ivy cache before the tests, so a Maven failure reads as one here
       # and the first test does not pay for the download inside its own timeout.
+      # The Delta jars too, for delta-spark writing to EW's UniForm tables (UniFormDeltaSparkInteropTests), whose driver
+      # puts them on its classpath from the Ivy cache.
       - name: Warm the Iceberg jar cache
         run: |
           python - <<'PY'
           from pyspark.sql import SparkSession
           (SparkSession.builder.master("local[1]").appName("warm")
-           .config("spark.jars.packages", "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0")
+           .config("spark.jars.packages", "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0,"
+                   "io.delta:delta-spark_4.1_2.13:4.3.1,io.delta:delta-iceberg_2.13:4.3.1")
            .getOrCreate().stop())
           PY
 
@@ -134,8 +137,12 @@ jobs:
           dotnet test test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj             -f net10.0 --no-build --configuration Release             --filter "FullyQualifiedName~IcebergSparkInteropTests.DmlFuzz_Nightly"             --logger "console;verbosity=detailed"             --logger "trx;LogFileName=iceberg-dml-fuzz-results.trx"
 
       # The UniForm converter's tables (#1128) read by Spark through Iceberg Java's HadoopTables, by path, as a table no
-      # catalog holds is read. Their pyiceberg, DuckDB and iceberg-go cases run per commit in ci.yml. Runs even when a
-      # step above failed: it tests another library.
+      # catalog holds is read, the delta-spark corpus tables among them. Their pyiceberg, DuckDB and iceberg-go cases run
+      # per commit in ci.yml. Then EW and delta-spark 4.3.1 (with its own UniForm converter, io.delta:delta-iceberg)
+      # take turns writing one table, and Spark reads each one's conversion (#1131). Runs even when a step above failed:
+      # it tests another library. The reader cases are selected by their quoted "spark" argument (%22 is the quote,
+      # which MSBuild refuses raw in a filter): a bare spark also matches the other readers' cases of
+      # ADeltaSparkTable_ConvertedByEw_ReadsAsTheDeltaTable.
       - name: UniForm Spark reader tests
         if: ${{ !cancelled() }}
         env:
@@ -143,7 +150,7 @@ jobs:
         run: |
           dotnet test test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj \
             -f net10.0 --no-build --configuration Release \
-            --filter "FullyQualifiedName~UniFormReaderInteropTests&DisplayName~spark" \
+            --filter "(FullyQualifiedName~UniFormReaderInteropTests&DisplayName~%22spark%22)|FullyQualifiedName~UniFormDeltaSparkInteropTests" \
             --logger "trx;LogFileName=uniform-spark-results.trx"
 
       - name: Upload test results

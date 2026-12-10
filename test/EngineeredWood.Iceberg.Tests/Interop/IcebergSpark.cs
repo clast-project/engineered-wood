@@ -110,13 +110,19 @@ internal static class IcebergSpark
             metadata_location = metadataLocation, where, snapshot_id = snapshotId, row_lineage = rowLineage,
         });
 
+    /// <summary>Every row of the table <paramref name="metadataLocation"/> (a metadata file) describes, read from that file
+    /// whatever <c>version-hint.text</c> says (Iceberg's StaticTableOperations), in the shape of <see cref="ScanPath"/>.
+    /// For a metadata file nothing records, as delta-spark's UniForm converter writes.</summary>
+    public static JsonElement ScanMetadataFile(string metadataLocation, bool rowLineage = false) =>
+        Driver.Invoke("scan_path", new { metadata_location = metadataLocation, row_lineage = rowLineage, @static = true });
+
     /// <summary>Every row of a table, read through the REST catalog at <paramref name="uri"/>.</summary>
     public static JsonElement RestScan(Uri uri, string ns, string name, string? credential = null) =>
         Driver.Invoke("rest_scan", new { uri = uri.AbsoluteUri, @namespace = ns, name, credential });
 
     /// <summary>The same prerequisites as the Delta suite's Spark tier, checked before a session fails deep inside
     /// the JVM with an error that does not name them.</summary>
-    private static string? Preflight()
+    internal static string? Preflight()
     {
         string? javaHome = System.Environment.GetEnvironmentVariable("JAVA_HOME");
         bool javaOnPath = (System.Environment.GetEnvironmentVariable("PATH") ?? "")
@@ -152,7 +158,7 @@ internal static class IcebergSpark
     private static bool JavaExistsIn(string dir) =>
         File.Exists(Path.Combine(dir, "java.exe")) || File.Exists(Path.Combine(dir, "java"));
 
-    private static IReadOnlyDictionary<string, string> BuildEnvironment()
+    internal static IReadOnlyDictionary<string, string> BuildEnvironment()
     {
         // PYSPARK_PYTHON is not set here: the driver sets it to its own interpreter, whichever one the probe chose.
         var env = new Dictionary<string, string>();
