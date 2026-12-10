@@ -160,6 +160,7 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
             [prefix + "write.parquet.row-group-size-bytes"] = "2097152",
             [prefix + "commit.retry.num-retries"] = "7",
             ["delta.logRetentionDuration"] = "interval 2 hours",
+            ["delta.deletedFileRetentionDuration"] = "interval 2 hours",
         });
         await table.WriteAsync([Rows(1, 2, 3, 4)]);
         await AssertSparkReadsEwsAsync(table);
@@ -167,9 +168,9 @@ public sealed class UniFormDeltaSparkInteropTests : IDisposable
         Assert.Equal("7200000", ews[maxAge]);
         Assert.Equal("7", ews["commit.retry.num-retries"]);
 
-        // delta-spark unsets one copied property and the retention, on top of EW's metadata.
+        // delta-spark unsets one copied property and both retentions, on top of EW's metadata.
         var steps = await DeltaSparkWritesAsync(table,
-            $"ALTER TABLE {{table}} UNSET TBLPROPERTIES ('{prefix}write.parquet.row-group-size-bytes', 'delta.logRetentionDuration')");
+            $"ALTER TABLE {{table}} UNSET TBLPROPERTIES ('{prefix}write.parquet.row-group-size-bytes', 'delta.logRetentionDuration', 'delta.deletedFileRetentionDuration')");
         var sparks = MetadataProperties(steps[0].Metadata!);
         Assert.False(sparks.ContainsKey("write.parquet.row-group-size-bytes"), "delta-spark kept the unset property");
         Assert.Equal("1048576", sparks["write.target-file-size-bytes"]);

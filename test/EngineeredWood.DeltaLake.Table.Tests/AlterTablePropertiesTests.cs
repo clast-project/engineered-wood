@@ -197,11 +197,44 @@ public class AlterTablePropertiesTests : IDisposable
         Assert.False(config.ContainsKey("DELTA.LOGRETENTIONDURATION"));
     }
 
-    [Fact]
-    public async Task AKeyCreatedInAnotherSpelling_IsReplacedAndUnsetInAnySpelling()
+    /// <summary>
+    /// A table as versions of this library before #1149 created it: commit 0 with <paramref name="configuration"/>
+    /// stored exactly as the caller spelled it, a <c>comment</c> key included. CreateAsync now stores Spark's
+    /// spelling, so the table is written by hand.
+    /// </summary>
+    private async Task<DeltaTable> CreatedByAnOlderVersionAsync(IReadOnlyDictionary<string, string> configuration)
     {
-        // CreateAsync keeps a key as the caller spelled it; ALTER stores Spark's spelling.
-        await using var table = await CreateAsync(Props(
+        string log = Path.Combine(_tempDir, "_delta_log");
+        Directory.CreateDirectory(log);
+        const string schema = "{\"type\":\"struct\",\"fields\":["
+            + "{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},"
+            + "{\"name\":\"v\",\"type\":\"string\",\"nullable\":true,\"metadata\":{}}]}";
+        var protocol = new { protocol = new { minReaderVersion = 1, minWriterVersion = 2 } };
+        var metaData = new
+        {
+            metaData = new
+            {
+                id = Guid.NewGuid().ToString(),
+                format = new { provider = "parquet", options = new Dictionary<string, string>() },
+                schemaString = schema,
+                partitionColumns = System.Array.Empty<string>(),
+                configuration,
+                createdTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            },
+        };
+        File.WriteAllText(
+            Path.Combine(log, "00000000000000000000.json"),
+            JsonSerializer.Serialize(protocol) + "\n" + JsonSerializer.Serialize(metaData) + "\n");
+        var table = await DeltaTable.OpenAsync(Fs, Options);
+        Assert.Equal(configuration.OrderBy(p => p.Key), table.CurrentSnapshot.Metadata.Configuration!.OrderBy(p => p.Key));
+        return table;
+    }
+
+    [Fact]
+    public async Task AKeyAnOlderVersionStoredInAnotherSpelling_IsReplacedAndUnsetInAnySpelling()
+    {
+        // Before #1149 CreateAsync kept a key as the caller spelled it; ALTER stores Spark's spelling.
+        await using var table = await CreatedByAnOlderVersionAsync(Props(
             ("delta.universalformat.config.iceberg.Write.Thing", "a"),
             ("delta.UniversalFormat.Config.Iceberg.Other", "b"),
             ("delta.APPENDONLY", "false"),
@@ -223,22 +256,59 @@ public class AlterTablePropertiesTests : IDisposable
     }
 
     [Fact]
-    public async Task ACommentCreateAsyncKeptInTheConfiguration_IsReplacedAndUnset()
+    public async Task ACommentAnOlderVersionKeptInTheConfiguration_IsUnset()
     {
-        // CreateAsync stores a "comment" key as configuration, not as the description.
-        await using (var table = await CreateAsync(Props(("comment", "kept"))))
-        {
-            await table.AlterTablePropertiesAsync(null, ["comment"]);
-            Assert.False(table.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
-            Assert.Null(table.CurrentSnapshot.Metadata.Description);
-        }
+        // Before #1149 CreateAsync stored a "comment" key as configuration, not as the description.
+        await using var table = await CreatedByAnOlderVersionAsync(Props(("comment", "kept")));
 
-        await using var other = await DeltaTable.CreateAsync(
-            new LocalTableFileSystem(Path.Combine(_tempDir, "other")), TableSchema, Options,
-            configuration: Props(("comment", "kept")));
-        await other.AlterTablePropertiesAsync(Props(("comment", "new")));
-        Assert.False(other.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
-        Assert.Equal("new", other.CurrentSnapshot.Metadata.Description);
+        await table.AlterTablePropertiesAsync(null, ["comment"]);
+        Assert.False(table.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
+        Assert.Null(table.CurrentSnapshot.Metadata.Description);
+    }
+
+    [Fact]
+    public async Task ACommentAnOlderVersionKeptInTheConfiguration_IsReplacedByTheDescription()
+    {
+        await using var table = await CreatedByAnOlderVersionAsync(Props(("comment", "kept")));
+
+        await table.AlterTablePropertiesAsync(Props(("comment", "new")));
+        Assert.False(table.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
+        Assert.Equal("new", table.CurrentSnapshot.Metadata.Description);
+    }
+
+    [Fact]
+    public async Task TwoSpellingsOfOneKey_AreAnArgumentError()
+    {
+        await using var table = await CreateAsync();
+        long before = table.CurrentSnapshot.Version;
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await table.AlterTablePropertiesAsync(
+            Props(("delta.appendOnly", "true"), ("DELTA.APPENDONLY", "false"))));
+        Assert.Equal("set", ex.ParamName);
+        Assert.Equal(before, table.CurrentSnapshot.Version);
+    }
+
+    [Fact]
+    public async Task TwoSpellingsOfOneUnsetKey_AreAnArgumentError()
+    {
+        await using var table = await CreateAsync();
+        await table.AlterTablePropertiesAsync(Props(("delta.appendOnly", "false")));
+        long before = table.CurrentSnapshot.Version;
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await table.AlterTablePropertiesAsync(null, ["delta.appendOnly", "DELTA.APPENDONLY"]));
+        Assert.Equal("unset", ex.ParamName);
+        Assert.Equal(before, table.CurrentSnapshot.Version);
+        Assert.Equal("false", table.CurrentSnapshot.Metadata.Configuration!["delta.appendOnly"]);
+    }
+
+    [Fact]
+    public async Task TheSameUnsetKeyTwice_IsUnsetOnce()
+    {
+        await using var table = await CreateAsync();
+        await table.AlterTablePropertiesAsync(Props(("delta.appendOnly", "false")));
+
+        await table.AlterTablePropertiesAsync(null, ["delta.appendOnly", "delta.appendOnly"]);
+        Assert.False(table.CurrentSnapshot.Metadata.Configuration?.ContainsKey("delta.appendOnly") ?? false);
     }
 
     [Fact]
@@ -341,21 +411,42 @@ public class AlterTablePropertiesTests : IDisposable
     [InlineData("delta.checkpointPolicy", "v2")]
     [InlineData("delta.enableVariantShredding", "true")]
     [InlineData("delta.enableRowTracking", "true")]
+    // Spelled otherwise: both paths store Spark's spelling, so both read it (#1149).
+    [InlineData("DELTA.ENABLEDELETIONVECTORS", "true")]
+    [InlineData("delta.enablechangedatafeed", "true")]
+    [InlineData("Delta.EnableInCommitTimestamps", "true")]
+    [InlineData("delta.ENABLETYPEWIDENING", "true")]
+    [InlineData("delta.CheckpointPolicy", "v2")]
+    [InlineData("delta.EnableVariantShredding", "true")]
+    [InlineData("delta.enablerowtracking", "true")]
+    [InlineData("delta.feature.ChangeDataFeed", "supported")]
     // Not column mapping alone: creation gives it the legacy (2, 5), whose implied features Spark's ALTER does not
     // add (doc/known-issues.md, "Column-mapping protocol shape differs from Spark's"). The interop twins pin the
     // alter against Spark instead.
     public async Task AFeatureProperty_DeclaresWhatCreationDeclares(string key, string value)
     {
         Actions.ProtocolAction created;
+        IReadOnlyDictionary<string, string>? createdConfiguration;
         string createdDir = Path.Combine(_tempDir, "created");
         await using (var table = await DeltaTable.CreateAsync(
             new LocalTableFileSystem(createdDir), TableSchema, Options, configuration: Props((key, value))))
         {
             created = table.CurrentSnapshot.Protocol;
+            createdConfiguration = table.CurrentSnapshot.Metadata.Configuration;
         }
 
         await using var altered = await CreateAsync();
         await altered.AlterTablePropertiesAsync(Props((key, value)));
+
+        // Both store the key in one spelling, Spark's, or (a feature property) not at all.
+        string canonical = TablePropertyKeys.Canonical(key);
+        var alteredConfiguration = altered.CurrentSnapshot.Metadata.Configuration;
+        Assert.Equal(alteredConfiguration?.ContainsKey(canonical) ?? false, createdConfiguration?.ContainsKey(canonical) ?? false);
+        if (canonical != key)
+        {
+            Assert.False(createdConfiguration?.ContainsKey(key) ?? false);
+            Assert.False(alteredConfiguration?.ContainsKey(key) ?? false);
+        }
 
         var (createdReader, createdWriter) = Supported(created);
         var (alteredReader, alteredWriter) = Supported(altered.CurrentSnapshot.Protocol);

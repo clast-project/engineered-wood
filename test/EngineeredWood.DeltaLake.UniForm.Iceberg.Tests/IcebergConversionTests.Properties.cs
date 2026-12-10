@@ -60,7 +60,9 @@ public sealed partial class IcebergConversionTests
     [Fact]
     public async Task TheMaxSnapshotAgeARetentionSet_IsRemovedWithTheRetention()
     {
-        var (table, failures) = await CreateAsync(configuration: UniFormWith(more: (LogRetention, "interval 2 hours")));
+        // Both retentions: creation refuses a log retention below the deleted-file one (#1149).
+        var (table, failures) = await CreateAsync(configuration: UniFormWith(more:
+            [(LogRetention, "interval 2 hours"), (DeletedFileRetention, "interval 2 hours")]));
         await using (table)
         {
             await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);
@@ -69,7 +71,7 @@ public sealed partial class IcebergConversionTests
                 (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.MaxSnapshotAgeProperty]);
 
             // Iceberg's default of 5 days holds again, which Delta's default 7-day retention allows.
-            await table.AlterTablePropertiesAsync(null, [LogRetention]);
+            await table.AlterTablePropertiesAsync(null, [LogRetention, DeletedFileRetention]);
             await AssertConvertedAsync(table, failures);
             Assert.False((await IcebergAsync()).Metadata.Properties
                 .ContainsKey(IcebergUniversalFormatConverter.MaxSnapshotAgeProperty));

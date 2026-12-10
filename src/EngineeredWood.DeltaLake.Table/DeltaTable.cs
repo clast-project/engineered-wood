@@ -488,6 +488,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// one-directional — a property can turn a feature on, never off — so an argument and a property that
     /// disagree resolve to the argument. Internally-derived keys (the column-mapping mode and max id)
     /// overwrite caller-supplied ones; caller-supplied row-tracking materialized column names win.</para>
+    /// <para>Keys are stored as Spark's CREATE TABLE stores them (#1149): a <c>delta.</c> key naming one of
+    /// delta-spark's table configs in that config's own spelling, whatever case it is given in, and a
+    /// <c>delta.universalformat.config.</c> or <c>delta.feature.</c> key lower-cased. Other keys are kept as given.
+    /// Two spellings of one key are an <see cref="ArgumentException"/>. <c>comment</c> becomes the table's
+    /// description rather than a property, as in Spark. As delta-spark 4.4 does, creation refuses IcebergCompat V1
+    /// and V2 together, and a <c>delta.logRetentionDuration</c> shorter than <c>delta.deletedFileRetentionDuration</c>
+    /// (defaults 30 days and 7; delta-spark 4.0 accepts that).</para>
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="preAssignedSchema">
@@ -601,6 +608,23 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     {
         options ??= DeltaTableOptions.Default;
         ValidateOptions(options);
+
+        // Known configs are stored in Spark's spelling, as Spark's CREATE TABLE stores them (#1149): this library and
+        // Spark both look a config up by its exact key, so 'delta.ENABLECHANGEDATAFEED' kept as given would be ignored
+        // by every reader, and by the checks below. Done before anything reads the configuration.
+        string? description = null;
+        if (configuration is { Count: > 0 })
+        {
+            var canonical = TablePropertyKeys.Canonicalize(configuration, nameof(configuration));
+            // Spark keeps 'comment' (that spelling only; 'COMMENT' stays a property) as the table's description.
+            if (canonical.TryGetValue(CommentProperty, out description))
+                canonical.Remove(CommentProperty);
+            // Spark reads the mode without regard to case; this library reads it lower-case.
+            if (canonical.TryGetValue(ColumnMapping.ModeKey, out string? mode))
+                canonical[ColumnMapping.ModeKey] = mode.ToLowerInvariant();
+            configuration = canonical;
+        }
+
         EnsureUniversalFormatMaintained(configuration, options);
         var log = new TransactionLog(fileSystem);
 
@@ -648,6 +672,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // Spark refuses an unparseable delta.isolationLevel at CREATE TABLE too, data or none; a table created with
         // one here would refuse every later data-changing commit, so it is refused now, before anything is written.
         IsolationLevelProperty.Get(configuration);
+        // Checks ALTER makes as well, against nothing: a REPLACE is validated as a new table, as Spark validates it.
+        if (configuration is { Count: > 0 })
+        {
+            var none = new Dictionary<string, string>();
+            EnsureSingleIcebergCompatVersion(none, configuration);
+            EnsureRetentionOrder(none, configuration);
+        }
 
         // Caller-supplied properties seed the configuration; the feature flags below overwrite their
         // own keys, so an argument and a property that disagree resolve to the argument.
@@ -1013,8 +1044,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // deletion vectors, V1 also array/map columns; V3 requires row tracking, declared above) so that an
         // external converter — UniForm — can generate Iceberg metadata over the very same parquet files.
         // Declaring it is what tells a foreign writer it must honor them too; the full constraint set is
-        // validated against the finished commit-0 actions below. The highest version is declared if a caller
-        // enables several (matching IcebergCompat.GetVersion); Validate refuses that where V3 is one of them.
+        // validated against the finished commit-0 actions below. Only one version can be enabled: V1 with V2 was
+        // refused above (EnsureSingleIcebergCompatVersion), and Validate refuses any pair with V3 in it.
         if (icebergCompatVersion != IcebergCompatVersion.None)
         {
             minWriterVersion = 7;
@@ -1126,6 +1157,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             SchemaString = schemaString,
             PartitionColumns = partitionColumns ?? [],
             Configuration = configurationBuilder,
+            Description = description,
             CreatedTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
 

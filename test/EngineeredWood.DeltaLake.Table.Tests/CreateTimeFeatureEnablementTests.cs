@@ -366,23 +366,25 @@ public class CreateTimeFeatureEnablementTests : IDisposable
         Assert.DoesNotContain("icebergCompatV1", protocol.WriterFeatures!);
     }
 
-    // V2 wins if a caller somehow enables both, matching IcebergCompat.GetVersion — and only ONE of the
-    // two features may be declared, since they are mutually exclusive in the spec.
+    // The two versions are mutually exclusive, and delta-spark's CREATE TABLE refuses both together
+    // (VERSION_MUTUAL_EXCLUSIVE, measured on 4.0.0 and 4.4.1), so creation refuses them too (#1149). It used to
+    // declare V2 only.
     [Fact]
-    public async Task IcebergCompat_BothVersionsEnabled_DeclaresV2Only()
+    public async Task IcebergCompat_BothVersionsEnabled_IsRefusedAndWritesNoCommit()
     {
         var fs = new LocalTableFileSystem(_tempDir);
 
-        await using var table = await DeltaTable.CreateAsync(fs, IdValueSchema(),
+        var ex = await Assert.ThrowsAsync<DeltaFormatException>(async () => await DeltaTable.CreateAsync(fs, IdValueSchema(),
             columnMappingMode: ColumnMappingMode.Name,
             configuration: new Dictionary<string, string>
             {
                 [IcebergCompat.EnableV1Key] = "true",
                 [IcebergCompat.EnableV2Key] = "true",
-            });
+            }));
 
-        Assert.Contains("icebergCompatV2", table.CurrentSnapshot.Protocol.WriterFeatures!);
-        Assert.DoesNotContain("icebergCompatV1", table.CurrentSnapshot.Protocol.WriterFeatures!);
+        Assert.Equal(DeltaErrorCodes.IcebergCompatViolation, ex.ErrorCode);
+        Assert.False(Directory.Exists(Path.Combine(_tempDir, "_delta_log"))
+            && Directory.EnumerateFiles(Path.Combine(_tempDir, "_delta_log")).Any());
     }
 
     // The constraints are validated BEFORE commit 0 is written: a violating table must not exist at all. Leaving the

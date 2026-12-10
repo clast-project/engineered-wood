@@ -213,7 +213,7 @@ public class AlterTablePropertiesInteropTests : IDisposable
         {
             ["mine"] = "1",
             ["delta.enableChangeDataFeed"] = "true",
-            ["delta.logRetentionDuration"] = "interval 3 days",
+            ["delta.logRetentionDuration"] = "interval 30 days",
         });
 
         await using (var table = await DeltaTable.OpenAsync(new LocalTableFileSystem(_ours), Options))
