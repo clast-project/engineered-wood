@@ -356,7 +356,8 @@ prune on these bounds. Gaps:
   `StageDataFiles*` and an `IDataFileWriter` that ignores the Parquet
   options can commit a shredded file to a table that does not enable
   shredding; that is the host's obligation. DuckDB shreds by default.
-- *No ALTER.* The property can be set only at creation or replace.
+- *Turning it on later.* `AlterTablePropertiesAsync` sets it on an existing
+  table and declares the feature (#1147).
 
 **Row tracking: rewrite of a table without materialized column names.**
 `RejectRowTrackingWrite` refuses a copy-on-write rewrite (UPDATE, OVERWRITE,
@@ -679,13 +680,39 @@ MERGE. A delegate condition, a row selection, or a condition with no Spark
 SQL form records no parameters. Never written: `readVersion`,
 `isolationLevel`, `userId`, `userName`, `clusterId`, `notebook`.
 
-**No feature or property changes on an existing table.** There is no
-ALTER-style property or protocol API. `AddColumnAsync` and
-`SetClusteringColumnsAsync` upgrade the protocol as needed, and `CreateAsync`
-declares schema-driven features (`timestampNtz`, `identityColumns`,
-`columnMapping`) plus `deletionVectors` / `rowTracking` on request, but
-`deletionVectors`, `rowTracking`, `typeWidening`, `inCommitTimestamp` and
-other table properties can only be set at create (or replace) time.
+**Property changes on an existing table (#1147).**
+`AlterTablePropertiesAsync` sets and unsets properties in one commit, as
+`ALTER TABLE ... SET` / `UNSET TBLPROPERTIES`, and declares the features
+they enable, checked against delta-spark 4.4.1 by
+`AlterTablePropertiesInteropTests`. Where delta-spark does more:
+
+- *No row-id backfill.* Row tracking (or its feature) is refused on a table
+  with data files that carry no `baseRowId`; Spark re-commits those files
+  first. A table that supported row tracking from its creation can turn it
+  on, and so can an empty one. IcebergCompatV3 needs row tracking, so it is
+  refused on the same tables.
+- *No column-mapping removal.* Unsetting `delta.columnMapping.mode`, or
+  setting it to `none`, is refused; Spark rewrites every data file to do it.
+  `none` to `name` works, as in Spark (physical names are the column names).
+- *Old files are not checked for IcebergCompat.* Turning V1 or V2 on refuses
+  a table whose files still carry deletion vectors, but files written before
+  IcebergCompat may lack the partition columns it materializes. Spark's ALTER
+  does not check them either (its `REORG ... UPGRADE UNIFORM` rewrites them);
+  the Iceberg spec has a reader take an identity partition's value from the
+  manifest when the file lacks the column.
+- *A concurrent append always loses to a property change.* Spark lets an
+  append rebase past a change limited to an allowlist (deletion vectors,
+  `checkpointPolicy`, in-commit timestamps, row tracking, column mapping);
+  here it fails with `DELTA_METADATA_CHANGED` and must be retried.
+- *Unknown `delta.` keys are kept.* Spark refuses them
+  (`DELTA_UNKNOWN_CONFIGURATION`); EW stores them, as `CreateAsync` does.
+- *Checked on ALTER only.* Two IcebergCompat versions at once, and a
+  `delta.logRetentionDuration` shorter than `delta.deletedFileRetentionDuration`,
+  are refused here, as Spark refuses them; `CreateAsync` does not check
+  either yet.
+- *History.* A call that both sets and unsets is recorded as `SET
+  TBLPROPERTIES` with the unset keys under `unsetProperties`, a shape Spark
+  never writes. `ifExists` is recorded as a string.
 
 **High-level DML limits.** `DeleteAsync`, `UpdateAsync`, `DeleteRowsAsync`,
 `UpdateRowsAsync`, `MergeAsync` (#563) and `RestoreAsync` (#567) exist, and

@@ -162,15 +162,21 @@ public static class ColumnMapping
     /// that doesn't have them yet. Used when creating a new column-mapped table.
     /// Returns the updated schema and the maximum assigned column ID.
     /// </summary>
+    /// <param name="schema">The schema to map.</param>
+    /// <param name="startId">The id to count up from: the first field gets <c>startId + 1</c>.</param>
+    /// <param name="logicalNamesArePhysical">Gives every field its own name as its physical name instead of a fresh
+    /// <c>col-&lt;uuid&gt;</c> one. That is how delta-spark turns column mapping on for a table that already has data
+    /// (<c>ALTER TABLE ... SET TBLPROPERTIES ('delta.columnMapping.mode' = 'name')</c>): the files written before it
+    /// name their columns that way, so they stay readable without a rewrite.</param>
     public static (StructType Schema, int MaxColumnId) AssignColumnMapping(
-        StructType schema, int startId = 0)
+        StructType schema, int startId = 0, bool logicalNamesArePhysical = false)
     {
         int nextId = startId;
         var fields = new List<StructField>();
 
         foreach (var field in schema.Fields)
         {
-            var (mappedField, lastId) = AssignFieldMapping(field, nextId);
+            var (mappedField, lastId) = AssignFieldMapping(field, nextId, logicalNamesArePhysical);
             fields.Add(mappedField);
             nextId = lastId;
         }
@@ -179,13 +185,13 @@ public static class ColumnMapping
     }
 
     private static (StructField Field, int NextId) AssignFieldMapping(
-        StructField field, int nextId)
+        StructField field, int nextId, bool logicalNamesArePhysical)
     {
         nextId++;
         int fieldId = nextId;
-        string physicalName = GeneratePhysicalName(fieldId);
+        string physicalName = logicalNamesArePhysical ? field.Name : GeneratePhysicalName(fieldId);
 
-        var (mappedType, lastId) = AssignTypeMapping(field.Type, nextId);
+        var (mappedType, lastId) = AssignTypeMapping(field.Type, nextId, logicalNamesArePhysical);
 
         var metadata = FieldMetadata.With(
             field.Metadata,
@@ -203,21 +209,22 @@ public static class ColumnMapping
 
     // Only struct fields take an id here. An array element or map key/value is no StructField, and its id, when
     // the table needs one, is IcebergCompatV2's nested id (AssignNestedIds), recorded on the ancestor field.
-    private static (DeltaDataType Type, int NextId) AssignTypeMapping(DeltaDataType type, int nextId)
+    private static (DeltaDataType Type, int NextId) AssignTypeMapping(
+        DeltaDataType type, int nextId, bool logicalNamesArePhysical)
     {
         switch (type)
         {
             case StructType st:
-                return AssignColumnMapping(st, nextId);
+                return AssignColumnMapping(st, nextId, logicalNamesArePhysical);
             case ArrayType at:
             {
-                var (element, lastId) = AssignTypeMapping(at.ElementType, nextId);
+                var (element, lastId) = AssignTypeMapping(at.ElementType, nextId, logicalNamesArePhysical);
                 return (new ArrayType { ElementType = element, ContainsNull = at.ContainsNull }, lastId);
             }
             case MapType mt:
             {
-                var (key, afterKey) = AssignTypeMapping(mt.KeyType, nextId);
-                var (value, lastId) = AssignTypeMapping(mt.ValueType, afterKey);
+                var (key, afterKey) = AssignTypeMapping(mt.KeyType, nextId, logicalNamesArePhysical);
+                var (value, lastId) = AssignTypeMapping(mt.ValueType, afterKey, logicalNamesArePhysical);
                 return (new MapType
                 {
                     KeyType = key,
