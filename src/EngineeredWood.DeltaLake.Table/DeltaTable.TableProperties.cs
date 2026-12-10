@@ -165,9 +165,13 @@ public sealed partial class DeltaTable
 
         foreach (string key in toUnset)
         {
-            bool existed = key == CommentProperty ? description is not null : RemoveEverySpelling(configuration, key);
+            // CreateAsync keeps a caller's "comment" in the configuration, not the description; either one counts.
+            bool existed = RemoveEverySpelling(configuration, key);
             if (key == CommentProperty)
+            {
+                existed |= description is not null;
                 description = null;
+            }
             if (!existed && !ifExists)
             {
                 throw new DeltaFormatException(
@@ -182,7 +186,10 @@ public sealed partial class DeltaTable
         foreach (var pair in toSet)
         {
             if (pair.Key == CommentProperty)
+            {
+                RemoveEverySpelling(configuration, pair.Key);
                 description = pair.Value;
+            }
             else if (TableFeatureProperties.IsProtocolProperty(pair.Key))
                 protocolProperties[pair.Key] = pair.Value;
             else

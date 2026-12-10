@@ -223,6 +223,25 @@ public class AlterTablePropertiesTests : IDisposable
     }
 
     [Fact]
+    public async Task ACommentCreateAsyncKeptInTheConfiguration_IsReplacedAndUnset()
+    {
+        // CreateAsync stores a "comment" key as configuration, not as the description.
+        await using (var table = await CreateAsync(Props(("comment", "kept"))))
+        {
+            await table.AlterTablePropertiesAsync(null, ["comment"]);
+            Assert.False(table.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
+            Assert.Null(table.CurrentSnapshot.Metadata.Description);
+        }
+
+        await using var other = await DeltaTable.CreateAsync(
+            new LocalTableFileSystem(Path.Combine(_tempDir, "other")), TableSchema, Options,
+            configuration: Props(("comment", "kept")));
+        await other.AlterTablePropertiesAsync(Props(("comment", "new")));
+        Assert.False(other.CurrentSnapshot.Metadata.Configuration!.ContainsKey("comment"));
+        Assert.Equal("new", other.CurrentSnapshot.Metadata.Description);
+    }
+
+    [Fact]
     public async Task Comment_SetsAndClearsTheDescription()
     {
         await using var table = await CreateAsync();
