@@ -1252,7 +1252,17 @@ manifest EW rewrote. Remaining gaps:
   groups them. In v3 the order decides which manifest gets which row ids.
   Java's merge manager also combines small manifests into one, once a spec has
   `commit.manifest.min-count-to-merge` (100) of them. EW never does, so a table
-  EW appends to often keeps one manifest per commit.
+  EW appends to often keeps one manifest per commit until `RewriteManifests`
+  regroups them.
+- **`RewriteManifests` splits a group evenly instead of rolling.** Java's
+  `RewriteManifests` writes each group (cluster key and spec) to a manifest
+  until it reaches `commit.manifest.target-size-bytes`, then starts another. EW
+  encodes the group, and if it is over the target, splits its entries evenly
+  across as many manifests as the size needs. EW's manifests come out at or a
+  little under the target; Java's are at or a little over it, except the last.
+  Java's group order (and so, in v3, which manifest gets which new row-id range)
+  depends on a hash map and a worker pool; EW's follows the base manifest list.
+  Like Java's, it rewrites data manifests only, on `main` only.
 - **`changed-partition-count` counts (spec, tuple) pairs.** Java's
   `SnapshotSummary` counts distinct partition paths
   (`PartitionSpec.partitionToPath`). The two differ only when two specs render
