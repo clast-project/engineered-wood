@@ -107,12 +107,16 @@ public sealed class RewriteManifests : SnapshotProducer
     /// <para>Adds a manifest written elsewhere, which this change copies into the table's metadata directory, as Java
     /// copies one. Every entry must be EXISTING: a manifest's ADDED and DELETED entries belong to the snapshot that
     /// wrote it.</para>
+    /// <para>As in Java, the manifest must not be in a snapshot yet: its <see cref="ManifestListEntry.AddedSnapshotId"/>
+    /// and <see cref="ManifestListEntry.SequenceNumber"/> must be <see cref="ManifestListEntry.Unassigned"/>, for this
+    /// commit to assign. To move a manifest the table already lists, write its entries to a new manifest first.</para>
     /// <para>The copy keeps each entry's snapshot id, sequence numbers and first row id. Its file counts must be known
     /// (an entry from a v1 manifest list may leave them out), and <paramref name="manifest"/>'s
     /// <see cref="ManifestListEntry.FirstRowId"/>, if any, gives row ids to files without their own, as it would in a
     /// table.</para>
     /// </summary>
-    /// <exception cref="ArgumentException">The manifest has ADDED or DELETED files, or does not say how many.</exception>
+    /// <exception cref="ArgumentException">The manifest has ADDED or DELETED files, does not say how many, or already has
+    /// a snapshot id or sequence number.</exception>
     public RewriteManifests AddManifest(ManifestListEntry manifest)
     {
         ThrowIfApplied();
@@ -123,6 +127,11 @@ public sealed class RewriteManifests : SnapshotProducer
             throw new ArgumentException("Cannot add manifest with added files", nameof(manifest));
         if (manifest.DeletedDataFilesCount > 0)
             throw new ArgumentException("Cannot add manifest with deleted files", nameof(manifest));
+        // Java's messages: the snapshot id and sequence number "must be assigned during commit", so not before.
+        if (manifest.AddedSnapshotId != ManifestListEntry.Unassigned)
+            throw new ArgumentException("Snapshot id must be assigned during commit", nameof(manifest));
+        if (manifest.SequenceNumber != ManifestListEntry.Unassigned)
+            throw new ArgumentException("Sequence must be assigned during commit", nameof(manifest));
         if (manifest.KeyMetadata is not null)
             throw new UnsupportedTableFeatureException(
                 $"Cannot add manifest '{manifest.ManifestPath}': it is encrypted (it has key metadata), and table " +
@@ -357,7 +366,9 @@ public sealed class RewriteManifests : SnapshotProducer
                 $"{odd.Status}, and only EXISTING entries can be added.");
         // The spec: an existing file written to a new manifest keeps its data and file sequence numbers, non-null. (A
         // v1 manifest's are read as 0.)
-        var missing = read.Entries.FirstOrDefault(e => e.SnapshotId is null || e.SequenceNumber is null || e.FileSequenceNumber is null);
+        // An entry without its own snapshot id inherits the manifest's, which is unassigned (negative) here.
+        var missing = read.Entries.FirstOrDefault(e =>
+            e.SnapshotId is null or < 0 || e.SequenceNumber is null || e.FileSequenceNumber is null);
         if (missing is not null)
             throw new CommitValidationException(
                 $"Cannot add manifest '{manifest.ManifestPath}': its entry for '{missing.DataFile.FilePath}' has no " +

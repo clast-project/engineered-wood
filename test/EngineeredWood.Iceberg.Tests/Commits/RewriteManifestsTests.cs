@@ -256,6 +256,7 @@ public class RewriteManifestsTests : IDisposable
         {
             ManifestPath = path, ManifestLength = length, AddedDataFilesCount = 0, ExistingDataFilesCount = 1,
             AddedRowsCount = 0, ExistingRowsCount = 10,
+            AddedSnapshotId = ManifestListEntry.Unassigned, SequenceNumber = ManifestListEntry.Unassigned,
         };
 
         var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
@@ -325,6 +326,7 @@ public class RewriteManifestsTests : IDisposable
         {
             ManifestPath = path, ManifestLength = length, AddedDataFilesCount = 0, ExistingDataFilesCount = 1,
             AddedRowsCount = 0, ExistingRowsCount = 10, FirstRowId = null,
+            AddedSnapshotId = ManifestListEntry.Unassigned, SequenceNumber = ManifestListEntry.Unassigned,
         };
 
         var table = await new RewriteManifests(_resolver).DeleteManifest(source).AddManifest(external).CommitAsync(catalog, _id);
@@ -351,6 +353,23 @@ public class RewriteManifestsTests : IDisposable
             rewrite.AddManifest(manifest with { AddedDataFilesCount = 0, DeletedDataFilesCount = 1 })).Message);
         Assert.Contains("Missing file counts", Assert.Throws<ArgumentException>(() =>
             rewrite.AddManifest(manifest with { AddedDataFilesCount = null })).Message);
+    }
+
+    [Fact]
+    public void AddManifest_AlreadyInASnapshot_IsRefused_AsJavaRefusesIt()
+    {
+        var manifest = new ManifestListEntry
+        {
+            ManifestPath = "s3://bucket/m.avro", ManifestLength = 1,
+            AddedDataFilesCount = 0, ExistingDataFilesCount = 1, DeletedDataFilesCount = 0,
+            AddedSnapshotId = ManifestListEntry.Unassigned, SequenceNumber = ManifestListEntry.Unassigned,
+        };
+        var rewrite = new RewriteManifests(_resolver);
+        Assert.StartsWith("Snapshot id must be assigned during commit", Assert.Throws<ArgumentException>(() =>
+            rewrite.AddManifest(manifest with { AddedSnapshotId = 42 })).Message);
+        Assert.StartsWith("Sequence must be assigned during commit", Assert.Throws<ArgumentException>(() =>
+            rewrite.AddManifest(manifest with { SequenceNumber = 0 })).Message);
+        rewrite.AddManifest(manifest);
     }
 
     [Fact]
