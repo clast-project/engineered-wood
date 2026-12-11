@@ -219,6 +219,51 @@ public class RewriteManifestsTests : IDisposable
     }
 
     [Fact]
+    public async Task ALargeGroup_IsSplitEvenly_NearTheTargetSize()
+    {
+        const long target = 4096;
+        var catalog = await CreateAsync(2, new Dictionary<string, string> { [RewriteManifests.TargetSizeProperty] = target.ToString() });
+        var append = new AppendFiles(_resolver);
+        for (int i = 0; i < 60; i++)
+            append.AppendFile(DataFile($"g{i:D2}", 1 + i % 2, 4, 1, 4));
+        await append.CommitAsync(catalog, _id);
+
+        var table = await new RewriteManifests(_resolver).ClusterBy(_ => "all").CommitAsync(catalog, _id);
+
+        var manifests = await ManifestsAsync(table.Metadata);
+        Assert.True(manifests.Count > 1, $"one manifest of {manifests[0].ManifestLength} bytes");
+        // Near the target: the size is estimated, and compression makes it not quite linear in the entries.
+        Assert.All(manifests, m => Assert.True(m.ManifestLength <= target * 1.1, $"{m.ManifestLength} bytes"));
+        Assert.True(manifests.Sum(m => m.ManifestLength) > (manifests.Count - 1) * target * 0.8, "split into more manifests than needed");
+        var sizes = manifests.Select(m => m.ExistingDataFilesCount!.Value).ToList();
+        Assert.Equal(63, sizes.Sum());
+        Assert.True(sizes.Max() - sizes.Min() <= 1, string.Join(", ", sizes));
+        Assert.Equal(63, (await LiveAsync(table.Metadata)).Count);
+    }
+
+    [Fact]
+    public async Task AddManifest_WithAnEntryMissingItsFileSequenceNumber_IsRefused()
+    {
+        var catalog = await CreateAsync(2);
+        var md = (await catalog.LoadTableAsync(_id)).Metadata;
+        var source = (await ManifestsAsync(md)).Single(m => m.AddedRowsCount == 10);
+        var entries = await ManifestIO.ReadSnapshotManifestAsync(TestResolvers.Io(_fs), md, Current(md), source, default);
+        string path = $"{md.Location}/staging/external.avro";
+        long length = await ManifestIO.WriteManifestAsync(TestResolvers.Io(_fs), path,
+            entries.Select(e => e with { Status = ManifestEntryStatus.Existing, FileSequenceNumber = null }).ToList(),
+            ManifestWriteOptions.For(md, 0, ManifestContent.Data));
+        var external = source with
+        {
+            ManifestPath = path, ManifestLength = length, AddedDataFilesCount = 0, ExistingDataFilesCount = 1,
+            AddedRowsCount = 0, ExistingRowsCount = 10,
+        };
+
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new RewriteManifests(_resolver).DeleteManifest(source).AddManifest(external).CommitAsync(catalog, _id));
+        Assert.Contains("file sequence number", ex.Message);
+    }
+
+    [Fact]
     public async Task WithoutClusterBy_NothingIsRewritten()
     {
         var catalog = await CreateAsync(2);
@@ -331,6 +376,35 @@ public class RewriteManifestsTests : IDisposable
         Assert.Equal(written[0], manifests[0].ManifestPath);
         Assert.Equal(["f1", "f2", "f3", "f4"], (await LiveAsync(table.Metadata)).Keys.OrderBy(k => k));
         Assert.Equal("1", Current(table.Metadata).Summary["manifests-kept"]);
+    }
+
+    [Fact]
+    public async Task ARetryAfterAnUpgrade_PlansAgain_WhenAConcurrentCommitGaveTheManifestsRowIds()
+    {
+        // Manifests written before the upgrade to v3 have no first_row_id; the rival's append gives them one, under the
+        // same paths. A rewrite planned before that holds files without row ids, which would take new ones on retry.
+        var catalog = await CreateAsync(2);
+        var v2 = await catalog.LoadTableAsync(_id);
+        await catalog.CommitTableAsync(v2, v2.Metadata.UpgradeFormatVersion(3));
+        var rewrite = new RewriteManifests(_resolver).ClusterBy(_ => "all");
+        var racing = new SnapshotProducerTests.RacingCatalog(catalog, rival =>
+            new AppendFiles(_resolver).AppendFile(DataFile("f4", 1, 3, 31, 33)).CommitAsync(rival, _id));
+        int attempts = 0;
+
+        // The validating catalog refuses a commit that changes a live file's row ids.
+        var table = await racing.CommitWithRetryAsync(_id, (md, ct) =>
+        {
+            attempts++;
+            return rewrite.ApplyAsync(md, ct);
+        }, Retry);
+
+        Assert.Equal(2, attempts);
+        var rival = table.Metadata.Snapshots.Single(s => s.SnapshotId == table.Metadata.Snapshots[^1].ParentSnapshotId);
+        var before = await LiveAsync(table.Metadata with { CurrentSnapshotId = rival.SnapshotId });
+        var after = await LiveAsync(table.Metadata);
+        Assert.Equal(["f1", "f2", "f3", "f4"], after.Keys.OrderBy(k => k));
+        foreach (var (name, entry) in after)
+            Assert.Equal(before[name].DataFile.FirstRowId, entry.DataFile.FirstRowId);
     }
 
     [Fact]

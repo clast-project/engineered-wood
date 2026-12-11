@@ -1257,9 +1257,11 @@ manifest EW rewrote. Remaining gaps:
 - **`RewriteManifests` splits a group evenly instead of rolling.** Java's
   `RewriteManifests` writes each group (cluster key and spec) to a manifest
   until it reaches `commit.manifest.target-size-bytes`, then starts another. EW
-  encodes the group, and if it is over the target, splits its entries evenly
-  across as many manifests as the size needs. EW's manifests come out at or a
-  little under the target; Java's are at or a little over it, except the last.
+  estimates an entry's encoded size from the group's first 1,024 entries and
+  splits the group evenly across as many manifests as that estimate needs, so it
+  never encodes a whole large group at once. EW's manifests come out near the
+  target, usually a little under it; Java's are at or a little over it, except
+  the last.
   Java's group order (and so, in v3, which manifest gets which new row-id range)
   depends on a hash map and a worker pool; EW's follows the base manifest list.
   Like Java's, it rewrites data manifests only, on `main` only.

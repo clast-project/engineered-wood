@@ -166,12 +166,15 @@ public sealed class RewriteManifests : SnapshotProducer
                     $"{(parent is null ? "(none)" : parent.SnapshotId.ToString(CultureInfo.InvariantCulture))}");
         }
 
-        // Java's requiresRewrite: plan again only when a manifest an earlier attempt rewrote has gone. A table upgraded
-        // since needs its manifests in the new format, so they are written again too.
-        if (_plan is null || _plan.FormatVersion != current.FormatVersion || !_plan.Rewritten.All(present.Contains))
+        // Java's requiresRewrite: plan again only when a manifest an earlier attempt rewrote has gone. A manifest is
+        // its path and first_row_id: after an upgrade to v3, a concurrent commit gives a manifest written before it a
+        // first_row_id under the same path, and its files row ids that a plan made before that does not hold. A table
+        // upgraded since needs its manifests in the new format, so they are written again too.
+        var sources = new HashSet<(string, long?)>(baseManifests.Select(m => (m.ManifestPath, m.FirstRowId)));
+        if (_plan is null || _plan.FormatVersion != current.FormatVersion || !_plan.Rewritten.All(sources.Contains))
             _plan = await PlanAsync(current, parent, baseManifests, metadataDir, ct).ConfigureAwait(false);
 
-        var replaced = new HashSet<string>(_plan.Rewritten, StringComparer.Ordinal);
+        var replaced = new HashSet<string>(_plan.Rewritten.Select(r => r.Path), StringComparer.Ordinal);
         foreach (var manifest in _deleted)
             replaced.Add(manifest.ManifestPath);
 
@@ -204,7 +207,7 @@ public sealed class RewriteManifests : SnapshotProducer
         CancellationToken ct)
     {
         var created = new List<WrittenManifest>();
-        var rewritten = new List<string>();
+        var rewritten = new List<(string Path, long? FirstRowId)>();
         long processed = 0;
 
         if (_clusterBy is { } clusterBy && parent is not null)
@@ -226,7 +229,7 @@ public sealed class RewriteManifests : SnapshotProducer
                     throw new NotSupportedException(
                         $"Cannot rewrite manifest '{manifest.ManifestPath}': it holds fields this library does not " +
                         $"model ({string.Join(", ", read.UnmodelledFields)}), and rewriting it would drop them.");
-                rewritten.Add(manifest.ManifestPath);
+                rewritten.Add((manifest.ManifestPath, manifest.FirstRowId));
 
                 foreach (var entry in read.Entries)
                 {
@@ -260,29 +263,39 @@ public sealed class RewriteManifests : SnapshotProducer
         return new Plan(created, rewritten, processed, current.FormatVersion);
     }
 
+    /// <summary>Entries encoded to estimate an entry's size, so that a large group is never encoded whole.</summary>
+    private const int SampleEntries = 1024;
+
     /// <summary>
     /// Writes <paramref name="entries"/> to as few manifests as keep each near <paramref name="targetSize"/> bytes. Java
-    /// rolls to a new manifest once one reaches the target; this splits the entries evenly instead, so manifests come
-    /// out at or a little under it.
+    /// rolls to a new manifest once one reaches the target. This estimates an entry's encoded size from the first
+    /// <see cref="SampleEntries"/> entries and splits the group evenly by it, so no more than one output manifest is
+    /// encoded at a time; manifests come out near the target, at or under it when the sample is typical.
     /// </summary>
     private async ValueTask<List<WrittenManifest>> WriteRollingAsync(
         TableMetadata current, int specId, List<ManifestEntry> entries, long targetSize, string metadataDir,
         CancellationToken ct)
     {
         var options = ManifestWriteOptions.For(current, specId, ManifestContent.Data) with { RewritesExistingManifest = true };
-        byte[] all = Encode(entries, options);
-        int parts = all.Length <= targetSize ? 1 : (int)Math.Min(entries.Count, (all.Length + targetSize - 1) / targetSize);
-        if (parts == 1)
-            return [await WriteAsync(entries, all, options, metadataDir, ct).ConfigureAwait(false)];
+        var sample = entries.Count <= SampleEntries ? entries : entries.GetRange(0, SampleEntries);
+        byte[] sampled = Encode(sample, options);
+        if (sample.Count == entries.Count && sampled.Length <= targetSize)
+            return [await WriteAsync(entries, sampled, options, metadataDir, ct).ConfigureAwait(false)];
 
+        // Every manifest repeats the header (the schemas, a few KB), so it is measured apart and counted once each. A
+        // target below the header gives one entry per manifest, as Java's writer, past the target after one, rolls.
+        long header = Encode([], options).Length;
+        double perEntry = Math.Max(1.0, (double)(sampled.Length - header) / sample.Count);
+        long perManifest = Math.Max(1, (long)((targetSize - header) / perEntry));
+        int parts = (int)Math.Min(entries.Count, (entries.Count + perManifest - 1) / perManifest);
         var written = new List<WrittenManifest>(parts);
-        int start = 0;
+        int from = 0;
         for (int part = 0; part < parts; part++)
         {
-            int end = (int)((long)entries.Count * (part + 1) / parts);
-            var slice = entries.GetRange(start, end - start);
+            int to = (int)((long)entries.Count * (part + 1) / parts);
+            var slice = entries.GetRange(from, to - from);
             written.Add(await WriteAsync(slice, Encode(slice, options), options, metadataDir, ct).ConfigureAwait(false));
-            start = end;
+            from = to;
         }
         return written;
     }
@@ -342,11 +355,13 @@ public sealed class RewriteManifests : SnapshotProducer
             throw new CommitValidationException(
                 $"Cannot add manifest '{manifest.ManifestPath}': its entry for '{odd.DataFile.FilePath}' is " +
                 $"{odd.Status}, and only EXISTING entries can be added.");
-        var missing = read.Entries.FirstOrDefault(e => e.SnapshotId is null || e.SequenceNumber is null);
+        // The spec: an existing file written to a new manifest keeps its data and file sequence numbers, non-null. (A
+        // v1 manifest's are read as 0.)
+        var missing = read.Entries.FirstOrDefault(e => e.SnapshotId is null || e.SequenceNumber is null || e.FileSequenceNumber is null);
         if (missing is not null)
             throw new CommitValidationException(
                 $"Cannot add manifest '{manifest.ManifestPath}': its entry for '{missing.DataFile.FilePath}' has no " +
-                "snapshot id or sequence number, which an EXISTING entry must carry.");
+                "snapshot id, data sequence number or file sequence number, which an EXISTING entry must carry.");
 
         var options = ManifestWriteOptions.For(current, manifest.PartitionSpecId, manifest.Content) with { RewritesExistingManifest = true };
         return await WriteAsync(read.Entries, Encode(read.Entries, options), options, metadataDir, ct).ConfigureAwait(false);
@@ -360,5 +375,6 @@ public sealed class RewriteManifests : SnapshotProducer
             : DefaultTargetSizeBytes;
 
     private sealed record Plan(
-        IReadOnlyList<WrittenManifest> Created, IReadOnlyList<string> Rewritten, long EntriesProcessed, int FormatVersion);
+        IReadOnlyList<WrittenManifest> Created, IReadOnlyList<(string Path, long? FirstRowId)> Rewritten, long EntriesProcessed,
+        int FormatVersion);
 }
