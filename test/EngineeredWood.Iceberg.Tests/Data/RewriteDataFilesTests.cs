@@ -195,6 +195,58 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.Single((await new TableScan(after, Resolver).UseRef("b").PlanFilesAsync()).Tasks);
     }
 
+    /// <summary>
+    /// Files written unpartitioned under the default spec (1) are compacted into the older spec 0, partitioned by p:
+    /// each new file is committed under spec 0 with the partition of the rows it holds, one per value of p.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task AnOlderOutputSpec_PartitionsTheFilesItWrites(int formatVersion)
+    {
+        var table = await CreateAsync(formatVersion, files: 0, partitions: 3);
+        var loaded = await _catalog.LoadTableAsync(_id);
+        var md = loaded.Metadata;
+        await _catalog.CommitTableAsync(loaded, md with
+        {
+            PartitionSpecs = [.. md.PartitionSpecs, new PartitionSpec(1, [])],
+            DefaultSpecId = 1,
+        });
+        for (int i = 1; i <= 6; i++)
+            await table.AppendAsync([RowLevelRows.Batch([(2 * i - 1, $"v{2 * i - 1}", i % 3), (2 * i, $"v{2 * i}", (i + 1) % 3)])]);
+        var before = await MetadataAsync();
+        var rows = await RowsAsync(before);
+        Assert.All((await new TableScan(before, Resolver).PlanFilesAsync()).Tasks, t => Assert.Equal(1, t.File.SpecId));
+
+        var result = await new RewriteDataFiles(Resolver).OutputSpecId(0).ExecuteAsync(_catalog, _id);
+
+        var after = result.Table.Metadata;
+        Assert.Equal(rows, await RowsAsync(after));
+        var tasks = (await new TableScan(after, Resolver).PlanFilesAsync()).Tasks;
+        Assert.Equal(3, tasks.Count);
+        Assert.All(tasks, t => Assert.Equal(0, t.File.SpecId));
+        Assert.Equal([0, 1, 2], tasks.Select(t => Convert.ToInt32(t.File.Partition.Values.Single().Value)).OrderBy(p => p));
+        // Each file holds only the rows of its partition.
+        var reader = new IcebergTableReader(after, Resolver);
+        var schema = after.Schemas.Single(x => x.SchemaId == after.CurrentSchemaId);
+        foreach (var task in tasks)
+        {
+            int partition = Convert.ToInt32(task.File.Partition.Values.Single().Value);
+            int count = 0;
+            await foreach (var batch in reader.ReadAsync(task, schema, default))
+            {
+                using (batch)
+                {
+                    var p = (Apache.Arrow.Int32Array)batch.Column("p");
+                    for (int i = 0; i < p.Length; i++)
+                        Assert.Equal(partition, p.GetValue(i));
+                    count += batch.Length;
+                }
+            }
+            Assert.Equal(task.File.RecordCount, count);
+        }
+    }
+
     [Fact]
     public async Task ATag_IsRefusedBeforeAnythingIsWritten()
     {
