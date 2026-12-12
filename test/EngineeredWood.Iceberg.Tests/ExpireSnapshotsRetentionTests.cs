@@ -496,8 +496,8 @@ public class ExpireSnapshotsRetentionTests : IDisposable
 
     /// <summary>
     /// An expiration's commit asserts every ref it was planned from, those it drops included, so a REST server refuses
-    /// it when another writer moved, refreshed or removed one since (#1161). <c>main</c> is always asserted: at the
-    /// current snapshot a v1 table without refs implies, or as absent.
+    /// it when another writer moved, re-created or removed one since (#1161). <c>main</c> is always asserted, as absent
+    /// when the metadata lists none: a server holds a v1 table that lists no refs without <c>main</c>.
     /// </summary>
     [Fact]
     public void TheCommitAssertsEveryRefItWasPlannedFrom()
@@ -518,7 +518,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
             ExpireSnapshots.RefsDecidedFrom(metadata));
 
         Assert.Equal(
-            [new TableRequirement.AssertRefSnapshotId("main", 3)],
+            [new TableRequirement.AssertRefSnapshotId("main", null)],
             ExpireSnapshots.RefsDecidedFrom(metadata with { Refs = new Dictionary<string, SnapshotRef>() }));
         Assert.Equal(
             [new TableRequirement.AssertRefSnapshotId("main", null), new TableRequirement.AssertRefSnapshotId("b", 2)],

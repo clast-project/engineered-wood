@@ -172,9 +172,9 @@ public sealed class ExpireSnapshots
     /// metadata and retried, up to the table's <c>commit.retry.*</c> limits, as Iceberg Java's is. Over a catalog
     /// that applies the commit as updates (REST), the commit also requires every ref the attempt was planned from to be
     /// at the same snapshot, which Java's does not: a rollback onto an expiring snapshot that lands after the plan fails
-    /// the commit rather than losing the ref. Not covered there: a ref created under a new name since the plan, and a
-    /// change to retention alone (a ref's age or count limits, or the table's <c>history.expire.*</c> properties), which
-    /// no REST requirement can check.</para>
+    /// the commit rather than losing the ref. Not covered there, as no REST requirement can check them: a ref created
+    /// under a new name since the plan; a change to retention alone (a ref's age or count limits, or the table's
+    /// <c>history.expire.*</c> properties); and a branch replaced by a tag at the same snapshot, or the reverse.</para>
     /// <para>Nothing is deleted before the commit lands. A file that cannot be deleted after it has landed is reported in
     /// <see cref="ExpireResult.FailedDeletes"/>, not thrown: the expiration has happened, and orphan-file removal can
     /// collect the file later. When nothing expires, nothing is committed.</para>
@@ -292,21 +292,24 @@ public sealed class ExpireSnapshots
 
     /// <summary>
     /// <para>The refs retention was decided from, as requirements: each ref of <paramref name="metadata"/> at its
-    /// snapshot, and <c>main</c> (at the current snapshot a v1 table without refs implies, or absent).</para>
+    /// snapshot, and <c>main</c> as absent when the metadata lists no <c>main</c>. That includes a v1 table that lists no
+    /// refs: retention implies <c>main</c> at its current snapshot, but a server checks a requirement against the refs the
+    /// metadata lists, and Iceberg Java keeps an explicitly empty refs map empty.</para>
     /// <para>A catalog that applies the removal as updates (REST) otherwise checks only the table's UUID, as Iceberg
     /// Java's requirements for it are. A ref moved onto an expiring snapshot after the plan (a rollback) would then have
     /// its snapshot removed, and Java's metadata builder drops the ref left dangling, so <c>main</c> could be lost; a
     /// ref the plan dropped as aged out could have been moved to a newer snapshot. Asserting every ref makes such a
-    /// commit fail and the expiration replan. Each requirement checks only the ref's snapshot id and presence, so a ref
-    /// created under a new name after the plan, and a change to a ref's retention settings that leaves it where it was,
-    /// are not covered.</para>
+    /// commit fail and the expiration replan. Each requirement checks only the ref's snapshot id and presence. So three
+    /// concurrent changes are not covered: a ref created under a new name after the plan; a change to a ref's
+    /// retention settings that leaves it where it was; and a branch replaced by a tag at the same snapshot, or the
+    /// reverse, which retention treats differently (a branch keeps ancestors, a tag only its snapshot).</para>
     /// </summary>
     internal static IReadOnlyList<TableRequirement> RefsDecidedFrom(TableMetadata metadata)
     {
         var requirements = new List<TableRequirement>();
+        // As the server holds it: a v1 table that lists no refs has no main there, though retention implies one.
         if (!metadata.Refs.ContainsKey(SnapshotRefs.MainBranch))
-            requirements.Add(new TableRequirement.AssertRefSnapshotId(
-                SnapshotRefs.MainBranch, TableRequirement.FindRef(metadata, SnapshotRefs.MainBranch)?.SnapshotId));
+            requirements.Add(new TableRequirement.AssertRefSnapshotId(SnapshotRefs.MainBranch, null));
         foreach (var r in metadata.Refs.OrderBy(r => r.Key, StringComparer.Ordinal))
             requirements.Add(new TableRequirement.AssertRefSnapshotId(r.Key, r.Value.SnapshotId));
         return requirements;

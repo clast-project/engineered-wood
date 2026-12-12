@@ -193,6 +193,44 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
         Assert.DoesNotContain(loaded.Metadata.Snapshots, s => s.SnapshotId == s0);
     }
 
+    /// <summary>
+    /// A v1 table whose metadata lists no refs (an explicitly empty <c>refs</c> map, which Java's parser keeps empty)
+    /// has no <c>main</c> on the server, though EW's retention implies one at the current snapshot. The expiration
+    /// asserts <c>main</c> absent, as the server holds it, so its commit lands. Asserting the implied <c>main</c> would be
+    /// refused as a missing ref on every attempt.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnExpiration_OfAV1TableThatListsNoRefs_Commits()
+    {
+        var (catalog, resolver, ns) = await StartAsync();
+        using var _ = catalog;
+        var table = await catalog.CreateTableAsync(new TableIdentifier(ns, "t"), WriterRows.Schema(), properties: TestCatalogs.FormatVersion(1));
+        table = await AppendAsync(catalog, resolver, table, 0, 10);
+        long s0 = table.Metadata.CurrentSnapshotId!.Value;
+        table = await AppendAsync(catalog, resolver, table, 10, 10);
+        long s1 = table.Metadata.CurrentSnapshotId!.Value;
+
+        // The same table, registered from a copy of its metadata that lists no refs.
+        var json = System.Text.Json.Nodes.JsonNode.Parse(System.IO.File.ReadAllText(StorageLocation.Parse(table.MetadataLocation!).LocalPath!))!;
+        json["refs"] = new System.Text.Json.Nodes.JsonObject();
+        var copy = StorageLocation.Parse(table.Location).Combine("metadata").Combine("no-refs.metadata.json");
+        System.IO.File.WriteAllText(copy.LocalPath!, json.ToJsonString());
+        var id = new TableIdentifier(ns, "no_refs");
+        var registered = await catalog.Rest.RegisterTableAsync(id, copy.ToString());
+        Assert.Equal(1, registered.Metadata.FormatVersion);
+        Assert.Empty(registered.Metadata.Refs);
+        Assert.Equal(s1, registered.Metadata.CurrentSnapshotId);
+
+        var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(catalog, id,
+            new CommitRetryOptions(0, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+
+        Assert.Equal([s0], result.ExpiredSnapshotIds);
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.Equal([s1], loaded.Metadata.Snapshots.Select(s => s.SnapshotId));
+        Assert.Equal(s1, loaded.Metadata.CurrentSnapshotId);
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => (long)i), await IdsAsync(loaded, resolver));
+    }
+
     private static async Task<Table> AppendAsync(ICatalog catalog, StorageResolver resolver, Table table, int start, int count) =>
         await catalog.CommitTableAsync(table,
             await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, await WriteAsync(table, resolver, start, count)));
