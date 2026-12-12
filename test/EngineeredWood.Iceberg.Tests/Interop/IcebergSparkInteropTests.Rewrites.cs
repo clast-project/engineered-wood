@@ -62,6 +62,75 @@ public sealed partial class IcebergSparkInteropTests
         await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
     }
 
+    /// <summary>
+    /// <para>EW appends the stage table's file to Spark's v3 table through a merging append (#1156), with
+    /// <c>commit.manifest.min-count-to-merge</c> at 2. So it merges every data manifest into one, as Java's
+    /// <c>MergeAppend</c> would, and drops the delete manifest Spark left with only DELETED entries. Spark then reads every earlier row
+    /// with the <c>_row_id</c> and <c>_last_updated_sequence_number</c> it read before, the appended rows with ids from
+    /// the table's <c>next-row-id</c> on, the same deletes applied, and prunes as it scans. The merged manifest takes a
+    /// new range for all its rows, as Java's does.</para>
+    /// <para>Spark then commits on top and rewrites the manifests itself; EW reads the result as Spark lists it.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsATableAfterEwMergesItsManifestsOnAppend()
+    {
+        const string scenario = "v3_dv";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+        long nextRowId = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!["next-row-id"]!.GetValue<long>();
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
+        var target = await catalog.LoadTableAsync(Target);
+        var manifestsBefore = await ManifestsOfAsync(catalog, target.Metadata);
+        Assert.True(manifestsBefore.Count(m => m.Content == ManifestContent.Data) > 1);
+        var properties = target.Metadata.Properties.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        properties[SnapshotProducer.MinCountToMergeProperty] = "2";
+        target = await catalog.CommitTableAsync(target, target.Metadata with { Properties = properties });
+
+        var (stageFiles, _) = await ops.ScanFilesAsync((await catalog.LoadTableAsync(Stage)).Metadata);
+        long stageRows = stageFiles.Sum(f => f.RecordCount);
+        var committed = await new AppendFiles(catalog.Resolver).MergeManifests().AppendFile(Assert.Single(stageFiles))
+            .CommitAsync(catalog, Target);
+        long appendSequence = committed.Metadata.LastSequenceNumber;
+
+        var manifestsAfter = await ManifestsOfAsync(catalog, committed.Metadata);
+        long snapshotId = committed.Metadata.CurrentSnapshotId!.Value;
+        var merged = Assert.Single(manifestsAfter, m => m.Content == ManifestContent.Data);
+        Assert.Equal(snapshotId, merged.AddedSnapshotId);
+        Assert.Equal(manifestsBefore.Count(m => m.Content == ManifestContent.Data), merged.ExistingDataFilesCount);
+        Assert.Equal(1, merged.AddedDataFilesCount);
+        // Spark's delete manifest of DELETED entries only is dropped, as by any merging commit. That leaves one delete
+        // manifest, which is kept as it is: there is nothing to merge it with.
+        var liveDeletes = manifestsBefore.Where(m => m.Content == ManifestContent.Deletes && m.ExistingDataFilesCount + m.AddedDataFilesCount > 0);
+        Assert.Equal(
+            liveDeletes.Select(m => m.ManifestPath),
+            manifestsAfter.Where(m => m.Content == ManifestContent.Deletes).Select(m => m.ManifestPath));
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        var earlier = Items(before, "lineage").ToDictionary(r => r.GetProperty("id").GetInt64());
+        AssertSameRows(Items(before, "lineage"), Items(after, "lineage").Where(r => earlier.ContainsKey(r.GetProperty("id").GetInt64())).ToList());
+        var added = Items(after, "lineage").Where(r => !earlier.ContainsKey(r.GetProperty("id").GetInt64())).ToList();
+        Assert.Equal(stageRows, added.Count);
+        Assert.Equal(
+            Enumerable.Range(0, (int)stageRows).Select(i => nextRowId + i),
+            added.Select(r => r.GetProperty("_row_id").GetInt64()).OrderBy(x => x));
+        Assert.All(added, r => Assert.Equal(appendSequence, r.GetProperty("_last_updated_sequence_number").GetInt64()));
+        AssertPrunesAsItScans(after);
+
+        var mine = Items(after, "snapshots")[^1];
+        Assert.Equal(snapshotId, mine.GetProperty("snapshot_id").GetInt64());
+        Assert.Equal("append", mine.GetProperty("operation").GetString());
+        // The merged manifest's range covers every live row it holds, the EXISTING ones included, as in Java.
+        long liveRows = Items(before, "files").Where(f => f.GetProperty("content").GetInt32() == 0)
+            .Sum(f => f.GetProperty("record_count").GetInt64()) + stageRows;
+        var afterJson = JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!;
+        Assert.Equal(nextRowId + liveRows, afterJson["next-row-id"]!.GetValue<long>());
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, snapshotId, Items(after, "lineage"));
+    }
+
     private static async Task<List<ManifestListEntry>> ManifestsOfAsync(ValidatingFileSystemCatalog catalog, TableMetadata md) =>
         await ManifestIO.ReadManifestListAsync(
             new LocationFileSystem(catalog.Resolver), md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId).ManifestList);

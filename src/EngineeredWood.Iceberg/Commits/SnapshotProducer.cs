@@ -19,9 +19,11 @@ namespace EngineeredWood.Iceberg;
 /// <list type="bullet">
 ///   <item>the snapshot id;</item>
 ///   <item>the manifests of new files, whose ADDED entries inherit their sequence number and row ids;</item>
-///   <item>each rewritten manifest, for as long as the manifest it replaces is still in the table.</item>
+///   <item>each rewritten manifest, for as long as the manifest it replaces is still in the table;</item>
+///   <item>each merged manifest, for as long as an attempt merges the same manifests (see <see cref="IsMerging"/>).</item>
 /// </list>
-/// <para>Each attempt recomputes the sequence number and the row lineage, and writes a new manifest list.</para>
+/// <para>Each attempt recomputes the sequence number and the row lineage, and writes a new manifest list. A manifest is
+/// written only once a manifest list names it, so a new manifest that a merge folds into another is never written.</para>
 ///
 /// <para><b>Row lineage (format version 3).</b> The snapshot's <c>first-row-id</c> is the table's <c>next-row-id</c>.
 /// Every data manifest with no <c>first_row_id</c> gets one when the manifest list is written, in list order,
@@ -43,7 +45,7 @@ namespace EngineeredWood.Iceberg;
 ///
 /// <para>An instance is not thread-safe, and applies one change: build a new one for the next.</para>
 /// </summary>
-public abstract class SnapshotProducer
+public abstract partial class SnapshotProducer
 {
     // The summary keys this class computes; Set may not override them (Iceberg Java refuses a duplicate too).
     private static readonly HashSet<string> ComputedSummaryKeys = new(StringComparer.Ordinal)
@@ -67,6 +69,11 @@ public abstract class SnapshotProducer
     private readonly Dictionary<(string Path, long? FirstRowId), ManifestRead> _reads = [];
     private readonly Dictionary<(string Path, long? FirstRowId, string Dropped), Rewrite> _rewrites = [];
     private readonly Dictionary<DataFile, long> _dataSequenceNumbers = new(ReferenceEquality.Instance);
+    // Manifests this change has encoded but not yet written, by path. One is written only once an attempt's manifest
+    // list names it: a merging commit can fold a manifest it encoded into a merged one, which then holds its entries.
+    private readonly Dictionary<string, byte[]> _staged = new(StringComparer.Ordinal);
+    // The entries of every manifest this change encoded, by path, so that a merge copies them without reading them back.
+    private readonly Dictionary<string, IReadOnlyList<ManifestEntry>> _ownEntries = new(StringComparer.Ordinal);
     private bool _keepRowIds;
     private long? _snapshotId;
     private long? _sequenceNumber;
@@ -113,8 +120,9 @@ public abstract class SnapshotProducer
     ///   <c>ManifestMergeManager</c> does. A fast append lists its new manifests by ascending spec id, then the base
     ///   manifests as they were.</item>
     /// </list>
-    /// <para>The order matters in a v3 table: manifests without a <c>first_row_id</c> take row ids in list order. This
-    /// library does not merge manifests' contents.</para>
+    /// <para>The order matters in a v3 table: manifests without a <c>first_row_id</c> take row ids in list order.</para>
+    /// <para>A merging commit also merges small manifests into larger ones, as Java's <c>ManifestMergeManager</c> does
+    /// (see <see cref="MergeAsync"/>).</para>
     /// </summary>
     private protected abstract bool IsMerging { get; }
 
@@ -376,18 +384,16 @@ public abstract class SnapshotProducer
             }
             replaced++;
             carried.Add(new Planned(
-                await WriteRewriteAsync(current, manifest, rewrite, metadataDir, ct).ConfigureAwait(false),
+                StageRewrite(current, manifest, rewrite, metadataDir),
                 Written: true, rewrite.MinLiveSequenceNumber));
         }
 
         // One manifest per spec and content for the new files, listed as Iceberg Java lists them (see IsMerging).
-        var newData = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Data, AddedDataFiles, metadataDir, ct).ConfigureAwait(false);
-        var newDeletes = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir, ct).ConfigureAwait(false);
+        var newData = NewManifests(current, pinnedSpecId, ManifestContent.Data, AddedDataFiles, metadataDir);
+        var newDeletes = NewManifests(current, pinnedSpecId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir);
         var replacing = replacement?.Created.Select(c => new Planned(c.Entry, Written: true, c.MinSequenceNumber)).ToList() ?? [];
-        // A manifest this change rewrote counts as created, as does each it wrote to replace others.
-        int created = newData.Count + newDeletes.Count + replacing.Count + replaced;
         replaced += replacement?.ReplacedPaths.Count ?? 0;
-        var planned = new List<Planned>(created + carried.Count);
+        var planned = new List<Planned>(newData.Count + newDeletes.Count + replacing.Count + carried.Count);
         if (!IsMerging)
         {
             // Java's BaseRewriteManifests lists the manifests it wrote before the ones it kept.
@@ -398,12 +404,27 @@ public abstract class SnapshotProducer
         }
         else
         {
-            bool bySpec = ManifestMergeEnabled(current);
-            IEnumerable<Planned> Ordered(IEnumerable<Planned> manifests) =>
-                bySpec ? manifests.OrderByDescending(p => p.Entry.PartitionSpecId) : manifests; // a stable sort
-            planned.AddRange(Ordered(newData.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Data))));
-            planned.AddRange(Ordered(newDeletes.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Deletes))));
+            // Java merges the new manifests followed by the base ones, data and delete manifests apart.
+            var data = newData.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Data)).ToList();
+            var deletes = newDeletes.Concat(carried.Where(p => p.Entry.Content == ManifestContent.Deletes)).ToList();
+            if (ManifestMergeEnabled(current))
+            {
+                var settings = MergeSettings.For(current);
+                foreach (var ofContent in new[] { data, deletes })
+                {
+                    var merged = await MergeAsync(current, parent, ofContent, settings, metadataDir, ct).ConfigureAwait(false);
+                    planned.AddRange(merged.Manifests);
+                    replaced += merged.Replaced;
+                }
+            }
+            else
+            {
+                planned.AddRange(data);
+                planned.AddRange(deletes);
+            }
         }
+        // As Java counts them: a manifest this change wrote (new, rewritten, or merged) is created, any other kept.
+        int created = planned.Count(p => p.Written);
 
         // Per attempt: the sequence number of what this snapshot writes, and row ids for every data manifest without.
         var manifests = new List<ManifestListEntry>(planned.Count);
@@ -442,6 +463,16 @@ public abstract class SnapshotProducer
             manifests.Add(entry);
         }
 
+        // Write the manifests the list names that are still only encoded.
+        foreach (var p in planned)
+        {
+            if (_staged.TryGetValue(p.Entry.ManifestPath, out var data))
+            {
+                await FileSystem.WriteAllBytesAsync(p.Entry.ManifestPath, data, ct).ConfigureAwait(false);
+                _staged.Remove(p.Entry.ManifestPath);
+            }
+        }
+
         int attempt = _attempt++;
         string manifestListPath = $"{metadataDir}/snap-{snapshotId}-{attempt}-{Guid.NewGuid():N}.avro";
         await ManifestIO.WriteManifestListAsync(FileSystem, manifestListPath, manifests, new ManifestListWriteOptions
@@ -453,7 +484,7 @@ public abstract class SnapshotProducer
             FirstRowId = firstRowId,
         }, ct).ConfigureAwait(false);
 
-        var summary = Summary(pinnedSpecId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced,
+        var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
             replacement?.EntriesProcessed);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
@@ -582,14 +613,14 @@ public abstract class SnapshotProducer
     /// producers write them from their files grouped by spec. A file with no spec id is under
     /// <paramref name="pinnedSpecId"/>.
     /// </summary>
-    private async ValueTask<List<Planned>> NewManifestsAsync(
+    private List<Planned> NewManifests(
         TableMetadata current, int pinnedSpecId, ManifestContent content, IReadOnlyList<DataFile> files,
-        string metadataDir, CancellationToken ct)
+        string metadataDir)
     {
         var result = new List<Planned>();
         foreach (var group in files.GroupBy(f => f.SpecId ?? pinnedSpecId).OrderBy(g => g.Key))
         {
-            var entry = await NewManifestAsync(current, group.Key, content, group.ToList(), metadataDir, ct).ConfigureAwait(false);
+            var entry = StageNewManifest(current, group.Key, content, group.ToList(), metadataDir);
             // A file given its own data sequence number lowers the manifest's least (all are at most the snapshot's).
             long? least = group.Select(DataSequenceNumberOf).Where(s => s is not null).Min();
             result.Add(new Planned(entry, Written: true, least));
@@ -598,13 +629,12 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>
-    /// Writes the manifest of the new files of one content type and spec, once: later attempts reuse it, since its
-    /// ADDED entries inherit their sequence number and row ids from the manifest list. It is written again only if
-    /// the table's format version changed under it.
+    /// Encodes the manifest of the new files of one content type and spec, once: later attempts reuse it, since its
+    /// ADDED entries inherit their sequence number and row ids from the manifest list. It is encoded again only if
+    /// the table's format version changed under it. It is written once a manifest list names it.
     /// </summary>
-    private async ValueTask<ManifestListEntry> NewManifestAsync(
-        TableMetadata current, int specId, ManifestContent content, IReadOnlyList<DataFile> files, string metadataDir,
-        CancellationToken ct)
+    private ManifestListEntry StageNewManifest(
+        TableMetadata current, int specId, ManifestContent content, IReadOnlyList<DataFile> files, string metadataDir)
     {
         if (_newManifests.TryGetValue((content, specId), out var cached) && cached.FormatVersion == current.FormatVersion)
             return cached.Entry;
@@ -622,7 +652,7 @@ public abstract class SnapshotProducer
         }).ToList();
         var options = ManifestWriteOptions.For(current, specId, content);
         string path = NewManifestPath(metadataDir);
-        long length = await ManifestIO.WriteManifestAsync(FileSystem, path, entries, options, ct).ConfigureAwait(false);
+        long length = Stage(path, entries, options);
 
         var entry = new ManifestListEntry
         {
@@ -910,9 +940,10 @@ public abstract class SnapshotProducer
         return rewrite;
     }
 
-    /// <summary>Writes a planned rewrite, once, and returns its manifest-list entry.</summary>
-    private async ValueTask<ManifestListEntry> WriteRewriteAsync(
-        TableMetadata current, ManifestListEntry manifest, Rewrite rewrite, string metadataDir, CancellationToken ct)
+    /// <summary>Encodes a planned rewrite, once, and returns its manifest-list entry. It is written once a manifest list
+    /// names it.</summary>
+    private ManifestListEntry StageRewrite(
+        TableMetadata current, ManifestListEntry manifest, Rewrite rewrite, string metadataDir)
     {
         // A table upgraded between attempts needs the rewrite in its new manifest format, as for new files.
         if (rewrite.Written is { } written && rewrite.WrittenFormatVersion == current.FormatVersion)
@@ -920,7 +951,7 @@ public abstract class SnapshotProducer
 
         string path = NewManifestPath(metadataDir);
         var options = ManifestWriteOptions.For(current, manifest.PartitionSpecId, manifest.Content) with { RewritesExistingManifest = true };
-        long length = await ManifestIO.WriteManifestAsync(FileSystem, path, rewrite.Entries, options, ct).ConfigureAwait(false);
+        long length = Stage(path, rewrite.Entries, options);
         var live = rewrite.Entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
         var gone = rewrite.Entries.Where(e => e.Status == ManifestEntryStatus.Deleted).ToList();
         rewrite.Written = manifest with
