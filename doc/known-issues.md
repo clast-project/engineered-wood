@@ -1457,10 +1457,11 @@ unreadable. Gaps:
   whose age limit was just extended. Nor is a change of a ref's type: a
   branch replaced by a tag at the same snapshot, or the reverse, passes the
   assert, though retention treats the two differently. A branch keeps its
-  ancestors; a tag keeps only its snapshot. A v1 table that lists no refs
-  has `main` asserted as absent, as Java's server sees it: Java's parser
-  implies `main` only when the `refs` field is missing, and keeps an empty
-  `refs` map empty. Java derives only `assert-table-uuid` for an expiration, and
+  ancestors; a tag keeps only its snapshot. Refs are read as Java's parser
+  reads them: metadata with no `refs` field (v1 writers older than refs)
+  has `main` at its current snapshot, and an empty `refs` map stays empty.
+  So a v1 table that lists `refs: {}` has `main` asserted as absent, as
+  Java's server holds it. Java derives only `assert-table-uuid` for an expiration, and
   Java's server drops a ref left dangling by a removed snapshot. So without
   the asserts, a rollback onto an expiring snapshot would lose `main`. A
   ref created under a **new** name on an expiring snapshot after the plan

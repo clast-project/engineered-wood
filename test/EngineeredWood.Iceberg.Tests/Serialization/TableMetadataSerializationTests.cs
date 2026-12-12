@@ -24,6 +24,40 @@ public class TableMetadataSerializationTests
         Assert.Null(metadata.CurrentSnapshotOrNull());
     }
 
+    /// <summary>
+    /// As Iceberg Java 1.12's parser reads refs (probed on its <c>TableMetadataParser</c>): metadata with no
+    /// <c>refs</c> field (v1 writers older than refs) has <c>main</c> at its current snapshot; an explicitly empty map
+    /// stays empty, with no <c>main</c>. A REST server checks requirements against the refs so read (#1161).
+    /// </summary>
+    [Fact]
+    public void AMissingRefsField_ImpliesMain_AndAnEmptyOneDoesNot()
+    {
+        var created = TableMetadata.Create(new Schema(0, [new NestedField(1, "id", IcebergType.Long, true)]), location: "file:/t");
+        var metadata = created with
+        {
+            FormatVersion = 1,
+            Snapshots = [new Snapshot(5, null, 0, created.LastUpdatedMs, "file:/t/metadata/snap-5.avro",
+                new Dictionary<string, string> { ["operation"] = "append" }, SchemaId: 0)],
+            CurrentSnapshotId = 5,
+            Refs = new Dictionary<string, SnapshotRef> { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(5) },
+        };
+        TableMetadata Read(Action<System.Text.Json.Nodes.JsonObject> change)
+        {
+            var json = System.Text.Json.Nodes.JsonNode.Parse(IcebergJsonSerializer.Serialize(metadata))!.AsObject();
+            change(json);
+            return IcebergJsonSerializer.Deserialize<TableMetadata>(json.ToJsonString());
+        }
+
+        var missing = Read(json => json.Remove("refs"));
+        Assert.Equal(SnapshotRef.Branch(5), Assert.Single(missing.Refs, r => r.Key == SnapshotRefs.MainBranch).Value);
+        Assert.Empty(Read(json => json["refs"] = new System.Text.Json.Nodes.JsonObject()).Refs);
+        Assert.Empty(Read(json =>
+        {
+            json.Remove("refs");
+            json["current-snapshot-id"] = -1;
+        }).Refs);
+    }
+
     [Fact]
     public void TableMetadata_RoundTrips()
     {

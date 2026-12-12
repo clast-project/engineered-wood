@@ -268,7 +268,10 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     private readonly IReadOnlyList<Snapshot> _snapshots = [];
     private readonly IReadOnlyList<SnapshotLogEntry> _snapshotLog = [];
     private readonly IReadOnlyList<MetadataLogEntry> _metadataLog = [];
-    private readonly IReadOnlyDictionary<string, SnapshotRef> _refs = new Dictionary<string, SnapshotRef>();
+    private IReadOnlyDictionary<string, SnapshotRef> _refs = new Dictionary<string, SnapshotRef>();
+    // Whether Refs was given a map (an empty one included): the deserializer sets null, or nothing, when the refs field
+    // is missing, which Iceberg Java's parser reads differently from an empty map.
+    private bool _refsListed;
 
     /// <summary>The order ID of the default sort order for new data.</summary>
     public int DefaultSortOrderId { get; init; }
@@ -298,7 +301,15 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     /// Named snapshot references (branches and tags). The "main" branch
     /// tracks the current snapshot and is always present after the first commit.
     /// </summary>
-    public IReadOnlyDictionary<string, SnapshotRef> Refs { get => _refs; init => _refs = value ?? new Dictionary<string, SnapshotRef>(); }
+    public IReadOnlyDictionary<string, SnapshotRef> Refs
+    {
+        get => _refs;
+        init
+        {
+            _refs = value ?? new Dictionary<string, SnapshotRef>();
+            _refsListed = value is not null;
+        }
+    }
 
     private readonly long? _nextRowId;
 
@@ -403,6 +414,11 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         // Java writes -1 for no current snapshot (and its parser reads it so); it names no snapshot.
         if (_currentSnapshotId == -1)
             _currentSnapshotId = null;
+        // Metadata from writers older than refs (v1) has no refs field: Java's parser gives it main at the current
+        // snapshot. An empty refs map stays empty, with no main, as Java keeps it (and a REST server checks
+        // requirements against it so).
+        if (!_refsListed && _currentSnapshotId is { } current)
+            _refs = new Dictionary<string, SnapshotRef> { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(current) };
         // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)

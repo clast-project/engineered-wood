@@ -194,13 +194,18 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
     }
 
     /// <summary>
-    /// A v1 table whose metadata lists no refs (an explicitly empty <c>refs</c> map, which Java's parser keeps empty)
-    /// has no <c>main</c> on the server, though EW's retention implies one at the current snapshot. The expiration
-    /// asserts <c>main</c> absent, as the server holds it, so its commit lands. Asserting the implied <c>main</c> would be
-    /// refused as a missing ref on every attempt.
+    /// <para>A v1 table whose metadata lists no refs. With an explicitly empty <c>refs</c> map, which Java's parser keeps
+    /// empty, the server has no <c>main</c>, though EW's retention implies one at the current snapshot: the expiration
+    /// asserts <c>main</c> absent, as the server holds it. Asserting the implied <c>main</c> would be refused as a missing
+    /// ref on every attempt.</para>
+    /// <para>With no <c>refs</c> field at all (writers older than refs), Java's parser gives the server <c>main</c> at the
+    /// current snapshot, and its load response lists it; the expiration asserts that <c>main</c>. Either way the commit
+    /// lands.</para>
     /// </summary>
-    [SkippableFact]
-    public async Task AnExpiration_OfAV1TableThatListsNoRefs_Commits()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExpiration_OfAV1TableThatListsNoRefs_Commits(bool fieldMissing)
     {
         var (catalog, resolver, ns) = await StartAsync();
         using var _ = catalog;
@@ -212,13 +217,19 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
 
         // The same table, registered from a copy of its metadata that lists no refs.
         var json = System.Text.Json.Nodes.JsonNode.Parse(System.IO.File.ReadAllText(StorageLocation.Parse(table.MetadataLocation!).LocalPath!))!;
-        json["refs"] = new System.Text.Json.Nodes.JsonObject();
+        if (fieldMissing)
+            json.AsObject().Remove("refs");
+        else
+            json["refs"] = new System.Text.Json.Nodes.JsonObject();
         var copy = StorageLocation.Parse(table.Location).Combine("metadata").Combine("no-refs.metadata.json");
         System.IO.File.WriteAllText(copy.LocalPath!, json.ToJsonString());
         var id = new TableIdentifier(ns, "no_refs");
         var registered = await catalog.Rest.RegisterTableAsync(id, copy.ToString());
         Assert.Equal(1, registered.Metadata.FormatVersion);
-        Assert.Empty(registered.Metadata.Refs);
+        if (fieldMissing)
+            Assert.Equal(s1, registered.Metadata.Refs[SnapshotRefs.MainBranch].SnapshotId);
+        else
+            Assert.Empty(registered.Metadata.Refs);
         Assert.Equal(s1, registered.Metadata.CurrentSnapshotId);
 
         var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(catalog, id,
