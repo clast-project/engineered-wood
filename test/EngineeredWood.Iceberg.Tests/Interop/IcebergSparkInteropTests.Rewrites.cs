@@ -17,6 +17,56 @@ namespace EngineeredWood.Iceberg.Tests.Interop;
 public sealed partial class IcebergSparkInteropTests
 {
     /// <summary>
+    /// <para>EW rewrites the manifests of Spark's v3 table, data and deletion vectors alike, into one data manifest
+    /// (#1154). Spark then reads the same rows, with the same <c>_row_id</c> and <c>_last_updated_sequence_number</c>,
+    /// the same files with the same metrics, and prunes as it scans. EW's snapshot is a <c>replace</c> that takes a new
+    /// row-id range for the rows its manifest holds, as Iceberg Java's would.</para>
+    /// <para>Spark then commits on top and rewrites the manifests itself; EW reads the result as Spark lists it.</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsATableAfterEwRewritesItsManifests()
+    {
+        const string scenario = "v3_dv";
+        IcebergSpark.Require();
+        var created = IcebergSpark.Create(_warehouse, scenario);
+        var before = created.GetProperty("target");
+        long nextRowId = JsonNode.Parse(File.ReadAllText(before.GetProperty("metadata_location").GetString()!))!["next-row-id"]!.GetValue<long>();
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var ops = new TestTableOps(catalog.Resolver);
+        var manifestsBefore = await ManifestsOfAsync(catalog, (await catalog.LoadTableAsync(Target)).Metadata);
+        Assert.True(manifestsBefore.Count(m => m.Content == ManifestContent.Data) > 1);
+
+        var committed = await new RewriteManifests(catalog.Resolver).ClusterBy(_ => "all").CommitAsync(catalog, Target);
+
+        var manifestsAfter = await ManifestsOfAsync(catalog, committed.Metadata);
+        Assert.Single(manifestsAfter, m => m.Content == ManifestContent.Data);
+        Assert.Equal(
+            manifestsBefore.Where(m => m.Content == ManifestContent.Deletes).Select(m => m.ManifestPath),
+            manifestsAfter.Where(m => m.Content == ManifestContent.Deletes).Select(m => m.ManifestPath));
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        AssertSameRows(Items(before, "rows"), Items(after, "rows"));
+        AssertSameRows(Items(before, "lineage"), Items(after, "lineage"));
+        Assert.Equal(Canonical(Items(before, "files")), Canonical(Items(after, "files")));
+        AssertPrunesAsItScans(after);
+
+        var mine = Items(after, "snapshots")[^1];
+        Assert.Equal(committed.Metadata.CurrentSnapshotId, mine.GetProperty("snapshot_id").GetInt64());
+        Assert.Equal("replace", mine.GetProperty("operation").GetString());
+        long liveRows = Items(before, "files").Where(f => f.GetProperty("content").GetInt32() == 0)
+            .Sum(f => f.GetProperty("record_count").GetInt64());
+        var afterJson = JsonNode.Parse(File.ReadAllText(after.GetProperty("metadata_location").GetString()!))!;
+        Assert.Equal(nextRowId + liveRows, afterJson["next-row-id"]!.GetValue<long>());
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, ops, committed.Metadata.CurrentSnapshotId!.Value, Items(after, "lineage"));
+    }
+
+    private static async Task<List<ManifestListEntry>> ManifestsOfAsync(ValidatingFileSystemCatalog catalog, TableMetadata md) =>
+        await ManifestIO.ReadManifestListAsync(
+            new LocationFileSystem(catalog.Resolver), md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId).ManifestList);
+
+    /// <summary>
     /// <para>EW rewrites one of Spark's v3 data files copy-on-write, carrying row lineage (#1106). It reads the file's
     /// live rows with <c>_row_id</c> and <c>_last_updated_sequence_number</c>, with Spark's DV applied. It updates id
     /// 3, drops id 4 and inserts id 600, writes the rest unchanged with <c>rowLineage</c>, and replaces the file and

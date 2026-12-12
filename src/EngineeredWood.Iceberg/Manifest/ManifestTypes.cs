@@ -180,6 +180,13 @@ public sealed record ManifestEntry
 /// </summary>
 public sealed record ManifestListEntry
 {
+    /// <summary>
+    /// The <see cref="AddedSnapshotId"/> and <see cref="SequenceNumber"/> of a manifest that is not yet in any snapshot:
+    /// the commit that adds it assigns both, as Iceberg Java's <c>ManifestFile</c> leaves them (-1) until then. See
+    /// <c>RewriteManifests.AddManifest</c>.
+    /// </summary>
+    public const long Unassigned = -1;
+
     /// <summary>Path to the manifest file.</summary>
     public required string ManifestPath { get; init; }
     /// <summary>Length of the manifest file in bytes.</summary>

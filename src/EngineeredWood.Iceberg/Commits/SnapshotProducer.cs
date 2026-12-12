@@ -11,7 +11,7 @@ namespace EngineeredWood.Iceberg;
 
 /// <summary>
 /// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>, <see cref="DeleteFiles"/>,
-/// <see cref="OverwriteFiles"/>, <see cref="RewriteFiles"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
+/// <see cref="OverwriteFiles"/>, <see cref="RewriteFiles"/>, <see cref="RewriteManifests"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
 ///
 /// <para><see cref="ApplyAsync"/> computes the new table metadata from the current one, and can run more than
 /// once: <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> calls it again after losing a race. Some
@@ -55,7 +55,7 @@ public abstract class SnapshotProducer
         "added-files-size", "removed-files-size", "added-position-deletes", "removed-position-deletes",
         "added-equality-deletes", "removed-equality-deletes", "changed-partition-count",
         "total-records", "total-files-size", "total-data-files", "total-delete-files",
-        "total-position-deletes", "total-equality-deletes",
+        "total-position-deletes", "total-equality-deletes", "entries-processed",
     };
 
     private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
@@ -74,6 +74,7 @@ public abstract class SnapshotProducer
     private string? _tableUuid;
     private TableMetadata? _base;
     private int _attempt;
+    private int _manifestsWritten;
     private bool _applied;
 
     private protected SnapshotProducer(StorageResolver resolver)
@@ -116,6 +117,15 @@ public abstract class SnapshotProducer
     /// library does not merge manifests' contents.</para>
     /// </summary>
     private protected abstract bool IsMerging { get; }
+
+    /// <summary>
+    /// Replaces base manifests with manifests the change writes itself, holding the same live files
+    /// (<see cref="RewriteManifests"/>), or returns null to carry the base manifests as every other change does. Called
+    /// by every attempt, after the change's drops are planned; the base manifests it replaces must lose no file.
+    /// </summary>
+    private protected virtual ValueTask<ManifestReplacement?> ReplaceManifestsAsync(
+        TableMetadata current, Snapshot? parent, IReadOnlyList<ManifestListEntry> baseManifests, string metadataDir,
+        CancellationToken ct) => new((ManifestReplacement?)null);
 
     /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
     private protected abstract void ValidateInputs();
@@ -329,6 +339,7 @@ public abstract class SnapshotProducer
         // What leaves the table, decided as Iceberg Java's ManifestFilterManager decides it: the files the change names,
         // the files the row filter matches in full, then delete files left with nothing to apply to.
         var drops = await PlanDropsAsync(current, parent, pinnedSpecId, baseManifests, ct).ConfigureAwait(false);
+        var replacement = await ReplaceManifestsAsync(current, parent, baseManifests, metadataDir, ct).ConfigureAwait(false);
 
         // Carry the base manifests forward, rewriting those that lose a file. A merging commit drops a base manifest
         // left with no live files, as Java does; a manifest it rewrites is kept even when every entry is now DELETED.
@@ -342,6 +353,10 @@ public abstract class SnapshotProducer
                 var rewrite = PlanRewrite(drops.Reads[i], dropped);
                 removed.AddRange(rewrite.Removed);
                 kept.Add((manifest, rewrite));
+            }
+            else if (replacement is not null && replacement.ReplacedPaths.Contains(manifest.ManifestPath))
+            {
+                continue;
             }
             else if (!IsMerging || HasLiveFiles(manifest))
             {
@@ -368,12 +383,17 @@ public abstract class SnapshotProducer
         // One manifest per spec and content for the new files, listed as Iceberg Java lists them (see IsMerging).
         var newData = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Data, AddedDataFiles, metadataDir, ct).ConfigureAwait(false);
         var newDeletes = await NewManifestsAsync(current, pinnedSpecId, ManifestContent.Deletes, AddedDeleteFiles, metadataDir, ct).ConfigureAwait(false);
-        int created = newData.Count + newDeletes.Count + replaced;
+        var replacing = replacement?.Created.Select(c => new Planned(c.Entry, Written: true, c.MinSequenceNumber)).ToList() ?? [];
+        // A manifest this change rewrote counts as created, as does each it wrote to replace others.
+        int created = newData.Count + newDeletes.Count + replacing.Count + replaced;
+        replaced += replacement?.ReplacedPaths.Count ?? 0;
         var planned = new List<Planned>(created + carried.Count);
         if (!IsMerging)
         {
+            // Java's BaseRewriteManifests lists the manifests it wrote before the ones it kept.
             planned.AddRange(newData);
             planned.AddRange(newDeletes);
+            planned.AddRange(replacing);
             planned.AddRange(carried);
         }
         else
@@ -433,7 +453,8 @@ public abstract class SnapshotProducer
             FirstRowId = firstRowId,
         }, ct).ConfigureAwait(false);
 
-        var summary = Summary(pinnedSpecId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced);
+        var summary = Summary(pinnedSpecId, parent, removed, created, kept: carried.Count(c => !c.Written), replaced,
+            replacement?.EntriesProcessed);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
             SnapshotId: snapshotId,
@@ -600,7 +621,7 @@ public abstract class SnapshotProducer
             DataFile = f.FirstRowId is null || keepRowIds ? f : f with { FirstRowId = null },
         }).ToList();
         var options = ManifestWriteOptions.For(current, specId, content);
-        string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
+        string path = NewManifestPath(metadataDir);
         long length = await ManifestIO.WriteManifestAsync(FileSystem, path, entries, options, ct).ConfigureAwait(false);
 
         var entry = new ManifestListEntry
@@ -824,11 +845,15 @@ public abstract class SnapshotProducer
         return min;
     }
 
+    /// <summary>The location of a new manifest this change writes, unique across its attempts.</summary>
+    private protected string NewManifestPath(string metadataDir) =>
+        $"{metadataDir}/{Guid.NewGuid():N}-m{_manifestsWritten++}.avro";
+
     /// <summary>
     /// A base manifest's entries, with every inherited value filled in, for a rewrite. Manifests are immutable, so the
     /// read is cached by path and <c>first_row_id</c> for later attempts.
     /// </summary>
-    private async ValueTask<ManifestRead> ReadForRewriteAsync(
+    private protected async ValueTask<ManifestRead> ReadForRewriteAsync(
         TableMetadata current, Snapshot parent, ManifestListEntry manifest, CancellationToken ct)
     {
         if (_reads.TryGetValue((manifest.ManifestPath, manifest.FirstRowId), out var cached))
@@ -893,7 +918,7 @@ public abstract class SnapshotProducer
         if (rewrite.Written is { } written && rewrite.WrittenFormatVersion == current.FormatVersion)
             return written;
 
-        string path = $"{metadataDir}/{Guid.NewGuid():N}-m{_newManifests.Count + _rewrites.Count}.avro";
+        string path = NewManifestPath(metadataDir);
         var options = ManifestWriteOptions.For(current, manifest.PartitionSpecId, manifest.Content) with { RewritesExistingManifest = true };
         long length = await ManifestIO.WriteManifestAsync(FileSystem, path, rewrite.Entries, options, ct).ConfigureAwait(false);
         var live = rewrite.Entries.Where(e => e.Status != ManifestEntryStatus.Deleted).ToList();
@@ -951,7 +976,8 @@ public abstract class SnapshotProducer
 
     /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
     private Dictionary<string, string> Summary(
-        int pinnedSpecId, Snapshot? parent, IReadOnlyList<DataFile> removed, int created, int kept, int replaced)
+        int pinnedSpecId, Snapshot? parent, IReadOnlyList<DataFile> removed, int created, int kept, int replaced,
+        long? entriesProcessed)
     {
         var m = new SummaryMetrics();
         // A partition is a spec and a tuple, as Java's SnapshotSummary keys it.
@@ -975,6 +1001,8 @@ public abstract class SnapshotProducer
             ["manifests-kept"] = Format(kept),
             ["manifests-replaced"] = Format(replaced),
         };
+        if (entriesProcessed is { } processed)
+            summary["entries-processed"] = Format(processed);
         m.AddTo(summary);
         summary["changed-partition-count"] = Format(partitions.Count);
 
@@ -1130,7 +1158,7 @@ public abstract class SnapshotProducer
     }
 
     /// <summary>A base manifest's entries, after inheritance (DELETED ones included).</summary>
-    private sealed record ManifestRead(ManifestListEntry Manifest, List<ManifestEntry> Entries, IReadOnlyList<string> UnmodelledFields);
+    private protected sealed record ManifestRead(ManifestListEntry Manifest, List<ManifestEntry> Entries, IReadOnlyList<string> UnmodelledFields);
 
     /// <summary>Which entries of which base manifests (by index in the list) an attempt drops, and the reads behind them.</summary>
     private sealed class Drops
@@ -1149,6 +1177,17 @@ public abstract class SnapshotProducer
     /// <summary>A manifest of the new snapshot. <c>Written</c>: this change wrote it, so it takes this snapshot's
     /// sequence number and id.</summary>
     private readonly record struct Planned(ManifestListEntry Entry, bool Written, long? MinLiveSequenceNumber);
+
+    /// <summary>A manifest written by <see cref="ReplaceManifestsAsync"/>, with the least data sequence number of its
+    /// live entries (null when it has none).</summary>
+    private protected readonly record struct WrittenManifest(ManifestListEntry Entry, long? MinSequenceNumber);
+
+    /// <summary>
+    /// What <see cref="ReplaceManifestsAsync"/> did: the manifests it wrote, the base manifests they replace (by
+    /// location), and how many entries it read (the summary's <c>entries-processed</c>).
+    /// </summary>
+    private protected sealed record ManifestReplacement(
+        IReadOnlyList<WrittenManifest> Created, HashSet<string> ReplacedPaths, long EntriesProcessed);
 
     /// <summary>Iceberg Java's <c>SnapshotSummary.UpdateMetrics</c>: each written only when it is not zero.</summary>
     private sealed class SummaryMetrics
