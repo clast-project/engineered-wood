@@ -88,6 +88,11 @@ internal static class IcebergSpark
     public static JsonElement Read(string warehouse, string table, bool lineage) =>
         Driver.Invoke("read", new { warehouse, table, lineage });
 
+    /// <summary>What Spark reads of <paramref name="table"/> at each snapshot (<c>VERSION AS OF</c>), or the error it
+    /// raises, keyed by snapshot id under <c>reads</c>; and the table's <c>history</c>.</summary>
+    public static JsonElement TimeTravel(string warehouse, string table, IEnumerable<long> snapshotIds) =>
+        Driver.Invoke("time_travel", new { warehouse, table, snapshot_ids = snapshotIds.ToArray() });
+
     /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, and
     /// inserts a row per id, authenticating with <paramref name="credential"/> (OAuth2 client credentials) when
     /// given.</summary>

@@ -126,7 +126,7 @@ public class EncryptedTableTests : IDisposable
         md = WithTableKey(await new TestTableOps(TestResolvers.For(_fs)).AppendFilesAsync(md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]));
         var oldest = md.Snapshots[0].SnapshotId;
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await new ExpireSnapshots().ExpireSnapshotId(oldest).ApplyAsync(md, TestResolvers.For(_fs)));
+            async () => await new ExpireSnapshots().ExpireSnapshotId(oldest).PlanAsync(md, TestResolvers.For(_fs)));
     }
 
     [Fact]
@@ -159,9 +159,9 @@ public class EncryptedTableTests : IDisposable
         var md = Encrypt(await TableWithOneSnapshotAsync(), how);
         // Nothing to expire (the only snapshot is current), and no file system to touch.
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await new ExpireSnapshots().ExpireOlderThan(0).ApplyAsync(md));
+            async () => await new ExpireSnapshots().ExpireOlderThan(0).PlanAsync(md));
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).ApplyAsync(md, resolver: null));
+            async () => await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).PlanAsync(md, resolver: null));
     }
 
     [Fact]
@@ -203,7 +203,7 @@ public class EncryptedTableTests : IDisposable
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
             async () => await _ops.OverwriteFilesAsync(md, [File1], []));
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).ApplyAsync(md, TestResolvers.For(_fs)));
+            async () => await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).PlanAsync(md, TestResolvers.For(_fs)));
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
             async () => await new TableScan(md, TestResolvers.For(_fs)).PlanFilesAsync());
         Assert.Equal(before, FilesUnder(md.Location));

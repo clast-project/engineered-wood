@@ -58,7 +58,7 @@ public class ExpireSnapshotsTests : IDisposable
 
         var result = await new ExpireSnapshots()
             .ExpireOlderThan(cutoff)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         // Should keep snap 2 (latest/current) and snap 1 (at cutoff boundary)
         // snap 0 should be expired (its timestamp < cutoff)
@@ -74,7 +74,7 @@ public class ExpireSnapshotsTests : IDisposable
 
         var result = await new ExpireSnapshots()
             .ExpireSnapshotId(firstSnapshotId)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.Equal(2, result.Metadata.Snapshots.Count);
         Assert.DoesNotContain(result.Metadata.Snapshots,
@@ -89,13 +89,13 @@ public class ExpireSnapshotsTests : IDisposable
         // Not by age, and not by id: main holds it, so Java refuses.
         var result = await new ExpireSnapshots()
             .ExpireOlderThan(long.MaxValue)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
         Assert.Single(result.Metadata.Snapshots);
         Assert.Equal(metadata.CurrentSnapshotId, result.Metadata.CurrentSnapshotId);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots()
             .ExpireSnapshotId(metadata.CurrentSnapshotId!.Value)
-            .ApplyAsync(metadata, TestResolvers.For(_fs)));
+            .PlanAsync(metadata, TestResolvers.For(_fs)));
         Assert.Equal($"Cannot expire {metadata.CurrentSnapshotId}. Still referenced by refs: [main]", ex.Message);
     }
 
@@ -108,7 +108,7 @@ public class ExpireSnapshotsTests : IDisposable
         var result = await new ExpireSnapshots()
             .ExpireOlderThan(long.MaxValue) // Expire everything...
             .RetainLast(2) // ...but keep the last 2
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.Equal(2, result.Metadata.Snapshots.Count);
         Assert.Equal(newest, result.Metadata.Snapshots.Select(s => s.SnapshotId));
@@ -132,14 +132,14 @@ public class ExpireSnapshotsTests : IDisposable
         var result = await new ExpireSnapshots()
             .ExpireOlderThan(long.MaxValue)
             .RetainLast(2)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.Equal(2, result.Metadata.Snapshots.Count);
         Assert.Equal(newest, result.Metadata.Snapshots.Select(s => s.SnapshotId));
     }
 
     [Fact]
-    public async Task ExpireSnapshots_DeletesManifestFiles()
+    public async Task ExpireSnapshots_PlansTheManifestListForDeletion()
     {
         var metadata = await CreateTableWithSnapshotsAsync(3);
         var expiredSnap = metadata.Snapshots[0];
@@ -149,12 +149,13 @@ public class ExpireSnapshotsTests : IDisposable
         var manifestList = await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs), expiredSnap.ManifestList);
         Assert.True(await TestResolvers.Io(_fs).ExistsAsync(manifestList[0].ManifestPath));
 
-        await new ExpireSnapshots()
+        var plan = await new ExpireSnapshots()
             .ExpireSnapshotId(expiredSnap.SnapshotId)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
-        // Manifest list for expired snapshot should be deleted
-        Assert.False(await TestResolvers.Io(_fs).ExistsAsync(expiredSnap.ManifestList));
+        // The expired snapshot's manifest list is planned for deletion, but a plan deletes nothing.
+        Assert.Contains(expiredSnap.ManifestList, plan.Files);
+        Assert.True(await TestResolvers.Io(_fs).ExistsAsync(expiredSnap.ManifestList));
     }
 
     /// <summary>
@@ -209,12 +210,15 @@ public class ExpireSnapshotsTests : IDisposable
 
     /// <summary>
     /// One Puffin file can hold an expired snapshot's statistics and a kept snapshot's deletion vectors, or the other
-    /// way round: a file a kept snapshot reaches either way is not planned for deletion.
+    /// way round: a file a kept snapshot reaches either way is not planned for deletion, at either level that deletes
+    /// (statistics files go at <see cref="ExpireCleanupLevel.MetadataOnly"/> too).
     /// </summary>
     [Theory]
-    [InlineData(true)]   // the expired snapshot's statistics file is a kept snapshot's delete file
-    [InlineData(false)]  // an expired snapshot's delete file is a kept snapshot's statistics file
-    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire)
+    [InlineData(true, ExpireCleanupLevel.All)]            // the expired snapshot's statistics file is a kept snapshot's delete file
+    [InlineData(true, ExpireCleanupLevel.MetadataOnly)]
+    [InlineData(false, ExpireCleanupLevel.All)]           // an expired snapshot's delete file is a kept snapshot's statistics file
+    [InlineData(false, ExpireCleanupLevel.MetadataOnly)]
+    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire, ExpireCleanupLevel level)
     {
         var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
         var location = StorageLocation.Parse(metadata.Location);
@@ -238,12 +242,79 @@ public class ExpireSnapshotsTests : IDisposable
             Statistics = [new StatisticsFile(statisticsSnapshot, puffin, 10, 4, [])],
         };
 
-        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId);
+        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(level);
         if (!statisticsExpire)
             expire.ExpireSnapshotId(s1.SnapshotId);
         var plan = await expire.PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.DoesNotContain(puffin, plan.Files);
+    }
+
+    /// <summary>
+    /// An expired snapshot's manifest list or manifest that cannot be read does not fail the expiration, as Java's
+    /// cleanup suppresses the failure: the file itself is still planned, the files it names are not, and it is
+    /// reported in <see cref="ExpirePlan.UnreadFiles"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PlanAsync_SkipsAnExpiredManifestThatCannotBeRead(bool manifestList)
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var data = StorageLocation.Parse(metadata.Location).Combine("data");
+        var gone = new DataFile { FilePath = data.Combine("gone.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var kept = new DataFile { FilePath = data.Combine("kept.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        metadata = await _ops.AppendFilesAsync(metadata, [gone]);                 // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [gone], [kept]);      // s1
+
+        var io = TestResolvers.Io(_fs);
+        var keptManifests = (await ManifestIO.ReadManifestListAsync(io, metadata.Snapshots[^1].ManifestList))
+            .Select(m => m.ManifestPath).ToHashSet(StringComparer.Ordinal);
+        string expiredManifest = (await ManifestIO.ReadManifestListAsync(io, s0.ManifestList))
+            .Select(m => m.ManifestPath).Single(m => !keptManifests.Contains(m));
+        string unreadable = manifestList ? s0.ManifestList : expiredManifest;
+        File.WriteAllBytes(StorageLocation.Parse(unreadable).LocalPath!, [1, 2, 3]);
+
+        var plan = await new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(ExpireCleanupLevel.All)
+            .PlanAsync(metadata, TestResolvers.For(_fs));
+
+        Assert.Equal([s0.SnapshotId], plan.ExpiredSnapshotIds);
+        Assert.Equal([unreadable], plan.UnreadFiles.Select(f => f.Path));
+        Assert.Contains(unreadable, plan.Files);
+        Assert.DoesNotContain(gone.FilePath, plan.Files);
+        Assert.DoesNotContain(kept.FilePath, plan.Files);
+        Assert.Equal(manifestList, !plan.Files.Contains(expiredManifest));
+    }
+
+    /// <summary>
+    /// An expired manifest listing an encrypted data file is a deliberate refusal, not a failed read: the expiration
+    /// still refuses rather than skipping it.
+    /// </summary>
+    [Fact]
+    public async Task PlanAsync_AnEncryptedFileInAnExpiredManifest_StillRefuses()
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var data = StorageLocation.Parse(metadata.Location).Combine("data");
+        var gone = new DataFile { FilePath = data.Combine("gone.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var kept = new DataFile { FilePath = data.Combine("kept.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        metadata = await _ops.AppendFilesAsync(metadata, [gone]);                 // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [gone], [kept]);      // s1
+
+        var io = TestResolvers.Io(_fs);
+        var keptManifests = (await ManifestIO.ReadManifestListAsync(io, metadata.Snapshots[^1].ManifestList))
+            .Select(m => m.ManifestPath).ToHashSet(StringComparer.Ordinal);
+        string expiredManifest = (await ManifestIO.ReadManifestListAsync(io, s0.ManifestList))
+            .Select(m => m.ManifestPath).Single(m => !keptManifests.Contains(m));
+        var entries = (await ManifestIO.ReadManifestAsync(io, expiredManifest))
+            .Select(e => e with { DataFile = e.DataFile with { KeyMetadata = [1] } }).ToList();
+        File.Delete(StorageLocation.Parse(expiredManifest).LocalPath!);
+        await ManifestIO.WriteManifestAsync(io, expiredManifest, entries);
+
+        await Assert.ThrowsAsync<UnsupportedTableFeatureException>(async () =>
+            await new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(ExpireCleanupLevel.All)
+                .PlanAsync(metadata, TestResolvers.For(_fs)));
     }
 
     [Fact]
@@ -258,7 +329,7 @@ public class ExpireSnapshotsTests : IDisposable
         // Expire the first snapshot
         var result = await new ExpireSnapshots()
             .ExpireSnapshotId(metadata.Snapshots[0].SnapshotId)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         // Manifests referenced by current snapshot should still exist
         foreach (var m in currentManifests)
@@ -281,7 +352,7 @@ public class ExpireSnapshotsTests : IDisposable
 
         var result = await new ExpireSnapshots()
             .ExpireSnapshotId(firstId)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         var updatedSecond = result.Metadata.Snapshots
             .First(s => s.SnapshotId == secondSnap.SnapshotId);
@@ -297,7 +368,7 @@ public class ExpireSnapshotsTests : IDisposable
 
         var result = await new ExpireSnapshots()
             .ExpireSnapshotId(firstId)
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.DoesNotContain(result.Metadata.SnapshotLog,
             e => e.SnapshotId == firstId);
@@ -310,21 +381,21 @@ public class ExpireSnapshotsTests : IDisposable
 
         var result = await new ExpireSnapshots()
             .ExpireOlderThan(0) // Nothing older than epoch 0
-            .ApplyAsync(metadata, TestResolvers.For(_fs));
+            .PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.Single(result.Metadata.Snapshots);
-        Assert.Empty(result.DeletedFiles);
+        Assert.Empty(result.Files);
     }
 
     [Fact]
-    public async Task ExpireSnapshots_WithoutFileIO_SkipsDeletion()
+    public async Task PlanAsync_WithoutAResolver_ListsOnlyManifestLists()
     {
         var metadata = await CreateTableWithSnapshotsAsync(3);
         var expiredSnap = metadata.Snapshots[0];
 
         var result = await new ExpireSnapshots()
             .ExpireSnapshotId(expiredSnap.SnapshotId)
-            .ApplyAsync(metadata, resolver: null);
+            .PlanAsync(metadata, resolver: null);
 
         // Metadata is updated
         Assert.Equal(2, result.Metadata.Snapshots.Count);
@@ -344,19 +415,21 @@ public class ExpireSnapshotsTests : IDisposable
             PartitionStatistics = ids.Select(id => new PartitionStatisticsFile(id, $"pstats-{id}.parquet", 50)).ToList(),
         };
 
-        var result = await new ExpireSnapshots().ExpireSnapshotId(ids[0]).ApplyAsync(metadata, TestResolvers.For(_fs));
+        var result = await new ExpireSnapshots().ExpireSnapshotId(ids[0]).PlanAsync(metadata, TestResolvers.For(_fs));
 
         Assert.Equal(ids.Skip(1), result.Metadata.Statistics!.Select(s => s.SnapshotId));
         Assert.Equal(ids.Skip(1), result.Metadata.PartitionStatistics!.Select(s => s.SnapshotId));
-        // Deleting the statistics files themselves is Phase 4 (#957).
-        Assert.DoesNotContain(result.DeletedFiles, f => f.Contains("stats-"));
+        // And so do their files, those no kept snapshot names (#1158).
+        Assert.Contains($"stats-{ids[0]}.puffin", result.Files);
+        Assert.Contains($"pstats-{ids[0]}.parquet", result.Files);
+        Assert.DoesNotContain(result.Files, f => f.Contains($"stats-{ids[1]}") || f.Contains($"stats-{ids[2]}"));
     }
 
     [Fact]
     public async Task TableWithoutStatistics_StillHasNone()
     {
         var metadata = await CreateTableWithSnapshotsAsync(2);
-        var result = await new ExpireSnapshots().ExpireSnapshotId(metadata.Snapshots[0].SnapshotId).ApplyAsync(metadata, TestResolvers.For(_fs));
+        var result = await new ExpireSnapshots().ExpireSnapshotId(metadata.Snapshots[0].SnapshotId).PlanAsync(metadata, TestResolvers.For(_fs));
         Assert.Null(result.Metadata.Statistics);
         Assert.Null(result.Metadata.PartitionStatistics);
     }

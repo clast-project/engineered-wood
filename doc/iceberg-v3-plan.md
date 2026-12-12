@@ -34,7 +34,7 @@ read the results back identically. Refuse anything unsupported with a clear erro
 | Scan planning | Toy | Prunes only on bounds built in-process. Ignores partition summaries and partition values (no transform evaluation). Returns every delete file, with no matching by sequence number, partition or referenced file. Uses the current schema even when time-travelling. |
 | Transforms | Data only | No murmur3_x86_32 bucket, truncate or temporal evaluation, and no predicate projection. |
 | Catalogs | In-memory and Hadoop-layout filesystem | No REST client. |
-| Snapshot maintenance | Expire snapshots, refs, time travel | Expiry ignores delete files and Puffin files. |
+| Snapshot maintenance | Expire snapshots (Java 1.12 retention, #1158), orphan-file removal (#1159), refs, time travel | |
 | Tests | Unit only | Nothing is checked against another engine, and there are no foreign fixtures. |
 
 Building blocks elsewhere in the repo (details in the inventory note):

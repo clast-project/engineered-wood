@@ -262,7 +262,7 @@ public class ManifestSafetyTests : IDisposable
         await ManifestIO.WriteManifestListAsync(TestResolvers.Io(_fs), current.ManifestList, [list[0] with { KeyMetadata = [1] }, .. list.Skip(1)]);
 
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(async () =>
-            await new ExpireSnapshots().ExpireSnapshotId(md.Snapshots[0].SnapshotId).ApplyAsync(md, TestResolvers.For(_fs)));
+            await new ExpireSnapshots().ExpireSnapshotId(md.Snapshots[0].SnapshotId).PlanAsync(md, TestResolvers.For(_fs)));
     }
 
     [Fact]

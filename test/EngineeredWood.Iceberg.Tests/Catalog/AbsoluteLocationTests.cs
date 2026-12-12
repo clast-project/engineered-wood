@@ -445,10 +445,10 @@ public class AbsoluteLocationTests : IDisposable
         var expiredId = md.CurrentSnapshotId!.Value;
         md = await ops.AppendFilesAsync(md, [File(StorageLocation.Parse(_root).Combine("t/data/b.parquet").ToString())]);
 
-        var result = await new ExpireSnapshots().ExpireSnapshotId(expiredId).ApplyAsync(md, resolver);
+        var result = await new ExpireSnapshots().ExpireSnapshotId(expiredId).PlanAsync(md, resolver);
 
         Assert.Contains(foreignList, result.FilesOutsideTable);
-        Assert.DoesNotContain(foreignList, result.DeletedFiles);
+        Assert.DoesNotContain(foreignList, result.Files);
         Assert.True(System.IO.File.Exists(StorageLocation.Parse(foreignList).LocalPath));
     }
 
@@ -476,9 +476,9 @@ public class AbsoluteLocationTests : IDisposable
         };
         md = SnapshotRefs.SetBranch(md with { Snapshots = [first, respelled] }, SnapshotRefs.MainBranch, respelled.SnapshotId);
 
-        var result = await new ExpireSnapshots().ExpireSnapshotId(first.SnapshotId).ApplyAsync(md, resolver);
+        var result = await new ExpireSnapshots().ExpireSnapshotId(first.SnapshotId).PlanAsync(md, resolver);
 
-        Assert.Empty(result.DeletedFiles);
+        Assert.Empty(result.Files);
         Assert.True(System.IO.File.Exists(StorageLocation.Parse(first.ManifestList).LocalPath));
         var manifests = await ManifestIO.ReadManifestListAsync(new LocationFileSystem(resolver), respelled.ManifestList);
         Assert.All(manifests, m => Assert.True(System.IO.File.Exists(StorageLocation.Parse(m.ManifestPath).LocalPath)));
