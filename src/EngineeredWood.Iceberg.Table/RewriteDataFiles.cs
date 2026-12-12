@@ -1,0 +1,514 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using EngineeredWood.Expressions;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
+using EngineeredWood.TableFormat;
+using Ex = EngineeredWood.Expressions.Expressions;
+
+namespace EngineeredWood.Iceberg.Data;
+
+/// <summary>
+/// <para>Compacts a table's data files: rewrites small files, oversized files and files carrying many deletes into
+/// files near the target size, as Iceberg Java 1.12's <c>RewriteDataFiles</c> action does with its bin-pack strategy.
+/// Readers see the same rows before and after; each commit is a <c>replace</c> snapshot.</para>
+/// <para><b>Planning</b> (<see cref="PlanAsync"/>) follows Java's <c>BinPackRewriteFilePlanner</c>, with its options
+/// and defaults. The branch's head is scanned with <see cref="Filter"/>. A file is a candidate when its size is below
+/// the minimum (75% of the target) or above the maximum (180%), when at least <see cref="DeleteFileThreshold"/> delete
+/// files apply to it, or when its deletion vectors and file-scoped position deletes remove at least
+/// <see cref="DeleteRatioThreshold"/> (30%) of its rows. Candidates are grouped by partition (files of older specs
+/// together) and packed, in scan order, into groups of at most <see cref="MaxFileGroupSizeBytes"/> (100 GiB). A group
+/// is rewritten when it has at least <see cref="MinInputFiles"/> (5) files, more than the target size in two or more
+/// files, more than the maximum size, or a file with too many deletes. <see cref="RewriteAll"/> rewrites every
+/// file.</para>
+/// <para><b>Rewriting</b> reads each group's rows with every delete applied (deletion vectors, position deletes and
+/// equality deletes) and writes them under <see cref="OutputSpecId"/>, closing a file at the target size plus half the
+/// way to the maximum. In a format-version 3 table the rows keep their <c>_row_id</c> and
+/// <c>_last_updated_sequence_number</c>, written into the new files as Java's Spark rewrite writes them.</para>
+/// <para><b>Committing</b> replaces each group's files and their deletion vectors with the files written. Position-delete
+/// and equality-delete files stay in the table, as in Java. The new files keep the planned snapshot's data sequence
+/// number (<see cref="UseStartingSequenceNumber"/>), so equality deletes committed meanwhile still apply to them; a
+/// position delete or deletion vector committed meanwhile for a file being replaced fails the commit, which validates
+/// from the planned snapshot. Without partial progress all groups go in one commit; with it
+/// (<see cref="PartialProgress"/>), they are committed in batches as they are written, and a failed group or batch is
+/// reported instead of thrown. A commit refused cleanly deletes the files it would have added; one whose outcome is
+/// unknown leaves them.</para>
+/// <para>Where it differs from Java: groups come in a fixed order (partitions as the scan meets them, where Java's are
+/// in hash order); one group is rewritten at a time unless <see cref="MaxConcurrentFileGroupRewrites"/> says otherwise
+/// (Java: 5); failed commits are counted against the batches actually committed; and a group's files are read whole,
+/// with every delete file that applies to them.</para>
+/// </summary>
+/// <example>
+/// <code>
+/// var result = await new RewriteDataFiles(resolver).Filter(Expressions.Equal("day", 3)).ExecuteAsync(catalog, id);
+/// </code>
+/// </example>
+public sealed class RewriteDataFiles
+{
+    private readonly StorageResolver _resolver;
+    private Predicate _filter = Ex.True;
+    private string? _branch;
+    private long? _target, _min, _max, _maxGroupSize, _maxGroupCount;
+    private int? _minInputFiles, _outputSpecId, _deleteFileThreshold, _maxFilesToRewrite;
+    private double? _deleteRatioThreshold;
+    private bool _rewriteAll;
+    private RewriteJobOrder _jobOrder;
+    private bool _useStartingSequenceNumber = true;
+    private bool _partialProgress;
+    private int _maxCommits = DefaultMaxCommits;
+    private int? _maxFailedCommits;
+    private int _maxConcurrent = 1;
+    private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
+
+    /// <summary>Java's default <c>partial-progress.max-commits</c>.</summary>
+    public const int DefaultMaxCommits = 10;
+
+    /// <summary>For tests: runs after a group is written, before it is committed.</summary>
+    internal Func<RewriteFileGroup, CancellationToken, Task>? AfterGroupWritten { get; set; }
+
+    /// <summary>Creates a compaction that reads and writes the table's files through <paramref name="resolver"/>.</summary>
+    public RewriteDataFiles(StorageResolver resolver)
+    {
+        _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
+    }
+
+    /// <summary>Considers only files that may hold rows matching <paramref name="filter"/>; called again, the filters
+    /// are ANDed, as in Java. A file is rewritten whole, rows the filter does not match included.</summary>
+    public RewriteDataFiles Filter(Predicate filter)
+    {
+        if (filter is null) throw new ArgumentNullException(nameof(filter));
+        _filter = _filter is TruePredicate ? filter : Ex.And(_filter, filter);
+        return this;
+    }
+
+    /// <summary>Compacts <paramref name="branch"/> instead of <c>main</c>; it must exist.</summary>
+    public RewriteDataFiles ToBranch(string branch)
+    {
+        _branch = branch ?? throw new ArgumentNullException(nameof(branch), "Invalid branch name: null");
+        return this;
+    }
+
+    /// <summary><c>target-file-size-bytes</c>: the size to aim for; the table's <c>write.target-file-size-bytes</c>
+    /// (512 MiB) by default.</summary>
+    public RewriteDataFiles TargetFileSizeBytes(long bytes) { _target = bytes; return this; }
+
+    /// <summary><c>min-file-size-bytes</c>: smaller files are rewritten; 75% of the target by default.</summary>
+    public RewriteDataFiles MinFileSizeBytes(long bytes) { _min = bytes; return this; }
+
+    /// <summary><c>max-file-size-bytes</c>: larger files are rewritten; 180% of the target by default.</summary>
+    public RewriteDataFiles MaxFileSizeBytes(long bytes) { _max = bytes; return this; }
+
+    /// <summary><c>min-input-files</c>: a group of this many files (and at least two) is rewritten; 5 by default.</summary>
+    public RewriteDataFiles MinInputFiles(int count) { _minInputFiles = count; return this; }
+
+    /// <summary><c>rewrite-all</c>: rewrites every file the filter selects, whatever its size or deletes.</summary>
+    public RewriteDataFiles RewriteAll(bool rewriteAll = true) { _rewriteAll = rewriteAll; return this; }
+
+    /// <summary><c>max-file-group-size-bytes</c>: the most input one group holds; 100 GiB by default.</summary>
+    public RewriteDataFiles MaxFileGroupSizeBytes(long bytes) { _maxGroupSize = bytes; return this; }
+
+    /// <summary><c>max-file-group-input-files</c>: the most files one group holds; unlimited by default.</summary>
+    public RewriteDataFiles MaxFileGroupInputFiles(long count) { _maxGroupCount = count; return this; }
+
+    /// <summary><c>delete-file-threshold</c>: a file with at least this many delete files is rewritten; unlimited
+    /// by default. Every kind of delete file counts.</summary>
+    public RewriteDataFiles DeleteFileThreshold(int count) { _deleteFileThreshold = count; return this; }
+
+    /// <summary><c>delete-ratio-threshold</c>: a file whose deletion vector or file-scoped position deletes remove at
+    /// least this share of its rows is rewritten; 0.3 by default.</summary>
+    public RewriteDataFiles DeleteRatioThreshold(double ratio) { _deleteRatioThreshold = ratio; return this; }
+
+    /// <summary><c>max-files-to-rewrite</c>: rewrites at most this many files, cutting the group that crosses it
+    /// short and dropping the groups after it.</summary>
+    public RewriteDataFiles MaxFilesToRewrite(int count) { _maxFilesToRewrite = count; return this; }
+
+    /// <summary><c>output-spec-id</c>: the partition spec to write under; the table's default by default.</summary>
+    public RewriteDataFiles OutputSpecId(int specId) { _outputSpecId = specId; return this; }
+
+    /// <summary><c>rewrite-job-order</c>: the order groups are rewritten and committed in.</summary>
+    public RewriteDataFiles JobOrder(RewriteJobOrder order) { _jobOrder = order; return this; }
+
+    /// <summary><c>use-starting-sequence-number</c> (on by default): the new files keep the planned snapshot's data
+    /// sequence number, so equality deletes committed meanwhile apply to them and do not fail the commit. Off, they
+    /// take the commit's, and any delete file committed meanwhile for a replaced file fails it. Ignored in format
+    /// version 1.</summary>
+    public RewriteDataFiles UseStartingSequenceNumber(bool use) { _useStartingSequenceNumber = use; return this; }
+
+    /// <summary>
+    /// <c>partial-progress.enabled</c>: commits groups in up to <paramref name="maxCommits"/> batches as they are
+    /// written, so that one group or batch failing does not lose the others. The run throws only when more than
+    /// <paramref name="maxFailedCommits"/> batches fail (by default, <paramref name="maxCommits"/>).
+    /// </summary>
+    public RewriteDataFiles PartialProgress(bool enabled = true, int maxCommits = DefaultMaxCommits, int? maxFailedCommits = null)
+    {
+        _partialProgress = enabled;
+        _maxCommits = maxCommits;
+        _maxFailedCommits = maxFailedCommits;
+        return this;
+    }
+
+    /// <summary><c>max-concurrent-file-group-rewrites</c>: how many groups are written at once; 1 by default (Java:
+    /// 5), since each holds its open files' row groups in memory.</summary>
+    public RewriteDataFiles MaxConcurrentFileGroupRewrites(int count) { _maxConcurrent = count; return this; }
+
+    /// <summary>Sets a property in each commit's snapshot summary.</summary>
+    public RewriteDataFiles SnapshotProperty(string key, string value)
+    {
+        _properties[key ?? throw new ArgumentNullException(nameof(key))] = value ?? throw new ArgumentNullException(nameof(value));
+        return this;
+    }
+
+    /// <summary>Finds the groups to rewrite, writing and committing nothing.</summary>
+    /// <exception cref="ArgumentException">An option is out of range, checked as Java checks it, with its message;
+    /// or the branch does not exist.</exception>
+    public async Task<RewriteDataFilesPlan> PlanAsync(
+        ICatalog catalog, TableIdentifier identifier, CancellationToken cancellationToken = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
+        return await PlanTableAsync(table, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<RewriteDataFilesPlan> PlanTableAsync(Table table, CancellationToken cancellationToken)
+    {
+        var metadata = table.Metadata;
+        var options = RewriteOptions.Resolve(
+            metadata, _target, _min, _max, _minInputFiles, _rewriteAll, _maxGroupSize, _maxGroupCount, _outputSpecId,
+            _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder);
+        if (_maxConcurrent < 1)
+            throw new ArgumentException(
+                $"Cannot set max-concurrent-file-group-rewrites to {_maxConcurrent}, the value must be positive.");
+        if (_partialProgress && _maxCommits <= 0)
+            throw new ArgumentException(
+                $"Cannot set partial-progress.max-commits to {_maxCommits}, the value must be positive when partial-progress.enabled is true");
+
+        // As Java: a table with no current snapshot has nothing to rewrite, and a branch must exist.
+        if (metadata.CurrentSnapshotId is null or -1)
+            return new RewriteDataFilesPlan(table, null, []);
+        string branch = _branch ?? SnapshotRefs.MainBranch;
+        if (!metadata.Refs.TryGetValue(branch, out var head))
+            throw new ArgumentException($"Cannot rewrite data files for branch {branch}: branch does not exist");
+
+        var scan = new TableScan(metadata, _resolver).UseRef(branch).Filter(_filter);
+        var plan = await scan.PlanFilesAsync(cancellationToken).ConfigureAwait(false);
+        // Each file with every delete file its snapshot applies to it, and no residual (Java's ignoreResiduals).
+        var tasks = (await RowLevelOperation.WithEveryDeleteAsync(metadata, _resolver, plan, cancellationToken)
+            .ConfigureAwait(false)).Select(t => t.Task).ToList();
+        var currentSpec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
+        var groups = RewriteDataFilesPlanner.Plan(tasks, currentSpec, options);
+        return new RewriteDataFilesPlan(table, head.SnapshotId, groups);
+    }
+
+    /// <summary>Plans, rewrites and commits.</summary>
+    /// <param name="catalog">The catalog holding the table.</param>
+    /// <param name="identifier">The table.</param>
+    /// <param name="retry">Retry limits for each commit; by default, the table's <c>commit.retry.*</c> properties.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="ArgumentException">An option is out of range, or the branch does not exist.</exception>
+    /// <exception cref="CommitValidationException">Without partial progress: a position delete or deletion vector
+    /// committed since planning applies to a replaced file. The files written are deleted.</exception>
+    /// <exception cref="InvalidOperationException">With partial progress: more batches failed than allowed.</exception>
+    public async Task<RewriteDataFilesResult> ExecuteAsync(
+        ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? retry = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
+        var plan = await PlanTableAsync(table, cancellationToken).ConfigureAwait(false);
+        if (plan.Groups.Count == 0)
+            return new RewriteDataFilesResult(table, [], [], []);
+
+        var run = new Run(this, catalog, identifier, plan, retry);
+        return _partialProgress
+            ? await run.WithPartialProgressAsync(cancellationToken).ConfigureAwait(false)
+            : await run.AllAtOnceAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>One execution: the plan, the files written, the commits made.</summary>
+    private sealed class Run
+    {
+        private readonly RewriteDataFiles _owner;
+        private readonly ICatalog _catalog;
+        private readonly TableIdentifier _identifier;
+        private readonly RewriteDataFilesPlan _plan;
+        private readonly CommitRetryOptions? _retry;
+        private readonly TableMetadata _metadata;
+        private readonly ITableFileSystem _fs;
+        private readonly IcebergTableReader _reader;
+        private readonly Schema _readSchema;
+        private readonly bool _lineage;
+
+        public Run(RewriteDataFiles owner, ICatalog catalog, TableIdentifier identifier, RewriteDataFilesPlan plan,
+            CommitRetryOptions? retry)
+        {
+            _owner = owner;
+            _catalog = catalog;
+            _identifier = identifier;
+            _plan = plan;
+            _retry = retry;
+            _metadata = plan.Table.Metadata;
+            _fs = new LocationFileSystem(owner._resolver);
+            _reader = new IcebergTableReader(_metadata, owner._resolver);
+            _lineage = _metadata.FormatVersion >= 3;
+            var schema = _metadata.Schemas.First(s => s.SchemaId == _metadata.CurrentSchemaId);
+            _readSchema = _lineage
+                ? new Schema(schema.SchemaId, [.. schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber])
+                : schema;
+        }
+
+        /// <summary>Java's <c>doExecute</c>: groups are written until one fails, then committed together.</summary>
+        public async Task<RewriteDataFilesResult> AllAtOnceAsync(CancellationToken ct)
+        {
+            var written = new List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)>();
+            var gate = new object();
+            try
+            {
+                await ForEachGroupAsync(stopOnFailure: true, async (group, token) =>
+                {
+                    var files = await WriteGroupAsync(group, token).ConfigureAwait(false);
+                    lock (gate)
+                        written.Add((group, files));
+                }, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // As Java: the groups written are deleted, and the failure is thrown.
+                await DeleteAsync(written.SelectMany(w => w.Files)).ConfigureAwait(false);
+                throw;
+            }
+
+            // Committed in plan order, whatever order they finished in.
+            var order = _plan.Groups.Select((g, i) => (g, i)).ToDictionary(p => p.g, p => p.i);
+            written.Sort((a, b) => order[a.Group].CompareTo(order[b.Group]));
+            var (table, snapshotId) = await CommitOrCleanAsync(written, ct).ConfigureAwait(false);
+            return new RewriteDataFilesResult(table, [snapshotId], written.Select(w => Result(w.Group, w.Files)).ToList(), []);
+        }
+
+        /// <summary>
+        /// Java's <c>doExecuteWithPartialProgress</c>: written groups are committed in batches of
+        /// <c>ceil(groups / max-commits)</c>, as they finish, one commit at a time. A group that fails to be written,
+        /// or whose batch fails to commit, is reported. Too many failed batches throw.
+        /// </summary>
+        public async Task<RewriteDataFilesResult> WithPartialProgressAsync(CancellationToken ct)
+        {
+            int groupsPerCommit = (_plan.Groups.Count + _owner._maxCommits - 1) / _owner._maxCommits;
+            int maxFailedCommits = _owner._maxFailedCommits ?? _owner._maxCommits;
+            var pending = new List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)>();
+            var results = new List<FileGroupRewriteResult>();
+            var failures = new List<FileGroupFailureResult>();
+            var snapshots = new List<long>();
+            var commitErrors = new List<Exception>();
+            var gate = new object();
+            var committer = new SemaphoreSlim(1, 1);
+            Table? last = null;
+            int batches = 0;
+
+            async Task CommitAsync(List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> batch, CancellationToken token)
+            {
+                await committer.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    batches++;
+                    var (table, snapshotId) = await CommitOrCleanAsync(batch, token).ConfigureAwait(false);
+                    lock (gate)
+                    {
+                        last = table;
+                        snapshots.Add(snapshotId);
+                        results.AddRange(batch.Select(w => Result(w.Group, w.Files)));
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // As Java: a failed commit is logged and the run goes on.
+                    lock (gate)
+                    {
+                        commitErrors.Add(e);
+                        failures.AddRange(batch.Select(w => new FileGroupFailureResult(w.Group.Info, w.Group.Tasks.Count, e)));
+                    }
+                }
+                finally
+                {
+                    committer.Release();
+                }
+            }
+
+            await ForEachGroupAsync(stopOnFailure: false, async (group, token) =>
+            {
+                IReadOnlyList<DataFile> files;
+                try
+                {
+                    files = await WriteGroupAsync(group, token).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    lock (gate)
+                        failures.Add(new FileGroupFailureResult(group.Info, group.Tasks.Count, e));
+                    return;
+                }
+
+                List<(RewriteFileGroup, IReadOnlyList<DataFile>)>? batch = null;
+                lock (gate)
+                {
+                    pending.Add((group, files));
+                    if (pending.Count >= groupsPerCommit)
+                    {
+                        batch = [.. pending];
+                        pending.Clear();
+                    }
+                }
+                if (batch is not null)
+                    await CommitAsync(batch, token).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+
+            if (pending.Count > 0)
+                await CommitAsync(pending, ct).ConfigureAwait(false);
+
+            int failed = commitErrors.Count;
+            if (failed > maxFailedCommits)
+                throw new InvalidOperationException(
+                    $"partial-progress.enabled is true but {failed} rewrite commits failed. This is more than the maximum " +
+                    $"allowed failures of {maxFailedCommits}. Check the logs to determine why the individual commits " +
+                    "failed. If this is persistent it may help to increase partial-progress.max-commits which will split " +
+                    "the rewrite operation into smaller commits.",
+                    new AggregateException(commitErrors));
+
+            var order = _plan.Groups.Select((g, i) => (g.Info, i)).ToDictionary(p => p.Info, p => p.i);
+            results.Sort((a, b) => order[a.Info].CompareTo(order[b.Info]));
+            failures.Sort((a, b) => order[a.Info].CompareTo(order[b.Info]));
+            return new RewriteDataFilesResult(last ?? _plan.Table, snapshots, results, failures);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="body"/> on each group in plan order, at most <c>max-concurrent-file-group-rewrites</c>
+        /// at once. With <paramref name="stopOnFailure"/>, a failure starts no further group (those running finish), and
+        /// the first failure is thrown once they have.
+        /// </summary>
+        private async Task ForEachGroupAsync(
+            bool stopOnFailure, Func<RewriteFileGroup, CancellationToken, Task> body, CancellationToken ct)
+        {
+            int next = -1;
+            Exception? first = null;
+            async Task WorkerAsync()
+            {
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (stopOnFailure && Volatile.Read(ref first) is not null)
+                        return;
+                    int at = Interlocked.Increment(ref next);
+                    if (at >= _plan.Groups.Count)
+                        return;
+                    try
+                    {
+                        await body(_plan.Groups[at], ct).ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                    {
+                        Interlocked.CompareExchange(ref first, e, null);
+                        if (!stopOnFailure)
+                            throw;
+                        return;
+                    }
+                }
+            }
+
+            int workers = Math.Min(_owner._maxConcurrent, _plan.Groups.Count);
+            await Task.WhenAll(Enumerable.Range(0, workers).Select(_ => Task.Run(WorkerAsync, ct))).ConfigureAwait(false);
+            if (first is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
+        }
+
+        /// <summary>Reads a group's live rows (with their lineage, in v3) and writes them as new files. A failure deletes
+        /// the files already closed.</summary>
+        private async Task<IReadOnlyList<DataFile>> WriteGroupAsync(RewriteFileGroup group, CancellationToken ct)
+        {
+            var writer = new IcebergDataFileWriter(
+                _metadata, _owner._resolver, IcebergDataFileWriter.DefaultMaxOpenFiles, _lineage, group.OutputSpecId,
+                group.MaxOutputFileSize);
+            IReadOnlyList<DataFile>? files = null;
+            try
+            {
+                foreach (var task in group.Tasks)
+                {
+                    await foreach (var batch in _reader.ReadAsync(task, _readSchema, ct).ConfigureAwait(false))
+                    {
+                        using (batch)
+                            await writer.WriteAsync(batch, ct).ConfigureAwait(false);
+                    }
+                }
+                files = await writer.CompleteAsync(ct).ConfigureAwait(false);
+                if (_owner.AfterGroupWritten is { } hook)
+                    await hook(group, ct).ConfigureAwait(false);
+                return files;
+            }
+            catch
+            {
+                await DeleteAsync(files ?? writer.WrittenFiles.ToList()).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                await writer.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Java's <c>RewriteDataFilesCommitManager.commitOrClean</c>: one <c>replace</c> snapshot for the groups,
+        /// validated from the planned snapshot. A clean refusal (a validation failure, or a conflict that outlasted the
+        /// retries) deletes the files written; an unknown outcome or any other failure leaves them.
+        /// </summary>
+        private async Task<(Table Table, long SnapshotId)> CommitOrCleanAsync(
+            IReadOnlyList<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> groups, CancellationToken ct)
+        {
+            long start = _plan.StartingSnapshotId!.Value;
+            var rewrite = new RewriteFiles(_owner._resolver).BasedOn(_metadata).ValidateFromSnapshot(start);
+            if (_owner._useStartingSequenceNumber && _metadata.FormatVersion >= 2)
+                rewrite.DataSequenceNumber(_metadata.Snapshots.First(s => s.SnapshotId == start).SequenceNumber);
+            foreach (var (group, files) in groups)
+            {
+                foreach (var task in group.Tasks)
+                    rewrite.DeleteFile(task.File);
+                foreach (var file in files)
+                    rewrite.AddFile(file);
+                foreach (var dv in group.DeletionVectors)
+                    rewrite.DeleteFile(dv.File);
+            }
+            foreach (var (key, value) in _owner._properties)
+                rewrite.Set(key, value);
+            if (_owner._branch is { } branch)
+                rewrite.ToBranch(branch);
+
+            try
+            {
+                var table = await rewrite.CommitAsync(_catalog, _identifier, _retry, ct).ConfigureAwait(false);
+                return (table, rewrite.SnapshotId);
+            }
+            catch (Exception e) when (e is CommitValidationException or CommitFailedException)
+            {
+                await DeleteAsync(groups.SelectMany(g => g.Files)).ConfigureAwait(false);
+                throw;
+            }
+        }
+
+        private static FileGroupRewriteResult Result(RewriteFileGroup group, IReadOnlyList<DataFile> files) =>
+            new(group.Info, group.Tasks.Count, files.Count, group.InputFilesSizeInBytes, group.DeletionVectors.Count);
+
+        /// <summary>Deletes files never committed, as Java's <c>abortFileGroup</c>: failures are ignored, and the files
+        /// left for orphan-file removal.</summary>
+        private async Task DeleteAsync(IEnumerable<DataFile> files)
+        {
+            foreach (var file in files.ToList())
+            {
+                try
+                {
+                    await _fs.DeleteAsync(file.FilePath, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                }
+            }
+        }
+    }
+}

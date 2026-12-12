@@ -282,6 +282,9 @@ public abstract partial class SnapshotProducer
                 "files from before sequence numbers, which conflict checks do not read.");
     }
 
+    /// <summary>Whether <paramref name="file"/> was given a data sequence number of its own.</summary>
+    private protected bool HasDataSequenceNumber(DataFile file) => _dataSequenceNumbers.ContainsKey(file);
+
     /// <summary>The data sequence number given to <paramref name="file"/>, or null when it takes the snapshot's.</summary>
     private long? DataSequenceNumberOf(DataFile file) =>
         _dataSequenceNumbers.TryGetValue(file, out long value) ? value : null;
@@ -486,6 +489,7 @@ public abstract partial class SnapshotProducer
 
         var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
             replacement?.EntriesProcessed);
+        ThrowIfReplaceAddsRecords(summary);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
             SnapshotId: snapshotId,
@@ -1004,6 +1008,22 @@ public abstract partial class SnapshotProducer
     /// <summary>Whether a manifest may hold ADDED or EXISTING files: an unknown (v1) count may.</summary>
     private static bool HasLiveFiles(ManifestListEntry manifest) =>
         manifest.AddedDataFilesCount is not 0 || manifest.ExistingDataFilesCount is not 0;
+
+    /// <summary>
+    /// Iceberg Java's check in <c>SnapshotProducer.apply</c>: a <c>replace</c> snapshot may not add more records than it
+    /// removes, since it only rewrites rows the table already holds.
+    /// </summary>
+    private static void ThrowIfReplaceAddsRecords(Dictionary<string, string> summary)
+    {
+        if (!string.Equals(summary["operation"], "replace", StringComparison.Ordinal))
+            return;
+        long Count(string key) =>
+            summary.TryGetValue(key, out var text) ? long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture) : 0;
+        long added = Count("added-records"), deleted = Count("deleted-records");
+        if (added > deleted)
+            throw new InvalidOperationException(
+                $"Invalid REPLACE operation: {added} added records > {deleted} replaced records");
+    }
 
     /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
     private Dictionary<string, string> Summary(

@@ -165,8 +165,14 @@ internal sealed class ConflictValidator
     /// <paramref name="conflictFilter"/>, only delete files that may apply to a matching row count.
     /// </summary>
     /// <param name="dataFiles">The removed files, each with its spec id and partition.</param>
+    /// <param name="ignoreEqualityDeletes">
+    /// Whether new equality deletes are allowed, as Java allows them when the files that replace the removed ones keep
+    /// the starting snapshot's data sequence number (<c>RewriteFiles.dataSequenceNumber</c>): the deletes still apply to
+    /// them. Only a new position delete or deletion vector is then refused.
+    /// </param>
     public async ValueTask ValidateNoNewDeletesForDataFilesAsync(
-        Predicate? conflictFilter, IReadOnlyList<TrackedFile> dataFiles, CancellationToken ct)
+        Predicate? conflictFilter, IReadOnlyList<TrackedFile> dataFiles, CancellationToken ct,
+        bool ignoreEqualityDeletes = false)
     {
         if (dataFiles.Count == 0)
             return;
@@ -186,7 +192,14 @@ internal sealed class ConflictValidator
             foreach (var data in dataFiles)
             {
                 // Read as of the starting snapshot: every delete committed since then has a larger sequence number.
-                if (index.For(data with { DataSequenceNumber = startingSequenceNumber }).Count > 0)
+                var applying = index.For(data with { DataSequenceNumber = startingSequenceNumber });
+                if (ignoreEqualityDeletes)
+                {
+                    if (applying.Any(d => d.File.Content == FileContent.PositionDeletes))
+                        throw new CommitValidationException(
+                            $"Cannot commit, found new position delete for replaced data file: {data.File.FilePath}");
+                }
+                else if (applying.Count > 0)
                     throw new CommitValidationException(
                         $"Cannot commit, found new delete for replaced data file: {data.File.FilePath}");
             }
