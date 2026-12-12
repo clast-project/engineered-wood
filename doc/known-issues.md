@@ -1049,7 +1049,8 @@ manifest EW rewrote. Remaining gaps:
     - **Hidden names.** Names starting with `_` or `.` are skipped, unless they are the partition directory of a field
       named that way.
     - **Matching schemes and authorities.** `s3a` and `s3n` count as `s3`, and `EqualSchemes` / `EqualAuthorities`
-      add more. A prefix mismatch fails the removal unless `PrefixMismatch` is `Ignore` or `Delete`.
+      add more. A reference with no scheme, or no authority, matches any listed one (`/warehouse/t/...`,
+      `hdfs:/warehouse/...`). A prefix mismatch fails the removal unless `PrefixMismatch` is `Ignore` or `Delete`.
     - **`gc.enabled=false`** is refused.
 
     Beyond Java:
@@ -1061,6 +1062,10 @@ manifest EW rewrote. Remaining gaps:
     - A metadata file the log names that exists but cannot be read fails the removal. Java logs it and goes on, which
       can leave the earlier files only its own log names looking orphaned.
     - Failed deletes are reported in `FailedDeletes`.
+
+    As in Java, a commit that lands after the second load and references a file already older than the cutoff (one
+    registered in place, not newly written) can still lose that file: the stores offer no delete conditional on the
+    table's state. Don't register existing files under the table's location while orphan removal runs.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**

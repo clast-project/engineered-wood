@@ -266,7 +266,7 @@ public class DeleteOrphanFilesTests : IDisposable
     // ── Prefix mismatches: a table in s3://bucket, whose metadata names a file in s3://other at the same path ──
 
     private async Task<(ValidatingFileSystemCatalog Catalog, StorageResolver Resolver, StorageLocation Location, string Listed)>
-        CreateMismatchedAsync()
+        CreateMismatchedAsync(string referencedPrefix = "s3://other/")
     {
         var fs = new LocalTableFileSystem(_tempDir);
         var resolver = new StorageResolver()
@@ -279,7 +279,7 @@ public class DeleteOrphanFilesTests : IDisposable
         string relative = location.Combine("data/f.parquet").NormalizedPath;
         Directory.CreateDirectory(Path.Combine(_tempDir, Path.GetDirectoryName(relative)!));
         File.WriteAllBytes(Path.Combine(_tempDir, relative), [1, 2, 3]);
-        var referenced = new DataFile { FilePath = "s3://other/" + relative, RecordCount = 1, FileSizeInBytes = 3 };
+        var referenced = new DataFile { FilePath = referencedPrefix + relative, RecordCount = 1, FileSizeInBytes = 3 };
         await new AppendFiles(resolver).AppendFile(referenced).CommitAsync(catalog, Id);
         return (catalog, resolver, location, "s3://bucket/" + relative);
     }
@@ -317,4 +317,31 @@ public class DeleteOrphanFilesTests : IDisposable
             Assert.Equal([t.Listed], deleted.OrphanFiles);
         }
     }
+
+    /// <summary>
+    /// A reference with no scheme and no authority matches the listed file whatever its prefix, as Java's
+    /// uriComponentMatch, so even <see cref="PrefixMismatchMode.Delete"/> keeps it.
+    /// </summary>
+    [Fact]
+    public async Task AReferenceWithoutASchemeOrAuthority_MatchesAnyListedPrefix()
+    {
+        var t = await CreateMismatchedAsync(referencedPrefix: "/");
+
+        using (Later())
+        {
+            var plan = await new DeleteOrphanFiles(t.Resolver).PrefixMismatch(PrefixMismatchMode.Delete)
+                .PlanAsync(t.Catalog, Id);
+            Assert.Empty(plan.OrphanFiles);
+        }
+    }
+
+    [Theory]
+    [InlineData("s3://b/k", true)]
+    [InlineData("hdfs:/warehouse/t", true)]
+    [InlineData("file:///t", true)]
+    [InlineData("/warehouse/t", false)]
+    [InlineData("C:\\t\\x", false)]
+    [InlineData("C:/t/x", false)]
+    public void HasUriScheme_TellsASchemeFromADriveLetter(string text, bool expected) =>
+        Assert.Equal(expected, DeleteOrphanFiles.HasUriScheme(text));
 }

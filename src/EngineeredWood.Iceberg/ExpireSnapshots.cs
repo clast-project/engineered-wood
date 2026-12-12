@@ -585,13 +585,14 @@ public sealed class ExpireSnapshots
             metadata.ThrowIfDataInaccessible(snap);
             // An expired manifest list or manifest that cannot be read is skipped, as Java's cleanup suppresses the
             // failure: the file itself still goes, and what it names is left for orphan removal. Only what a kept
-            // snapshot reaches decides what is safe to delete, so the expiration need not fail for it.
+            // snapshot reaches decides what is safe to delete, so the expiration need not fail for it. A deliberate
+            // refusal (an encrypted manifest or data file) is not a failed read, and still refuses.
             List<ManifestListEntry> entries;
             try
             {
                 entries = await ManifestIO.ReadManifestListAsync(fs, snap.ManifestList, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException and not UnsupportedTableFeatureException)
             {
                 unread.Add(new FailedRead(snap.ManifestList, ex));
                 continue;
@@ -610,7 +611,7 @@ public sealed class ExpireSnapshots
                     manifestEntries = await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
                         .ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException and not UnsupportedTableFeatureException)
                 {
                     unread.Add(new FailedRead(e.ManifestPath, ex));
                     continue;

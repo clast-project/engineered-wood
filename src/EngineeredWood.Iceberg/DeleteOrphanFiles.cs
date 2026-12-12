@@ -399,11 +399,30 @@ public sealed class DeleteOrphanFiles
 
     private enum Reach { Referenced, Unreferenced, PrefixMismatch }
 
+    /// <summary>Whether <paramref name="text"/> starts with a URI scheme; a drive letter (<c>C:\</c>) is not one.</summary>
+    internal static bool HasUriScheme(string text)
+    {
+        int colon = text.IndexOf(':');
+        if (colon < 2 || !IsAsciiLetter(text[0]))
+            return false;
+        for (int i = 1; i < colon; i++)
+        {
+            char c = text[i];
+            if (!IsAsciiLetter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
+                return false;
+        }
+        return true;
+
+        static bool IsAsciiLetter(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
     /// <summary>The files the table references, by path, with the schemes and authorities each path is referenced
     /// under (Java's comparison of listed and referenced files).</summary>
     private sealed class ReachableIndex(bool ignoreCase, DeleteOrphanFiles owner)
     {
-        private readonly Dictionary<string, HashSet<(string Scheme, string Authority)>> _byPath =
+        // A null scheme or authority is one the reference left out, which matches any listed one, as Java's
+        // uriComponentMatch: /warehouse/t/data/f.parquet, or hdfs:/warehouse/... on the default name node.
+        private readonly Dictionary<string, HashSet<(string? Scheme, string? Authority)>> _byPath =
             new(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         public void Add(string file)
@@ -416,7 +435,9 @@ public sealed class DeleteOrphanFiles
             string path = location!.NormalizedPath;
             if (!_byPath.TryGetValue(path, out var prefixes))
                 _byPath[path] = prefixes = [];
-            prefixes.Add((owner.CanonicalScheme(location), owner.CanonicalAuthority(location)));
+            prefixes.Add((
+                HasUriScheme(file) ? owner.CanonicalScheme(location) : null,
+                location.NormalizedAuthority.Length > 0 ? owner.CanonicalAuthority(location) : null));
         }
 
         public Reach Match(StorageLocation listed, out string? conflict)
@@ -427,10 +448,11 @@ public sealed class DeleteOrphanFiles
             string scheme = owner.CanonicalScheme(listed);
             string authority = owner.CanonicalAuthority(listed);
             var authorityComparer = listed.IsFile ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-            if (prefixes.Any(p => p.Scheme == scheme && authorityComparer.Equals(p.Authority, authority)))
+            if (prefixes.Any(p => (p.Scheme is null || p.Scheme == scheme)
+                    && (p.Authority is null || authorityComparer.Equals(p.Authority, authority))))
                 return Reach.Referenced;
             var other = prefixes.First();
-            conflict = other.Scheme != scheme
+            conflict = other.Scheme is not null && other.Scheme != scheme
                 ? $"(scheme {other.Scheme}, {scheme})"
                 : $"(authority {other.Authority}, {authority})";
             return Reach.PrefixMismatch;
