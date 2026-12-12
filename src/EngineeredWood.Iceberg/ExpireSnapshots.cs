@@ -201,7 +201,7 @@ public sealed class ExpireSnapshots
             ct);
     }
 
-    private async Task<ExpireResult> CommitCoreAsync(
+    internal async Task<ExpireResult> CommitCoreAsync(
         StorageResolver? resolver,
         Func<CancellationToken, Task<Table>> load,
         Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, CancellationToken, Task<Table>> commit,
@@ -213,10 +213,16 @@ public sealed class ExpireSnapshots
                 "Expiring snapshots reads the table's manifests: give ExpireSnapshots a StorageResolver.");
         var fs = new LocationFileSystem(resolver);
 
-        // Nothing to expire: nothing to commit, as Iceberg Java commits nothing when the metadata is unchanged.
-        var first = await PlanCoreAsync(table.Metadata, fs, ct).ConfigureAwait(false);
-        if (!first.Changed)
-            return new ExpireResult(table, [], [], [], []);
+        // Nothing to expire: nothing to commit, as Iceberg Java commits nothing when the metadata is unchanged. Decided
+        // from the metadata alone, unless only the specs CleanExpiredMetadata drops could change, which takes the
+        // kept snapshots' manifests to know.
+        var retention = Retain(table.Metadata);
+        if (!retention.Changes(table.Metadata))
+        {
+            if (!_cleanExpiredMetadata
+                || !(await PlanCoreAsync(table.Metadata, fs, ct).ConfigureAwait(false)).Changed)
+                return new ExpireResult(table, [], [], [], []);
+        }
 
         // Each attempt plans from the metadata it commits on, so the files deleted are the landed attempt's.
         ExpirePlan? plan = null;
@@ -228,40 +234,105 @@ public sealed class ExpireSnapshots
             },
             ct).ConfigureAwait(false);
 
-        var failed = await DeleteAllAsync(fs, plan!.Files, ct).ConfigureAwait(false);
+        // A catalog that applies the removal as updates (REST) checks only the table's UUID, so the committed table
+        // can hold a snapshot another writer added that this plan never saw. Whatever such a snapshot reaches stays.
+        IReadOnlyList<string> files = plan!.Files;
+        var failed = new List<FailedDelete>();
+        var planned = new HashSet<long>(plan.Metadata.Snapshots.Select(s => s.SnapshotId));
+        var unseen = committed.Metadata.Snapshots.Where(s => !planned.Contains(s.SnapshotId)).ToList();
+        if (unseen.Count > 0 && files.Count > 0)
+        {
+            try
+            {
+                var reached = await ReachedByAsync(fs, committed.Metadata, unseen, ct).ConfigureAwait(false);
+                files = files.Where(f => !reached.Contains(f)).ToList();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // What the new snapshots reach is unknown, so nothing is deleted; orphan removal can collect it later.
+                failed.AddRange(files.Select(f => new FailedDelete(f, ex)));
+                files = [];
+            }
+        }
+
+        failed.AddRange(await DeleteAllAsync(fs, files, ct).ConfigureAwait(false));
         var failedPaths = new HashSet<string>(failed.Select(f => f.Path), StringComparer.Ordinal);
         return new ExpireResult(
-            committed, plan.ExpiredSnapshotIds, plan.Files.Where(f => !failedPaths.Contains(f)).ToList(), failed,
+            committed, plan.ExpiredSnapshotIds, files.Where(f => !failedPaths.Contains(f)).ToList(), failed,
             plan.FilesOutsideTable);
+    }
+
+    /// <summary>The manifest lists, manifests, live content files and statistics files <paramref name="snapshots"/>
+    /// reach.</summary>
+    private static async Task<HashSet<string>> ReachedByAsync(
+        ITableFileSystem fs, TableMetadata metadata, List<Snapshot> snapshots, CancellationToken ct)
+    {
+        var reached = new HashSet<string>(LocationComparer.Instance);
+        var ids = new HashSet<long>(snapshots.Select(s => s.SnapshotId));
+        foreach (var f in (metadata.Statistics ?? []).Where(f => ids.Contains(f.SnapshotId)))
+            reached.Add(f.StatisticsPath);
+        foreach (var f in (metadata.PartitionStatistics ?? []).Where(f => ids.Contains(f.SnapshotId)))
+            reached.Add(f.StatisticsPath);
+        foreach (var snap in snapshots)
+        {
+            reached.Add(snap.ManifestList);
+            foreach (var e in await ManifestIO.ReadSnapshotManifestListAsync(fs, metadata, snap, ct).ConfigureAwait(false))
+            {
+                if (!reached.Add(e.ManifestPath))
+                    continue;
+                foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
+                    .ConfigureAwait(false))
+                {
+                    if (entry.Status != ManifestEntryStatus.Deleted)
+                        reached.Add(entry.DataFile.FilePath);
+                }
+            }
+        }
+        return reached;
     }
 
     /// <summary>Deletes <paramref name="files"/>, a few at a time, returning those that could not be deleted.</summary>
     internal static async Task<List<FailedDelete>> DeleteAllAsync(
         ITableFileSystem fs, IReadOnlyList<string> files, CancellationToken ct)
     {
-        using var gate = new SemaphoreSlim(DeleteParallelism);
-        var tasks = files.Select(async file =>
+        // A fixed pool of workers taking the next file in turn, so the pending work stays bounded however many files
+        // there are.
+        var failed = new List<FailedDelete>();
+        int next = -1;
+        async Task WorkAsync()
         {
-            await gate.WaitAsync(ct).ConfigureAwait(false);
-            try
+            int i;
+            while ((i = Interlocked.Increment(ref next)) < files.Count)
             {
-                await fs.DeleteAsync(file, ct).ConfigureAwait(false);
-                return null;
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await fs.DeleteAsync(files[i], ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    lock (failed)
+                        failed.Add(new FailedDelete(files[i], ex));
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return new FailedDelete(file, ex);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }).ToList();
-        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-        return results.Where(r => r is not null).Select(r => r!).ToList();
+        }
+
+        var workers = new Task[Math.Min(DeleteParallelism, files.Count)];
+        for (int w = 0; w < workers.Length; w++)
+            workers[w] = Task.Run(WorkAsync, ct);
+        await Task.WhenAll(workers).ConfigureAwait(false);
+        return failed;
     }
 
-    private async ValueTask<ExpirePlan> PlanCoreAsync(TableMetadata metadata, ITableFileSystem? fs, CancellationToken ct)
+    /// <summary>Which snapshots and refs the retention rules keep: no file is read.</summary>
+    private sealed record Retention(
+        List<Snapshot> Expired, List<Snapshot> KeptSnapshots, HashSet<long> KeptIds,
+        Dictionary<string, SnapshotRef> KeptRefs)
+    {
+        public bool Changes(TableMetadata metadata) => Expired.Count > 0 || KeptRefs.Count != metadata.Refs.Count;
+    }
+
+    private Retention Retain(TableMetadata metadata)
     {
         // Expiry rewrites the table's metadata and deletes its files, so it is a write: refuse an encrypted
         // table up front, whatever would be expired and whether or not a file system is given.
@@ -354,6 +425,12 @@ public sealed class ExpireSnapshots
         var keptRefs = metadata.Refs
             .Where(r => retainedRefs.ContainsKey(r.Key) && keptIds.Contains(r.Value.SnapshotId))
             .ToDictionary(r => r.Key, r => r.Value, StringComparer.Ordinal);
+        return new Retention(expired, keptSnapshots, keptIds, keptRefs);
+    }
+
+    private async ValueTask<ExpirePlan> PlanCoreAsync(TableMetadata metadata, ITableFileSystem? fs, CancellationToken ct)
+    {
+        var (expired, keptSnapshots, keptIds, keptRefs) = Retain(metadata);
 
         // Files no kept snapshot reaches, and (cleanExpiredMetadata) the specs kept snapshots' manifests use.
         var (files, usedSpecs) = await UnreachableFilesAsync(metadata, fs, expired, keptSnapshots, keptIds, ct)
@@ -434,6 +511,11 @@ public sealed class ExpireSnapshots
     {
         bool cleanFiles = _cleanupLevel != ExpireCleanupLevel.None && expired.Count > 0;
         bool contentFiles = _cleanupLevel == ExpireCleanupLevel.All;
+        // The kept snapshots' live content files: at All to keep them, and at MetadataOnly too when an expired
+        // statistics file is to go, which may be a Puffin file a kept deletion vector still lives in.
+        bool readKeptContent = cleanFiles && (contentFiles
+            || (metadata.Statistics ?? []).Any(f => !keptIds.Contains(f.SnapshotId))
+            || (metadata.PartitionStatistics ?? []).Any(f => !keptIds.Contains(f.SnapshotId)));
         var files = new List<string>();
         HashSet<int>? usedSpecs = _cleanExpiredMetadata && metadata.PartitionSpecs.Count > 1 && fs is not null ? [] : null;
         if (!cleanFiles && usedSpecs is null)
@@ -466,7 +548,7 @@ public sealed class ExpireSnapshots
                 foreach (var e in entries)
                 {
                     usedSpecs?.Add(e.PartitionSpecId);
-                    if (keptManifestPaths.Add(e.ManifestPath) && cleanFiles && contentFiles)
+                    if (keptManifestPaths.Add(e.ManifestPath) && readKeptContent)
                     {
                         foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
                             .ConfigureAwait(false))

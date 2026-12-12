@@ -296,6 +296,55 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         Assert.True(System.IO.File.Exists(path.LocalPath));
     }
 
+    /// <summary>
+    /// A catalog that applies the removal as updates (REST) checks only the table's UUID, so another writer's commit can
+    /// land with it. When that commit adds back a file an expired snapshot held, the file stays: the cleanup drops what
+    /// any snapshot the plan never saw reaches.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_KeepsAFileASnapshotThePlanNeverSawReaches()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var resolver = TestResolvers.For(fs);
+        var catalog = TestCatalogs.FileSystem(fs);
+        var ns = Namespace.Of("db");
+        var id = new TableIdentifier(ns, "t");
+        await catalog.CreateNamespaceAsync(ns);
+        var created = await catalog.CreateTableAsync(id, _schema);
+        var data = StorageLocation.Parse(created.Location).Combine("data");
+
+        DataFile File(string name)
+        {
+            var path = data.Combine(name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path.LocalPath)!);
+            System.IO.File.WriteAllBytes(path.LocalPath!, [1, 2, 3]);
+            return new DataFile { FilePath = path.ToString(), RecordCount = 1, FileSizeInBytes = 3 };
+        }
+
+        var a = File("a.parquet");
+        await new AppendFiles(resolver).AppendFile(a).CommitAsync(catalog, id);
+        var first = (await catalog.LoadTableAsync(id)).Metadata.Snapshots[^1];
+        await new OverwriteFiles(resolver).DeleteFile(a).AddFile(File("b.parquet")).CommitAsync(catalog, id);
+
+        var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitCoreAsync(
+            resolver,
+            token => catalog.LoadTableAsync(id, token),
+            async (update, token) =>
+            {
+                await catalog.CommitWithRetryAsync(id, update, ct: token);
+                // Another writer's commit lands with the removal, adding back the file the expired snapshot held.
+                await new AppendFiles(resolver).AppendFile(a).CommitAsync(catalog, id, ct: token);
+                return await catalog.LoadTableAsync(id, token);
+            },
+            CancellationToken.None);
+
+        Assert.Equal([first.SnapshotId], result.ExpiredSnapshotIds);
+        Assert.DoesNotContain(a.FilePath, result.DeletedFiles);
+        Assert.True(System.IO.File.Exists(StorageLocation.Parse(a.FilePath).LocalPath));
+        Assert.Contains(first.ManifestList, result.DeletedFiles);
+        Assert.Empty(result.FailedDeletes);
+    }
+
     private sealed record PlanResult(IReadOnlyList<long> Kept, IReadOnlyList<string> Refs)
     {
         public PlanResult(ExpirePlan plan)

@@ -210,12 +210,15 @@ public class ExpireSnapshotsTests : IDisposable
 
     /// <summary>
     /// One Puffin file can hold an expired snapshot's statistics and a kept snapshot's deletion vectors, or the other
-    /// way round: a file a kept snapshot reaches either way is not planned for deletion.
+    /// way round: a file a kept snapshot reaches either way is not planned for deletion, at either level that deletes
+    /// (statistics files go at <see cref="ExpireCleanupLevel.MetadataOnly"/> too).
     /// </summary>
     [Theory]
-    [InlineData(true)]   // the expired snapshot's statistics file is a kept snapshot's delete file
-    [InlineData(false)]  // an expired snapshot's delete file is a kept snapshot's statistics file
-    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire)
+    [InlineData(true, ExpireCleanupLevel.All)]            // the expired snapshot's statistics file is a kept snapshot's delete file
+    [InlineData(true, ExpireCleanupLevel.MetadataOnly)]
+    [InlineData(false, ExpireCleanupLevel.All)]           // an expired snapshot's delete file is a kept snapshot's statistics file
+    [InlineData(false, ExpireCleanupLevel.MetadataOnly)]
+    public async Task PlanAsync_KeepsAPuffinFileAKeptSnapshotReachesEitherWay(bool statisticsExpire, ExpireCleanupLevel level)
     {
         var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
         var location = StorageLocation.Parse(metadata.Location);
@@ -239,7 +242,7 @@ public class ExpireSnapshotsTests : IDisposable
             Statistics = [new StatisticsFile(statisticsSnapshot, puffin, 10, 4, [])],
         };
 
-        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId);
+        var expire = new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(level);
         if (!statisticsExpire)
             expire.ExpireSnapshotId(s1.SnapshotId);
         var plan = await expire.PlanAsync(metadata, TestResolvers.For(_fs));
