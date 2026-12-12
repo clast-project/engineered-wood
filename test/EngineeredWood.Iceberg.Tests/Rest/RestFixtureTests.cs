@@ -132,6 +132,67 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
         Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i), await IdsAsync(loaded, resolver));
     }
 
+    /// <summary>
+    /// A rollback of <c>main</c> onto the snapshot an expiration is removing lands between its plan and its commit. The
+    /// expiration asserts the refs it planned from, so the server refuses its commit; it replans from the rolled-back
+    /// table and expires the snapshot <c>main</c> left instead. <c>main</c> and its snapshot survive (#1161).
+    /// </summary>
+    [SkippableFact]
+    public async Task ARollbackRacingAnExpiration_FailsItsCommit_AndItReplans()
+    {
+        var (catalog, resolver, ns) = await StartAsync();
+        using var _ = catalog;
+        var id = new TableIdentifier(ns, "t");
+        var table = await catalog.CreateTableAsync(id, WriterRows.Schema(), properties: TestCatalogs.FormatVersion(2));
+        table = await AppendAsync(catalog, resolver, table, 0, 10);
+        long s0 = table.Metadata.CurrentSnapshotId!.Value;
+        table = await AppendAsync(catalog, resolver, table, 10, 10);
+        long s1 = table.Metadata.CurrentSnapshotId!.Value;
+
+        var racing = new Commits.SnapshotProducerTests.RacingCatalog(catalog, async inner =>
+        {
+            var current = await inner.LoadTableAsync(id);
+            await inner.CommitTableAsync(current, TimeTravel.Rollback(current.Metadata, s0));
+        });
+        var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(racing, id);
+
+        Assert.Equal([s1], result.ExpiredSnapshotIds);
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.Equal(s0, loaded.Metadata.Refs[SnapshotRefs.MainBranch].SnapshotId);
+        Assert.Equal(s0, loaded.Metadata.CurrentSnapshotId);
+        Assert.Equal([s0], loaded.Metadata.Snapshots.Select(s => s.SnapshotId));
+        Assert.Equal(Enumerable.Range(0, 10).Select(i => (long)i), await IdsAsync(loaded, resolver));
+    }
+
+    /// <summary>
+    /// Why the expiration asserts its refs: the same stale removal sent with only the requirements Iceberg Java derives
+    /// from it (<c>assert-table-uuid</c>) is applied to the rolled-back table. Java's metadata builder removes the
+    /// snapshot <c>main</c> now points at, then drops <c>main</c> as dangling.
+    /// </summary>
+    [SkippableFact]
+    public async Task WithOnlyJavasRequirements_ARollbackRacingAnExpiration_LosesMain()
+    {
+        var (catalog, resolver, ns) = await StartAsync();
+        using var _ = catalog;
+        var id = new TableIdentifier(ns, "t");
+        var table = await catalog.CreateTableAsync(id, WriterRows.Schema(), properties: TestCatalogs.FormatVersion(2));
+        table = await AppendAsync(catalog, resolver, table, 0, 10);
+        long s0 = table.Metadata.CurrentSnapshotId!.Value;
+        table = await AppendAsync(catalog, resolver, table, 10, 10);
+
+        var plan = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).PlanAsync(table.Metadata);
+        Assert.Equal([s0], plan.ExpiredSnapshotIds);
+        await catalog.CommitTableAsync(table, TimeTravel.Rollback(table.Metadata, s0));
+        Assert.Equal(
+            [new TableRequirement.AssertTableUuid(table.Metadata.TableUuid)],
+            TableCommit.Diff(table.Metadata, plan.Metadata).Requirements);
+        await catalog.CommitTableAsync(table, plan.Metadata);
+
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.DoesNotContain(SnapshotRefs.MainBranch, loaded.Metadata.Refs.Keys);
+        Assert.DoesNotContain(loaded.Metadata.Snapshots, s => s.SnapshotId == s0);
+    }
+
     private static async Task<Table> AppendAsync(ICatalog catalog, StorageResolver resolver, Table table, int start, int count) =>
         await catalog.CommitTableAsync(table,
             await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, await WriteAsync(table, resolver, start, count)));

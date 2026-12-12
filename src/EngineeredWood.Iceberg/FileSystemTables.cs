@@ -111,6 +111,30 @@ public sealed class FileSystemTables
             update, options, ct);
     }
 
+    /// <summary>
+    /// <see cref="CommitWithRetryAsync"/> for a change that carries requirements. A commit here replaces the whole
+    /// metadata only while the table is at the version the attempt was based on, so each requirement need only hold for
+    /// that version.
+    /// </summary>
+    internal Task<Table> CommitWithRequirementsRetryAsync(
+        string location,
+        Func<TableMetadata, CancellationToken, ValueTask<PendingCommit>> update,
+        CommitRetryOptions? options,
+        CancellationToken ct)
+    {
+        if (update is null) throw new ArgumentNullException(nameof(update));
+        var store = Store(Parse(location));
+        return CatalogCommitExtensions.CommitWithRetryCoreAsync(
+            store.Identifier,
+            token => store.LoadAsync(token).AsTask(),
+            (table, pending, token) =>
+            {
+                TableRequirement.ThrowIfNotMetByBase(table.Metadata, pending.Requirements, nameof(update));
+                return store.CommitAsync(table, pending.Metadata, token).AsTask();
+            },
+            update, options, ct);
+    }
+
     private HadoopTableStore Store(StorageLocation location)
     {
         var resolved = Resolver.Resolve(location);

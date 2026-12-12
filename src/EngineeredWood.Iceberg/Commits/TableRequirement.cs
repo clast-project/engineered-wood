@@ -37,6 +37,32 @@ public abstract record TableRequirement
     /// requirement is about an existing table.</exception>
     public abstract void Validate(TableMetadata? metadata);
 
+    /// <summary>
+    /// Checks that each of an operation's <paramref name="requirements"/> holds for the metadata its commit is based
+    /// on. A requirement that does not was not decided from that metadata, which is the caller's mistake, not a lost
+    /// race, so it throws <see cref="ArgumentException"/>.
+    /// </summary>
+    internal static void ThrowIfNotMetByBase(
+        TableMetadata baseMetadata, IReadOnlyList<TableRequirement> requirements, string parameterName)
+    {
+        if (requirements is null) throw new ArgumentNullException(parameterName);
+        foreach (var requirement in requirements)
+        {
+            if (requirement is null)
+                throw new ArgumentException("A requirement is null.", parameterName);
+            try
+            {
+                requirement.Validate(baseMetadata);
+            }
+            catch (CommitFailedException e)
+            {
+                throw new ArgumentException(
+                    $"A requirement does not hold for the base table, so it was not decided from it: {e.Message}",
+                    parameterName, e);
+            }
+        }
+    }
+
     private static TableMetadata Existing(TableMetadata? metadata) =>
         metadata ?? throw new ArgumentNullException(nameof(metadata), "The requirement is about an existing table.");
 

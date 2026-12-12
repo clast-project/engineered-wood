@@ -165,6 +165,30 @@ public class FileSystemTablesTests : IDisposable
             _tables.CommitTableAsync(created, created.Metadata with { Location = Location("b") }));
     }
 
+    /// <summary>An expiration commits here through the path that carries its ref requirements (#1161), which hold for
+    /// the version it was planned from.</summary>
+    [Fact]
+    public async Task AnExpiration_CommitsAtTheLocation()
+    {
+        var location = Location("t");
+        await _tables.CreateTableAsync(location, _schema, properties: TestCatalogs.FormatVersion(2));
+        foreach (var name in new[] { "a", "b" })
+        {
+            var file = File("t", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(LocalFile($"t/data/{name}.parquet"))!);
+            System.IO.File.WriteAllBytes(LocalFile($"t/data/{name}.parquet"), [1]);
+            await new AppendFiles(_resolver).AppendFile(file).CommitAsync(_tables, location);
+        }
+        var before = (await _tables.LoadTableAsync(location)).Metadata;
+
+        var result = await new ExpireSnapshots(_resolver).ExpireOlderThan(long.MaxValue).CommitAsync(_tables, location);
+
+        Assert.Equal([before.Snapshots[0].SnapshotId], result.ExpiredSnapshotIds);
+        var after = (await _tables.LoadTableAsync(location)).Metadata;
+        Assert.Equal([before.CurrentSnapshotId!.Value], after.Snapshots.Select(s => s.SnapshotId));
+        Assert.Equal(before.CurrentSnapshotId, after.Refs[SnapshotRefs.MainBranch].SnapshotId);
+    }
+
     private static void CopyDirectory(string from, string to)
     {
         Directory.CreateDirectory(to);

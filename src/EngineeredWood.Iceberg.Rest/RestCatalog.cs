@@ -75,7 +75,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
     private readonly StorageResolver? _resolver;
 
     /// <summary>The tables this catalog returned, with what it keeps for each, so a commit can refuse a base it did
-    /// not issue, as <see cref="ICatalog.CommitTableAsync"/> says. Weak: a table no longer referenced is no longer
+    /// not issue, as <see cref="ICatalog.CommitTableAsync(Table, TableMetadata, CancellationToken)"/> says. Weak: a table no longer referenced is no longer
     /// tracked.</summary>
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Table, TableState> _issued = new();
 
@@ -394,7 +394,42 @@ public sealed class RestCatalog : ICatalog, IDisposable
     /// <inheritdoc/>
     /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>) and the commit may or may not have
     /// been written.</exception>
-    public async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
+    public Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default) =>
+        CommitTableCoreAsync(baseTable, newMetadata, [], ct);
+
+    /// <inheritdoc/>
+    /// <remarks>The commit carries the requirements <see cref="TableCommit.Diff"/> derives from the change, as Iceberg
+    /// Java's client sends them, then each of <paramref name="requirements"/> that is not among them.</remarks>
+    /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>) and the commit may or may not have
+    /// been written.</exception>
+    public Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements,
+        CancellationToken ct = default)
+    {
+        if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));
+        if (requirements is null) throw new ArgumentNullException(nameof(requirements));
+        // Each requirement is about the state the change was decided from: one that fails for the base is a misuse, as
+        // in the catalogs that replace the whole metadata, not a lost race.
+        foreach (var requirement in requirements)
+        {
+            if (requirement is null)
+                throw new ArgumentException("A requirement is null.", nameof(requirements));
+            try
+            {
+                requirement.Validate(baseTable.Metadata);
+            }
+            catch (CommitFailedException e)
+            {
+                throw new ArgumentException(
+                    $"A requirement does not hold for the base table, so it was not decided from it: {e.Message}",
+                    nameof(requirements), e);
+            }
+        }
+        return CommitTableCoreAsync(baseTable, newMetadata, requirements, ct);
+    }
+
+    private async Task<Table> CommitTableCoreAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> extraRequirements, CancellationToken ct)
     {
         if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));
         if (newMetadata is null) throw new ArgumentNullException(nameof(newMetadata));
@@ -412,6 +447,14 @@ public sealed class RestCatalog : ICatalog, IDisposable
         var commit = TableCommit.Diff(baseTable.Metadata, newMetadata);
         if (commit.Updates.Count == 0)
             return baseTable;
+        if (extraRequirements.Count > 0)
+        {
+            var requirements = commit.Requirements.ToList();
+            foreach (var requirement in extraRequirements)
+                if (!requirements.Contains(requirement))
+                    requirements.Add(requirement);
+            commit = commit with { Requirements = requirements };
+        }
         Require(UpdateTableEndpoint);
 
         var body = JsonNode.Parse(IcebergJsonSerializer.Serialize(commit))!;

@@ -169,7 +169,10 @@ public sealed class ExpireSnapshots
     /// <summary>
     /// <para>Expires the table's snapshots and commits the change, then deletes the files no kept snapshot reaches (see
     /// <see cref="PlanAsync"/>). When another writer commits first, the expiration is planned again from the newer
-    /// metadata and retried, up to the table's <c>commit.retry.*</c> limits, as Iceberg Java's is.</para>
+    /// metadata and retried, up to the table's <c>commit.retry.*</c> limits, as Iceberg Java's is. Over a catalog
+    /// that applies the commit as updates (REST), the commit also requires every ref the attempt was planned from to be
+    /// unchanged, which Java's does not: a rollback onto an expiring snapshot that lands after the plan fails the commit
+    /// rather than losing the ref. A ref created under a new name since the plan cannot be required absent.</para>
     /// <para>Nothing is deleted before the commit lands. A file that cannot be deleted after it has landed is reported in
     /// <see cref="ExpireResult.FailedDeletes"/>, not thrown: the expiration has happened, and orphan-file removal can
     /// collect the file later. When nothing expires, nothing is committed.</para>
@@ -183,7 +186,7 @@ public sealed class ExpireSnapshots
         return CommitCoreAsync(
             _resolver,
             token => catalog.LoadTableAsync(identifier, token),
-            (update, token) => catalog.CommitWithRetryAsync(identifier, update, options, token),
+            (update, token) => catalog.CommitWithRequirementsRetryAsync(identifier, update, options, token),
             ct);
     }
 
@@ -198,14 +201,14 @@ public sealed class ExpireSnapshots
         return CommitCoreAsync(
             _resolver ?? tables.Resolver,
             token => tables.LoadTableAsync(location, token),
-            (update, token) => tables.CommitWithRetryAsync(location, update, options, token),
+            (update, token) => tables.CommitWithRequirementsRetryAsync(location, update, options, token),
             ct);
     }
 
     internal async Task<ExpireResult> CommitCoreAsync(
         StorageResolver? resolver,
         Func<CancellationToken, Task<Table>> load,
-        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, CancellationToken, Task<Table>> commit,
+        Func<Func<TableMetadata, CancellationToken, ValueTask<PendingCommit>>, CancellationToken, Task<Table>> commit,
         CancellationToken ct)
     {
         var table = await load(ct).ConfigureAwait(false);
@@ -238,7 +241,7 @@ public sealed class ExpireSnapshots
                     plan = await PlanCoreAsync(current, fs, token).ConfigureAwait(false);
                     if (!plan.Changed)
                         throw new NothingToCommitException();
-                    return plan.Metadata;
+                    return new PendingCommit(plan.Metadata, RefsDecidedFrom(current));
                 },
                 ct).ConfigureAwait(false);
         }
@@ -247,8 +250,9 @@ public sealed class ExpireSnapshots
             return new ExpireResult(await load(ct).ConfigureAwait(false), [], [], [], []);
         }
 
-        // A catalog that applies the removal as updates (REST) checks only the table's UUID, so the committed table
-        // can hold a snapshot another writer added that this plan never saw. Whatever such a snapshot reaches stays,
+        // A catalog that applies the removal as updates (REST) checks the table's UUID and its refs (RefsDecidedFrom),
+        // not that nothing else changed, so the committed table can hold a snapshot another writer added that this plan
+        // never saw (one no ref points at, or one on a ref created since). Whatever such a snapshot reaches stays,
         // and so does every statistics file the committed table names: a commit that changes only metadata can give a
         // kept snapshot the statistics file of an expired one, with no new snapshot to show for it.
         var committedStatistics = new HashSet<string>(
@@ -282,6 +286,27 @@ public sealed class ExpireSnapshots
         {
             UnreadFiles = plan.UnreadFiles,
         };
+    }
+
+    /// <summary>
+    /// <para>The refs retention was decided from, as requirements: each ref of <paramref name="metadata"/> at its
+    /// snapshot, and <c>main</c> (at the current snapshot a v1 table without refs implies, or absent).</para>
+    /// <para>A catalog that applies the removal as updates (REST) otherwise checks only the table's UUID, as Iceberg
+    /// Java's requirements for it are. A ref moved onto an expiring snapshot after the plan (a rollback) would then have
+    /// its snapshot removed, and Java's metadata builder drops the ref left dangling, so <c>main</c> could be lost; a
+    /// ref the plan dropped as aged out could have been refreshed. Asserting every ref makes such a commit fail and the
+    /// expiration replan. A ref created under a new name after the plan cannot be named in advance, and is not
+    /// covered.</para>
+    /// </summary>
+    internal static IReadOnlyList<TableRequirement> RefsDecidedFrom(TableMetadata metadata)
+    {
+        var requirements = new List<TableRequirement>();
+        if (!metadata.Refs.ContainsKey(SnapshotRefs.MainBranch))
+            requirements.Add(new TableRequirement.AssertRefSnapshotId(
+                SnapshotRefs.MainBranch, TableRequirement.FindRef(metadata, SnapshotRefs.MainBranch)?.SnapshotId));
+        foreach (var r in metadata.Refs.OrderBy(r => r.Key, StringComparer.Ordinal))
+            requirements.Add(new TableRequirement.AssertRefSnapshotId(r.Key, r.Value.SnapshotId));
+        return requirements;
     }
 
     /// <summary>Ends a commit attempt that planned no change, before anything is committed.</summary>

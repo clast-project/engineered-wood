@@ -330,12 +330,24 @@ public class SnapshotProducerTests : IDisposable
 
         public override async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
         {
+            await RaceOnceAsync();
+            return await Inner.CommitTableAsync(baseTable, newMetadata, ct);
+        }
+
+        public override async Task<Table> CommitTableAsync(
+            Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements, CancellationToken ct = default)
+        {
+            await RaceOnceAsync();
+            return await Inner.CommitTableAsync(baseTable, newMetadata, requirements, ct);
+        }
+
+        private async Task RaceOnceAsync()
+        {
             if (!_raced)
             {
                 _raced = true;
                 await rival(Inner);
             }
-            return await Inner.CommitTableAsync(baseTable, newMetadata, ct);
         }
     }
 }

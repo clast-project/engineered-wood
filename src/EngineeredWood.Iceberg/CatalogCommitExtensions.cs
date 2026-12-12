@@ -86,14 +86,51 @@ public static class CatalogCommitExtensions
     }
 
     /// <summary>
+    /// <see cref="CommitWithRetryAsync"/> for an operation that also names what its change was decided from: each
+    /// attempt's <paramref name="update"/> gives the requirements its commit carries
+    /// (<see cref="ICatalog.CommitTableAsync(Table, TableMetadata, IReadOnlyList{TableRequirement}, CancellationToken)"/>).
+    /// </summary>
+    internal static Task<Table> CommitWithRequirementsRetryAsync(
+        this ICatalog catalog,
+        TableIdentifier identifier,
+        Func<TableMetadata, CancellationToken, ValueTask<PendingCommit>> update,
+        CommitRetryOptions? options,
+        CancellationToken ct)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        if (update is null) throw new ArgumentNullException(nameof(update));
+        return CommitWithRetryCoreAsync(
+            identifier,
+            token => catalog.LoadTableAsync(identifier, token),
+            (table, pending, token) => pending.Requirements.Count == 0
+                ? catalog.CommitTableAsync(table, pending.Metadata, token)
+                : catalog.CommitTableAsync(table, pending.Metadata, pending.Requirements, token),
+            update, options, ct);
+    }
+
+    /// <summary>
     /// The retry loop of <see cref="CommitWithRetryAsync"/>,
     /// over any way of loading and committing one table (a catalog, or <see cref="FileSystemTables"/>).
     /// </summary>
-    internal static async Task<Table> CommitWithRetryCoreAsync(
+    internal static Task<Table> CommitWithRetryCoreAsync(
         TableIdentifier identifier,
         Func<CancellationToken, Task<Table>> load,
         Func<Table, TableMetadata, CancellationToken, Task<Table>> commit,
         Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>> update,
+        CommitRetryOptions? options,
+        CancellationToken ct) =>
+        CommitWithRetryCoreAsync(
+            identifier, load,
+            (table, pending, token) => commit(table, pending.Metadata, token),
+            async (metadata, token) => new PendingCommit(await update(metadata, token).ConfigureAwait(false), []),
+            options, ct);
+
+    /// <summary>The retry loop, for changes that carry requirements.</summary>
+    internal static async Task<Table> CommitWithRetryCoreAsync(
+        TableIdentifier identifier,
+        Func<CancellationToken, Task<Table>> load,
+        Func<Table, PendingCommit, CancellationToken, Task<Table>> commit,
+        Func<TableMetadata, CancellationToken, ValueTask<PendingCommit>> update,
         CommitRetryOptions? options,
         CancellationToken ct)
     {
@@ -114,10 +151,10 @@ public static class CatalogCommitExtensions
                     $"{identifier} was dropped and re-created (table {tableUuid} is now {table.Metadata.TableUuid}) " +
                     "while the commit was being retried; the change was not applied to the new table.");
 
-            var newMetadata = await update(table.Metadata, ct).ConfigureAwait(false);
+            var pending = await update(table.Metadata, ct).ConfigureAwait(false);
             try
             {
-                return await commit(table, newMetadata, ct).ConfigureAwait(false);
+                return await commit(table, pending, ct).ConfigureAwait(false);
             }
             catch (CommitFailedException)
             {
@@ -144,3 +181,6 @@ public static class CatalogCommitExtensions
         }
     }
 }
+
+/// <summary>One attempt's change: the metadata to commit, and what must still hold of the table for it to be written.</summary>
+internal sealed record PendingCommit(TableMetadata Metadata, IReadOnlyList<TableRequirement> Requirements);

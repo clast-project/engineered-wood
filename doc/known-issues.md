@@ -1441,6 +1441,22 @@ unreadable. Gaps:
   filter would have matched. There is no isolation-level choice.
 - Manifests and manifest lists written by an abandoned attempt are left
   behind; there is no orphan-file removal.
+- Over REST, a commit carries the requirements Iceberg Java derives from its
+  updates, and an operation can add its own
+  (`CommitTableAsync(baseTable, newMetadata, requirements)`). A snapshot
+  expiration asserts every ref it was planned from, and `main` even when it
+  is absent (#1161). So a rollback, a refresh of an aged-out ref, or an
+  append that lands after the plan fails the commit, and the expiration
+  replans. Java derives only `assert-table-uuid` for an expiration, and
+  Java's server drops a ref left dangling by a removed snapshot. So without
+  the asserts, a rollback onto an expiring snapshot would lose `main`. A
+  ref created under a **new** name on an expiring snapshot after the plan
+  is not caught: a requirement can't name a ref that did not exist yet, and
+  REST has no requirement that no other refs exist. The server then drops
+  that ref with the snapshot, and the committed metadata doesn't show that
+  it ever existed. `FileSystemCatalog`, `InMemoryCatalog` and
+  `FileSystemTables` replace the whole metadata against the base version,
+  so they refuse any concurrent commit and have no such gap.
 - A commit is checked against the base's metadata version and table UUID.
   A drop and re-create that lands between that check and the
   create-if-absent is not detected.

@@ -173,7 +173,7 @@ public class RestCatalogTests
         Assert.Equal("no warehouse w", e.Message);
     }
 
-    /// <summary>As <see cref="ICatalog.CommitTableAsync"/> says, and as the other catalogs refuse it: a base this
+    /// <summary>As <see cref="ICatalog.CommitTableAsync(Table, TableMetadata, CancellationToken)"/> says, and as the other catalogs refuse it: a base this
     /// catalog did not return, built by hand or loaded elsewhere, is refused before anything is sent.</summary>
     [Fact]
     public async Task ACommitOnABaseFromElsewhere_IsRefused()
@@ -216,6 +216,39 @@ public class RestCatalogTests
         var table = await catalog.LoadTableAsync(Id);
 
         Assert.Same(table, await catalog.CommitTableAsync(table, table.Metadata));
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
+    }
+
+    /// <summary>An operation's own requirements follow those <see cref="TableCommit.Diff"/> derives, without
+    /// repeating one of them (#1161).</summary>
+    [Fact]
+    public async Task ACommitsOwnRequirements_AreSentAfterDiffs()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+
+        await catalog.CommitTableAsync(table, WithProperty(table.Metadata),
+            [new TableRequirement.AssertRefSnapshotId("main", null), new TableRequirement.AssertTableUuid(table.Metadata.TableUuid)]);
+
+        var body = JsonNode.Parse(handler.Requests.Single(r => r.Method == "POST").Body!)!;
+        var requirements = body["requirements"]!.AsArray();
+        Assert.Equal(["assert-table-uuid", "assert-ref-snapshot-id"], requirements.Select(r => (string)r!["type"]!));
+        Assert.Equal("main", (string)requirements[1]!["ref"]!);
+        Assert.Null(requirements[1]!["snapshot-id"]);
+    }
+
+    /// <summary>A requirement that does not hold for the base was not decided from it: a misuse, refused before
+    /// anything is sent.</summary>
+    [Fact]
+    public async Task ARequirementTheBaseDoesNotMeet_IsRefused()
+    {
+        var handler = new Handler();
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => catalog.CommitTableAsync(table, WithProperty(table.Metadata),
+            [new TableRequirement.AssertRefSnapshotId("main", 5)]));
         Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
     }
 
