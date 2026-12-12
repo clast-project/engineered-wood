@@ -195,6 +195,65 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.Single((await new TableScan(after, Resolver).UseRef("b").PlanFilesAsync()).Tasks);
     }
 
+    [Fact]
+    public async Task ATag_IsRefusedBeforeAnythingIsWritten()
+    {
+        await CreateAsync(2, files: 5);
+        var md = await MetadataAsync();
+        await _catalog.CommitTableAsync(await _catalog.LoadTableAsync(_id),
+            SnapshotRefs.SetTag(md, "t", md.CurrentSnapshotId!.Value));
+        bool wrote = false;
+        var rewrite = new RewriteDataFiles(Resolver);
+        rewrite.AfterGroupWritten = (_, _) => { wrote = true; return Task.CompletedTask; };
+
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => rewrite.ToBranch("t").ExecuteAsync(_catalog, _id));
+
+        Assert.Equal("Cannot commit to 't': it is a tag, not a branch.", e.Message);
+        Assert.False(wrote);
+        Assert.Empty(await UnreferencedDataFilesAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommitRefusedAsItIsBuilt_DeletesTheFilesWritten(bool partialProgress)
+    {
+        await CreateAsync(2, files: 10, partitions: 2);
+        var rewrite = new RewriteDataFiles(Resolver).SnapshotProperty("operation", "x");
+        if (partialProgress)
+            rewrite.PartialProgress(maxCommits: 2, maxFailedCommits: 2);
+
+        if (partialProgress)
+            Assert.Equal(2, (await rewrite.ExecuteAsync(_catalog, _id)).RewriteFailures.Count);
+        else
+            await Assert.ThrowsAnyAsync<ArgumentException>(() => rewrite.ExecuteAsync(_catalog, _id));
+
+        Assert.Empty(await UnreferencedDataFilesAsync());
+    }
+
+    [Fact]
+    public async Task PartialProgress_Canceled_DeletesTheGroupsNotYetCommitted()
+    {
+        // Four groups, two per commit: the first is written and waits for its batch when the second cancels the run.
+        await CreateAsync(3, files: 20, partitions: 4);
+        var before = await MetadataAsync();
+        using var cts = new CancellationTokenSource();
+        int written = 0;
+        var rewrite = new RewriteDataFiles(Resolver).PartialProgress(maxCommits: 2);
+        rewrite.AfterGroupWritten = (_, _) =>
+        {
+            if (++written == 2)
+                cts.Cancel();
+            cts.Token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rewrite.ExecuteAsync(_catalog, _id, cancellationToken: cts.Token));
+
+        Assert.Equal(before.Snapshots.Count, (await MetadataAsync()).Snapshots.Count);
+        Assert.Empty(await UnreferencedDataFilesAsync());
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]

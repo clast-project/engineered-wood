@@ -46,6 +46,7 @@ public sealed class RewriteFiles : SnapshotProducer
     private readonly List<DataFile> _removed = [];
     private readonly RewriteValidation _validation = new();
     private long? _newDataSequenceNumber;
+    private readonly HashSet<DataFile> _ownDataSequenceNumber = new(ReferenceEquality.Instance);
 
     /// <summary>Creates a rewrite that reads and writes manifests through <paramref name="resolver"/>.</summary>
     public RewriteFiles(StorageResolver resolver) : base(resolver) { }
@@ -124,6 +125,7 @@ public sealed class RewriteFiles : SnapshotProducer
         ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AddFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
+        _ownDataSequenceNumber.Add(file);
         return this;
     }
 
@@ -131,7 +133,8 @@ public sealed class RewriteFiles : SnapshotProducer
     /// Gives every data file the rewrite adds data sequence number <paramref name="dataSequenceNumber"/>, as Iceberg
     /// Java's <c>RewriteFiles.dataSequenceNumber</c> does: a compaction passes the sequence number of the snapshot it
     /// read, so delete files committed since still apply to the rows it moved. A file given its own with
-    /// <see cref="AddFile(DataFile, long)"/> keeps that one.
+    /// <see cref="AddFile(DataFile, long)"/> keeps that one. Called again, the last value wins for every other data
+    /// file, added before or after, as in Java 1.12 (which keeps one value for all of them).
     /// </summary>
     /// <remarks>As in Java, the conflict check then allows equality deletes committed since
     /// <see cref="ValidateFromSnapshot"/>, which still apply to the new files, and refuses only a new position delete or
@@ -147,7 +150,7 @@ public sealed class RewriteFiles : SnapshotProducer
         _newDataSequenceNumber = dataSequenceNumber;
         _validation.IgnoreEqualityDeletes = true;
         foreach (var file in _added)
-            if (!HasDataSequenceNumber(file))
+            if (!_ownDataSequenceNumber.Contains(file))
                 SetDataSequenceNumber(file, dataSequenceNumber);
         return this;
     }

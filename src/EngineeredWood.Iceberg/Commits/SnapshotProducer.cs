@@ -282,9 +282,6 @@ public abstract partial class SnapshotProducer
                 "files from before sequence numbers, which conflict checks do not read.");
     }
 
-    /// <summary>Whether <paramref name="file"/> was given a data sequence number of its own.</summary>
-    private protected bool HasDataSequenceNumber(DataFile file) => _dataSequenceNumbers.ContainsKey(file);
-
     /// <summary>The data sequence number given to <paramref name="file"/>, or null when it takes the snapshot's.</summary>
     private long? DataSequenceNumberOf(DataFile file) =>
         _dataSequenceNumbers.TryGetValue(file, out long value) ? value : null;
@@ -1186,7 +1183,7 @@ public abstract partial class SnapshotProducer
     private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);
 
     /// <summary>Compares files by reference: a data sequence number is given to the file added, not to an equal one.</summary>
-    private sealed class ReferenceEquality : IEqualityComparer<DataFile>
+    private protected sealed class ReferenceEquality : IEqualityComparer<DataFile>
     {
         public static readonly ReferenceEquality Instance = new();
 

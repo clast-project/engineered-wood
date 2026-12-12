@@ -190,6 +190,10 @@ public sealed class RewriteDataFiles
         string branch = _branch ?? SnapshotRefs.MainBranch;
         if (!metadata.Refs.TryGetValue(branch, out var head))
             throw new ArgumentException($"Cannot rewrite data files for branch {branch}: branch does not exist");
+        // Refused here, before any file is written. Java plans and writes, and its commit then refuses the tag
+        // without deleting what it wrote.
+        if (head.Type != SnapshotRefType.Branch)
+            throw new ArgumentException($"Cannot commit to '{branch}': it is a tag, not a branch.");
 
         var scan = new TableScan(metadata, _resolver).UseRef(branch).Filter(_filter);
         var plan = await scan.PlanFilesAsync(cancellationToken).ConfigureAwait(false);
@@ -336,7 +340,16 @@ public sealed class RewriteDataFiles
 
             async Task CommitAsync(List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> batch, CancellationToken token)
             {
-                await committer.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    await committer.WaitAsync(token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Canceled before its commit began: nothing can reference these files.
+                    await DeleteAsync(batch.SelectMany(w => w.Files)).ConfigureAwait(false);
+                    throw;
+                }
                 try
                 {
                     batches++;
@@ -363,36 +376,61 @@ public sealed class RewriteDataFiles
                 }
             }
 
-            await ForEachGroupAsync(stopOnFailure: false, async (group, token) =>
+            async Task DeletePendingAsync()
             {
-                IReadOnlyList<DataFile> files;
-                try
-                {
-                    files = await WriteGroupAsync(group, token).ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    lock (gate)
-                        failures.Add(new FileGroupFailureResult(group.Info, group.Tasks.Count, e));
-                    return;
-                }
-
-                List<(RewriteFileGroup, IReadOnlyList<DataFile>)>? batch = null;
+                List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> left;
                 lock (gate)
                 {
-                    pending.Add((group, files));
-                    if (pending.Count >= groupsPerCommit)
-                    {
-                        batch = [.. pending];
-                        pending.Clear();
-                    }
+                    left = [.. pending];
+                    pending.Clear();
                 }
-                if (batch is not null)
-                    await CommitAsync(batch, token).ConfigureAwait(false);
-            }, ct).ConfigureAwait(false);
+                await DeleteAsync(left.SelectMany(w => w.Files)).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await ForEachGroupAsync(stopOnFailure: false, async (group, token) =>
+                {
+                    IReadOnlyList<DataFile> files;
+                    try
+                    {
+                        files = await WriteGroupAsync(group, token).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        lock (gate)
+                            failures.Add(new FileGroupFailureResult(group.Info, group.Tasks.Count, e));
+                        return;
+                    }
+
+                    List<(RewriteFileGroup, IReadOnlyList<DataFile>)>? batch = null;
+                    lock (gate)
+                    {
+                        pending.Add((group, files));
+                        if (pending.Count >= groupsPerCommit)
+                        {
+                            batch = [.. pending];
+                            pending.Clear();
+                        }
+                    }
+                    if (batch is not null)
+                        await CommitAsync(batch, token).ConfigureAwait(false);
+                }, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Canceled: groups written but not yet in a batch were never committed. A batch whose commit had begun
+                // keeps its files, as its outcome is unknown.
+                await DeletePendingAsync().ConfigureAwait(false);
+                throw;
+            }
 
             if (pending.Count > 0)
-                await CommitAsync(pending, ct).ConfigureAwait(false);
+            {
+                List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> rest = [.. pending];
+                pending.Clear();
+                await CommitAsync(rest, ct).ConfigureAwait(false);
+            }
 
             int failed = commitErrors.Count;
             if (failed > maxFailedCommits)
@@ -491,9 +529,19 @@ public sealed class RewriteDataFiles
         private async Task<(Table Table, long SnapshotId)> CommitOrCleanAsync(
             IReadOnlyList<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> groups, CancellationToken ct)
         {
-            var rewrite = NewCommit(
-                _owner._resolver, _metadata, _plan.StartingSnapshotId!.Value, _owner._useStartingSequenceNumber,
-                _owner._branch, _owner._properties, groups);
+            RewriteFiles rewrite;
+            try
+            {
+                rewrite = NewCommit(
+                    _owner._resolver, _metadata, _plan.StartingSnapshotId!.Value, _owner._useStartingSequenceNumber,
+                    _owner._branch, _owner._properties, groups);
+            }
+            catch
+            {
+                // Refused before any catalog call (a reserved snapshot property, say): nothing can reference the files.
+                await DeleteAsync(groups.SelectMany(g => g.Files)).ConfigureAwait(false);
+                throw;
+            }
             try
             {
                 var table = await rewrite.CommitAsync(_catalog, _identifier, _retry, ct).ConfigureAwait(false);
