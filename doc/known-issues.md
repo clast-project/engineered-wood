@@ -1032,7 +1032,8 @@ manifest EW rewrote. Remaining gaps:
       it deletes a Puffin file that still holds a kept snapshot's live deletion vector. This happens when a DV is
       replaced but another DV in the same file is not: Spark writes a task's DVs to one Puffin file. The oracle's
       `shared-puffin-kept` vector records it as `deletedButLive`. EW keeps the file, as Java's own reachable cleanup
-      (explicit ids) does.
+      (explicit ids) does. Fixed upstream by apache/iceberg#18408 and backported to 1.12.x by apache/iceberg#18944.
+      Neither is in a release yet (1.12.0 is the newest); regenerate the vectors once 1.12.1 ships.
     - Not ported: `deleteWith`, `executeDeleteWith` and `planWith`.
   - **Orphan-file removal follows Java 1.12's `DeleteOrphanFiles` action, with stricter safety rules (#1159).**
     `DeleteOrphanFiles` has `PlanAsync` (a dry run) and `ExecuteAsync`.
