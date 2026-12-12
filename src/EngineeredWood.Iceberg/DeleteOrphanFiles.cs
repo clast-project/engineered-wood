@@ -46,7 +46,7 @@ public enum PrefixMismatchMode
 /// <item>A file whose modification time the store does not report is kept.</item>
 /// <item>A delete that fails is reported in <see cref="OrphanFilesResult.FailedDeletes"/>, not swallowed.</item>
 /// </list>
-/// <para>A table whose <c>gc.enabled</c> is <c>false</c> is refused, as Java refuses it: its files may be another
+/// <para>A table whose <c>gc.enabled</c> is set but not <c>true</c> is refused, as Java refuses it: its files may be another
 /// table's.</para>
 /// </summary>
 public sealed class DeleteOrphanFiles
@@ -148,7 +148,7 @@ public sealed class DeleteOrphanFiles
     }
 
     /// <summary>Finds the table's orphan files and deletes nothing.</summary>
-    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>; a prefix mismatch under
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is set but not <c>true</c>; a prefix mismatch under
     /// <see cref="PrefixMismatchMode.Error"/>; or a file the table references is not an absolute location.</exception>
     /// <exception cref="ArgumentException">The cutoff is less than a day ago, or the location is not under the
     /// table's.</exception>

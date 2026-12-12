@@ -42,7 +42,7 @@ public enum ExpireCleanupLevel
 /// </list>
 /// <para>Every other snapshot expires, and so does each one <see cref="ExpireSnapshotId"/> names, whatever the rules
 /// above say, unless a kept ref points at it. With no calls at all the table's defaults still apply.</para>
-/// <para>A table whose <c>gc.enabled</c> is <c>false</c> is refused: its files may be another table's.</para>
+/// <para>A table whose <c>gc.enabled</c> is set but not <c>true</c> is refused: its files may be another table's.</para>
 /// <para>Deliberately stricter than Java: files outside the table's location are never deleted, file references are
 /// compared as locations (not strings), a statistics file a kept snapshot still reaches as a deletion vector's Puffin
 /// file is kept, and a kept snapshot's manifest list that cannot be read, or a kept manifest that cannot be read when
@@ -154,7 +154,7 @@ public sealed class ExpireSnapshots
     /// <para>Without a resolver no manifest is read: the plan lists only the expired manifest lists, and
     /// <see cref="CleanExpiredMetadata"/> keeps every partition spec.</para>
     /// </summary>
-    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>.</exception>
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is set but not <c>true</c>.</exception>
     /// <exception cref="ArgumentException">A snapshot given to <see cref="ExpireSnapshotId"/> is the snapshot of a kept
     /// branch or tag.</exception>
     public async ValueTask<ExpirePlan> PlanAsync(
@@ -174,7 +174,7 @@ public sealed class ExpireSnapshots
     /// <see cref="ExpireResult.FailedDeletes"/>, not thrown: the expiration has happened, and orphan-file removal can
     /// collect the file later. When nothing expires, nothing is committed.</para>
     /// </summary>
-    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>, or there is no resolver
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is set but not <c>true</c>, or there is no resolver
     /// to read the table's files with.</exception>
     public Task<ExpireResult> CommitAsync(
         ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? options = null, CancellationToken ct = default)
@@ -669,12 +669,13 @@ public sealed class ExpireSnapshots
         bool expiredIds(long id) => !keptIds.Contains(id);
     }
 
-    /// <summary>Refuses a table whose <c>gc.enabled</c> is <c>false</c>, as Iceberg Java's expiry and orphan removal
-    /// do.</summary>
+    /// <summary>Refuses a table whose <c>gc.enabled</c> is set to anything but <c>true</c> (in any case, untrimmed), as
+    /// Iceberg Java's expiry and orphan removal do: its <c>PropertyUtil.propertyAsBoolean</c> is
+    /// <c>Boolean.parseBoolean</c>, so a value such as <c>no</c> or <c>" true "</c> disables GC.</summary>
     internal static void ThrowIfGcDisabled(TableMetadata metadata, string what)
     {
         if (metadata.Properties.TryGetValue(GcEnabledProperty, out string? gc)
-            && string.Equals(gc.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(gc, "true", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"{what}: GC is disabled (deleting files may corrupt other tables)");
     }
 

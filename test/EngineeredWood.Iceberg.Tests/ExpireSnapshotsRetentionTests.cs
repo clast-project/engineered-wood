@@ -191,13 +191,32 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         Assert.StartsWith("Number of snapshots to retain must be at least 1, cannot be: 0", ex.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task ATableWithGcDisabled_IsRefused_EvenWithoutCleanup()
+    /// <summary>
+    /// gc.enabled is read as Java's Boolean.parseBoolean: only "true", in any case and untrimmed, enables GC. Any other
+    /// value refuses the expiration.
+    /// </summary>
+    [Theory]
+    [InlineData("false")]
+    [InlineData("FALSE")]
+    [InlineData("no")]
+    [InlineData(" true ")]
+    [InlineData("")]
+    public async Task ATableWithGcDisabled_IsRefused_EvenWithoutCleanup(string value)
     {
-        var md = Table([Snap(1, null, 10), Snap(2, 1, 0)], properties: new() { ["gc.enabled"] = "false" });
+        var md = Table([Snap(1, null, 10), Snap(2, 1, 0)], properties: new() { ["gc.enabled"] = value });
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await new ExpireSnapshots().CleanupLevel(ExpireCleanupLevel.None).PlanAsync(md));
         Assert.Equal("Cannot expire snapshots: GC is disabled (deleting files may corrupt other tables)", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("TRUE")]
+    public async Task ATableWithGcEnabled_Expires(string value)
+    {
+        var md = Table([Snap(1, null, 10), Snap(2, 1, 0)], properties: new() { ["gc.enabled"] = value });
+        var plan = await new ExpireSnapshots().ExpireSnapshotId(1).CleanupLevel(ExpireCleanupLevel.None).PlanAsync(md);
+        Assert.Equal([1L], plan.ExpiredSnapshotIds);
     }
 
     [Fact]

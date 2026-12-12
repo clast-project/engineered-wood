@@ -1018,7 +1018,8 @@ manifest EW rewrote. Remaining gaps:
       `PropertyUtil` throws.
     - **Unreferenced snapshots** are kept by the default cutoff alone.
     - **Explicit ids.** `ExpireSnapshotId` wins over the age and count rules, unless a kept ref points at the snapshot.
-    - **`gc.enabled=false`** refuses the expiration.
+    - **`gc.enabled`** set to anything but `true` (Java's `Boolean.parseBoolean`: any case, untrimmed) refuses the
+      expiration.
 
     `CommitAsync` retries per `commit.retry.*`, and deletes only after the commit has landed. A failed delete is
     reported in `FailedDeletes`, not thrown. `ApplyAsync`, which deleted before the caller committed, is gone.
@@ -1053,7 +1054,7 @@ manifest EW rewrote. Remaining gaps:
     - **Matching schemes and authorities.** `s3a` and `s3n` count as `s3`, and `EqualSchemes` / `EqualAuthorities`
       add more. A reference with no scheme, or no authority, matches any listed one (`/warehouse/t/...`,
       `hdfs:/warehouse/...`). A prefix mismatch fails the removal unless `PrefixMismatch` is `Ignore` or `Delete`.
-    - **`gc.enabled=false`** is refused.
+    - **`gc.enabled`** set to anything but `true` (any case, untrimmed) is refused.
 
     Beyond Java:
     - A cutoff less than a day ago is refused unless `AllowCutoffUnderOneDay()` is called.
