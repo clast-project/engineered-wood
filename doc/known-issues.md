@@ -1070,6 +1070,37 @@ manifest EW rewrote. Remaining gaps:
     As in Java, a commit that lands after the second load and references a file already older than the cutoff (one
     registered in place, not newly written) can still lose that file: the stores offer no delete conditional on the
     table's state. Don't register existing files under the table's location while orphan removal runs.
+  - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack strategy (#1163).**
+    `RewriteDataFiles` (in `EngineeredWood.Iceberg.Table`) has `PlanAsync` (a dry run) and `ExecuteAsync`. The
+    oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit.
+
+    As in Java:
+    - **Options and defaults.** These match Java's: target, min and max file size; min-input-files; rewrite-all;
+      max file-group size and input files; delete-file and delete-ratio thresholds; max-files-to-rewrite; output
+      spec; job order; use-starting-sequence-number; partial progress with max-commits and max-failed-commits.
+      Option errors use Java's messages.
+    - **Which files and groups.** File selection, grouping by partition, packing, the group filter and output file
+      sizing are Java's. A file of an older spec joins one group with the others, written under the current spec.
+    - **The commit.** One `replace` snapshot per commit, validated from the planned snapshot at its sequence number.
+      A position delete or deletion vector committed meanwhile for an input file refuses it; an append or an equality
+      delete does not. The deletion vectors of rewritten files are removed. Position-delete files and equality-delete
+      files stay, as in Java, though they may apply to no file now.
+    - **Row lineage.** In v3 the new files store each row's `_row_id` and `_last_updated_sequence_number`, and take a
+      new row-id range, as Spark's rewrite does.
+    - **Cleanup.** A group whose write or commit fails has its new files deleted, unless the commit's outcome is
+      unknown.
+
+    Where EW differs from Java:
+    - Groups run one at a time by default (`MaxConcurrentFileGroupRewrites`; Java's default is 5).
+    - Groups come in a stable order: partitions in scan order, not Java's hash order.
+    - With partial progress, failed commits are counted against the commits actually attempted. Java counts
+      `min(groups, max-commits) - succeeded`, which can count a commit that never existed.
+    - When every group fails under partial progress, the result reports the failures rather than throwing.
+    - A failure without partial progress rethrows the original exception; Java wraps it.
+    - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.
+    - A removed file the table no longer holds fails with EW's `Cannot remove files the table does not contain`
+      message, not Java's `Missing required files to delete`.
+    - Not yet ported: `remove-dangling-deletes` (#1164), and the sort and z-order strategies (#1163's later PRs).
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**
@@ -1418,7 +1449,7 @@ from Delta.
 reorder, nested add, `FIRST`/`AFTER`, or required-making change
 (`requireColumn`), and sets defaults on top-level columns only.
 
-**Views, materialized views, manifest compaction.** Not implemented.
+**Views, materialized views.** Not implemented.
 
 **Table encryption.** Not implemented. A table with `encryption-keys`, a
 snapshot with `key-id`, a manifest or data file with `key_metadata` are

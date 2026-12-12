@@ -192,7 +192,7 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.Equal(main, after.CurrentSnapshotId);
         Assert.Equal(result.SnapshotIds.Single(), after.Refs["b"].SnapshotId);
         Assert.Equal(5, await DataFileCountAsync(after));
-        Assert.Equal(1, (await new TableScan(after, Resolver).UseRef("b").PlanFilesAsync()).Tasks.Count);
+        Assert.Single((await new TableScan(after, Resolver).UseRef("b").PlanFilesAsync()).Tasks);
     }
 
     [Theory]

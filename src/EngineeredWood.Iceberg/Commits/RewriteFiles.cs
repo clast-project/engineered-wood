@@ -17,7 +17,9 @@ namespace EngineeredWood.Iceberg;
 /// replaces its manifest entry (and its metrics). As in Java, the change must delete at least one data file, and the
 /// commit is refused if a delete file another writer added since <see cref="ValidateFromSnapshot"/> (by default, at any
 /// time) applies to a file it deletes: those rows would come back in the files that replace it. The new files take the
-/// snapshot's sequence number.</para>
+/// snapshot's sequence number, or the one <see cref="DataSequenceNumber"/> gives them, in which case an equality delete
+/// committed since still applies to them and does not refuse the commit. A rewrite that adds more data rows than it
+/// removes is refused, as Java's <c>Invalid REPLACE operation</c> check refuses it.</para>
 ///
 /// <para>Delete files can be rewritten too, as in Java: position deletes merged into a deletion vector, or a data file's
 /// deletion vector listed again with the file. The delete files a rewrite adds must delete exactly the rows of those it
