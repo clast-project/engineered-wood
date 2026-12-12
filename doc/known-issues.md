@@ -1244,16 +1244,30 @@ manifest EW rewrote. Remaining gaps:
   default at the first attempt. A new file's spec must still be in the table,
   and its partition tuple must fit that spec. This is checked when the file is
   added to a bound change, or else before the first attempt writes anything.
-- **Manifest order follows Java; manifests are never merged.** A fast append
-  (`AppendFiles`) lists its new manifests by ascending spec id, then the base
-  manifests. `OverwriteFiles` and `RowDelta` list data manifests before delete
-  manifests, new ones first. Each kind is grouped by descending spec id unless
-  `commit.manifest-merge.enabled` is `false`, as Java's `ManifestMergeManager`
-  groups them. In v3 the order decides which manifest gets which row ids.
-  Java's merge manager also combines small manifests into one, once a spec has
-  `commit.manifest.min-count-to-merge` (100) of them. EW never does, so a table
-  EW appends to often keeps one manifest per commit until `RewriteManifests`
-  regroups them.
+- **Manifests are listed and merged as Java does, but a plain append does not
+  merge (#1156).** A fast append (`AppendFiles`) lists its new manifests by
+  ascending spec id, then the base manifests. The merging changes are
+  `OverwriteFiles`, `RowDelta`, `RewriteFiles`, `DeleteFiles` and an append
+  made with `MergeManifests()`. They list data manifests before delete
+  manifests, new ones first. Unless `commit.manifest-merge.enabled` is
+  `false`, they also group each kind by descending spec id and merge small
+  manifests, as Java's `ManifestMergeManager` does. Each spec's manifests are
+  packed into bins of `commit.manifest.target-size-bytes`. A bin is merged
+  once it holds two manifests, except the bin with the commit's newest
+  manifest, which waits for `commit.manifest.min-count-to-merge` (100). In v3
+  the order decides which manifest gets which row ids. The gaps:
+  - `AppendFiles` is Java's fast append (`newFastAppend()`) unless it is given
+    `MergeManifests()`; Java's `Table.newAppend()`, which Spark uses, merges.
+    So a table EW appends to often keeps one manifest per commit until an
+    append opts in or `RewriteManifests` regroups them.
+  - Bins are packed by manifest length in bytes. For the same entries, EW's
+    manifests are not the same length as Java's. So when manifests are near
+    the target, the bins, and so which manifests merge, can differ from Java's.
+  - A bin with a base manifest that holds fields EW does not model is left
+    unmerged, where Java merges it: merging would drop those fields.
+  - A merged manifest from an attempt that lost a race is left behind, like
+    everything else an abandoned attempt wrote; Java deletes it once the
+    commit succeeds. A manifest folded into a merged one is never written.
 - **`RewriteManifests` splits a group evenly instead of rolling.** Java's
   `RewriteManifests` writes each group (cluster key and spec) to a manifest
   until it reaches `commit.manifest.target-size-bytes`, then starts another. EW

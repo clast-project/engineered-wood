@@ -9,7 +9,8 @@ namespace EngineeredWood.Iceberg;
 /// <summary>
 /// <para>Appends data files to a table as a new <c>append</c> snapshot: Iceberg Java's fast append. The new files
 /// go into one new manifest per partition spec (see <see cref="DataFile.SpecId"/>), and every manifest of the base
-/// snapshot is carried over as it is.</para>
+/// snapshot is carried over as it is. So each append adds a manifest; <see cref="MergeManifests"/> makes it Java's
+/// merging append instead, which merges small manifests as it commits.</para>
 /// <para>An append conflicts with nothing, so a retry after a concurrent commit always succeeds. See
 /// <see cref="SnapshotProducer"/> for what a retry recomputes and for row lineage.</para>
 /// </summary>
@@ -28,12 +29,9 @@ public sealed class AppendFiles : SnapshotProducer
     private protected override string Operation => "append";
     private protected override bool IsMerging => Merging;
 
-    /// <summary>
-    /// Whether this is Iceberg Java's merging append (<c>Table.newAppend()</c>, which Spark's appends use) rather than its
-    /// fast append: base manifests left with only DELETED entries are dropped, and manifests are listed as a merging
-    /// change lists them (see <see cref="SnapshotProducer"/>). A MERGE that only inserts commits through one.
-    /// </summary>
-    internal bool Merging { get; set; }
+    /// <summary>Whether this is Iceberg Java's merging append (see <see cref="MergeManifests"/>). A MERGE that only
+    /// inserts commits through one.</summary>
+    internal bool Merging { get; private set; }
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _files;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => [];
@@ -65,6 +63,25 @@ public sealed class AppendFiles : SnapshotProducer
         ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AppendFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
+        return this;
+    }
+
+    /// <summary>
+    /// <para>Makes this Iceberg Java's merging append (<c>Table.newAppend()</c>, which Spark's appends use) instead of its
+    /// fast append (<c>newFastAppend()</c>). A merging append merges small manifests as it commits, as Java's
+    /// <c>ManifestMergeManager</c> does. Within each partition spec, manifests are packed into bins of up to
+    /// <c>commit.manifest.target-size-bytes</c> (8 MB). A bin is merged into one manifest once it holds two or more
+    /// manifests, except the bin with the append's own new manifest: that one waits until it holds
+    /// <c>commit.manifest.min-count-to-merge</c> (100). With <c>commit.manifest-merge.enabled</c> set to false nothing
+    /// is merged.</para>
+    /// <para>It also drops base manifests left with only DELETED entries, and lists manifests as a merging change lists
+    /// them (see <see cref="SnapshotProducer"/>). An append merges no files with others, so it still conflicts with
+    /// nothing, but a retry merges again against the new base, which costs more than a fast append's retry.</para>
+    /// </summary>
+    public AppendFiles MergeManifests()
+    {
+        ThrowIfApplied();
+        Merging = true;
         return this;
     }
 

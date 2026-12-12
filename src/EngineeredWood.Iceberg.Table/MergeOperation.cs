@@ -305,7 +305,7 @@ internal static class MergeOperation
             {
                 // Spark rewrites an insert-only MERGE into an anti-join append, with no conflict checks (measured).
                 // Through Java's merging append, as Spark's newAppend() is.
-                var append = new AppendFiles(resolver) { Merging = true }.BasedOn(metadata);
+                var append = new AppendFiles(resolver).MergeManifests().BasedOn(metadata);
                 foreach (var file in added)
                     append.AppendFile(file);
                 if (branch is not null)
