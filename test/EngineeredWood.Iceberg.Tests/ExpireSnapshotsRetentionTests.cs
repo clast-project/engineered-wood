@@ -243,7 +243,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         {
             var path = data.Combine(name);
             Directory.CreateDirectory(Path.GetDirectoryName(path.LocalPath)!);
-            System.IO.File.WriteAllBytes(path.LocalPath, [1, 2, 3]);
+            System.IO.File.WriteAllBytes(path.LocalPath!, [1, 2, 3]);
             return new DataFile { FilePath = path.ToString(), RecordCount = 1, FileSizeInBytes = 3 };
         }
 
@@ -283,7 +283,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         var created = await catalog.CreateTableAsync(id, _schema);
         var path = StorageLocation.Parse(created.Location).Combine("data").Combine("a.parquet");
         Directory.CreateDirectory(Path.GetDirectoryName(path.LocalPath)!);
-        System.IO.File.WriteAllBytes(path.LocalPath, [1]);
+        System.IO.File.WriteAllBytes(path.LocalPath!, [1]);
         var a = new DataFile { FilePath = path.ToString(), RecordCount = 1, FileSizeInBytes = 1 };
         await new AppendFiles(resolver).AppendFile(a).CommitAsync(catalog, id);
         await new DeleteFiles(resolver).DeleteFile(a).CommitAsync(catalog, id);
