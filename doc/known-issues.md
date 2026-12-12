@@ -1445,9 +1445,16 @@ unreadable. Gaps:
   updates, and an operation can add its own
   (`CommitTableAsync(baseTable, newMetadata, requirements)`). A snapshot
   expiration asserts every ref it was planned from, and `main` even when it
-  is absent (#1161). So a rollback, a refresh of an aged-out ref, or an
-  append that lands after the plan fails the commit, and the expiration
-  replans. Java derives only `assert-table-uuid` for an expiration, and
+  is absent (#1161). These assert each ref's snapshot id and that it
+  exists, nothing more. So a commit that lands after the plan and moves,
+  creates under a planned name, or removes a ref (a rollback, an append, a
+  ref moved to a newer snapshot) fails the commit, and the expiration
+  replans. A change to retention alone is not caught: a ref's
+  `max-ref-age-ms`, `min-snapshots-to-keep` or `max-snapshot-age-ms` set
+  without moving it, or the table's `history.expire.*` properties. REST has
+  no requirement on ref retention or on properties, so the stale plan still
+  removes what the new settings would keep, for example an aged-out tag
+  whose age limit was just extended. Java derives only `assert-table-uuid` for an expiration, and
   Java's server drops a ref left dangling by a removed snapshot. So without
   the asserts, a rollback onto an expiring snapshot would lose `main`. A
   ref created under a **new** name on an expiring snapshot after the plan

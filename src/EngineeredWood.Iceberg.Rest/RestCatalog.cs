@@ -449,9 +449,11 @@ public sealed class RestCatalog : ICatalog, IDisposable
             return baseTable;
         if (extraRequirements.Count > 0)
         {
+            // An expiration asserts every ref, so the list can be long: a set keeps the merge linear, the list its order.
             var requirements = commit.Requirements.ToList();
+            var seen = new HashSet<TableRequirement>(requirements);
             foreach (var requirement in extraRequirements)
-                if (!requirements.Contains(requirement))
+                if (seen.Add(requirement))
                     requirements.Add(requirement);
             commit = commit with { Requirements = requirements };
         }
