@@ -287,6 +287,36 @@ public class ExpireSnapshotsTests : IDisposable
         Assert.Equal(manifestList, !plan.Files.Contains(expiredManifest));
     }
 
+    /// <summary>
+    /// An expired manifest listing an encrypted data file is a deliberate refusal, not a failed read: the expiration
+    /// still refuses rather than skipping it.
+    /// </summary>
+    [Fact]
+    public async Task PlanAsync_AnEncryptedFileInAnExpiredManifest_StillRefuses()
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var data = StorageLocation.Parse(metadata.Location).Combine("data");
+        var gone = new DataFile { FilePath = data.Combine("gone.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var kept = new DataFile { FilePath = data.Combine("kept.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        metadata = await _ops.AppendFilesAsync(metadata, [gone]);                 // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [gone], [kept]);      // s1
+
+        var io = TestResolvers.Io(_fs);
+        var keptManifests = (await ManifestIO.ReadManifestListAsync(io, metadata.Snapshots[^1].ManifestList))
+            .Select(m => m.ManifestPath).ToHashSet(StringComparer.Ordinal);
+        string expiredManifest = (await ManifestIO.ReadManifestListAsync(io, s0.ManifestList))
+            .Select(m => m.ManifestPath).Single(m => !keptManifests.Contains(m));
+        var entries = (await ManifestIO.ReadManifestAsync(io, expiredManifest))
+            .Select(e => e with { DataFile = e.DataFile with { KeyMetadata = [1] } }).ToList();
+        File.Delete(StorageLocation.Parse(expiredManifest).LocalPath!);
+        await ManifestIO.WriteManifestAsync(io, expiredManifest, entries);
+
+        await Assert.ThrowsAsync<UnsupportedTableFeatureException>(async () =>
+            await new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(ExpireCleanupLevel.All)
+                .PlanAsync(metadata, TestResolvers.For(_fs)));
+    }
+
     [Fact]
     public async Task ExpireSnapshots_PreservesSharedManifests()
     {
