@@ -543,6 +543,20 @@ def cmd_read(args):
     return _describe(args["warehouse"], args["table"], _Alternating(args["lineage"]))
 
 
+def cmd_time_travel(args):
+    """What Spark reads of `table` at each of `snapshot_ids` (VERSION AS OF), ordered by id, or the error it raises,
+    by snapshot id; and the snapshots its `history` table names, with whether each is an ancestor of main."""
+    catalog = _catalog(args["warehouse"])
+    t = f"{catalog}.{NS}.{args['table']}"
+    reads = {}
+    for snapshot_id in args["snapshot_ids"]:
+        try:
+            reads[str(snapshot_id)] = {"rows": _rows(_sql(f"SELECT * FROM {t} VERSION AS OF {int(snapshot_id)} ORDER BY id"))}
+        except Exception as exc:  # noqa: BLE001 - the error is the answer
+            reads[str(snapshot_id)] = {"error": str(exc)}
+    return {"reads": reads, "history": _table_rows(f"{t}.history", ["made_current_at", "snapshot_id"])}
+
+
 FUZZ_COLUMNS = "id, s, part, n"
 
 
@@ -700,6 +714,7 @@ COMMANDS = {
     "commit_on_top": cmd_commit_on_top,
     "dml_fuzz": cmd_dml_fuzz,
     "read": cmd_read,
+    "time_travel": cmd_time_travel,
     "steps": cmd_steps,
     "rest_scan": cmd_rest_scan,
     "rest_write": cmd_rest_write,

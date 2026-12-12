@@ -1007,9 +1007,33 @@ manifest EW rewrote. Remaining gaps:
     branch's snapshot and leave the ref dangling; it now keeps every ref's snapshot and refuses to expire one by id
     ("Cannot expire {id}. Still referenced by refs: [...]"), as Java's `RemoveSnapshots` does, the current snapshot
     (`main`'s) included, where it used to skip it silently.
-  - **Expiry does not age out refs or apply a branch's retention.** Java's `RemoveSnapshots` removes a ref older than
-    its `max-ref-age-ms` and keeps a branch's ancestors per its `min-snapshots-to-keep` / `max-snapshot-age-ms`; EW's
-    `ExpireSnapshots` keeps each ref's snapshot only, by its own age and count rules.
+  - **Expiry follows Java 1.12's `RemoveSnapshots` (#1158)**, checked against Java itself
+    (`TestData/expire-snapshots/ExpireSnapshotsOracle.java`, 37 vectors). Its rules:
+    - **Refs.** `main` is never removed. Any other ref goes once its snapshot is older than its `max-ref-age-ms`, or the
+      table's `history.expire.max-ref-age-ms`. A ref to a missing snapshot goes too.
+    - **Branches.** Each branch keeps its ancestors per its own `min-snapshots-to-keep` and `max-snapshot-age-ms`.
+      Where a branch sets neither, `RetainLast` / `ExpireOlderThan` apply, and failing those the table's
+      `history.expire.*` (keep 1, 5 days). These apply even with no calls at all.
+    - **Unreferenced snapshots** are kept by the default cutoff alone.
+    - **Explicit ids.** `ExpireSnapshotId` wins over the age and count rules, unless a kept ref points at the snapshot.
+    - **`gc.enabled=false`** refuses the expiration.
+
+    `CommitAsync` retries per `commit.retry.*`, and deletes only after the commit has landed. A failed delete is
+    reported in `FailedDeletes`, not thrown. `ApplyAsync`, which deleted before the caller committed, is gone.
+
+    Where EW deliberately differs from Java:
+    - A file outside the table's location is never deleted. It is reported in `FilesOutsideTable` instead.
+    - File references are compared as locations, not strings.
+    - A statistics file that a kept snapshot still reaches as a deletion vector's Puffin file is kept.
+    - A kept snapshot's manifest list or manifest that cannot be read fails the expiration before anything is
+      committed. Java commits, then deletes no data files.
+    - **EW does not reproduce a Java bug.** Java's incremental cleanup is the one it picks for an expiration by age
+      alone on a table whose only branch is `main`. It deletes the path of every file an expired snapshot removed, so
+      it deletes a Puffin file that still holds a kept snapshot's live deletion vector. This happens when a DV is
+      replaced but another DV in the same file is not: Spark writes a task's DVs to one Puffin file. The oracle's
+      `shared-puffin-kept` vector records it as `deletedButLive`. EW keeps the file, as Java's own reachable cleanup
+      (explicit ids) does.
+    - Not ported: `deleteWith`, `executeDeleteWith` and `planWith`.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**
