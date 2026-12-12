@@ -225,15 +225,27 @@ public sealed class ExpireSnapshots
                 return new ExpireResult(table, [], [], [], []);
         }
 
-        // Each attempt plans from the metadata it commits on, so the files deleted are the landed attempt's.
+        // Each attempt plans from the metadata it commits on, so the files deleted are the landed attempt's. An attempt
+        // that plans no change (another expiration got there first) commits nothing, as Java's commit of unchanged
+        // metadata is none: committing it anyway would write a new metadata version that changes nothing.
         ExpirePlan? plan = null;
-        var committed = await commit(
-            async (current, token) =>
-            {
-                plan = await PlanCoreAsync(current, fs, token).ConfigureAwait(false);
-                return plan.Metadata;
-            },
-            ct).ConfigureAwait(false);
+        Table committed;
+        try
+        {
+            committed = await commit(
+                async (current, token) =>
+                {
+                    plan = await PlanCoreAsync(current, fs, token).ConfigureAwait(false);
+                    if (!plan.Changed)
+                        throw new NothingToCommitException();
+                    return plan.Metadata;
+                },
+                ct).ConfigureAwait(false);
+        }
+        catch (NothingToCommitException)
+        {
+            return new ExpireResult(await load(ct).ConfigureAwait(false), [], [], [], []);
+        }
 
         // A catalog that applies the removal as updates (REST) checks only the table's UUID, so the committed table
         // can hold a snapshot another writer added that this plan never saw. Whatever such a snapshot reaches stays.
@@ -265,6 +277,9 @@ public sealed class ExpireSnapshots
             UnreadFiles = plan.UnreadFiles,
         };
     }
+
+    /// <summary>Ends a commit attempt that planned no change, before anything is committed.</summary>
+    private sealed class NothingToCommitException : Exception;
 
     /// <summary>The manifest lists, manifests, live content files and statistics files <paramref name="snapshots"/>
     /// reach.</summary>

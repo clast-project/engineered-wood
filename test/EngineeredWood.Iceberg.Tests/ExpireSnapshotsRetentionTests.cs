@@ -345,6 +345,47 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         Assert.Empty(result.FailedDeletes);
     }
 
+    /// <summary>
+    /// When another expiration removes the same snapshots between the first look and the commit, the attempt plans no
+    /// change and commits nothing, as Java's commit of unchanged metadata is none: no new metadata version is written.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_CommitsNothing_WhenAnotherExpirationGotThereFirst()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var resolver = TestResolvers.For(fs);
+        var catalog = TestCatalogs.FileSystem(fs);
+        var ns = Namespace.Of("db");
+        var id = new TableIdentifier(ns, "t");
+        await catalog.CreateNamespaceAsync(ns);
+        await catalog.CreateTableAsync(id, _schema);
+        var location = StorageLocation.Parse((await catalog.LoadTableAsync(id)).Location);
+        DataFile File(string name) => new()
+        {
+            FilePath = location.Combine("data").Combine(name).ToString(), RecordCount = 1, FileSizeInBytes = 3,
+        };
+        await new AppendFiles(resolver).AppendFile(File("a.parquet")).CommitAsync(catalog, id);
+        await new AppendFiles(resolver).AppendFile(File("b.parquet")).CommitAsync(catalog, id);
+
+        string? before = null;
+        var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitCoreAsync(
+            resolver,
+            token => catalog.LoadTableAsync(id, token),
+            async (update, token) =>
+            {
+                // Another expiration removes the same snapshot first.
+                await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(catalog, id, ct: token);
+                before = (await catalog.LoadTableAsync(id, token)).MetadataLocation;
+                return await catalog.CommitWithRetryAsync(id, update, ct: token);
+            },
+            CancellationToken.None);
+
+        Assert.Empty(result.ExpiredSnapshotIds);
+        Assert.Empty(result.DeletedFiles);
+        Assert.Equal(before, (await catalog.LoadTableAsync(id)).MetadataLocation);
+        Assert.Equal(before, result.Table.MetadataLocation);
+    }
+
     private sealed record PlanResult(IReadOnlyList<long> Kept, IReadOnlyList<string> Refs)
     {
         public PlanResult(ExpirePlan plan)
