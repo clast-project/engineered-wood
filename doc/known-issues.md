@@ -1013,7 +1013,9 @@ manifest EW rewrote. Remaining gaps:
       table's `history.expire.max-ref-age-ms`. A ref to a missing snapshot goes too.
     - **Branches.** Each branch keeps its ancestors per its own `min-snapshots-to-keep` and `max-snapshot-age-ms`.
       Where a branch sets neither, `RetainLast` / `ExpireOlderThan` apply, and failing those the table's
-      `history.expire.*` (keep 1, 5 days). These apply even with no calls at all.
+      `history.expire.*` (keep 1, 5 days). These apply even with no calls at all. A `history.expire.*` value that is
+      not a number of its type (an `int` count, `long` milliseconds) refuses the expiration, as Java's
+      `PropertyUtil` throws.
     - **Unreferenced snapshots** are kept by the default cutoff alone.
     - **Explicit ids.** `ExpireSnapshotId` wins over the age and count rules, unless a kept ref points at the snapshot.
     - **`gc.enabled=false`** refuses the expiration.

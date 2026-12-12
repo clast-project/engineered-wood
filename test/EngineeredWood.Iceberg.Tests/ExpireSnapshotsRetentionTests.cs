@@ -437,6 +437,34 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         Assert.Contains(s0.ManifestList, result.DeletedFiles);
     }
 
+    /// <summary>
+    /// A retention property that is not a number of its type refuses the expiration, as Java's propertyAsInt and
+    /// propertyAsLong throw. An out-of-range count does not wrap to a negative one.
+    /// </summary>
+    [Theory]
+    [InlineData(ExpireSnapshots.MinSnapshotsToKeepProperty, "2147483648", "int")]
+    [InlineData(ExpireSnapshots.MinSnapshotsToKeepProperty, "three", "int")]
+    [InlineData(ExpireSnapshots.MaxSnapshotAgeMsProperty, "5d", "long")]
+    [InlineData(ExpireSnapshots.MaxRefAgeMsProperty, "9223372036854775808", "long")]
+    public async Task AnInvalidRetentionProperty_RefusesTheExpiration(string property, string value, string type)
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var ops = new TestTableOps(TestResolvers.For(new LocalTableFileSystem(_tempDir)));
+        for (int i = 0; i < 3; i++)
+            metadata = await ops.AppendFilesAsync(metadata, [
+                new DataFile { FilePath = $"s3://bucket/t/data/f{i}.parquet", RecordCount = 1, FileSizeInBytes = 3 }]);
+        metadata = metadata with
+        {
+            Properties = metadata.Properties.Where(p => p.Key != property).Append(new(property, value))
+                .ToDictionary(p => p.Key, p => p.Value),
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await new ExpireSnapshots().PlanAsync(metadata, resolver: null));
+        Assert.Equal(
+            $"Cannot expire snapshots: table property '{property}' is '{value}', which is not a valid {type}.", ex.Message);
+    }
+
     private sealed record PlanResult(IReadOnlyList<long> Kept, IReadOnlyList<string> Refs)
     {
         public PlanResult(ExpirePlan plan)

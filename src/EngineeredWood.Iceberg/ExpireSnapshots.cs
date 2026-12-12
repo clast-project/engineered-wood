@@ -368,7 +368,7 @@ public sealed class ExpireSnapshots
         long defaultExpireOlderThan = _expireOlderThan
             ?? now - LongProperty(metadata, MaxSnapshotAgeMsProperty, DefaultMaxSnapshotAgeMs);
         int defaultMinToKeep = _retainLast
-            ?? (int)LongProperty(metadata, MinSnapshotsToKeepProperty, DefaultMinSnapshotsToKeep);
+            ?? IntProperty(metadata, MinSnapshotsToKeepProperty, DefaultMinSnapshotsToKeep);
         long defaultMaxRefAgeMs = LongProperty(metadata, MaxRefAgeMsProperty, long.MaxValue);
 
         var byId = new Dictionary<long, Snapshot>();
@@ -689,10 +689,21 @@ public sealed class ExpireSnapshots
         }
     }
 
+    // A value that is not a number of the property's type refuses the expiration, as Java's PropertyUtil.propertyAsLong
+    // and propertyAsInt throw: falling back to a default (or wrapping an out-of-range int) would expire by a rule the
+    // table does not state.
     private static long LongProperty(TableMetadata metadata, string name, long defaultValue) =>
-        metadata.Properties.TryGetValue(name, out string? value)
-        && long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
-            ? parsed : defaultValue;
+        !metadata.Properties.TryGetValue(name, out string? value) ? defaultValue
+        : long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed) ? parsed
+        : throw InvalidProperty(name, value, "long");
+
+    private static int IntProperty(TableMetadata metadata, string name, int defaultValue) =>
+        !metadata.Properties.TryGetValue(name, out string? value) ? defaultValue
+        : int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed) ? parsed
+        : throw InvalidProperty(name, value, "int");
+
+    private static InvalidOperationException InvalidProperty(string name, string value, string type) =>
+        new($"Cannot expire snapshots: table property '{name}' is '{value}', which is not a valid {type}.");
 }
 
 /// <summary>
