@@ -115,6 +115,22 @@ public sealed class DmlFuzzModelTests : IDisposable
         Assert.Contains("EW_ICEBERG_DML_FUZZ_REPLAY=7 EW_ICEBERG_DML_FUZZ_TAIL=0", failure.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>A step may commit no snapshot only when it changes nothing: Spark commits nothing for a DELETE whose
+    /// filter matches no file. A step that deletes, inserts or updates a row, even to its own values, must commit.</summary>
+    [Fact]
+    public void OnlyAStepThatChangesNothingMayCommitNothing()
+    {
+        var properties = new Dictionary<string, string>();
+        FuzzRow Row(long id, long? n) => new(id, "r" + id, 1, n);
+        var before = new FuzzExpected([Row(1, 1), Row(2, 2)], [], [], properties);
+
+        Assert.True(DmlFuzzRunner.ChangesNothing(before, new FuzzExpected([Row(1, 1), Row(2, 2)], [], [], properties)));
+        Assert.False(DmlFuzzRunner.ChangesNothing(before, new FuzzExpected([Row(1, 1)], [], [], properties)));
+        Assert.False(DmlFuzzRunner.ChangesNothing(before, new FuzzExpected([Row(1, 1), Row(2, 2), Row(3, 3)], [], [3], properties)));
+        Assert.False(DmlFuzzRunner.ChangesNothing(before, new FuzzExpected([Row(1, 1), Row(2, 3)], [2], [], properties)));
+        Assert.False(DmlFuzzRunner.ChangesNothing(before, new FuzzExpected([Row(1, 1), Row(2, 2)], [2], [], properties)));
+    }
+
     [Theory]
     [InlineData(0L)]
     [InlineData(1L)]
