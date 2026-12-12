@@ -306,6 +306,9 @@ public sealed class DeleteOrphanFiles
             reachable.Add(file);
             if (!await fs.ExistsAsync(file, ct).ConfigureAwait(false))
                 continue;
+            // A metadata file that exists but does not parse fails the removal: once write.metadata.previous-versions-max
+            // has trimmed the logs, the files only its own log names are named nowhere else, and would look orphaned.
+            // (Java logs the failure and goes on.)
             TableMetadata earlier;
             try
             {
@@ -314,7 +317,9 @@ public sealed class DeleteOrphanFiles
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                continue; // a file that does not parse names nothing more; it is kept, as one the log names
+                throw new InvalidOperationException(
+                    $"Cannot delete orphan files: metadata file '{file}', which the table's metadata log names, cannot be " +
+                    "read, so the earlier metadata files it names are unknown.", ex);
             }
             foreach (var entry in earlier.MetadataLog)
                 pending.Enqueue(entry.MetadataFile);

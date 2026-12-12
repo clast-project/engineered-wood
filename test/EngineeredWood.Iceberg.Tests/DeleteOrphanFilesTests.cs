@@ -110,6 +110,27 @@ public class DeleteOrphanFilesTests : IDisposable
             Assert.Empty((await new DeleteOrphanFiles(t.Resolver).PlanAsync(t.Catalog, Id)).OrphanFiles);
     }
 
+    /// <summary>
+    /// A metadata file the log names that exists but does not parse fails the removal: the earlier files only its own
+    /// log names would otherwise look orphaned.
+    /// </summary>
+    [Fact]
+    public async Task AMetadataFileTheLogNamesThatCannotBeRead_FailsTheRemoval()
+    {
+        var t = await CreateAsync();
+        var table = await t.Catalog.LoadTableAsync(Id);
+        string earlier = table.Metadata.MetadataLog[0].MetadataFile;
+        File.WriteAllText(StorageLocation.Parse(earlier).LocalPath!, "{ not metadata");
+
+        using (Later())
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => new DeleteOrphanFiles(t.Resolver).PlanAsync(t.Catalog, Id));
+            Assert.Contains(earlier, ex.Message, StringComparison.Ordinal);
+        }
+        Assert.True(Exists(earlier));
+    }
+
     [Fact]
     public async Task TheFilesAnExpirationLeft_AreOrphans()
     {

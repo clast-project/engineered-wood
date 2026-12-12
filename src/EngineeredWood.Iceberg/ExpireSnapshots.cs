@@ -45,8 +45,9 @@ public enum ExpireCleanupLevel
 /// <para>A table whose <c>gc.enabled</c> is <c>false</c> is refused: its files may be another table's.</para>
 /// <para>Deliberately stricter than Java: files outside the table's location are never deleted, file references are
 /// compared as locations (not strings), a statistics file a kept snapshot still reaches as a deletion vector's Puffin
-/// file is kept, and a kept snapshot's manifest list or manifest that cannot be read fails the expiration before
-/// anything is committed.</para>
+/// file is kept, and a kept snapshot's manifest list that cannot be read, or a kept manifest that cannot be read when
+/// the cleanup needs its entries, fails the expiration before anything is committed. An expired snapshot's manifest
+/// list or manifest that cannot be read is skipped, as in Java, and reported in <see cref="ExpirePlan.UnreadFiles"/>.</para>
 /// </summary>
 public sealed class ExpireSnapshots
 {
@@ -259,7 +260,10 @@ public sealed class ExpireSnapshots
         var failedPaths = new HashSet<string>(failed.Select(f => f.Path), StringComparer.Ordinal);
         return new ExpireResult(
             committed, plan.ExpiredSnapshotIds, files.Where(f => !failedPaths.Contains(f)).ToList(), failed,
-            plan.FilesOutsideTable);
+            plan.FilesOutsideTable)
+        {
+            UnreadFiles = plan.UnreadFiles,
+        };
     }
 
     /// <summary>The manifest lists, manifests, live content files and statistics files <paramref name="snapshots"/>
@@ -433,7 +437,7 @@ public sealed class ExpireSnapshots
         var (expired, keptSnapshots, keptIds, keptRefs) = Retain(metadata);
 
         // Files no kept snapshot reaches, and (cleanExpiredMetadata) the specs kept snapshots' manifests use.
-        var (files, usedSpecs) = await UnreachableFilesAsync(metadata, fs, expired, keptSnapshots, keptIds, ct)
+        var (files, usedSpecs, unread) = await UnreachableFilesAsync(metadata, fs, expired, keptSnapshots, keptIds, ct)
             .ConfigureAwait(false);
 
         // Deletions, under the table's location only: one elsewhere may be another table's.
@@ -498,6 +502,7 @@ public sealed class ExpireSnapshots
         {
             ExpiredSnapshotIds = expired.Select(s => s.SnapshotId).ToList(),
             Changed = true,
+            UnreadFiles = unread,
         };
     }
 
@@ -505,7 +510,7 @@ public sealed class ExpireSnapshots
     /// The files only expired snapshots reach, at the cleanup level, each once; and, when expired metadata is to be
     /// cleaned and a file system is given, the partition specs the kept snapshots' manifests use.
     /// </summary>
-    private async ValueTask<(List<string> Files, HashSet<int>? UsedSpecs)> UnreachableFilesAsync(
+    private async ValueTask<(List<string> Files, HashSet<int>? UsedSpecs, List<FailedRead> Unread)> UnreachableFilesAsync(
         TableMetadata metadata, ITableFileSystem? fs, List<Snapshot> expired, List<Snapshot> keptSnapshots,
         HashSet<long> keptIds, CancellationToken ct)
     {
@@ -517,9 +522,10 @@ public sealed class ExpireSnapshots
             || (metadata.Statistics ?? []).Any(f => !keptIds.Contains(f.SnapshotId))
             || (metadata.PartitionStatistics ?? []).Any(f => !keptIds.Contains(f.SnapshotId)));
         var files = new List<string>();
+        var unread = new List<FailedRead>();
         HashSet<int>? usedSpecs = _cleanExpiredMetadata && metadata.PartitionSpecs.Count > 1 && fs is not null ? [] : null;
         if (!cleanFiles && usedSpecs is null)
-            return (files, usedSpecs);
+            return (files, usedSpecs, unread);
 
         // Files are compared as locations, not strings: two snapshots can name one manifest in two spellings
         // (file:/t/m.avro and file:///t/m.avro, s3a:// and s3://).
@@ -562,7 +568,7 @@ public sealed class ExpireSnapshots
         }
 
         if (!cleanFiles)
-            return (files, usedSpecs);
+            return (files, usedSpecs, unread);
 
         // Files only expired snapshots reference, each once however many expired snapshots name it.
         var candidates = new HashSet<string>(LocationComparer.Instance);
@@ -577,7 +583,19 @@ public sealed class ExpireSnapshots
             if (fs is null || !await fs.ExistsAsync(snap.ManifestList, ct).ConfigureAwait(false))
                 continue;
             metadata.ThrowIfDataInaccessible(snap);
-            var entries = await ManifestIO.ReadManifestListAsync(fs, snap.ManifestList, ct).ConfigureAwait(false);
+            // An expired manifest list or manifest that cannot be read is skipped, as Java's cleanup suppresses the
+            // failure: the file itself still goes, and what it names is left for orphan removal. Only what a kept
+            // snapshot reaches decides what is safe to delete, so the expiration need not fail for it.
+            List<ManifestListEntry> entries;
+            try
+            {
+                entries = await ManifestIO.ReadManifestListAsync(fs, snap.ManifestList, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                unread.Add(new FailedRead(snap.ManifestList, ex));
+                continue;
+            }
             ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
             foreach (var e in entries)
             {
@@ -586,8 +604,18 @@ public sealed class ExpireSnapshots
                 files.Add(e.ManifestPath);
                 if (!contentFiles || !await fs.ExistsAsync(e.ManifestPath, ct).ConfigureAwait(false))
                     continue;
-                foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
-                    .ConfigureAwait(false))
+                List<ManifestEntry> manifestEntries;
+                try
+                {
+                    manifestEntries = await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    unread.Add(new FailedRead(e.ManifestPath, ex));
+                    continue;
+                }
+                foreach (var entry in manifestEntries)
                 {
                     // Live entries only, as Java's readPaths: a file this manifest lists as deleted was live in an
                     // earlier manifest, and that one decides it.
@@ -614,7 +642,7 @@ public sealed class ExpireSnapshots
             }
         }
 
-        return (files, usedSpecs);
+        return (files, usedSpecs, unread);
 
         bool expiredIds(long id) => !keptIds.Contains(id);
     }
@@ -661,6 +689,10 @@ public sealed record ExpirePlan(
 
     /// <summary>Whether <see cref="Metadata"/> differs from the table's: a snapshot, ref, spec or schema goes.</summary>
     public bool Changed { get; init; }
+
+    /// <summary>The expired snapshots' manifest lists and manifests that could not be read. Each is still deleted, but
+    /// the files it names are not; orphan-file removal can collect them later.</summary>
+    public IReadOnlyList<FailedRead> UnreadFiles { get; init; } = [];
 }
 
 /// <summary>
@@ -678,7 +710,17 @@ public sealed record ExpireResult(
     IReadOnlyList<long> ExpiredSnapshotIds,
     IReadOnlyList<string> DeletedFiles,
     IReadOnlyList<FailedDelete> FailedDeletes,
-    IReadOnlyList<string> FilesOutsideTable);
+    IReadOnlyList<string> FilesOutsideTable)
+{
+    /// <summary>The expired snapshots' manifest lists and manifests that could not be read (see
+    /// <see cref="ExpirePlan.UnreadFiles"/>).</summary>
+    public IReadOnlyList<FailedRead> UnreadFiles { get; init; } = [];
+}
+
+/// <summary>A file a maintenance operation could not read, and why.</summary>
+/// <param name="Path">The file.</param>
+/// <param name="Error">What the read threw.</param>
+public sealed record FailedRead(string Path, Exception Error);
 
 /// <summary>A file a maintenance operation could not delete, and why.</summary>
 /// <param name="Path">The file.</param>

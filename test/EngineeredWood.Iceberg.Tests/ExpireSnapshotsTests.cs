@@ -250,6 +250,43 @@ public class ExpireSnapshotsTests : IDisposable
         Assert.DoesNotContain(puffin, plan.Files);
     }
 
+    /// <summary>
+    /// An expired snapshot's manifest list or manifest that cannot be read does not fail the expiration, as Java's
+    /// cleanup suppresses the failure: the file itself is still planned, the files it names are not, and it is
+    /// reported in <see cref="ExpirePlan.UnreadFiles"/>.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PlanAsync_SkipsAnExpiredManifestThatCannotBeRead(bool manifestList)
+    {
+        var metadata = TableMetadata.Create(_schema, location: Path.Combine(_tempDir, "table"));
+        var data = StorageLocation.Parse(metadata.Location).Combine("data");
+        var gone = new DataFile { FilePath = data.Combine("gone.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        var kept = new DataFile { FilePath = data.Combine("kept.parquet").ToString(), RecordCount = 1, FileSizeInBytes = 10 };
+        metadata = await _ops.AppendFilesAsync(metadata, [gone]);                 // s0
+        var s0 = metadata.Snapshots[^1];
+        metadata = await _ops.OverwriteFilesAsync(metadata, [gone], [kept]);      // s1
+
+        var io = TestResolvers.Io(_fs);
+        var keptManifests = (await ManifestIO.ReadManifestListAsync(io, metadata.Snapshots[^1].ManifestList))
+            .Select(m => m.ManifestPath).ToHashSet(StringComparer.Ordinal);
+        string expiredManifest = (await ManifestIO.ReadManifestListAsync(io, s0.ManifestList))
+            .Select(m => m.ManifestPath).Single(m => !keptManifests.Contains(m));
+        string unreadable = manifestList ? s0.ManifestList : expiredManifest;
+        File.WriteAllBytes(StorageLocation.Parse(unreadable).LocalPath!, [1, 2, 3]);
+
+        var plan = await new ExpireSnapshots().ExpireSnapshotId(s0.SnapshotId).CleanupLevel(ExpireCleanupLevel.All)
+            .PlanAsync(metadata, TestResolvers.For(_fs));
+
+        Assert.Equal([s0.SnapshotId], plan.ExpiredSnapshotIds);
+        Assert.Equal([unreadable], plan.UnreadFiles.Select(f => f.Path));
+        Assert.Contains(unreadable, plan.Files);
+        Assert.DoesNotContain(gone.FilePath, plan.Files);
+        Assert.DoesNotContain(kept.FilePath, plan.Files);
+        Assert.Equal(manifestList, !plan.Files.Contains(expiredManifest));
+    }
+
     [Fact]
     public async Task ExpireSnapshots_PreservesSharedManifests()
     {

@@ -1025,8 +1025,11 @@ manifest EW rewrote. Remaining gaps:
     - A file outside the table's location is never deleted. It is reported in `FilesOutsideTable` instead.
     - File references are compared as locations, not strings.
     - A statistics file that a kept snapshot still reaches as a deletion vector's Puffin file is kept.
-    - A kept snapshot's manifest list or manifest that cannot be read fails the expiration before anything is
-      committed. Java commits, then deletes no data files.
+    - A kept snapshot's manifest list that cannot be read fails the expiration before anything is committed, and so
+      does a kept manifest whose entries the cleanup needs (at `All`, or when an expired statistics file is to go).
+      Java commits, then deletes no data files.
+    - As in Java, an expired snapshot's manifest list or manifest that cannot be read is skipped: the file itself is
+      deleted, the files it names are not, and it is reported in `UnreadFiles`.
     - **EW does not reproduce a Java bug.** Java's incremental cleanup is the one it picks for an expiration by age
       alone on a table whose only branch is `main`. It deletes the path of every file an expired snapshot removed, so
       it deletes a Puffin file that still holds a kept snapshot's live deletion vector. This happens when a DV is
@@ -1055,6 +1058,8 @@ manifest EW rewrote. Remaining gaps:
     - The table is loaded again after the listing, so a commit that lands meanwhile keeps its files.
     - A file whose modification time the store does not report is kept.
     - A reference that is not an absolute location fails the removal.
+    - A metadata file the log names that exists but cannot be read fails the removal. Java logs it and goes on, which
+      can leave the earlier files only its own log names looking orphaned.
     - Failed deletes are reported in `FailedDeletes`.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
