@@ -366,6 +366,21 @@ public class RewriteFilesTests : IDisposable
         Assert.Equal(1, live[Data + "z.parquet"].SequenceNumber);
     }
 
+    /// <summary>A rewrite that adds more records than it replaces is refused with Java's message, before it writes a
+    /// manifest or manifest list.</summary>
+    [Fact]
+    public async Task ARewriteAddingRecords_IsRefused_AndWritesNoMetadata()
+    {
+        var catalog = await CreateAsync("a", "b");
+        int before = Directory.EnumerateFiles(_warehouse, "*.avro", SearchOption.AllDirectories).Count();
+
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => new RewriteFiles(_resolver)
+            .DeleteFile(File("a")).AddFile(File("a2", rows: 11)).CommitAsync(catalog, _id));
+
+        Assert.Equal("Invalid REPLACE operation: 11 added records > 10 replaced records", e.Message);
+        Assert.Equal(before, Directory.EnumerateFiles(_warehouse, "*.avro", SearchOption.AllDirectories).Count());
+    }
+
     [Fact]
     public async Task AnOlderDataSequenceNumber_KeepsTheDeletesThatApplyToIt()
     {

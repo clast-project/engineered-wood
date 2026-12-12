@@ -336,7 +336,6 @@ public sealed class RewriteDataFiles
             var gate = new object();
             var committer = new SemaphoreSlim(1, 1);
             Table? last = null;
-            int batches = 0;
 
             async Task CommitAsync(List<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> batch, CancellationToken token)
             {
@@ -352,7 +351,6 @@ public sealed class RewriteDataFiles
                 }
                 try
                 {
-                    batches++;
                     var (table, snapshotId) = await CommitOrCleanAsync(batch, token).ConfigureAwait(false);
                     lock (gate)
                     {
@@ -532,13 +530,20 @@ public sealed class RewriteDataFiles
             RewriteFiles rewrite;
             try
             {
+                // The commit's own REPLACE check, made here so that its refusal deletes the files: it depends on
+                // the change alone, never on the table it lands on.
+                long added = groups.Sum(g => g.Files.Sum(f => f.RecordCount));
+                long replaced = groups.Sum(g => g.Group.Tasks.Sum(t => t.File.RecordCount));
+                if (added > replaced)
+                    throw SnapshotProducer.ReplaceAddsRecords(added, replaced);
                 rewrite = NewCommit(
                     _owner._resolver, _metadata, _plan.StartingSnapshotId!.Value, _owner._useStartingSequenceNumber,
                     _owner._branch, _owner._properties, groups);
             }
             catch
             {
-                // Refused before any catalog call (a reserved snapshot property, say): nothing can reference the files.
+                // Refused before any catalog call (a reserved snapshot property, or more rows than the files replaced
+                // held): nothing can reference the files.
                 await DeleteAsync(groups.SelectMany(g => g.Files)).ConfigureAwait(false);
                 throw;
             }

@@ -231,6 +231,30 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.Empty(await UnreferencedDataFilesAsync());
     }
 
+    /// <summary>
+    /// Metadata that understates each file's rows (one where the Parquet holds two): the compaction writes more rows
+    /// than the files it replaces claim, which the commit's REPLACE check refuses, as Java's does. The files written
+    /// are deleted, and nothing is committed.
+    /// </summary>
+    [Fact]
+    public async Task MoreRowsThanTheReplacedFilesClaim_AreRefused_AndTheFilesWrittenDeleted()
+    {
+        await CreateAsync(2, files: 5);
+        var md = await MetadataAsync();
+        var understated = new RewriteFiles(Resolver);
+        foreach (var task in (await new TableScan(md, Resolver).PlanFilesAsync()).Tasks)
+            understated.DeleteFile(task.File).AddFile(task.File with { RecordCount = 1 });
+        await understated.CommitAsync(_catalog, _id);
+        long snapshots = (await MetadataAsync()).Snapshots.Count;
+
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new RewriteDataFiles(Resolver).ExecuteAsync(_catalog, _id));
+
+        Assert.Equal("Invalid REPLACE operation: 10 added records > 5 replaced records", e.Message);
+        Assert.Equal(snapshots, (await MetadataAsync()).Snapshots.Count);
+        Assert.Empty(await UnreferencedDataFilesAsync());
+    }
+
     [Fact]
     public async Task PartialProgress_Canceled_DeletesTheGroupsNotYetCommitted()
     {

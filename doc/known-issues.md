@@ -1100,7 +1100,7 @@ manifest EW rewrote. Remaining gaps:
     - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.
     - A tag given to `ToBranch` is refused when planning. Java writes the files first; its commit then refuses the tag
       and leaves them, as Java deletes only on a `CleanableFailure`. For the same reason Java leaves the files of a
-      commit refused as it is built, and EW deletes them. A canceled run deletes the groups it wrote but never sent
+      commit refused as it is built, or by its `Invalid REPLACE operation` check, and EW deletes them. A canceled run deletes the groups it wrote but never sent
       to a commit. A commit already under way keeps its files either way, since its outcome is unknown.
     - A removed file the table no longer holds fails with EW's `Cannot remove files the table does not contain`
       message, not Java's `Missing required files to delete`.

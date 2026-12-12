@@ -463,6 +463,11 @@ public abstract partial class SnapshotProducer
             manifests.Add(entry);
         }
 
+        // Checked before anything is written, so a refused change leaves no manifest behind.
+        var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
+            replacement?.EntriesProcessed);
+        ThrowIfReplaceAddsRecords(summary);
+
         // Write the manifests the list names that are still only encoded.
         foreach (var p in planned)
         {
@@ -484,9 +489,6 @@ public abstract partial class SnapshotProducer
             FirstRowId = firstRowId,
         }, ct).ConfigureAwait(false);
 
-        var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
-            replacement?.EntriesProcessed);
-        ThrowIfReplaceAddsRecords(summary);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
             SnapshotId: snapshotId,
@@ -1010,6 +1012,9 @@ public abstract partial class SnapshotProducer
     /// Iceberg Java's check in <c>SnapshotProducer.apply</c>: a <c>replace</c> snapshot may not add more records than it
     /// removes, since it only rewrites rows the table already holds.
     /// </summary>
+    internal static InvalidOperationException ReplaceAddsRecords(long added, long replaced) =>
+        new($"Invalid REPLACE operation: {added} added records > {replaced} replaced records");
+
     private static void ThrowIfReplaceAddsRecords(Dictionary<string, string> summary)
     {
         if (!string.Equals(summary["operation"], "replace", StringComparison.Ordinal))
@@ -1018,8 +1023,7 @@ public abstract partial class SnapshotProducer
             summary.TryGetValue(key, out var text) ? long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture) : 0;
         long added = Count("added-records"), deleted = Count("deleted-records");
         if (added > deleted)
-            throw new InvalidOperationException(
-                $"Invalid REPLACE operation: {added} added records > {deleted} replaced records");
+            throw ReplaceAddsRecords(added, deleted);
     }
 
     /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
