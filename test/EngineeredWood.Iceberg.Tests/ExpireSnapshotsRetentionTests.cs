@@ -458,7 +458,8 @@ public class ExpireSnapshotsRetentionTests : IDisposable
 
     /// <summary>
     /// A retention property that is not a number of its type refuses the expiration, as Java's propertyAsInt and
-    /// propertyAsLong throw. An out-of-range count does not wrap to a negative one.
+    /// propertyAsLong throw, even when ExpireOlderThan or RetainLast would override it. An out-of-range count does not
+    /// wrap to a negative one.
     /// </summary>
     [Theory]
     [InlineData(ExpireSnapshots.MinSnapshotsToKeepProperty, "2147483648", "int")]
@@ -478,10 +479,19 @@ public class ExpireSnapshotsRetentionTests : IDisposable
                 .ToDictionary(p => p.Key, p => p.Value),
         };
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await new ExpireSnapshots().PlanAsync(metadata, resolver: null));
-        Assert.Equal(
-            $"Cannot expire snapshots: table property '{property}' is '{value}', which is not a valid {type}.", ex.Message);
+        // Refused with or without the overrides for the same rule, as Java reads every property up front.
+        foreach (var expire in new[]
+        {
+            new ExpireSnapshots(),
+            new ExpireSnapshots().ExpireOlderThan(long.MaxValue).RetainLast(1),
+        })
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await expire.PlanAsync(metadata, resolver: null));
+            Assert.Equal(
+                $"Cannot expire snapshots: table property '{property}' is '{value}', which is not a valid {type}.",
+                ex.Message);
+        }
     }
 
     private sealed record PlanResult(IReadOnlyList<long> Kept, IReadOnlyList<string> Refs)

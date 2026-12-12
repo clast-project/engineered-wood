@@ -364,12 +364,14 @@ public sealed class ExpireSnapshots
         metadata.ThrowIfNotWritable();
         ThrowIfGcDisabled(metadata, "Cannot expire snapshots");
 
+        // Every history.expire.* property is read before ExpireOlderThan or RetainLast override it, as Java's
+        // RemoveSnapshots constructor reads them, so an invalid value refuses the expiration either way.
         long now = OperationClock.Now.ToUnixTimeMilliseconds();
-        long defaultExpireOlderThan = _expireOlderThan
-            ?? now - LongProperty(metadata, MaxSnapshotAgeMsProperty, DefaultMaxSnapshotAgeMs);
-        int defaultMinToKeep = _retainLast
-            ?? IntProperty(metadata, MinSnapshotsToKeepProperty, DefaultMinSnapshotsToKeep);
+        long maxSnapshotAgeMs = LongProperty(metadata, MaxSnapshotAgeMsProperty, DefaultMaxSnapshotAgeMs);
+        int minSnapshotsToKeep = IntProperty(metadata, MinSnapshotsToKeepProperty, DefaultMinSnapshotsToKeep);
         long defaultMaxRefAgeMs = LongProperty(metadata, MaxRefAgeMsProperty, long.MaxValue);
+        long defaultExpireOlderThan = _expireOlderThan ?? now - maxSnapshotAgeMs;
+        int defaultMinToKeep = _retainLast ?? minSnapshotsToKeep;
 
         var byId = new Dictionary<long, Snapshot>();
         foreach (var s in metadata.Snapshots)
