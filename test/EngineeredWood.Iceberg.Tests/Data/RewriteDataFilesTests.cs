@@ -225,13 +225,13 @@ public sealed class RewriteDataFilesTests : IDisposable
         var tasks = (await new TableScan(after, Resolver).PlanFilesAsync()).Tasks;
         Assert.Equal(3, tasks.Count);
         Assert.All(tasks, t => Assert.Equal(0, t.File.SpecId));
-        Assert.Equal([0, 1, 2], tasks.Select(t => Convert.ToInt32(t.File.Partition.Values.Single().Value)).OrderBy(p => p));
+        Assert.Equal([0, 1, 2], tasks.Select(t => Convert.ToInt32(t.File.Partition!.Values.Single().Value)).OrderBy(p => p));
         // Each file holds only the rows of its partition.
         var reader = new IcebergTableReader(after, Resolver);
         var schema = after.Schemas.Single(x => x.SchemaId == after.CurrentSchemaId);
         foreach (var task in tasks)
         {
-            int partition = Convert.ToInt32(task.File.Partition.Values.Single().Value);
+            int partition = Convert.ToInt32(task.File.Partition!.Values.Single().Value);
             int count = 0;
             await foreach (var batch in reader.ReadAsync(task, schema, default))
             {
