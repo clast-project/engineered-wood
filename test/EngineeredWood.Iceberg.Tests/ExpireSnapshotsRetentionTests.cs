@@ -386,6 +386,57 @@ public class ExpireSnapshotsRetentionTests : IDisposable
         Assert.Equal(before, result.Table.MetadataLocation);
     }
 
+    /// <summary>
+    /// A commit that changes only metadata can land with the removal and give a kept snapshot the expired snapshot's
+    /// statistics file. No new snapshot shows it, so the cleanup keeps every statistics file the committed table names.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_KeepsAStatisticsFileTheCommittedTableNames()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var resolver = TestResolvers.For(fs);
+        var catalog = TestCatalogs.FileSystem(fs);
+        var ns = Namespace.Of("db");
+        var id = new TableIdentifier(ns, "t");
+        await catalog.CreateNamespaceAsync(ns);
+        await catalog.CreateTableAsync(id, _schema);
+        var location = StorageLocation.Parse((await catalog.LoadTableAsync(id)).Location);
+        DataFile File(string name) => new()
+        {
+            FilePath = location.Combine("data").Combine(name).ToString(), RecordCount = 1, FileSizeInBytes = 3,
+        };
+        await new AppendFiles(resolver).AppendFile(File("a.parquet")).CommitAsync(catalog, id);
+        var s0 = (await catalog.LoadTableAsync(id)).Metadata.Snapshots[^1];
+        await new AppendFiles(resolver).AppendFile(File("b.parquet")).CommitAsync(catalog, id);
+        var s1 = (await catalog.LoadTableAsync(id)).Metadata.Snapshots[^1];
+
+        var puffin = location.Combine("metadata").Combine("stats.puffin");
+        System.IO.File.WriteAllBytes(puffin.LocalPath!, [1, 2, 3]);
+        await catalog.CommitWithRetryAsync(id, (m, _) => new ValueTask<TableMetadata>(m with
+        {
+            Statistics = [new StatisticsFile(s0.SnapshotId, puffin.ToString(), 3, 1, [])],
+        }));
+
+        var result = await new ExpireSnapshots(resolver).ExpireSnapshotId(s0.SnapshotId).CommitCoreAsync(
+            resolver,
+            token => catalog.LoadTableAsync(id, token),
+            async (update, token) =>
+            {
+                await catalog.CommitWithRetryAsync(id, update, ct: token);
+                // Another writer's metadata-only commit gives the kept snapshot the same statistics file.
+                return await catalog.CommitWithRetryAsync(id, (m, _) => new ValueTask<TableMetadata>(m with
+                {
+                    Statistics = [new StatisticsFile(s1.SnapshotId, puffin.ToString(), 3, 1, [])],
+                }), ct: token);
+            },
+            CancellationToken.None);
+
+        Assert.Equal([s0.SnapshotId], result.ExpiredSnapshotIds);
+        Assert.DoesNotContain(puffin.ToString(), result.DeletedFiles);
+        Assert.True(System.IO.File.Exists(puffin.LocalPath));
+        Assert.Contains(s0.ManifestList, result.DeletedFiles);
+    }
+
     private sealed record PlanResult(IReadOnlyList<long> Kept, IReadOnlyList<string> Refs)
     {
         public PlanResult(ExpirePlan plan)

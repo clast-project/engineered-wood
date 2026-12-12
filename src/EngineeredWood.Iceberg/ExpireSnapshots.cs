@@ -248,8 +248,14 @@ public sealed class ExpireSnapshots
         }
 
         // A catalog that applies the removal as updates (REST) checks only the table's UUID, so the committed table
-        // can hold a snapshot another writer added that this plan never saw. Whatever such a snapshot reaches stays.
-        IReadOnlyList<string> files = plan!.Files;
+        // can hold a snapshot another writer added that this plan never saw. Whatever such a snapshot reaches stays,
+        // and so does every statistics file the committed table names: a commit that changes only metadata can give a
+        // kept snapshot the statistics file of an expired one, with no new snapshot to show for it.
+        var committedStatistics = new HashSet<string>(
+            (committed.Metadata.Statistics ?? []).Select(f => f.StatisticsPath)
+                .Concat((committed.Metadata.PartitionStatistics ?? []).Select(f => f.StatisticsPath)),
+            LocationComparer.Instance);
+        IReadOnlyList<string> files = plan!.Files.Where(f => !committedStatistics.Contains(f)).ToList();
         var failed = new List<FailedDelete>();
         var planned = new HashSet<long>(plan.Metadata.Snapshots.Select(s => s.SnapshotId));
         var unseen = committed.Metadata.Snapshots.Where(s => !planned.Contains(s.SnapshotId)).ToList();

@@ -194,7 +194,7 @@ public sealed class DeleteOrphanFiles
         return new OrphanFilesResult(plan.Table, plan.OrphanFiles.Where(f => !failedPaths.Contains(f)).ToList(), failed);
     }
 
-    private async Task<OrphanFilesPlan> PlanCoreAsync(
+    internal async Task<OrphanFilesPlan> PlanCoreAsync(
         StorageResolver? resolver, Func<CancellationToken, Task<Table>> load, CancellationToken ct)
     {
         long now = OperationClock.Now.ToUnixTimeMilliseconds();
@@ -290,12 +290,15 @@ public sealed class DeleteOrphanFiles
 
         // Metadata files: this one, and every one its log names, following each earlier file's own log (Java's
         // ReachableFileUtil.metadataFileLocations, recursive).
+        // A load that does not say where its metadata file is (a REST response may leave metadata-location out) fails
+        // the removal: the current file would look orphaned, as the log names only the ones before it.
         var pending = new Queue<string>();
-        if (table.MetadataLocation is { } current)
-        {
-            reachable.Add(current);
-            seenMetadataFiles.Add(current);
-        }
+        string current = table.MetadataLocation
+            ?? throw new InvalidOperationException(
+                "Cannot delete orphan files: the catalog did not say where the table's current metadata file is, so it " +
+                "could be taken for an orphan.");
+        reachable.Add(current);
+        seenMetadataFiles.Add(current);
         foreach (var entry in metadata.MetadataLog)
             pending.Enqueue(entry.MetadataFile);
         while (pending.Count > 0)

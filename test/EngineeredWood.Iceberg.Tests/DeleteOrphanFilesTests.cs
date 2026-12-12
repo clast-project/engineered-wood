@@ -131,6 +131,27 @@ public class DeleteOrphanFilesTests : IDisposable
         Assert.True(Exists(earlier));
     }
 
+    /// <summary>
+    /// A load that does not say where its metadata file is (a REST response may leave it out) fails the removal: the
+    /// current file, which the log does not name, would look orphaned.
+    /// </summary>
+    [Fact]
+    public async Task ALoadWithoutItsMetadataLocation_FailsTheRemoval()
+    {
+        var t = await CreateAsync();
+        var loaded = await t.Catalog.LoadTableAsync(Id);
+
+        using (Later())
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new DeleteOrphanFiles(t.Resolver).PlanCoreAsync(
+                    t.Resolver, _ => Task.FromResult(new Table(Id, loaded.Metadata, null, t.Resolver)),
+                    CancellationToken.None));
+            Assert.Contains("current metadata file", ex.Message, StringComparison.Ordinal);
+        }
+        Assert.True(Exists(loaded.MetadataLocation!));
+    }
+
     [Fact]
     public async Task TheFilesAnExpirationLeft_AreOrphans()
     {

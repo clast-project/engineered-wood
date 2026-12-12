@@ -1058,7 +1058,8 @@ manifest EW rewrote. Remaining gaps:
     - The location must be under the table's.
     - The table is loaded again after the listing, so a commit that lands meanwhile keeps its files.
     - A file whose modification time the store does not report is kept.
-    - A reference that is not an absolute location fails the removal.
+    - A reference that is not an absolute location fails the removal, and so does a load that does not say where
+      the current metadata file is.
     - A metadata file the log names that exists but cannot be read fails the removal. Java logs it and goes on, which
       can leave the earlier files only its own log names looking orphaned.
     - Failed deletes are reported in `FailedDeletes`.
