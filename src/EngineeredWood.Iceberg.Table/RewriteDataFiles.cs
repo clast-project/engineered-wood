@@ -226,6 +226,35 @@ public sealed class RewriteDataFiles
             : await run.AllAtOnceAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Java's <c>RewriteDataFilesCommitManager.commitFileGroups</c>: a <c>replace</c> of the groups' files and their
+    /// deletion vectors with the files written, validated from <paramref name="start"/>, the new files keeping its
+    /// data sequence number when <paramref name="useStartingSequenceNumber"/> (format version 2 and later).
+    /// </summary>
+    internal static RewriteFiles NewCommit(
+        StorageResolver resolver, TableMetadata planned, long start, bool useStartingSequenceNumber, string? branch,
+        IReadOnlyDictionary<string, string> properties,
+        IEnumerable<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> groups)
+    {
+        var rewrite = new RewriteFiles(resolver).BasedOn(planned).ValidateFromSnapshot(start);
+        if (useStartingSequenceNumber && planned.FormatVersion >= 2)
+            rewrite.DataSequenceNumber(planned.Snapshots.First(s => s.SnapshotId == start).SequenceNumber);
+        foreach (var (group, files) in groups)
+        {
+            foreach (var task in group.Tasks)
+                rewrite.DeleteFile(task.File);
+            foreach (var file in files)
+                rewrite.AddFile(file);
+            foreach (var dv in group.DeletionVectors)
+                rewrite.DeleteFile(dv.File);
+        }
+        foreach (var pair in properties)
+            rewrite.Set(pair.Key, pair.Value);
+        if (branch is not null)
+            rewrite.ToBranch(branch);
+        return rewrite;
+    }
+
     /// <summary>One execution: the plan, the files written, the commits made.</summary>
     private sealed class Run
     {
@@ -462,24 +491,9 @@ public sealed class RewriteDataFiles
         private async Task<(Table Table, long SnapshotId)> CommitOrCleanAsync(
             IReadOnlyList<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> groups, CancellationToken ct)
         {
-            long start = _plan.StartingSnapshotId!.Value;
-            var rewrite = new RewriteFiles(_owner._resolver).BasedOn(_metadata).ValidateFromSnapshot(start);
-            if (_owner._useStartingSequenceNumber && _metadata.FormatVersion >= 2)
-                rewrite.DataSequenceNumber(_metadata.Snapshots.First(s => s.SnapshotId == start).SequenceNumber);
-            foreach (var (group, files) in groups)
-            {
-                foreach (var task in group.Tasks)
-                    rewrite.DeleteFile(task.File);
-                foreach (var file in files)
-                    rewrite.AddFile(file);
-                foreach (var dv in group.DeletionVectors)
-                    rewrite.DeleteFile(dv.File);
-            }
-            foreach (var (key, value) in _owner._properties)
-                rewrite.Set(key, value);
-            if (_owner._branch is { } branch)
-                rewrite.ToBranch(branch);
-
+            var rewrite = NewCommit(
+                _owner._resolver, _metadata, _plan.StartingSnapshotId!.Value, _owner._useStartingSequenceNumber,
+                _owner._branch, _owner._properties, groups);
             try
             {
                 var table = await rewrite.CommitAsync(_catalog, _identifier, _retry, ct).ConfigureAwait(false);
