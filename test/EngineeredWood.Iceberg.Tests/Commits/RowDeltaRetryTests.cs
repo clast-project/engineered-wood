@@ -128,7 +128,7 @@ public class RowDeltaRetryTests : IDisposable
         await AssertRefusedOnRetryAsync(catalog, delta, async inner =>
         {
             var t = await new AppendFiles(_resolver).AppendFile(DataFile("n2", 2, 3, 200, 202)).CommitAsync(inner, _id);
-            var expired = await new ExpireSnapshots().ExpireSnapshotId(s0).ApplyAsync(t.Metadata);
+            var expired = await new ExpireSnapshots().ExpireSnapshotId(s0).PlanAsync(t.Metadata);
             await inner.CommitTableAsync(t, expired.Metadata);
         }, $"Snapshot {s0} is not an ancestor of ");
     }

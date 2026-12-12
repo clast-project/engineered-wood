@@ -1,32 +1,106 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Globalization;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
-/// Builds and executes a snapshot expiration policy, removing old snapshots and optionally
-/// deleting their orphaned manifest files from storage.
+/// Which files an expiration deletes once its commit has landed, as Iceberg Java's <c>RemoveSnapshots.CleanupLevel</c>.
+/// </summary>
+public enum ExpireCleanupLevel
+{
+    /// <summary>Delete nothing: only the metadata changes.</summary>
+    None,
+
+    /// <summary>Delete the manifest lists, manifests and statistics files no kept snapshot reaches, but no data or
+    /// delete files.</summary>
+    MetadataOnly,
+
+    /// <summary>Delete every file no kept snapshot reaches: also the data and delete files (Puffin deletion vectors
+    /// among them) that only expired snapshots list. The default.</summary>
+    All,
+}
+
+/// <summary>
+/// <para>Expires snapshots as Iceberg Java's <c>RemoveSnapshots</c> (1.12) does, and deletes the files no kept snapshot
+/// reaches.</para>
+/// <para>What is kept:</para>
+/// <list type="bullet">
+/// <item><c>main</c>. Every other branch and tag whose snapshot is no older than the ref's <c>max-ref-age-ms</c>, or
+/// else the table's <c>history.expire.max-ref-age-ms</c> (forever by default); other refs are removed, as are refs to a
+/// snapshot that does not exist. Each kept ref's snapshot.</item>
+/// <item>Along each kept branch's ancestry, snapshots while fewer than its minimum are kept or while they are no older
+/// than its cutoff; the walk stops at the first that is neither. The minimum is the branch's
+/// <c>min-snapshots-to-keep</c>, else <see cref="RetainLast"/>, else <c>history.expire.min-snapshots-to-keep</c> (1).
+/// The cutoff is now minus the branch's <c>max-snapshot-age-ms</c>, else <see cref="ExpireOlderThan"/>, else now minus
+/// <c>history.expire.max-snapshot-age-ms</c> (5 days). A ref's own settings win: the builder's only replace the table's
+/// defaults.</item>
+/// <item>A snapshot on no kept branch's ancestry and at no kept tag, if it is no older than the default cutoff.</item>
+/// </list>
+/// <para>Every other snapshot expires, and so does each one <see cref="ExpireSnapshotId"/> names, whatever the rules
+/// above say, unless a kept ref points at it. With no calls at all the table's defaults still apply.</para>
+/// <para>A table whose <c>gc.enabled</c> is <c>false</c> is refused: its files may be another table's.</para>
+/// <para>Deliberately stricter than Java: files outside the table's location are never deleted, file references are
+/// compared as locations (not strings), a statistics file a kept snapshot still reaches as a deletion vector's Puffin
+/// file is kept, and a kept snapshot's manifest list or manifest that cannot be read fails the expiration before
+/// anything is committed.</para>
 /// </summary>
 public sealed class ExpireSnapshots
 {
-    private long? _expireBefore;
+    /// <summary>The table property giving the default age past which snapshots expire, in milliseconds.</summary>
+    public const string MaxSnapshotAgeMsProperty = "history.expire.max-snapshot-age-ms";
+
+    /// <summary>The table property giving the default number of snapshots each branch keeps.</summary>
+    public const string MinSnapshotsToKeepProperty = "history.expire.min-snapshots-to-keep";
+
+    /// <summary>The table property giving the default age past which a branch or tag (not <c>main</c>) is removed, in
+    /// milliseconds.</summary>
+    public const string MaxRefAgeMsProperty = "history.expire.max-ref-age-ms";
+
+    /// <summary>The table property that, set to <c>false</c>, forbids expiring snapshots and removing orphan files.</summary>
+    public const string GcEnabledProperty = "gc.enabled";
+
+    /// <summary>Iceberg Java's default for <see cref="MaxSnapshotAgeMsProperty"/>: 5 days.</summary>
+    public const long DefaultMaxSnapshotAgeMs = 432_000_000;
+
+    /// <summary>Iceberg Java's default for <see cref="MinSnapshotsToKeepProperty"/>.</summary>
+    public const int DefaultMinSnapshotsToKeep = 1;
+
+    /// <summary>The number of deletes run at once after the commit.</summary>
+    private const int DeleteParallelism = 16;
+
+    private readonly StorageResolver? _resolver;
+    private long? _expireOlderThan;
     private int? _retainLast;
     private readonly HashSet<long> _idsToExpire = [];
+    private ExpireCleanupLevel _cleanupLevel = ExpireCleanupLevel.All;
+    private bool _cleanExpiredMetadata;
+
+    /// <summary>Creates an expiration.</summary>
+    /// <param name="resolver">Resolves the table's file locations, to read its manifests and delete its files. Optional:
+    /// <c>CommitAsync</c> falls back to the loaded table's (or the <see cref="FileSystemTables"/>'s) resolver.</param>
+    public ExpireSnapshots(StorageResolver? resolver = null)
+    {
+        _resolver = resolver;
+    }
 
     /// <summary>
-    /// Marks snapshots older than the specified timestamp for expiration.
+    /// Expires the snapshots older than <paramref name="timestampMs"/>, in place of the table's
+    /// <c>history.expire.max-snapshot-age-ms</c>, on each branch that sets no <c>max-snapshot-age-ms</c> of its own and
+    /// among the snapshots no branch or tag reaches.
     /// </summary>
     public ExpireSnapshots ExpireOlderThan(long timestampMs)
     {
-        _expireBefore = timestampMs;
+        _expireOlderThan = timestampMs;
         return this;
     }
 
     /// <summary>
-    /// Marks a specific snapshot for expiration by its ID.
+    /// Expires a snapshot, whatever the age and count rules say. Refused (when the expiration runs) if a kept branch or
+    /// tag points at it. An id the table does not hold is ignored.
     /// </summary>
     public ExpireSnapshots ExpireSnapshotId(long snapshotId)
     {
@@ -35,125 +109,339 @@ public sealed class ExpireSnapshots
     }
 
     /// <summary>
-    /// Retains the most recent <paramref name="count"/> snapshots regardless of age.
+    /// Keeps at least the newest <paramref name="count"/> snapshots of each branch's ancestry, in place of the table's
+    /// <c>history.expire.min-snapshots-to-keep</c>, on each branch that sets no <c>min-snapshots-to-keep</c> of its own.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> is less than 1.</exception>
     public ExpireSnapshots RetainLast(int count)
     {
+        if (count < 1)
+            throw new ArgumentOutOfRangeException(
+                nameof(count), count, $"Number of snapshots to retain must be at least 1, cannot be: {count}");
         _retainLast = count;
         return this;
     }
 
-    /// <summary>
-    /// <para>Applies the expiration policy, returning updated metadata and the files no longer referenced.</para>
-    /// <para>When a resolver is provided, those files are deleted from storage, but only those under the table's own
-    /// location: a manifest the metadata names elsewhere (another table's, after a migration or a shallow copy)
-    /// may still be another table's, so it is left in place and reported in
-    /// <see cref="ExpireResult.FilesOutsideTable"/>, as Delta's VACUUM touches only files under its table.</para>
-    /// </summary>
-    public async ValueTask<ExpireResult> ApplyAsync(
-        TableMetadata metadata, StorageResolver? resolver = null,
-        CancellationToken ct = default)
+    /// <summary>Which files to delete once the expiration is committed; <see cref="ExpireCleanupLevel.All"/> by
+    /// default.</summary>
+    public ExpireSnapshots CleanupLevel(ExpireCleanupLevel level)
     {
-        ITableFileSystem? fs = resolver is null ? null : new LocationFileSystem(resolver);
-        var (updated, files, outside) = await ExpireAsync(metadata, fs, contentFiles: false, ct).ConfigureAwait(false);
-        if (fs is not null)
-        {
-            foreach (var file in files)
-                await fs.DeleteAsync(file, ct).ConfigureAwait(false);
-        }
-        return new ExpireResult(updated, files) { FilesOutsideTable = outside };
+        if (level is < ExpireCleanupLevel.None or > ExpireCleanupLevel.All)
+            throw new ArgumentOutOfRangeException(nameof(level), level, "Invalid cleanup level.");
+        _cleanupLevel = level;
+        return this;
+    }
+
+    /// <summary>
+    /// Also removes the partition specs and schemas no kept snapshot uses, keeping the default spec and the current
+    /// schema, as Iceberg Java's <c>cleanExpiredMetadata(true)</c>. Off by default.
+    /// </summary>
+    public ExpireSnapshots CleanExpiredMetadata(bool clean = true)
+    {
+        _cleanExpiredMetadata = clean;
+        return this;
     }
 
     /// <summary>
     /// <para>Plans the expiration and deletes nothing: the caller commits <see cref="ExpirePlan.Metadata"/>, and only
-    /// once that commit has landed deletes <see cref="ExpirePlan.Files"/>. Deleting first, as
-    /// <see cref="ApplyAsync"/> does, leaves a table whose commit then fails naming files that are gone.</para>
-    /// <para>The files are those no kept snapshot reaches, under the table's location, as Iceberg Java's
-    /// <c>cleanExpiredFiles(true)</c> reaches them: the expired snapshots' manifest lists and manifests, the data and
-    /// delete files (Puffin deletion vectors among them) that only their manifests list, and their statistics files.
-    /// The caller may delete fewer: delta-spark's UniForm converter deletes only those under <c>metadata/</c>.</para>
+    /// once that commit has landed deletes <see cref="ExpirePlan.Files"/>. <c>CommitAsync</c> does both.</para>
+    /// <para>The files are those no kept snapshot reaches, under the table's location, at the cleanup level: the
+    /// expired snapshots' manifest lists, manifests and statistics files, and (at <see cref="ExpireCleanupLevel.All"/>)
+    /// the data and delete files only their manifests list as live, as Iceberg Java's <c>ReachableFileCleanup</c>
+    /// finds them. A file outside the table's location is listed in <see cref="ExpirePlan.FilesOutsideTable"/>
+    /// instead: it may be another table's.</para>
+    /// <para>Without a resolver no manifest is read: the plan lists only the expired manifest lists, and
+    /// <see cref="CleanExpiredMetadata"/> keeps every partition spec.</para>
     /// </summary>
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>.</exception>
+    /// <exception cref="ArgumentException">A snapshot given to <see cref="ExpireSnapshotId"/> is the snapshot of a kept
+    /// branch or tag.</exception>
     public async ValueTask<ExpirePlan> PlanAsync(
-        TableMetadata metadata, StorageResolver resolver, CancellationToken ct = default)
+        TableMetadata metadata, StorageResolver? resolver = null, CancellationToken ct = default)
     {
-        if (resolver is null) throw new ArgumentNullException(nameof(resolver));
-        var (updated, files, outside) = await ExpireAsync(
-            metadata, new LocationFileSystem(resolver), contentFiles: true, ct).ConfigureAwait(false);
-        return new ExpirePlan(updated, files, outside);
+        if (metadata is null) throw new ArgumentNullException(nameof(metadata));
+        resolver ??= _resolver;
+        ITableFileSystem? fs = resolver is null ? null : new LocationFileSystem(resolver);
+        return await PlanCoreAsync(metadata, fs, ct).ConfigureAwait(false);
     }
 
-    private async ValueTask<(TableMetadata Metadata, List<string> Files, List<string> Outside)> ExpireAsync(
-        TableMetadata metadata, ITableFileSystem? fs, bool contentFiles, CancellationToken ct)
+    /// <summary>
+    /// <para>Expires the table's snapshots and commits the change, then deletes the files no kept snapshot reaches (see
+    /// <see cref="PlanAsync"/>). When another writer commits first, the expiration is planned again from the newer
+    /// metadata and retried, up to the table's <c>commit.retry.*</c> limits, as Iceberg Java's is.</para>
+    /// <para>Nothing is deleted before the commit lands. A file that cannot be deleted after it has landed is reported in
+    /// <see cref="ExpireResult.FailedDeletes"/>, not thrown: the expiration has happened, and orphan-file removal can
+    /// collect the file later. When nothing expires, nothing is committed.</para>
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>, or there is no resolver
+    /// to read the table's files with.</exception>
+    public Task<ExpireResult> CommitAsync(
+        ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? options = null, CancellationToken ct = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        return CommitCoreAsync(
+            _resolver,
+            token => catalog.LoadTableAsync(identifier, token),
+            (update, token) => catalog.CommitWithRetryAsync(identifier, update, options, token),
+            ct);
+    }
+
+    /// <summary>
+    /// Expires the snapshots of the table at <paramref name="location"/> and commits the change, as the catalog
+    /// overload does.
+    /// </summary>
+    public Task<ExpireResult> CommitAsync(
+        FileSystemTables tables, string location, CommitRetryOptions? options = null, CancellationToken ct = default)
+    {
+        if (tables is null) throw new ArgumentNullException(nameof(tables));
+        return CommitCoreAsync(
+            _resolver ?? tables.Resolver,
+            token => tables.LoadTableAsync(location, token),
+            (update, token) => tables.CommitWithRetryAsync(location, update, options, token),
+            ct);
+    }
+
+    private async Task<ExpireResult> CommitCoreAsync(
+        StorageResolver? resolver,
+        Func<CancellationToken, Task<Table>> load,
+        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, CancellationToken, Task<Table>> commit,
+        CancellationToken ct)
+    {
+        var table = await load(ct).ConfigureAwait(false);
+        resolver ??= table.Resolver
+            ?? throw new InvalidOperationException(
+                "Expiring snapshots reads the table's manifests: give ExpireSnapshots a StorageResolver.");
+        var fs = new LocationFileSystem(resolver);
+
+        // Nothing to expire: nothing to commit, as Iceberg Java commits nothing when the metadata is unchanged.
+        var first = await PlanCoreAsync(table.Metadata, fs, ct).ConfigureAwait(false);
+        if (!first.Changed)
+            return new ExpireResult(table, [], [], [], []);
+
+        // Each attempt plans from the metadata it commits on, so the files deleted are the landed attempt's.
+        ExpirePlan? plan = null;
+        var committed = await commit(
+            async (current, token) =>
+            {
+                plan = await PlanCoreAsync(current, fs, token).ConfigureAwait(false);
+                return plan.Metadata;
+            },
+            ct).ConfigureAwait(false);
+
+        var failed = await DeleteAllAsync(fs, plan!.Files, ct).ConfigureAwait(false);
+        var failedPaths = new HashSet<string>(failed.Select(f => f.Path), StringComparer.Ordinal);
+        return new ExpireResult(
+            committed, plan.ExpiredSnapshotIds, plan.Files.Where(f => !failedPaths.Contains(f)).ToList(), failed,
+            plan.FilesOutsideTable);
+    }
+
+    /// <summary>Deletes <paramref name="files"/>, a few at a time, returning those that could not be deleted.</summary>
+    internal static async Task<List<FailedDelete>> DeleteAllAsync(
+        ITableFileSystem fs, IReadOnlyList<string> files, CancellationToken ct)
+    {
+        using var gate = new SemaphoreSlim(DeleteParallelism);
+        var tasks = files.Select(async file =>
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await fs.DeleteAsync(file, ct).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new FailedDelete(file, ex);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }).ToList();
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.Where(r => r is not null).Select(r => r!).ToList();
+    }
+
+    private async ValueTask<ExpirePlan> PlanCoreAsync(TableMetadata metadata, ITableFileSystem? fs, CancellationToken ct)
     {
         // Expiry rewrites the table's metadata and deletes its files, so it is a write: refuse an encrypted
         // table up front, whatever would be expired and whether or not a file system is given.
         metadata.ThrowIfNotWritable();
+        ThrowIfGcDisabled(metadata, "Cannot expire snapshots");
 
-        var allSnapshots = metadata.Snapshots.ToList();
+        long now = OperationClock.Now.ToUnixTimeMilliseconds();
+        long defaultExpireOlderThan = _expireOlderThan
+            ?? now - LongProperty(metadata, MaxSnapshotAgeMsProperty, DefaultMaxSnapshotAgeMs);
+        int defaultMinToKeep = _retainLast
+            ?? (int)LongProperty(metadata, MinSnapshotsToKeepProperty, DefaultMinSnapshotsToKeep);
+        long defaultMaxRefAgeMs = LongProperty(metadata, MaxRefAgeMsProperty, long.MaxValue);
 
-        // Determine snapshots that must be retained
-        var retained = new HashSet<long>();
+        var byId = new Dictionary<long, Snapshot>();
+        foreach (var s in metadata.Snapshots)
+            byId[s.SnapshotId] = s;
 
-        // Always keep the current snapshot
-        if (metadata.CurrentSnapshotId is not null)
-            retained.Add(metadata.CurrentSnapshotId.Value);
-
-        // And each branch's and tag's, as Java's RemoveSnapshots keeps every ref it retains (this library ages no ref
-        // out), refusing to expire one by id.
-        var refs = metadata.Refs.ToDictionary(r => r.Key, r => r.Value);
-        if (refs.Count == 0 && metadata.CurrentSnapshotId is { } current && current >= 0)
+        // The refs that stay (Java's computeRetainedRefs). A v1 table may list no refs: its current snapshot is main's.
+        var refs = metadata.Refs.ToDictionary(r => r.Key, r => r.Value, StringComparer.Ordinal);
+        if (!refs.ContainsKey(SnapshotRefs.MainBranch) && metadata.CurrentSnapshotId is { } current && current >= 0)
             refs[SnapshotRefs.MainBranch] = SnapshotRef.Branch(current);
-        foreach (var group in refs.GroupBy(r => r.Value.SnapshotId))
+        var retainedRefs = new Dictionary<string, SnapshotRef>(StringComparer.Ordinal);
+        foreach (var r in refs)
         {
-            if (_idsToExpire.Contains(group.Key))
-                throw new ArgumentException(
-                    $"Cannot expire {group.Key}. Still referenced by refs: [{string.Join(", ", group.Select(r => r.Key))}]");
-            retained.Add(group.Key);
+            if (r.Key == SnapshotRefs.MainBranch)
+            {
+                retainedRefs.Add(r.Key, r.Value);
+                continue;
+            }
+            if (!byId.TryGetValue(r.Value.SnapshotId, out var snapshot))
+                continue; // a ref to a snapshot that does not exist goes
+            if (now - snapshot.TimestampMs <= (r.Value.MaxRefAgeMs ?? defaultMaxRefAgeMs))
+                retainedRefs.Add(r.Key, r.Value);
         }
 
-        // Retain last N snapshots by timestamp
-        if (_retainLast is not null)
+        // Refuse to expire a kept ref's snapshot by id. An aged-out ref does not protect its snapshot.
+        var refsBySnapshot = retainedRefs.GroupBy(r => r.Value.SnapshotId)
+            .ToDictionary(g => g.Key, g => g.Select(r => r.Key).ToList());
+        foreach (long id in _idsToExpire)
         {
-            // Sequence number breaks ties: snapshots committed within one clock tick
-            // share a timestamp, and ordering by timestamp alone would retain the
-            // oldest of such a group instead of the newest.
-            foreach (var snap in allSnapshots
-                .OrderByDescending(s => s.TimestampMs)
-                .ThenByDescending(s => s.SequenceNumber)
-                .Take(_retainLast.Value))
+            if (refsBySnapshot.TryGetValue(id, out var names))
+                throw new ArgumentException($"Cannot expire {id}. Still referenced by refs: [{string.Join(", ", names)}]");
+        }
+
+        var retained = new HashSet<long>(refsBySnapshot.Keys);
+
+        // Each kept branch's ancestry, by its own rules or the defaults (Java's computeBranchSnapshotsToRetain); the
+        // snapshots any kept branch or tag reaches (unreferencedSnapshotsToRetain's referenced set).
+        var referenced = new HashSet<long>();
+        foreach (var r in retainedRefs.Values)
+        {
+            if (r.Type != SnapshotRefType.Branch)
             {
-                retained.Add(snap.SnapshotId);
+                referenced.Add(r.SnapshotId);
+                continue;
+            }
+            long cutoff = r.MaxSnapshotAgeMs is { } maxAge ? now - maxAge : defaultExpireOlderThan;
+            int minToKeep = r.MinSnapshotsToKeep ?? defaultMinToKeep;
+            int kept = 0;
+            bool walking = true;
+            foreach (var ancestor in Ancestors(r.SnapshotId, byId))
+            {
+                referenced.Add(ancestor.SnapshotId);
+                if (walking && (kept < minToKeep || ancestor.TimestampMs >= cutoff))
+                {
+                    retained.Add(ancestor.SnapshotId);
+                    kept++;
+                }
+                else
+                {
+                    walking = false;
+                }
             }
         }
 
-        // Determine which snapshots to expire
-        var expired = allSnapshots.Where(s =>
+        // Snapshots on no kept branch and at no kept tag, by the default cutoff alone.
+        foreach (var s in metadata.Snapshots)
         {
-            if (retained.Contains(s.SnapshotId))
-                return false;
+            if (!referenced.Contains(s.SnapshotId) && s.TimestampMs >= defaultExpireOlderThan)
+                retained.Add(s.SnapshotId);
+        }
 
-            if (_idsToExpire.Contains(s.SnapshotId))
-                return true;
-
-            if (_expireBefore is not null && s.TimestampMs < _expireBefore.Value)
-                return true;
-
-            return false;
-        }).ToList();
-
-        if (expired.Count == 0)
-            return (metadata, [], []);
-
+        var expired = metadata.Snapshots
+            .Where(s => !retained.Contains(s.SnapshotId) || _idsToExpire.Contains(s.SnapshotId)).ToList();
         var expiredIds = new HashSet<long>(expired.Select(s => s.SnapshotId));
-        var keptSnapshots = allSnapshots.Where(s => !expiredIds.Contains(s.SnapshotId)).ToList();
+        var keptSnapshots = metadata.Snapshots.Where(s => !expiredIds.Contains(s.SnapshotId)).ToList();
+        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
 
-        // Collect files referenced by kept snapshots. Files are compared as locations, not strings: two snapshots
-        // can name one manifest in two spellings (file:/t/m.avro and file:///t/m.avro, s3a:// and s3://).
-        var keptManifestLists = new HashSet<string>(keptSnapshots.Select(s => s.ManifestList), LocationComparer.Instance);
+        // The refs to write: the kept ones still at a kept snapshot (a main this method supplied is not written).
+        var keptRefs = metadata.Refs
+            .Where(r => retainedRefs.ContainsKey(r.Key) && keptIds.Contains(r.Value.SnapshotId))
+            .ToDictionary(r => r.Key, r => r.Value, StringComparer.Ordinal);
+
+        // Files no kept snapshot reaches, and (cleanExpiredMetadata) the specs kept snapshots' manifests use.
+        var (files, usedSpecs) = await UnreachableFilesAsync(metadata, fs, expired, keptSnapshots, keptIds, ct)
+            .ConfigureAwait(false);
+
+        // Deletions, under the table's location only: one elsewhere may be another table's.
+        var outside = new List<string>();
+        if (files.Count > 0 && StorageLocation.TryParse(metadata.Location, out var tableLocation))
+        {
+            outside.AddRange(files.Where(file =>
+                StorageLocation.TryParse(file, out var location) && !location!.IsUnder(tableLocation!)));
+            var outsideSet = new HashSet<string>(outside, StringComparer.Ordinal);
+            files.RemoveAll(outsideSet.Contains);
+        }
+
+        var specs = metadata.PartitionSpecs;
+        var schemas = metadata.Schemas;
+        if (_cleanExpiredMetadata)
+        {
+            if (usedSpecs is not null)
+            {
+                usedSpecs.Add(metadata.DefaultSpecId);
+                specs = specs.Where(s => usedSpecs.Contains(s.SpecId)).ToList();
+            }
+            var usedSchemas = new HashSet<int?>(keptSnapshots.Select(s => s.SchemaId)) { metadata.CurrentSchemaId };
+            schemas = schemas.Where(s => usedSchemas.Contains(s.SchemaId)).ToList();
+        }
+
+        bool changed = expired.Count > 0 || keptRefs.Count != metadata.Refs.Count
+            || specs.Count != metadata.PartitionSpecs.Count || schemas.Count != metadata.Schemas.Count;
+        if (!changed)
+            return new ExpirePlan(metadata, [], []);
+
+        // As Java's TableMetadata.Builder trims the snapshot log when snapshots are removed: an entry for a removed
+        // snapshot goes, and so does all history before it, which can no longer show what was current then.
+        var keptSnapshotLog = metadata.SnapshotLog.ToList();
+        if (expired.Count > 0)
+        {
+            keptSnapshotLog.Clear();
+            foreach (var entry in metadata.SnapshotLog)
+            {
+                if (keptIds.Contains(entry.SnapshotId))
+                    keptSnapshotLog.Add(entry);
+                else
+                    keptSnapshotLog.Clear();
+            }
+        }
 
         // A kept snapshot keeps its parent-snapshot-id even when the parent expires, as Iceberg Java keeps it: a commit
-        // validated from the expired snapshot still sees that the history since then is complete (#1065).
-        var keptIds = new HashSet<long>(keptSnapshots.Select(s => s.SnapshotId));
+        // validated from the expired snapshot still sees that the history since then is complete (#1065). Statistics
+        // computed for an expired snapshot go with it, as Java's RemoveSnapshots drops them.
+        var updated = metadata with
+        {
+            Snapshots = keptSnapshots,
+            SnapshotLog = keptSnapshotLog,
+            Refs = keptRefs,
+            PartitionSpecs = specs,
+            Schemas = schemas,
+            Statistics = metadata.Statistics?.Where(s => keptIds.Contains(s.SnapshotId)).ToList(),
+            PartitionStatistics = metadata.PartitionStatistics?.Where(s => keptIds.Contains(s.SnapshotId)).ToList(),
+            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+
+        return new ExpirePlan(updated, files, outside)
+        {
+            ExpiredSnapshotIds = expired.Select(s => s.SnapshotId).ToList(),
+            Changed = true,
+        };
+    }
+
+    /// <summary>
+    /// The files only expired snapshots reach, at the cleanup level, each once; and, when expired metadata is to be
+    /// cleaned and a file system is given, the partition specs the kept snapshots' manifests use.
+    /// </summary>
+    private async ValueTask<(List<string> Files, HashSet<int>? UsedSpecs)> UnreachableFilesAsync(
+        TableMetadata metadata, ITableFileSystem? fs, List<Snapshot> expired, List<Snapshot> keptSnapshots,
+        HashSet<long> keptIds, CancellationToken ct)
+    {
+        bool cleanFiles = _cleanupLevel != ExpireCleanupLevel.None && expired.Count > 0;
+        bool contentFiles = _cleanupLevel == ExpireCleanupLevel.All;
+        var files = new List<string>();
+        HashSet<int>? usedSpecs = _cleanExpiredMetadata && metadata.PartitionSpecs.Count > 1 && fs is not null ? [] : null;
+        if (!cleanFiles && usedSpecs is null)
+            return (files, usedSpecs);
+
+        // Files are compared as locations, not strings: two snapshots can name one manifest in two spellings
+        // (file:/t/m.avro and file:///t/m.avro, s3a:// and s3://).
+        var keptManifestLists = new HashSet<string>(keptSnapshots.Select(s => s.ManifestList), LocationComparer.Instance);
 
         // The statistics files kept snapshots name. A content file that is also one of them stays too.
         var keptStatistics = new HashSet<string>(
@@ -167,8 +455,9 @@ public sealed class ExpireSnapshots
 
         if (fs is not null)
         {
-            // A kept snapshot's manifest list must be readable: without it there is no knowing which
-            // manifests it still needs, and deleting on that basis could remove them.
+            // A kept snapshot's manifest list must be readable: without it there is no knowing which manifests it
+            // still needs, and deleting on that basis could remove them. (Java then deletes manifests but no data
+            // files; EW refuses before committing anything.)
             foreach (var snap in keptSnapshots)
             {
                 var entries = await ManifestIO.ReadSnapshotManifestListAsync(fs, metadata, snap, ct)
@@ -176,12 +465,13 @@ public sealed class ExpireSnapshots
                 ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
                 foreach (var e in entries)
                 {
-                    if (keptManifestPaths.Add(e.ManifestPath) && contentFiles)
+                    usedSpecs?.Add(e.PartitionSpecId);
+                    if (keptManifestPaths.Add(e.ManifestPath) && cleanFiles && contentFiles)
                     {
                         foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
                             .ConfigureAwait(false))
                         {
-                            if (entry.Status != Manifest.ManifestEntryStatus.Deleted)
+                            if (entry.Status != ManifestEntryStatus.Deleted)
                                 keptContent.Add(entry.DataFile.FilePath);
                         }
                     }
@@ -189,118 +479,129 @@ public sealed class ExpireSnapshots
             }
         }
 
-        // Delete files only referenced by expired snapshots, each once however many expired snapshots name it.
-        var deletedFiles = new List<string>();
-        var candidates = new HashSet<string>(LocationComparer.Instance);
+        if (!cleanFiles)
+            return (files, usedSpecs);
 
+        // Files only expired snapshots reference, each once however many expired snapshots name it.
+        var candidates = new HashSet<string>(LocationComparer.Instance);
         foreach (var snap in expired)
         {
-            if (!keptManifestLists.Contains(snap.ManifestList))
-            {
-                if (candidates.Add(snap.ManifestList))
-                    deletedFiles.Add(snap.ManifestList);
+            if (keptManifestLists.Contains(snap.ManifestList))
+                continue;
+            if (candidates.Add(snap.ManifestList))
+                files.Add(snap.ManifestList);
 
-                if (fs is not null && await fs.ExistsAsync(snap.ManifestList, ct).ConfigureAwait(false))
+            // A manifest list already gone (an earlier cleanup) names nothing left to delete.
+            if (fs is null || !await fs.ExistsAsync(snap.ManifestList, ct).ConfigureAwait(false))
+                continue;
+            metadata.ThrowIfDataInaccessible(snap);
+            var entries = await ManifestIO.ReadManifestListAsync(fs, snap.ManifestList, ct).ConfigureAwait(false);
+            ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
+            foreach (var e in entries)
+            {
+                if (keptManifestPaths.Contains(e.ManifestPath) || !candidates.Add(e.ManifestPath))
+                    continue;
+                files.Add(e.ManifestPath);
+                if (!contentFiles || !await fs.ExistsAsync(e.ManifestPath, ct).ConfigureAwait(false))
+                    continue;
+                foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
+                    .ConfigureAwait(false))
                 {
-                    metadata.ThrowIfDataInaccessible(snap);
-                    var entries = await ManifestIO.ReadManifestListAsync(fs, snap.ManifestList, ct)
-                        .ConfigureAwait(false);
-                    ManifestIO.ThrowIfEncryptedManifest(entries, snap, "its snapshots cannot be expired");
-                    foreach (var e in entries)
-                    {
-                        if (keptManifestPaths.Contains(e.ManifestPath) || !candidates.Add(e.ManifestPath))
-                            continue;
-                        deletedFiles.Add(e.ManifestPath);
-                        if (!contentFiles)
-                            continue;
-                        foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snap, e, ct)
-                            .ConfigureAwait(false))
-                        {
-                            string file = entry.DataFile.FilePath;
-                            if (!keptContent.Contains(file) && !keptStatistics.Contains(file) && candidates.Add(file))
-                                deletedFiles.Add(file);
-                        }
-                    }
+                    // Live entries only, as Java's readPaths: a file this manifest lists as deleted was live in an
+                    // earlier manifest, and that one decides it.
+                    if (entry.Status == ManifestEntryStatus.Deleted)
+                        continue;
+                    string file = entry.DataFile.FilePath;
+                    if (!keptContent.Contains(file) && !keptStatistics.Contains(file) && candidates.Add(file))
+                        files.Add(file);
                 }
             }
         }
 
-        if (contentFiles)
-        {
-            // The statistics files of the expired snapshots, unless a kept snapshot still reaches the same file, as a
-            // statistics file or as a content file: one Puffin file may hold both a snapshot's statistics and
-            // deletion vectors.
-            foreach (string file in (metadata.Statistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)
-                .Concat((metadata.PartitionStatistics ?? []).Where(f => expiredIds.Contains(f.SnapshotId)).Select(f => f.StatisticsPath)))
-            {
-                if (!keptStatistics.Contains(file) && !keptContent.Contains(file) && candidates.Add(file))
-                    deletedFiles.Add(file);
-            }
-        }
-
-        // Deletions, under the table's location only.
-        var outside = new List<string>();
+        // The statistics files of the expired snapshots (at every level that deletes, as Java's), unless a kept
+        // snapshot still reaches the same file, as a statistics file or as a content file: one Puffin file may hold
+        // both a snapshot's statistics and deletion vectors. Without a file system what kept snapshots reach is
+        // unknown, so none is listed.
         if (fs is not null)
         {
-            var tableLocation = StorageLocation.Parse(metadata.Location);
-            outside.AddRange(deletedFiles.Where(file => !StorageLocation.Parse(file).IsUnder(tableLocation)));
-            var outsideSet = new HashSet<string>(outside, StringComparer.Ordinal);
-            deletedFiles.RemoveAll(outsideSet.Contains);
-        }
-
-        // As Java's TableMetadata.Builder trims the snapshot log when snapshots are removed: an entry for a removed
-        // snapshot goes, and so does all history before it, which can no longer show what was current then.
-        var keptSnapshotLog = metadata.SnapshotLog.ToList();
-        if (keptSnapshots.Count != metadata.Snapshots.Count)
-        {
-            keptSnapshotLog.Clear();
-            foreach (var entry in metadata.SnapshotLog)
+            foreach (string file in (metadata.Statistics ?? []).Where(f => expiredIds(f.SnapshotId)).Select(f => f.StatisticsPath)
+                .Concat((metadata.PartitionStatistics ?? []).Where(f => expiredIds(f.SnapshotId)).Select(f => f.StatisticsPath)))
             {
-                if (keptIds.Contains(entry.SnapshotId))
-                    keptSnapshotLog.Add(entry);
-                else
-                    keptSnapshotLog.Clear();
+                if (!keptStatistics.Contains(file) && !keptContent.Contains(file) && candidates.Add(file))
+                    files.Add(file);
             }
         }
 
-        // Statistics computed for an expired snapshot describe a snapshot that no longer exists, so their
-        // entries go with it, as Java's RemoveSnapshots drops them. ApplyAsync leaves their files in place (the
-        // Puffin- and statistics-aware cleanup is Phase 4, doc/iceberg-v3-plan.md, #957); PlanAsync lists them.
-        var updatedMetadata = metadata with
-        {
-            Snapshots = keptSnapshots,
-            SnapshotLog = keptSnapshotLog,
-            Statistics = metadata.Statistics?.Where(s => keptIds.Contains(s.SnapshotId)).ToList(),
-            PartitionStatistics = metadata.PartitionStatistics?.Where(s => keptIds.Contains(s.SnapshotId)).ToList(),
-            LastUpdatedMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-        };
+        return (files, usedSpecs);
 
-        return (updatedMetadata, deletedFiles, outside);
+        bool expiredIds(long id) => !keptIds.Contains(id);
     }
+
+    /// <summary>Refuses a table whose <c>gc.enabled</c> is <c>false</c>, as Iceberg Java's expiry and orphan removal
+    /// do.</summary>
+    internal static void ThrowIfGcDisabled(TableMetadata metadata, string what)
+    {
+        if (metadata.Properties.TryGetValue(GcEnabledProperty, out string? gc)
+            && string.Equals(gc.Trim(), "false", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"{what}: GC is disabled (deleting files may corrupt other tables)");
+    }
+
+    private static IEnumerable<Snapshot> Ancestors(long head, Dictionary<long, Snapshot> byId)
+    {
+        long? id = head;
+        var seen = new HashSet<long>();
+        while (id is { } current && byId.TryGetValue(current, out var snapshot) && seen.Add(current))
+        {
+            yield return snapshot;
+            id = snapshot.ParentSnapshotId;
+        }
+    }
+
+    private static long LongProperty(TableMetadata metadata, string name, long defaultValue) =>
+        metadata.Properties.TryGetValue(name, out string? value)
+        && long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
+            ? parsed : defaultValue;
 }
 
 /// <summary>
 /// A planned snapshot expiration (<see cref="ExpireSnapshots.PlanAsync"/>): the metadata to commit, and the files to
 /// delete once it is committed.
 /// </summary>
-/// <param name="Metadata">The table's metadata without the expired snapshots; unchanged when none expire.</param>
+/// <param name="Metadata">The table's metadata without the expired snapshots; unchanged when nothing expires.</param>
 /// <param name="Files">The files no kept snapshot reaches, under the table's location.</param>
 /// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location, which may be
 /// another table's, and so are not to be deleted.</param>
 public sealed record ExpirePlan(
-    TableMetadata Metadata, IReadOnlyList<string> Files, IReadOnlyList<string> FilesOutsideTable);
+    TableMetadata Metadata, IReadOnlyList<string> Files, IReadOnlyList<string> FilesOutsideTable)
+{
+    /// <summary>The snapshots that expire, in the order the table listed them.</summary>
+    public IReadOnlyList<long> ExpiredSnapshotIds { get; init; } = [];
+
+    /// <summary>Whether <see cref="Metadata"/> differs from the table's: a snapshot, ref, spec or schema goes.</summary>
+    public bool Changed { get; init; }
+}
 
 /// <summary>
-/// The result of a snapshot expiration operation, containing the updated metadata and paths of deleted files
-/// (without a resolver, the files that would be deleted).
+/// A committed snapshot expiration (<c>ExpireSnapshots.CommitAsync</c>).
 /// </summary>
-public sealed record ExpireResult(TableMetadata Metadata, IReadOnlyList<string> DeletedFiles)
-{
-    /// <summary>
-    /// Files no longer referenced that lie outside the table's location, and so were left in place.
-    /// </summary>
-    public IReadOnlyList<string> FilesOutsideTable { get; init; } = [];
-}
+/// <param name="Table">The table as committed; as loaded when nothing expired.</param>
+/// <param name="ExpiredSnapshotIds">The snapshots that expired.</param>
+/// <param name="DeletedFiles">The files deleted after the commit.</param>
+/// <param name="FailedDeletes">The files no kept snapshot reaches that could not be deleted. The expiration is committed
+/// regardless; orphan-file removal can collect them later.</param>
+/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location, left in place
+/// because they may be another table's.</param>
+public sealed record ExpireResult(
+    Table Table,
+    IReadOnlyList<long> ExpiredSnapshotIds,
+    IReadOnlyList<string> DeletedFiles,
+    IReadOnlyList<FailedDelete> FailedDeletes,
+    IReadOnlyList<string> FilesOutsideTable);
+
+/// <summary>A file a maintenance operation could not delete, and why.</summary>
+/// <param name="Path">The file.</param>
+/// <param name="Error">What the delete threw.</param>
+public sealed record FailedDelete(string Path, Exception Error);
 
 /// <summary>
 /// Compares file references as storage locations, so one file named in two spellings is one file. A reference that

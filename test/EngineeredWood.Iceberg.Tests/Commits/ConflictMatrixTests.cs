@@ -367,7 +367,7 @@ public partial class ConflictMatrixTests : IDisposable
     private async Task ExpireAsync(ValidatingFileSystemCatalog catalog, long snapshotId)
     {
         var table = await catalog.LoadTableAsync(_id);
-        var expired = await new ExpireSnapshots().ExpireSnapshotId(snapshotId).ApplyAsync(table.Metadata);
+        var expired = await new ExpireSnapshots().ExpireSnapshotId(snapshotId).PlanAsync(table.Metadata);
         await catalog.CommitTableAsync(table, expired.Metadata);
     }
 
