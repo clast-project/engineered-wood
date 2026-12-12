@@ -1,0 +1,447 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Text;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Serialization;
+using EngineeredWood.IO;
+
+namespace EngineeredWood.Iceberg;
+
+/// <summary>
+/// What orphan-file removal does with a file whose path matches a file the table references, but whose scheme or
+/// authority does not, as Iceberg Java's <c>DeleteOrphanFiles.PrefixMismatchMode</c>.
+/// </summary>
+public enum PrefixMismatchMode
+{
+    /// <summary>Refuse to go on, naming the conflicting schemes and authorities. The default: the file may well be
+    /// the one the table references, under a name given another way.</summary>
+    Error,
+
+    /// <summary>Keep the file.</summary>
+    Ignore,
+
+    /// <summary>Delete the file, as an orphan. Only when the conflicting schemes and authorities are certainly
+    /// different stores: a deleted file cannot be recovered.</summary>
+    Delete,
+}
+
+/// <summary>
+/// <para>Finds and deletes the files under a table's location that the table does not reference, as Iceberg Java's
+/// <c>DeleteOrphanFiles</c> action (1.12): data and delete files a failed or abandoned write left behind, manifests
+/// and manifest lists of commits that never landed, and files an expiration could not delete.</para>
+/// <para>A file is an orphan when it was last modified before the cutoff (<see cref="OlderThan"/>; three days ago by
+/// default) and the table's current metadata does not reach it. Reachable are its metadata file, every metadata file its
+/// metadata log names (and theirs, recursively), <c>metadata/version-hint.text</c>, its statistics and partition
+/// statistics files, and every snapshot's manifest list, manifests, and the data and delete files those list as live.
+/// As in Java, a file or directory whose name starts with <c>_</c> or <c>.</c> is skipped, unless it is a partition
+/// directory of a field whose name starts that way.</para>
+/// <para>Stricter than Java, to protect commits in flight and other tables:</para>
+/// <list type="bullet">
+/// <item>A cutoff less than a day ago is refused unless <see cref="AllowCutoffUnderOneDay"/> is called: a write that
+/// has not committed yet has files no metadata references.</item>
+/// <item>The location to list (<see cref="Location"/>) must be the table's location or under it.</item>
+/// <item>The table is loaded again once the listing is done, and whatever either load reaches is kept, so a commit
+/// that lands while the files are listed keeps its files.</item>
+/// <item>A file whose modification time the store does not report is kept.</item>
+/// <item>A delete that fails is reported in <see cref="OrphanFilesResult.FailedDeletes"/>, not swallowed.</item>
+/// </list>
+/// <para>A table whose <c>gc.enabled</c> is <c>false</c> is refused, as Java refuses it: its files may be another
+/// table's.</para>
+/// </summary>
+public sealed class DeleteOrphanFiles
+{
+    /// <summary>How long ago the default cutoff is: three days, as in Iceberg Java.</summary>
+    public static readonly TimeSpan DefaultRetention = TimeSpan.FromDays(3);
+
+    /// <summary>The most recent cutoff allowed without <see cref="AllowCutoffUnderOneDay"/>: one day ago.</summary>
+    public static readonly TimeSpan MinimumRetention = TimeSpan.FromDays(1);
+
+    private const string VersionHintFile = "version-hint.text";
+
+    private readonly StorageResolver? _resolver;
+    private long? _olderThan;
+    private string? _location;
+    private PrefixMismatchMode _prefixMismatch = PrefixMismatchMode.Error;
+    private readonly Dictionary<string, string> _equalSchemes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["s3a"] = "s3",
+        ["s3n"] = "s3",
+    };
+    private readonly Dictionary<string, string> _equalAuthorities = new(StringComparer.OrdinalIgnoreCase);
+    private bool _allowRecentCutoff;
+
+    /// <summary>For tests: runs once the files are listed, before the table is loaded again.</summary>
+    internal Func<CancellationToken, Task>? AfterListing { get; set; }
+
+    /// <summary>Creates an orphan-file removal.</summary>
+    /// <param name="resolver">Resolves the table's file locations, to list, read and delete them. Optional: the loaded
+    /// table's (or the <see cref="FileSystemTables"/>'s) resolver is used otherwise.</param>
+    public DeleteOrphanFiles(StorageResolver? resolver = null)
+    {
+        _resolver = resolver;
+    }
+
+    /// <summary>
+    /// Removes only files last modified before <paramref name="timestampMs"/> (milliseconds since the Unix epoch), in
+    /// place of three days ago. A cutoff less than a day ago is refused unless <see cref="AllowCutoffUnderOneDay"/> is
+    /// called.
+    /// </summary>
+    public DeleteOrphanFiles OlderThan(long timestampMs)
+    {
+        _olderThan = timestampMs;
+        return this;
+    }
+
+    /// <summary>
+    /// Allows a cutoff less than a day ago. A write that has not yet committed has files no metadata references, and a
+    /// recent cutoff deletes them, failing that write or (once it commits) breaking the table. Only for a table no one
+    /// writes to.
+    /// </summary>
+    public DeleteOrphanFiles AllowCutoffUnderOneDay(bool allow = true)
+    {
+        _allowRecentCutoff = allow;
+        return this;
+    }
+
+    /// <summary>
+    /// Lists only the files under <paramref name="location"/>, which must be the table's location or lie under it; the
+    /// table's location by default.
+    /// </summary>
+    public DeleteOrphanFiles Location(string location)
+    {
+        if (!StorageLocation.TryParse(location, out _))
+            throw new ArgumentException($"'{location}' is not an absolute location.", nameof(location));
+        _location = location;
+        return this;
+    }
+
+    /// <summary>What to do with a file whose path matches a referenced file's but whose scheme or authority does not
+    /// (after <see cref="EqualSchemes"/> and <see cref="EqualAuthorities"/>); <see cref="PrefixMismatchMode.Error"/>
+    /// by default.</summary>
+    public DeleteOrphanFiles PrefixMismatch(PrefixMismatchMode mode)
+    {
+        if (mode is < PrefixMismatchMode.Error or > PrefixMismatchMode.Delete)
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Invalid prefix mismatch mode.");
+        _prefixMismatch = mode;
+        return this;
+    }
+
+    /// <summary>
+    /// Schemes that name the same store: each key (or each of its comma-separated schemes) is read as its value. Added
+    /// to the defaults, <c>s3a</c> and <c>s3n</c> as <c>s3</c>, as Java's <c>equalSchemes</c> adds to them.
+    /// </summary>
+    public DeleteOrphanFiles EqualSchemes(IReadOnlyDictionary<string, string> schemes)
+    {
+        AddFlattened(_equalSchemes, schemes ?? throw new ArgumentNullException(nameof(schemes)));
+        return this;
+    }
+
+    /// <summary>
+    /// Authorities that name the same store: each key (or each of its comma-separated authorities) is read as its
+    /// value, as Java's <c>equalAuthorities</c>.
+    /// </summary>
+    public DeleteOrphanFiles EqualAuthorities(IReadOnlyDictionary<string, string> authorities)
+    {
+        AddFlattened(_equalAuthorities, authorities ?? throw new ArgumentNullException(nameof(authorities)));
+        return this;
+    }
+
+    /// <summary>Finds the table's orphan files and deletes nothing.</summary>
+    /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is <c>false</c>; a prefix mismatch under
+    /// <see cref="PrefixMismatchMode.Error"/>; or a file the table references is not an absolute location.</exception>
+    /// <exception cref="ArgumentException">The cutoff is less than a day ago, or the location is not under the
+    /// table's.</exception>
+    public Task<OrphanFilesPlan> PlanAsync(ICatalog catalog, TableIdentifier identifier, CancellationToken ct = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        return PlanCoreAsync(_resolver, token => catalog.LoadTableAsync(identifier, token), ct);
+    }
+
+    /// <summary>Finds the orphan files of the table at <paramref name="location"/> and deletes nothing.</summary>
+    public Task<OrphanFilesPlan> PlanAsync(FileSystemTables tables, string location, CancellationToken ct = default)
+    {
+        if (tables is null) throw new ArgumentNullException(nameof(tables));
+        return PlanCoreAsync(_resolver ?? tables.Resolver, token => tables.LoadTableAsync(location, token), ct);
+    }
+
+    /// <summary>Finds the table's orphan files (see <see cref="PlanAsync(ICatalog, TableIdentifier, CancellationToken)"/>)
+    /// and deletes them. A file that cannot be deleted is reported, not thrown.</summary>
+    public async Task<OrphanFilesResult> ExecuteAsync(
+        ICatalog catalog, TableIdentifier identifier, CancellationToken ct = default)
+    {
+        if (catalog is null) throw new ArgumentNullException(nameof(catalog));
+        return await DeleteAsync(
+            _resolver, token => catalog.LoadTableAsync(identifier, token), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Finds the orphan files of the table at <paramref name="location"/> and deletes them.</summary>
+    public async Task<OrphanFilesResult> ExecuteAsync(
+        FileSystemTables tables, string location, CancellationToken ct = default)
+    {
+        if (tables is null) throw new ArgumentNullException(nameof(tables));
+        return await DeleteAsync(
+            _resolver ?? tables.Resolver, token => tables.LoadTableAsync(location, token), ct).ConfigureAwait(false);
+    }
+
+    private async Task<OrphanFilesResult> DeleteAsync(
+        StorageResolver? resolver, Func<CancellationToken, Task<Table>> load, CancellationToken ct)
+    {
+        var plan = await PlanCoreAsync(resolver, load, ct).ConfigureAwait(false);
+        var fs = new LocationFileSystem(resolver ?? plan.Table.Resolver!);
+        var failed = await ExpireSnapshots.DeleteAllAsync(fs, plan.OrphanFiles, ct).ConfigureAwait(false);
+        var failedPaths = new HashSet<string>(failed.Select(f => f.Path), StringComparer.Ordinal);
+        return new OrphanFilesResult(plan.Table, plan.OrphanFiles.Where(f => !failedPaths.Contains(f)).ToList(), failed);
+    }
+
+    private async Task<OrphanFilesPlan> PlanCoreAsync(
+        StorageResolver? resolver, Func<CancellationToken, Task<Table>> load, CancellationToken ct)
+    {
+        long now = OperationClock.Now.ToUnixTimeMilliseconds();
+        long cutoff = _olderThan ?? now - (long)DefaultRetention.TotalMilliseconds;
+        if (!_allowRecentCutoff && cutoff > now - (long)MinimumRetention.TotalMilliseconds)
+            throw new ArgumentException(
+                $"Cannot delete orphan files modified less than {MinimumRetention.TotalDays:0} day ago (cutoff " +
+                $"{DateTimeOffset.FromUnixTimeMilliseconds(cutoff):O}): a write that has not committed yet has files no " +
+                "metadata references. Call AllowCutoffUnderOneDay() only for a table no one writes to.");
+
+        var before = await load(ct).ConfigureAwait(false);
+        ExpireSnapshots.ThrowIfGcDisabled(before.Metadata, "Cannot delete orphan files");
+        resolver ??= before.Resolver
+            ?? throw new InvalidOperationException(
+                "Deleting orphan files lists and reads the table's files: give DeleteOrphanFiles a StorageResolver.");
+        var fs = new LocationFileSystem(resolver);
+
+        var tableLocation = StorageLocation.Parse(before.Metadata.Location);
+        var root = _location is null ? tableLocation : StorageLocation.Parse(_location);
+        if (!root.IsUnder(tableLocation))
+            throw new ArgumentException(
+                $"Cannot delete orphan files under '{root}': it is not under the table's location, '{tableLocation}', " +
+                "and the files there may be another table's.");
+
+        // The candidates: old enough and not hidden. Listed before the table is loaded again, so whatever commits
+        // while this lists is in the second load.
+        var hiddenPartitionDirs = HiddenPartitionDirectories(before.Metadata);
+        var candidates = new List<StorageLocation>();
+        await foreach (var file in fs.ListAsync(root.ToString(), ct).ConfigureAwait(false))
+        {
+            if (file.LastModified == default || file.LastModified.ToUnixTimeMilliseconds() >= cutoff)
+                continue;
+            if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
+                continue;
+            if (IsHidden(location.RelativeTo(root), hiddenPartitionDirs))
+                continue;
+            candidates.Add(location);
+        }
+
+        if (AfterListing is { } afterListing)
+            await afterListing(ct).ConfigureAwait(false);
+        var after = await load(ct).ConfigureAwait(false);
+        ExpireSnapshots.ThrowIfGcDisabled(after.Metadata, "Cannot delete orphan files");
+        hiddenPartitionDirs.UnionWith(HiddenPartitionDirectories(after.Metadata));
+        candidates.RemoveAll(c => IsHidden(c.RelativeTo(root), hiddenPartitionDirs));
+
+        var reachable = new ReachableIndex(root.PathIgnoresCase, this);
+        var seenManifests = new HashSet<string>(LocationComparer.Instance);
+        var seenMetadataFiles = new HashSet<string>(LocationComparer.Instance);
+        foreach (var table in new[] { before, after })
+            await AddReachableAsync(fs, table, reachable, seenManifests, seenMetadataFiles, ct).ConfigureAwait(false);
+
+        var orphans = new List<string>();
+        var conflicts = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var candidate in candidates)
+        {
+            switch (reachable.Match(candidate, out string? conflict))
+            {
+                case Reach.Referenced:
+                    break;
+                case Reach.Unreferenced:
+                    orphans.Add(candidate.ToString());
+                    break;
+                case Reach.PrefixMismatch:
+                    if (_prefixMismatch == PrefixMismatchMode.Delete)
+                        orphans.Add(candidate.ToString());
+                    else if (_prefixMismatch == PrefixMismatchMode.Error)
+                        conflicts.Add(conflict!);
+                    break;
+            }
+        }
+
+        if (conflicts.Count > 0)
+            throw new InvalidOperationException(
+                "Unable to determine whether certain files are orphan. Metadata references files that match listed " +
+                "files except for authority or scheme. Inspect the conflicting authorities and schemes, and say which " +
+                "of them are equal with EqualSchemes() and EqualAuthorities(). Set PrefixMismatch to Ignore to keep the " +
+                "remaining files with conflicting authorities or schemes, or to Delete only if you are ABSOLUTELY sure " +
+                "they are different stores: a deleted file cannot be recovered. Conflicting authorities and schemes: " +
+                string.Join(", ", conflicts) + ".");
+
+        return new OrphanFilesPlan(after, orphans);
+    }
+
+    /// <summary>Adds every file <paramref name="table"/>'s current metadata reaches.</summary>
+    private static async Task AddReachableAsync(
+        ITableFileSystem fs, Table table, ReachableIndex reachable, HashSet<string> seenManifests,
+        HashSet<string> seenMetadataFiles, CancellationToken ct)
+    {
+        var metadata = table.Metadata;
+        var tableLocation = StorageLocation.Parse(metadata.Location);
+        reachable.Add(tableLocation.Combine("metadata/" + VersionHintFile).ToString());
+
+        // Metadata files: this one, and every one its log names, following each earlier file's own log (Java's
+        // ReachableFileUtil.metadataFileLocations, recursive).
+        var pending = new Queue<string>();
+        if (table.MetadataLocation is { } current)
+        {
+            reachable.Add(current);
+            seenMetadataFiles.Add(current);
+        }
+        foreach (var entry in metadata.MetadataLog)
+            pending.Enqueue(entry.MetadataFile);
+        while (pending.Count > 0)
+        {
+            string file = pending.Dequeue();
+            if (!seenMetadataFiles.Add(file))
+                continue;
+            reachable.Add(file);
+            if (!await fs.ExistsAsync(file, ct).ConfigureAwait(false))
+                continue;
+            TableMetadata earlier;
+            try
+            {
+                var bytes = await fs.ReadAllBytesAsync(file, ct).ConfigureAwait(false);
+                earlier = IcebergJsonSerializer.Deserialize<TableMetadata>(Encoding.UTF8.GetString(bytes));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                continue; // a file that does not parse names nothing more; it is kept, as one the log names
+            }
+            foreach (var entry in earlier.MetadataLog)
+                pending.Enqueue(entry.MetadataFile);
+        }
+
+        foreach (var s in metadata.Statistics ?? [])
+            reachable.Add(s.StatisticsPath);
+        foreach (var s in metadata.PartitionStatistics ?? [])
+            reachable.Add(s.StatisticsPath);
+
+        // Every snapshot's manifest list, manifests, and the content files they list as live (Java's ALL_MANIFESTS
+        // and its live entries). A file that cannot be read fails the removal: without it, what is reachable is
+        // unknown.
+        foreach (var snapshot in metadata.Snapshots)
+        {
+            reachable.Add(snapshot.ManifestList);
+            var manifests = await ManifestIO.ReadSnapshotManifestListAsync(fs, metadata, snapshot, ct).ConfigureAwait(false);
+            ManifestIO.ThrowIfEncryptedManifest(manifests, snapshot, "its orphan files cannot be found");
+            foreach (var manifest in manifests)
+            {
+                if (!seenManifests.Add(manifest.ManifestPath))
+                    continue;
+                reachable.Add(manifest.ManifestPath);
+                foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(fs, metadata, snapshot, manifest, ct)
+                    .ConfigureAwait(false))
+                {
+                    if (entry.Status != ManifestEntryStatus.Deleted)
+                        reachable.Add(entry.DataFile.FilePath);
+                }
+            }
+        }
+    }
+
+    /// <summary>The partition directory prefixes (<c>name=</c>) of the fields whose names start with <c>_</c> or
+    /// <c>.</c>, in any of the table's specs: those directories are not hidden (Java's
+    /// <c>PartitionAwareHiddenPathFilter</c>).</summary>
+    internal static HashSet<string> HiddenPartitionDirectories(TableMetadata metadata) =>
+        new(metadata.PartitionSpecs.SelectMany(s => s.Fields).Select(f => f.Name)
+            .Where(n => n.StartsWith("_", StringComparison.Ordinal) || n.StartsWith(".", StringComparison.Ordinal))
+            .Select(n => n + "="), StringComparer.Ordinal);
+
+    /// <summary>Whether a path under the listed location has a file or directory whose name starts with <c>_</c> or
+    /// <c>.</c> and is not a partition directory of a field named so.</summary>
+    internal static bool IsHidden(string relativePath, HashSet<string> partitionDirs)
+    {
+        foreach (string name in relativePath.Split('/'))
+        {
+            if (name.Length == 0 || (name[0] != '_' && name[0] != '.'))
+                continue;
+            if (!partitionDirs.Any(p => name.StartsWith(p, StringComparison.Ordinal)))
+                return true;
+        }
+        return false;
+    }
+
+    private static void AddFlattened(Dictionary<string, string> target, IReadOnlyDictionary<string, string> source)
+    {
+        foreach (var pair in source)
+        {
+            foreach (string key in pair.Key.Split(','))
+            {
+                string trimmed = key.Trim();
+                if (trimmed.Length > 0)
+                    target[trimmed] = pair.Value.Trim();
+            }
+        }
+    }
+
+    private string CanonicalScheme(StorageLocation location) =>
+        _equalSchemes.TryGetValue(location.Scheme, out string? scheme) ? scheme
+        : _equalSchemes.TryGetValue(location.NormalizedScheme, out scheme) ? scheme
+        : location.NormalizedScheme;
+
+    private string CanonicalAuthority(StorageLocation location) =>
+        _equalAuthorities.TryGetValue(location.NormalizedAuthority, out string? authority) ? authority
+        : location.NormalizedAuthority;
+
+    private enum Reach { Referenced, Unreferenced, PrefixMismatch }
+
+    /// <summary>The files the table references, by path, with the schemes and authorities each path is referenced
+    /// under (Java's comparison of listed and referenced files).</summary>
+    private sealed class ReachableIndex(bool ignoreCase, DeleteOrphanFiles owner)
+    {
+        private readonly Dictionary<string, HashSet<(string Scheme, string Authority)>> _byPath =
+            new(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        public void Add(string file)
+        {
+            // A reference that is not an absolute location cannot be matched to a listed file, so every file could
+            // be the one it means: refuse rather than delete it.
+            if (!StorageLocation.TryParse(file, out var location))
+                throw new InvalidOperationException(
+                    $"Cannot delete orphan files: the table references '{file}', which is not an absolute location.");
+            string path = location!.NormalizedPath;
+            if (!_byPath.TryGetValue(path, out var prefixes))
+                _byPath[path] = prefixes = [];
+            prefixes.Add((owner.CanonicalScheme(location), owner.CanonicalAuthority(location)));
+        }
+
+        public Reach Match(StorageLocation listed, out string? conflict)
+        {
+            conflict = null;
+            if (!_byPath.TryGetValue(listed.NormalizedPath, out var prefixes))
+                return Reach.Unreferenced;
+            string scheme = owner.CanonicalScheme(listed);
+            string authority = owner.CanonicalAuthority(listed);
+            var authorityComparer = listed.IsFile ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            if (prefixes.Any(p => p.Scheme == scheme && authorityComparer.Equals(p.Authority, authority)))
+                return Reach.Referenced;
+            var other = prefixes.First();
+            conflict = other.Scheme != scheme
+                ? $"(scheme {other.Scheme}, {scheme})"
+                : $"(authority {other.Authority}, {authority})";
+            return Reach.PrefixMismatch;
+        }
+    }
+}
+
+/// <summary>The orphan files <see cref="DeleteOrphanFiles"/> found, none of them deleted.</summary>
+/// <param name="Table">The table as last loaded.</param>
+/// <param name="OrphanFiles">The files under the listed location, older than the cutoff, that the table does not
+/// reference.</param>
+public sealed record OrphanFilesPlan(Table Table, IReadOnlyList<string> OrphanFiles);
+
+/// <summary>What <see cref="DeleteOrphanFiles"/> deleted.</summary>
+/// <param name="Table">The table as last loaded.</param>
+/// <param name="DeletedFiles">The orphan files deleted.</param>
+/// <param name="FailedDeletes">The orphan files that could not be deleted.</param>
+public sealed record OrphanFilesResult(
+    Table Table, IReadOnlyList<string> DeletedFiles, IReadOnlyList<FailedDelete> FailedDeletes);

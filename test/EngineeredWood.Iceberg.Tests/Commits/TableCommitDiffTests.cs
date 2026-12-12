@@ -168,7 +168,7 @@ public class TableCommitDiffTests
         foreach (var snapshot in current.Snapshots.Where(s => !kept.Contains(s.SnapshotId)))
             expire.ExpireSnapshotId(snapshot.SnapshotId);
 
-        var updated = (await expire.ApplyAsync(current)).Metadata;
+        var updated = (await expire.PlanAsync(current)).Metadata;
 
         Assert.Equal(java.SnapshotLog, updated.SnapshotLog);
         // Here Java drops more than the expired snapshots' own entries.
@@ -479,13 +479,13 @@ public class TableCommitDiffTests
     {
         var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2), ["t1"] = SnapshotRef.Tag(1) });
 
-        var result = await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).ApplyAsync(md);
+        var result = await new ExpireSnapshots().ExpireOlderThan(long.MaxValue).PlanAsync(md);
         Assert.Same(md, result.Metadata);
-        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(1).ApplyAsync(md));
+        var ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(1).PlanAsync(md));
         Assert.Equal("Cannot expire 1. Still referenced by refs: [t1]", ex.Message);
         // main as a table that lists no refs implies it.
         var noRefs = Table(refs: new Dictionary<string, SnapshotRef>());
-        ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(2).ApplyAsync(noRefs));
+        ex = await Assert.ThrowsAsync<ArgumentException>(async () => await new ExpireSnapshots().ExpireSnapshotId(2).PlanAsync(noRefs));
         Assert.Equal("Cannot expire 2. Still referenced by refs: [main]", ex.Message);
     }
 
