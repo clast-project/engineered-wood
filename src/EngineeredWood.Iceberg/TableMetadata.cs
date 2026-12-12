@@ -298,8 +298,12 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     public IReadOnlyList<MetadataLogEntry> MetadataLog { get => _metadataLog; init => _metadataLog = value ?? []; }
 
     /// <summary>
-    /// Named snapshot references (branches and tags). The "main" branch
-    /// tracks the current snapshot and is always present after the first commit.
+    /// <para>Named snapshot references (branches and tags), as the metadata lists them. The <c>main</c> branch tracks
+    /// the current snapshot, and every commit this library makes keeps it listed once the table has one.</para>
+    /// <para>Read as Iceberg Java's parser reads them: metadata with no <c>refs</c> field (v1 writers older than refs)
+    /// gets <c>main</c> at its current snapshot, but an explicitly empty map stays empty. So a v1 table can have a
+    /// current snapshot and no <c>main</c> here, as a REST server holds it too. Look <c>main</c> up rather than assume
+    /// it.</para>
     /// </summary>
     public IReadOnlyDictionary<string, SnapshotRef> Refs
     {
