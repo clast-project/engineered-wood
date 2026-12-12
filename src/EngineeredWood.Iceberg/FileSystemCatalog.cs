@@ -459,6 +459,18 @@ public sealed class FileSystemCatalog : ICatalog
         Table baseTable, TableMetadata newMetadata, CancellationToken ct = default) =>
         await Store(baseTable.Identifier).CommitAsync(baseTable, newMetadata, ct).ConfigureAwait(false);
 
+    /// <inheritdoc/>
+    /// <remarks>The commit replaces the whole metadata only while the table is at <paramref name="baseTable"/>'s
+    /// version, so requirements that hold for <paramref name="baseTable"/> still hold when it is written.</remarks>
+    public Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements,
+        CancellationToken ct = default)
+    {
+        if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));
+        TableRequirement.ThrowIfNotMetByBase(baseTable.Metadata, requirements, nameof(requirements));
+        return CommitTableAsync(baseTable, newMetadata, ct);
+    }
+
     // --- Internal helpers ---
 
     /// <summary>How many times a drop deletes newly committed versions before giving up.</summary>

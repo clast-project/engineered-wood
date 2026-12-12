@@ -275,4 +275,16 @@ public sealed class InMemoryCatalog : ICatalog
             return Task.FromResult(new Table(identifier, stored.Metadata, stored.Location));
         }
     }
+
+    /// <inheritdoc/>
+    /// <remarks>The commit replaces the whole metadata only while the table is at <paramref name="baseTable"/>'s
+    /// version, so requirements that hold for <paramref name="baseTable"/> still hold when it is written.</remarks>
+    public Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements,
+        CancellationToken ct = default)
+    {
+        if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));
+        TableRequirement.ThrowIfNotMetByBase(baseTable.Metadata, requirements, nameof(requirements));
+        return CommitTableAsync(baseTable, newMetadata, ct);
+    }
 }

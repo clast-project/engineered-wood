@@ -143,4 +143,30 @@ public interface ICatalog
     /// <paramref name="newMetadata"/> belongs to a different table.</exception>
     Task<Table> CommitTableAsync(
         Table baseTable, TableMetadata newMetadata, CancellationToken ct = default);
+
+    /// <summary>
+    /// <para>Commits <paramref name="newMetadata"/> as <see cref="CommitTableAsync(Table, TableMetadata, CancellationToken)"/>
+    /// does, and only while every one of <paramref name="requirements"/> still holds for the table.</para>
+    /// <para>An operation names here the state of <paramref name="baseTable"/> its change was decided from, beyond what
+    /// the change itself implies. A catalog that applies a commit as updates to the table as it then stands (REST) sends
+    /// them with the requirements it derives from the change (<see cref="TableCommit.Diff"/>), so the server refuses the
+    /// commit when one no longer holds. A catalog that replaces the whole metadata only when the table is still at
+    /// <paramref name="baseTable"/>'s version already refuses any concurrent change, so for it they need only hold for
+    /// <paramref name="baseTable"/>.</para>
+    /// </summary>
+    /// <param name="baseTable">The table as loaded (or last committed) from this catalog.</param>
+    /// <param name="newMetadata">The metadata to commit, derived from <paramref name="baseTable"/>'s.</param>
+    /// <param name="requirements">What must still hold of the table for the commit to be written, each true of
+    /// <paramref name="baseTable"/>.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The committed <see cref="Table"/>, which a further commit can be based on.</returns>
+    /// <exception cref="NoSuchTableException">The table does not exist.</exception>
+    /// <exception cref="CommitFailedException">The table changed after <paramref name="baseTable"/> was loaded, or a
+    /// requirement no longer holds.</exception>
+    /// <exception cref="ArgumentException"><paramref name="baseTable"/> was not loaded from this catalog,
+    /// <paramref name="newMetadata"/> belongs to a different table, or a requirement does not hold for
+    /// <paramref name="baseTable"/>.</exception>
+    Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements,
+        CancellationToken ct = default);
 }

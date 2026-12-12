@@ -268,7 +268,10 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     private readonly IReadOnlyList<Snapshot> _snapshots = [];
     private readonly IReadOnlyList<SnapshotLogEntry> _snapshotLog = [];
     private readonly IReadOnlyList<MetadataLogEntry> _metadataLog = [];
-    private readonly IReadOnlyDictionary<string, SnapshotRef> _refs = new Dictionary<string, SnapshotRef>();
+    private IReadOnlyDictionary<string, SnapshotRef> _refs = new Dictionary<string, SnapshotRef>();
+    // Whether Refs was given a map (an empty one included): the deserializer sets null, or nothing, when the refs field
+    // is missing, which Iceberg Java's parser reads differently from an empty map.
+    private bool _refsListed;
 
     /// <summary>The order ID of the default sort order for new data.</summary>
     public int DefaultSortOrderId { get; init; }
@@ -295,10 +298,22 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
     public IReadOnlyList<MetadataLogEntry> MetadataLog { get => _metadataLog; init => _metadataLog = value ?? []; }
 
     /// <summary>
-    /// Named snapshot references (branches and tags). The "main" branch
-    /// tracks the current snapshot and is always present after the first commit.
+    /// <para>Named snapshot references (branches and tags), as the metadata lists them. The <c>main</c> branch tracks
+    /// the current snapshot, and every commit this library makes keeps it listed once the table has one.</para>
+    /// <para>Read as Iceberg Java's parser reads them: metadata with no <c>refs</c> field (v1 writers older than refs)
+    /// gets <c>main</c> at its current snapshot, but an explicitly empty map stays empty. So a v1 table can have a
+    /// current snapshot and no <c>main</c> here, as a REST server holds it too. Look <c>main</c> up rather than assume
+    /// it.</para>
     /// </summary>
-    public IReadOnlyDictionary<string, SnapshotRef> Refs { get => _refs; init => _refs = value ?? new Dictionary<string, SnapshotRef>(); }
+    public IReadOnlyDictionary<string, SnapshotRef> Refs
+    {
+        get => _refs;
+        init
+        {
+            _refs = value ?? new Dictionary<string, SnapshotRef>();
+            _refsListed = value is not null;
+        }
+    }
 
     private readonly long? _nextRowId;
 
@@ -403,6 +418,11 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
         // Java writes -1 for no current snapshot (and its parser reads it so); it names no snapshot.
         if (_currentSnapshotId == -1)
             _currentSnapshotId = null;
+        // Metadata from writers older than refs (v1) has no refs field: Java's parser gives it main at the current
+        // snapshot. An empty refs map stays empty, with no main, as Java keeps it (and a REST server checks
+        // requirements against it so).
+        if (!_refsListed && _currentSnapshotId is { } current)
+            _refs = new Dictionary<string, SnapshotRef> { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(current) };
         // As Iceberg Java's parser does, a default that is not a value of its field's type refuses the whole table,
         // in any schema: reading it, or writing with it, would go wrong later and further from the cause.
         foreach (var schema in Schemas)

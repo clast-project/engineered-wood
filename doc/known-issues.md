@@ -1441,6 +1441,36 @@ unreadable. Gaps:
   filter would have matched. There is no isolation-level choice.
 - Manifests and manifest lists written by an abandoned attempt are left
   behind; there is no orphan-file removal.
+- Over REST, a commit carries the requirements Iceberg Java derives from its
+  updates, and an operation can add its own
+  (`CommitTableAsync(baseTable, newMetadata, requirements)`). A snapshot
+  expiration asserts every ref it was planned from, and `main` even when it
+  is absent (#1161). These assert each ref's snapshot id and that it
+  exists, nothing more. So a commit that lands after the plan and moves,
+  creates under a planned name, or removes a ref (a rollback, an append, a
+  ref moved to a newer snapshot) fails the commit, and the expiration
+  replans. A change to retention alone is not caught: a ref's
+  `max-ref-age-ms`, `min-snapshots-to-keep` or `max-snapshot-age-ms` set
+  without moving it, or the table's `history.expire.*` properties. REST has
+  no requirement on ref retention or on properties, so the stale plan still
+  removes what the new settings would keep, for example an aged-out tag
+  whose age limit was just extended. Nor is a change of a ref's type: a
+  branch replaced by a tag at the same snapshot, or the reverse, passes the
+  assert, though retention treats the two differently. A branch keeps its
+  ancestors; a tag keeps only its snapshot. Refs are read as Java's parser
+  reads them: metadata with no `refs` field (v1 writers older than refs)
+  has `main` at its current snapshot, and an empty `refs` map stays empty.
+  So a v1 table that lists `refs: {}` has `main` asserted as absent, as
+  Java's server holds it. Java derives only `assert-table-uuid` for an expiration, and
+  Java's server drops a ref left dangling by a removed snapshot. So without
+  the asserts, a rollback onto an expiring snapshot would lose `main`. A
+  ref created under a **new** name on an expiring snapshot after the plan
+  is not caught: a requirement can't name a ref that did not exist yet, and
+  REST has no requirement that no other refs exist. The server then drops
+  that ref with the snapshot, and the committed metadata doesn't show that
+  it ever existed. `FileSystemCatalog`, `InMemoryCatalog` and
+  `FileSystemTables` replace the whole metadata against the base version,
+  so they refuse any concurrent commit and have no such gap.
 - A commit is checked against the base's metadata version and table UUID.
   A drop and re-create that lands between that check and the
   create-if-absent is not detected.

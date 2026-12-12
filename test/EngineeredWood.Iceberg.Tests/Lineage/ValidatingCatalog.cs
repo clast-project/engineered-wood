@@ -67,6 +67,16 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
         CommitRoundTrip.Check(baseTable!.Metadata, newMetadata!);
         return committed;
     }
+
+    public virtual async Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements, CancellationToken ct = default)
+    {
+        if (baseTable is not null && newMetadata is not null)
+            await LineageValidator.ValidateAsync(resolver, baseTable.Metadata, newMetadata).ConfigureAwait(false);
+        var committed = await Inner.CommitTableAsync(baseTable!, newMetadata!, requirements, ct).ConfigureAwait(false);
+        CommitRoundTrip.Check(baseTable!.Metadata, newMetadata!);
+        return committed;
+    }
 }
 
 /// <summary>
@@ -83,12 +93,25 @@ internal sealed class ValidatingRestCatalog(EngineeredWood.Iceberg.Rest.RestCata
     public override async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
     {
         var committed = await base.CommitTableAsync(baseTable, newMetadata, ct).ConfigureAwait(false);
+        CheckServer(baseTable, newMetadata, committed);
+        return committed;
+    }
+
+    public override async Task<Table> CommitTableAsync(
+        Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements, CancellationToken ct = default)
+    {
+        var committed = await base.CommitTableAsync(baseTable, newMetadata, requirements, ct).ConfigureAwait(false);
+        CheckServer(baseTable, newMetadata, committed);
+        return committed;
+    }
+
+    private static void CheckServer(Table baseTable, TableMetadata newMetadata, Table committed)
+    {
         // A commit on an older version is applied to the newer one; only one on the version it was based on gives
         // exactly the metadata it was made from.
         if (committed.Metadata.MetadataLog.LastOrDefault()?.MetadataFile == baseTable.MetadataLocation &&
             !ReferenceEquals(committed, baseTable))
             CommitRoundTrip.CheckServer(newMetadata, committed.Metadata);
-        return committed;
     }
 
     public void Dispose() => inner.Dispose();

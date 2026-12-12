@@ -37,6 +37,32 @@ public abstract record TableRequirement
     /// requirement is about an existing table.</exception>
     public abstract void Validate(TableMetadata? metadata);
 
+    /// <summary>
+    /// Checks that each of an operation's <paramref name="requirements"/> holds for the metadata its commit is based
+    /// on. A requirement that does not was not decided from that metadata, which is the caller's mistake, not a lost
+    /// race, so it throws <see cref="ArgumentException"/>.
+    /// </summary>
+    internal static void ThrowIfNotMetByBase(
+        TableMetadata baseMetadata, IReadOnlyList<TableRequirement> requirements, string parameterName)
+    {
+        if (requirements is null) throw new ArgumentNullException(parameterName);
+        foreach (var requirement in requirements)
+        {
+            if (requirement is null)
+                throw new ArgumentException("A requirement is null.", parameterName);
+            try
+            {
+                requirement.Validate(baseMetadata);
+            }
+            catch (CommitFailedException e)
+            {
+                throw new ArgumentException(
+                    $"A requirement does not hold for the base table, so it was not decided from it: {e.Message}",
+                    parameterName, e);
+            }
+        }
+    }
+
     private static TableMetadata Existing(TableMetadata? metadata) =>
         metadata ?? throw new ArgumentNullException(nameof(metadata), "The requirement is about an existing table.");
 
@@ -85,7 +111,9 @@ public abstract record TableRequirement
         /// <inheritdoc/>
         public override void Validate(TableMetadata? metadata)
         {
-            if (FindRef(Existing(metadata), Ref) is { } current)
+            // Java's base.ref(name): the refs the metadata lists. A v1 table that lists none has no main here, even with
+            // a current snapshot (Java's parser implies main only when the refs field is missing).
+            if (Existing(metadata).Refs.TryGetValue(Ref, out var current))
             {
                 var kind = current.Type == SnapshotRefType.Branch ? "branch" : "tag";
                 if (SnapshotId is not { } expected)
@@ -185,8 +213,10 @@ public abstract record TableRequirement
     }
 
     /// <summary>
-    /// The table's ref <paramref name="name"/>. Metadata without refs (older v1 writers) has an implied <c>main</c>
-    /// branch at its current snapshot, as Iceberg Java's parser gives it.
+    /// The table's ref <paramref name="name"/>, for EW's own decisions: metadata without refs (older v1 writers) has an
+    /// implied <c>main</c> branch at its current snapshot, as Iceberg Java's parser gives it when the refs field is
+    /// missing. Not for requirements: a server checks those against the refs the metadata lists, and Java keeps an
+    /// explicitly empty refs map empty, so there <c>main</c> is absent.
     /// </summary>
     internal static SnapshotRef? FindRef(TableMetadata metadata, string name)
     {

@@ -21,7 +21,7 @@ public sealed class Table
     /// <para>Where the catalog stored <see cref="Metadata"/>: the metadata file's path for a file-system
     /// catalog, or the catalog's own version token. <see langword="null"/> for a table that was not loaded
     /// from a catalog.</para>
-    /// <para>A commit is based on this version: <see cref="ICatalog.CommitTableAsync"/> fails with
+    /// <para>A commit is based on this version: <see cref="ICatalog.CommitTableAsync(Table, TableMetadata, CancellationToken)"/> fails with
     /// <see cref="CommitFailedException"/> when the table has moved on since.</para>
     /// </summary>
     public string? MetadataLocation { get; }

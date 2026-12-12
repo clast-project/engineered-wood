@@ -66,7 +66,8 @@ public sealed partial record TableCommit
                 case TableUpdate.SetSnapshotRef set:
                     if (changedRefs.Add(set.RefName))
                         requirements.Add(new TableRequirement.AssertRefSnapshotId(
-                            set.RefName, TableRequirement.FindRef(current, set.RefName)?.SnapshotId));
+                            set.RefName,
+                            current.Refs.TryGetValue(set.RefName, out var asserted) ? asserted.SnapshotId : null));
                     break;
                 case TableUpdate.AddSchema when !addedSchema:
                     requirements.Add(new TableRequirement.AssertLastAssignedFieldId(current.LastColumnId));

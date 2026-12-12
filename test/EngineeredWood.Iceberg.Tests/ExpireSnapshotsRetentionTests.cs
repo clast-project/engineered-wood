@@ -350,7 +350,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
             token => catalog.LoadTableAsync(id, token),
             async (update, token) =>
             {
-                await catalog.CommitWithRetryAsync(id, update, ct: token);
+                await catalog.CommitWithRequirementsRetryAsync(id, update, null, token);
                 // Another writer's commit lands with the removal, adding back the file the expired snapshot held.
                 await new AppendFiles(resolver).AppendFile(a).CommitAsync(catalog, id, ct: token);
                 return await catalog.LoadTableAsync(id, token);
@@ -395,7 +395,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
                 // Another expiration removes the same snapshot first.
                 await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(catalog, id, ct: token);
                 before = (await catalog.LoadTableAsync(id, token)).MetadataLocation;
-                return await catalog.CommitWithRetryAsync(id, update, ct: token);
+                return await catalog.CommitWithRequirementsRetryAsync(id, update, null, token);
             },
             CancellationToken.None);
 
@@ -441,7 +441,7 @@ public class ExpireSnapshotsRetentionTests : IDisposable
             token => catalog.LoadTableAsync(id, token),
             async (update, token) =>
             {
-                await catalog.CommitWithRetryAsync(id, update, ct: token);
+                await catalog.CommitWithRequirementsRetryAsync(id, update, null, token);
                 // Another writer's metadata-only commit gives the kept snapshot the same statistics file.
                 return await catalog.CommitWithRetryAsync(id, (m, _) => new ValueTask<TableMetadata>(m with
                 {
@@ -491,6 +491,106 @@ public class ExpireSnapshotsRetentionTests : IDisposable
             Assert.Equal(
                 $"Cannot expire snapshots: table property '{property}' is '{value}', which is not a valid {type}.",
                 ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// An expiration's commit asserts every ref it was planned from, those it drops included, so a REST server refuses
+    /// it when another writer moved, re-created or removed one since (#1161). <c>main</c> is always asserted, as absent
+    /// when the metadata lists none: a server holds a v1 table that lists no refs without <c>main</c>.
+    /// </summary>
+    [Fact]
+    public void TheCommitAssertsEveryRefItWasPlannedFrom()
+    {
+        var metadata = Table(
+            [Snap(1, null, 30), Snap(2, 1, 20), Snap(3, 2, 1)],
+            new Dictionary<string, SnapshotRef>
+            {
+                ["old"] = SnapshotRef.Tag(1, maxRefAgeMs: Day),
+                ["b"] = SnapshotRef.Branch(2),
+            });
+        Assert.Equal(
+            [
+                new TableRequirement.AssertRefSnapshotId("b", 2),
+                new TableRequirement.AssertRefSnapshotId("main", 3),
+                new TableRequirement.AssertRefSnapshotId("old", 1),
+            ],
+            ExpireSnapshots.RefsDecidedFrom(metadata));
+
+        Assert.Equal(
+            [new TableRequirement.AssertRefSnapshotId("main", null)],
+            ExpireSnapshots.RefsDecidedFrom(metadata with { Refs = new Dictionary<string, SnapshotRef>() }));
+        Assert.Equal(
+            [new TableRequirement.AssertRefSnapshotId("main", null), new TableRequirement.AssertRefSnapshotId("b", 2)],
+            ExpireSnapshots.RefsDecidedFrom(metadata with
+            {
+                CurrentSnapshotId = null,
+                Refs = new Dictionary<string, SnapshotRef> { ["b"] = SnapshotRef.Branch(2) },
+            }));
+    }
+
+    /// <summary>
+    /// A catalog that replaces the whole metadata refuses an expiration's commit when a rollback landed after its plan,
+    /// as it refuses any concurrent commit; the expiration replans from the rolled-back table and expires the snapshot
+    /// <c>main</c> left. Its requirements hold for the base it was planned from, so the catalog accepts them.
+    /// </summary>
+    [Fact]
+    public async Task CommitAsync_Replans_WhenARollbackLandsAfterThePlan()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var resolver = TestResolvers.For(fs);
+        var catalog = TestCatalogs.FileSystem(fs);
+        var ns = Namespace.Of("db");
+        var id = new TableIdentifier(ns, "t");
+        await catalog.CreateNamespaceAsync(ns);
+        await catalog.CreateTableAsync(id, _schema);
+        var location = StorageLocation.Parse((await catalog.LoadTableAsync(id)).Location);
+        DataFile File(string name) => new()
+        {
+            FilePath = location.Combine("data").Combine(name).ToString(), RecordCount = 1, FileSizeInBytes = 3,
+        };
+        await new AppendFiles(resolver).AppendFile(File("a.parquet")).CommitAsync(catalog, id);
+        long s0 = (await catalog.LoadTableAsync(id)).Metadata.CurrentSnapshotId!.Value;
+        await new AppendFiles(resolver).AppendFile(File("b.parquet")).CommitAsync(catalog, id);
+        long s1 = (await catalog.LoadTableAsync(id)).Metadata.CurrentSnapshotId!.Value;
+
+        var racing = new Commits.SnapshotProducerTests.RacingCatalog(catalog, async inner =>
+        {
+            var current = await inner.LoadTableAsync(id);
+            await inner.CommitTableAsync(current, TimeTravel.Rollback(current.Metadata, s0));
+        });
+        var result = await new ExpireSnapshots(resolver).ExpireOlderThan(long.MaxValue).CommitAsync(racing, id);
+
+        Assert.Equal([s1], result.ExpiredSnapshotIds);
+        var loaded = (await catalog.LoadTableAsync(id)).Metadata;
+        Assert.Equal(s0, loaded.Refs[SnapshotRefs.MainBranch].SnapshotId);
+        Assert.Equal([s0], loaded.Snapshots.Select(s => s.SnapshotId));
+    }
+
+    /// <summary>A requirement that does not hold for the base was not decided from it: the catalogs that replace the
+    /// whole metadata refuse it as a misuse, before anything is written.</summary>
+    [Fact]
+    public async Task ARequirementTheBaseDoesNotMeet_IsRefusedByTheWholeMetadataCatalogs()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        foreach (var catalog in new ICatalog[] { TestCatalogs.InMemory(), TestCatalogs.FileSystem(fs) })
+        {
+            var ns = Namespace.Of("db");
+            var id = new TableIdentifier(ns, "t");
+            await catalog.CreateNamespaceAsync(ns);
+            var table = await catalog.CreateTableAsync(id, _schema);
+            var changed = table.Metadata with
+            {
+                Properties = new Dictionary<string, string> { ["k"] = "v" },
+            };
+
+            await Assert.ThrowsAsync<ArgumentException>(() => catalog.CommitTableAsync(table, changed,
+                [new TableRequirement.AssertRefSnapshotId(SnapshotRefs.MainBranch, 5)]));
+            Assert.Equal(table.MetadataLocation, (await catalog.LoadTableAsync(id)).MetadataLocation);
+
+            var committed = await catalog.CommitTableAsync(table, changed,
+                [new TableRequirement.AssertRefSnapshotId(SnapshotRefs.MainBranch, null)]);
+            Assert.Equal("v", committed.Metadata.Properties["k"]);
         }
     }
 

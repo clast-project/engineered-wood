@@ -437,6 +437,29 @@ public class TableCommitDiffTests
         CommitRoundTrip.Check(md, branched);
     }
 
+    /// <summary>
+    /// A ref is asserted as the server's metadata lists it, as Java's <c>base.ref(name)</c> reads it. A v1 table that
+    /// lists no refs has no <c>main</c> there, whatever its current snapshot: Java's parser implies <c>main</c> only when
+    /// the refs field is missing, and keeps an empty map empty. Asserting the implied <c>main</c> would make the server
+    /// refuse every commit that moves it.
+    /// </summary>
+    [Fact]
+    public void Diff_AssertsMainAbsent_OnATableThatListsNoRefs()
+    {
+        var md = Table(refs: new Dictionary<string, SnapshotRef>());
+        var moved = md with
+        {
+            Refs = new Dictionary<string, SnapshotRef> { [SnapshotRefs.MainBranch] = SnapshotRef.Branch(1) },
+            CurrentSnapshotId = 1,
+        };
+
+        var commit = TableCommit.Diff(md, moved);
+        Assert.Contains(new TableRequirement.AssertRefSnapshotId(SnapshotRefs.MainBranch, null), commit.Requirements);
+        commit.Requirements.ToList().ForEach(r => r.Validate(md));
+        Assert.Throws<CommitFailedException>(() =>
+            new TableRequirement.AssertRefSnapshotId(SnapshotRefs.MainBranch, 2).Validate(md));
+    }
+
     [Fact]
     public void Diff_StripsALocationsTrailingSlashAsTheServerDoes()
     {
