@@ -248,6 +248,21 @@ public sealed class StorageLocation : IEquatable<StorageLocation>
     /// <summary>The number of path segments this location has after its authority.</summary>
     internal int SegmentCount => _segments.Length;
 
+    /// <summary>The scheme this location's identity uses: <c>s3</c> for <c>s3a</c> and <c>s3n</c>, one Azure scheme for
+    /// every Azure blob spelling, <c>file</c> for a local path.</summary>
+    public string NormalizedScheme => _keyScheme;
+
+    /// <summary>The authority this location's identity uses (a bucket, <c>container@account</c>, a host), or
+    /// <c>""</c> for none.</summary>
+    public string NormalizedAuthority => _keyAuthority;
+
+    /// <summary>The path after the authority, as its segments joined by <c>/</c>, with no leading or trailing
+    /// <c>/</c>. Compare it case-insensitively when <see cref="PathIgnoresCase"/>.</summary>
+    public string NormalizedPath => string.Join("/", _segments);
+
+    /// <summary>Whether this location's path compares case-insensitively: a local location on Windows.</summary>
+    public bool PathIgnoresCase => SegmentComparison == StringComparison.OrdinalIgnoreCase;
+
     private int RelativeSegmentsFrom(StorageLocation prefix)
     {
         if (prefix is null)

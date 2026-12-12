@@ -109,6 +109,51 @@ public sealed partial class IcebergSparkInteropTests
         }
     }
 
+    /// <summary>
+    /// EW removes the orphan files of Spark's v3 table (#1159), its deletion vectors several to a Puffin file, after
+    /// dropping a stray data file and a stray manifest beside Spark's: only those two go. Spark's own files, its
+    /// metadata files and the Hadoop checksum files beside them, stay. Spark then reads the same rows, and every
+    /// snapshot as it read it before.
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsEverySnapshot_AfterEwRemovesOrphanFiles()
+    {
+        const string scenario = "v3_dv";
+        IcebergSpark.Require();
+        var before = IcebergSpark.Create(_warehouse, scenario).GetProperty("target");
+
+        var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_warehouse));
+        var target = await catalog.LoadTableAsync(Target);
+        var location = StorageLocation.Parse(target.Metadata.Location);
+        var all = target.Metadata.Snapshots.Select(s => s.SnapshotId).ToList();
+        var travelBefore = IcebergSpark.TimeTravel(_warehouse, "target", all).GetProperty("reads");
+        var stray = new[] { location.Combine("data/stray-00000.parquet"), location.Combine("metadata/stray-m0.avro") };
+        foreach (var file in stray)
+            File.WriteAllBytes(file.LocalPath!, [1, 2, 3]);
+        var everyFile = Directory.EnumerateFiles(location.LocalPath!, "*", SearchOption.AllDirectories).ToList();
+
+        OrphanFilesResult result;
+        using (OperationClock.Fix(DateTimeOffset.UtcNow.AddDays(10)))
+            result = await new DeleteOrphanFiles(catalog.Resolver).ExecuteAsync(catalog, Target);
+
+        Assert.Equal(stray.Select(f => f.ToString()).OrderBy(f => f, StringComparer.Ordinal),
+            result.DeletedFiles.OrderBy(f => f, StringComparer.Ordinal));
+        Assert.Empty(result.FailedDeletes);
+        Assert.Equal(everyFile.Count - stray.Length,
+            Directory.EnumerateFiles(location.LocalPath!, "*", SearchOption.AllDirectories).Count());
+
+        var after = IcebergSpark.Describe(_warehouse, scenario);
+        AssertSameRows(Items(before, "rows"), Items(after, "rows"));
+        AssertSameRows(Items(before, "lineage"), Items(after, "lineage"));
+        AssertEveryListedFileExists(after);
+        var travelAfter = IcebergSpark.TimeTravel(_warehouse, "target", all).GetProperty("reads");
+        foreach (long id in all)
+        {
+            string key = id.ToString(CultureInfo.InvariantCulture);
+            AssertSameRows(Items(travelBefore.GetProperty(key), "rows"), Items(travelAfter.GetProperty(key), "rows"));
+        }
+    }
+
     /// <summary>Every data and delete file, and every manifest, Spark lists exists on disk.</summary>
     private static void AssertEveryListedFileExists(JsonElement described)
     {

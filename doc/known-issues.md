@@ -1034,6 +1034,27 @@ manifest EW rewrote. Remaining gaps:
       `shared-puffin-kept` vector records it as `deletedButLive`. EW keeps the file, as Java's own reachable cleanup
       (explicit ids) does.
     - Not ported: `deleteWith`, `executeDeleteWith` and `planWith`.
+  - **Orphan-file removal follows Java 1.12's `DeleteOrphanFiles` action, with stricter safety rules (#1159).**
+    `DeleteOrphanFiles` has `PlanAsync` (a dry run) and `ExecuteAsync`.
+
+    As in Java:
+    - **Cutoff.** A file is an orphan if it was last modified before the cutoff (three days ago by default) and the
+      current metadata does not reach it.
+    - **Reachable files.** The metadata file and its log, followed recursively. Also `version-hint.text`, the
+      statistics files, and every snapshot's manifest list, manifests and live content files.
+    - **Hidden names.** Names starting with `_` or `.` are skipped, unless they are the partition directory of a field
+      named that way.
+    - **Matching schemes and authorities.** `s3a` and `s3n` count as `s3`, and `EqualSchemes` / `EqualAuthorities`
+      add more. A prefix mismatch fails the removal unless `PrefixMismatch` is `Ignore` or `Delete`.
+    - **`gc.enabled=false`** is refused.
+
+    Beyond Java:
+    - A cutoff less than a day ago is refused unless `AllowCutoffUnderOneDay()` is called.
+    - The location must be under the table's.
+    - The table is loaded again after the listing, so a commit that lands meanwhile keeps its files.
+    - A file whose modification time the store does not report is kept.
+    - A reference that is not an absolute location fails the removal.
+    - Failed deletes are reported in `FailedDeletes`.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**
