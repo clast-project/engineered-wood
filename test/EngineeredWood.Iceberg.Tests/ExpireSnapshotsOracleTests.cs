@@ -186,7 +186,7 @@ public class ExpireSnapshotsOracleTests : IDisposable
         if (message is null || !message.StartsWith("Cannot expire ", StringComparison.Ordinal) || message.Contains("GC is disabled"))
             return message;
         int ordinal = v.GetProperty("expire").GetProperty("ids")[0].GetInt32();
-        return $"Cannot expire <{ordinal}>" + message.Substring(message.IndexOf('.', StringComparison.Ordinal));
+        return $"Cannot expire <{ordinal}>" + message.Substring(message.IndexOf('.'));
     }
 
     private static List<string> Refs(JsonElement refs) =>
