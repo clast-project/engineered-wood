@@ -294,13 +294,20 @@ internal sealed class DmlFuzzRunner
         if (mismatches.Count > 0)
             throw Failure(i, string.Join(Environment.NewLine, mismatches), null);
 
-        // One snapshot per step, on top of the last step's.
+        // One snapshot per step, on top of the last step's; or none, for a step that changes nothing.
         var snapshot = metadata.Snapshots.SingleOrDefault(s => s.SnapshotId == _snapshots[i])
             ?? throw Failure(i, $"snapshot {_snapshots[i]} is not in the table's metadata", null);
         long? parent = i == 0 ? null : _snapshots[i - 1];
-        if (snapshot.ParentSnapshotId != parent)
+        if (i > 0 && snapshot.SnapshotId == parent)
+        {
+            // Spark commits nothing for a DELETE or UPDATE whose filter matches no file (`id < 28 AND id >= 28`, say),
+            // as Iceberg Java does for a change with nothing in it.
+            if (!ChangesNothing(_plan.Expected[i - 1], expected))
+                throw Failure(i, $"the step committed no snapshot (the table is still at {snapshot.SnapshotId}), though it changes rows", null);
+        }
+        else if (snapshot.ParentSnapshotId != parent)
             throw Failure(i, $"snapshot {snapshot.SnapshotId}'s parent is {snapshot.ParentSnapshotId?.ToString(CultureInfo.InvariantCulture) ?? "none"}, "
-                + $"not the last step's snapshot {parent?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}: the step committed more than once, or not at all", null);
+                + $"not the last step's snapshot {parent?.ToString(CultureInfo.InvariantCulture) ?? "(none)"}: the step committed more than once", null);
 
         if (!_v3)
             return;
@@ -348,6 +355,12 @@ internal sealed class DmlFuzzRunner
 
         _lineage = ew.Lineage;
     }
+
+    /// <summary>Whether a step may commit no snapshot: it inserts and updates nothing, and leaves the rows it found.
+    /// An UPDATE that writes a row's own values back still updates it (the row takes the step's sequence number), so it
+    /// must commit.</summary>
+    internal static bool ChangesNothing(FuzzExpected before, FuzzExpected after) =>
+        after.Inserted.Count == 0 && after.Updated.Count == 0 && before.Rows.SequenceEqual(after.Rows);
 
     private static string? Mismatch(string engine, IReadOnlyList<FuzzRow> expected, IReadOnlyList<FuzzRow> actual)
     {
