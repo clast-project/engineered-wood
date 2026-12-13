@@ -146,6 +146,39 @@ internal static class ManifestAvroSchemas
         });
     }
 
+    /// <summary>
+    /// The Avro schema of a partition-statistics file of <paramref name="schema"/> (see
+    /// <see cref="PartitionStatisticsSchema"/>): its int and long fields, and the <c>partition</c> record of the
+    /// unified partition type, each field optional and every field carrying its <c>field-id</c>.
+    /// </summary>
+    public static AvroRecordSchema PartitionStatistics(Schema schema)
+    {
+        return (AvroRecordSchema)AvroSchemaParser.Parse(Json(w =>
+        {
+            Record(w, "partition_stats", () =>
+            {
+                foreach (var field in schema.Fields)
+                {
+                    Action type = field.Type switch
+                    {
+                        StructType partition => () => Record(w, "r" + field.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), () =>
+                        {
+                            foreach (var p in partition.Fields)
+                                Optional(w, AvroCompatibleName(p.Name), p.Id, () => IcebergAvroTypes.Write(w, p.Type, p.Id));
+                        }),
+                        IntegerType => () => w.WriteStringValue("int"),
+                        LongType => () => w.WriteStringValue("long"),
+                        _ => throw new NotSupportedException($"Partition statistics field {field.Name} has type {field.Type}."),
+                    };
+                    if (field.IsRequired)
+                        Field(w, field.Name, field.Id, type);
+                    else
+                        Optional(w, field.Name, field.Id, type);
+                }
+            });
+        }));
+    }
+
     /// <summary>The manifest_file (manifest list) schema for <paramref name="formatVersion"/>.</summary>
     public static AvroRecordSchema ManifestFile(int formatVersion)
     {

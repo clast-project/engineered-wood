@@ -1,0 +1,229 @@
+[
+  {"scenario": "appends", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|15|2|150|0|0|0|0|null|s1|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]}]},
+  {"scenario": "appends", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|15|2|150|0|0|0|0|null|s1|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]}]},
+  {"scenario": "equality and partition-scoped deletes", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deletes", "items": ["eq@1:3", "eq@2:4"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|3|1|null|s1|ok|-", "0|(2)|20|1|200|0|0|4|1|null|s1|ok|-"]}]},
+  {"scenario": "equality and partition-scoped deletes", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deletes", "items": ["eq@1:3", "eq@2:4"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|3|1|null|s1|ok|0", "0|(2)|20|1|200|0|0|4|1|null|s1|ok|0"]}]},
+  {"scenario": "position deletes", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deletes", "items": ["pos>a:2", "ppos@2:1"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|2|1|0|0|null|s1|ok|-", "0|(2)|20|1|200|1|1|0|0|null|s1|ok|-"]}]},
+  {"scenario": "deletion vectors", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deletes", "items": ["dv>a:2", "dv>b:3", "eq@1:1"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|2|0|1|1|null|s1|ok|1", "0|(2)|20|1|200|3|0|0|0|null|s1|ok|1"]}]},
+  {"scenario": "a deleted file leaves a zero row", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "a deleted file leaves a zero row", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "incremental after appends", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|15|2|150|0|0|0|0|null|s2|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "incremental after appends", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|15|2|150|0|0|0|0|null|s2|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "incremental after a delete", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["c:2:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|5|1|50|0|0|0|0|null|s2|ok|-"]}]},
+  {"scenario": "incremental after a delete", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["c:2:50:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|5|1|50|0|0|0|0|null|s2|ok|0"]}]},
+  {"scenario": "incremental keeps a zero row a full compute drops", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["a"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}, {"op": "unregister", "items": []}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|5|1|50|0|0|0|0|null|s3|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|5|1|50|0|0|0|0|null|s3|ok|-"]}]},
+  {"scenario": "incremental keeps a zero row a full compute drops", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["a"]}, {"op": "append", "items": ["c:1:50:5"]}, {"op": "stats", "items": []}, {"op": "unregister", "items": []}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|5|1|50|0|0|0|0|null|s3|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|5|1|50|0|0|0|0|null|s3|ok|0"]}]},
+  {"scenario": "incremental after a compaction", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:1:100:10"]}, {"op": "stats", "items": []}, {"op": "replace", "items": ["a,b>c:1:180:20"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|20|2|200|0|0|0|0|null|s1|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|20|1|180|0|0|0|0|null|s2|ok|-"]}]},
+  {"scenario": "incremental after a compaction", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:1:100:10"]}, {"op": "stats", "items": []}, {"op": "replace", "items": ["a,b>c:1:180:20"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|20|2|200|0|0|0|0|null|s1|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|20|1|180|0|0|0|0|null|s2|ok|0"]}]},
+  {"scenario": "incremental after deletion vectors", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deletes", "items": ["dv>a:2"]}, {"op": "stats", "items": []}, {"op": "replaceDv", "items": ["a:5"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|2|0|0|0|null|s1|ok|1", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|5|0|0|0|null|s2|ok|1", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]}]},
+  {"scenario": "incremental after position deletes", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deletes", "items": ["pos>a:2", "eq@2:1"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|2|1|0|0|null|s1|ok|-", "0|(2)|20|1|200|0|0|1|1|null|s1|ok|-"]}]},
+  {"scenario": "the same snapshot returns its file", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "existing", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]}]},
+  {"scenario": "the same snapshot returns its file", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "existing", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]}]},
+  {"scenario": "an older snapshot's statistics", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "stats", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "an older snapshot's statistics", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "stats", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "a rolled-back snapshot's file is not a base", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "rollback", "items": ["s0"]}, {"op": "append", "items": ["c:3:30:3"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(3)|3|1|30|0|0|0|0|null|s2|ok|-"]}]},
+  {"scenario": "a rolled-back snapshot's file is not a base", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "rollback", "items": ["s0"]}, {"op": "append", "items": ["c:3:30:3"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(3)|3|1|30|0|0|0|0|null|s2|ok|0"]}]},
+  {"scenario": "an expired snapshot dates nothing", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:1:100:10"]}, {"op": "expire", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|20|2|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "an expired snapshot dates nothing", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "append", "items": ["b:1:100:10"]}, {"op": "expire", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|20|2|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "an expired base snapshot's file", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "expire", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|null|null|-", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "an expired base snapshot's file", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "expire", "items": ["s0"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|null|null|0", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "a corrupt base file means a full compute", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "corrupt", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "a corrupt base file means a full compute", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "corrupt", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "partition evolution", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "evolveSpec", "items": []}, {"op": "append", "items": ["b:2:200:20", "c:1:300:30"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1,null)|10|1|100|0|0|0|0|null|s0|ok|-", "1|(1,0)|30|1|300|0|0|0|0|null|s1|ok|-", "1|(2,0)|20|1|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "partition evolution", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "evolveSpec", "items": []}, {"op": "append", "items": ["b:2:200:20", "c:1:300:30"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1,null)|10|1|100|0|0|0|0|null|s0|ok|0", "1|(1,0)|30|1|300|0|0|0|0|null|s1|ok|0", "1|(2,0)|20|1|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "incremental across partition evolution", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "evolveSpec", "items": []}, {"op": "append", "items": ["b:1:200:20"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1,null)|10|1|100|0|0|0|0|null|s0|ok|-", "1|(1,0)|20|1|200|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "incremental across partition evolution", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "evolveSpec", "items": []}, {"op": "append", "items": ["b:1:200:20"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1,null)|10|1|100|0|0|0|0|null|s0|ok|0", "1|(1,0)|20|1|200|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "incremental across an upgrade to v3", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "upgrade", "items": []}, {"op": "deletes", "items": ["dv>a:2"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|2|0|0|0|null|s1|ok|1", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]}]},
+  {"scenario": "an empty table", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "stats", "items": []}],
+   "results": [
+    {"computation": "none", "error": null, "format": null, "rows": []}]},
+  {"scenario": "an empty table", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "stats", "items": []}],
+   "results": [
+    {"computation": "none", "error": null, "format": null, "rows": []}]},
+  {"scenario": "an unknown snapshot", "formatVersion": 2, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": ["s9"]}],
+   "results": [
+    {"computation": null, "error": "Snapshot not found: 123456789", "format": null, "rows": []}]},
+  {"scenario": "an unknown snapshot", "formatVersion": 3, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": ["s9"]}],
+   "results": [
+    {"computation": null, "error": "Snapshot not found: 123456789", "format": null, "rows": []}]},
+  {"scenario": "unpartitioned", "formatVersion": 2, "partitioned": false, "properties": {},
+   "steps": [{"op": "append", "items": ["a:*:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Table must be partitioned", "format": null, "rows": []}]},
+  {"scenario": "avro", "formatVersion": 2, "partitioned": true, "properties": {"write.format.default": "avro"},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "avro", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "avro", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|-"]}]},
+  {"scenario": "orc", "formatVersion": 2, "partitioned": true, "properties": {"write.format.default": "orc"},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Cannot write using unregistered internal data format: ORC", "format": null, "rows": []}]},
+  {"scenario": "puffin", "formatVersion": 2, "partitioned": true, "properties": {"write.format.default": "Puffin"},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Cannot write using unregistered internal data format: PUFFIN", "format": null, "rows": []}]},
+  {"scenario": "unpartitioned", "formatVersion": 3, "partitioned": false, "properties": {},
+   "steps": [{"op": "append", "items": ["a:*:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Table must be partitioned", "format": null, "rows": []}]},
+  {"scenario": "avro", "formatVersion": 3, "partitioned": true, "properties": {"write.format.default": "avro"},
+   "steps": [{"op": "append", "items": ["a:1:100:10", "b:2:200:20"]}, {"op": "stats", "items": []}, {"op": "deleteData", "items": ["b"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "avro", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|20|1|200|0|0|0|0|null|s0|ok|0"]},
+    {"computation": "incremental", "error": null, "format": "avro", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|0", "0|(2)|0|0|0|0|0|0|0|null|s1|ok|0"]}]},
+  {"scenario": "orc", "formatVersion": 3, "partitioned": true, "properties": {"write.format.default": "orc"},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Cannot write using unregistered internal data format: ORC", "format": null, "rows": []}]},
+  {"scenario": "puffin", "formatVersion": 3, "partitioned": true, "properties": {"write.format.default": "Puffin"},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": null, "error": "Cannot write using unregistered internal data format: PUFFIN", "format": null, "rows": []}]},
+  {"scenario": "v1", "formatVersion": 1, "partitioned": true, "properties": {},
+   "steps": [{"op": "append", "items": ["a:1:100:10"]}, {"op": "stats", "items": []}, {"op": "append", "items": ["b:2:200:20"]}, {"op": "stats", "items": []}],
+   "results": [
+    {"computation": "full", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-"]},
+    {"computation": "incremental", "error": null, "format": "parquet", "rows": ["0|(1)|10|1|100|0|0|0|0|null|s0|ok|-", "0|(2)|20|1|200|0|0|0|0|null|s1|ok|-"]}]}
+]
