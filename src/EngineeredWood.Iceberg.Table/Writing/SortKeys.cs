@@ -216,12 +216,18 @@ internal sealed class SortKeys
                     return new DecimalKeys(high, low, keyNulls);
                 }
                 case StringType:
-                    return BytesKeys.From(length, keyNulls,
-                        i => values[i] is string s ? System.Text.Encoding.UTF8.GetBytes(s) : []);
+                {
+                    // Encoded once: From reads each value twice, to size its buffer and then to fill it.
+                    var encoded = values.Select(v => v is string s ? System.Text.Encoding.UTF8.GetBytes(s) : []).ToArray();
+                    return BytesKeys.From(length, keyNulls, i => encoded[i]);
+                }
                 case BinaryType or FixedType:
                     return BytesKeys.From(length, keyNulls, i => values[i] as byte[] ?? []);
                 case UuidType:
-                    return BytesKeys.From(length, keyNulls, i => values[i] is Guid g ? UuidBytes(g) : []);
+                {
+                    var encoded = values.Select(v => v is Guid g ? UuidBytes(g) : []).ToArray();
+                    return BytesKeys.From(length, keyNulls, i => encoded[i]);
+                }
                 default:
                     throw new NotSupportedException($"A {ResultType} sort key is not supported.");
             }
