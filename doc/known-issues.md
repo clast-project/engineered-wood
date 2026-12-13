@@ -1174,8 +1174,13 @@ manifest EW rewrote. Remaining gaps:
     As in Java:
     - **The file.** The schema follows Java's for each format version. In v3 the delete counts are required, and
       `dv_count` is added with a default of 0. `total_record_count` is always null. The file is Parquet or Avro, by
-      `write.format.default`; any other format is refused with Java's message. It is written to
-      `metadata/partition-stats-<snapshot>-<uuid>.<ext>`.
+      `write.format.default`; any other format is refused with Java's message, once a file is to be written. It is
+      named `partition-stats-<snapshot>-<uuid>.<ext>`, under `write.metadata.path` when the table sets it (as Java's
+      metastore catalogs place metadata files; its Hadoop catalog does not), else under `<location>/metadata`. EW's own
+      manifests and metadata files do not honour `write.metadata.path` yet.
+    - **Required counts.** A file whose rows lack `spec_id` or a data count, which every format version requires, is
+      refused rather than read as zeros. As the base of an incremental compute it means a full compute. A delete count
+      or `dv_count` missing from a file written before v3 reads as 0.
     - **The counts.** Rows are keyed by spec and partition. The partition is coerced into the table's unified
       partition type, and rows are sorted with nulls first. A deletion vector adds to `dv_count` and to the
       position-delete record count, but not to the position-delete file count. A row is dated by the latest snapshot
@@ -1189,8 +1194,13 @@ manifest EW rewrote. Remaining gaps:
     Where EW differs from Java:
     - `FullCompute()` computes in full even when a base file exists. Java has no such option.
     - The registration retries on a conflicting commit, as EW's other commits do; Java tries once. Each attempt
-      refuses a snapshot that was expired in the meantime, and a registration that fails deletes the file it wrote.
-      Java leaves the file.
+      refuses a snapshot that was expired in the meantime, and a registration that fails deletes the file it wrote
+      (also when the table was dropped). Java leaves the file.
+    - Over a REST catalog the expired-snapshot check is the client's, made against the metadata the attempt loaded.
+      The server gets the update with no requirement that the snapshot exist, since no requirement can say that. An
+      expiry that lands between the two leaves the file registered for a snapshot the table no longer has: an entry no
+      reader matches, which `UpdatePartitionStatistics.Remove` drops. Java checks nothing, so its registration can
+      always do this.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**

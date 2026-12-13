@@ -109,15 +109,20 @@ internal static class PartitionStatisticsAvro
                     int at = Array.IndexOf(top, id);
                     return at < 0 ? null : record.Values[at];
                 }
+                // A field every format version requires; the delete counts were optional before v3, so a file of
+                // v2 holds no value for them, and they read as 0.
+                object Required(int id, string name) => Get(id)
+                    ?? throw new InvalidDataException($"Partition statistics file '{path}' has a row with no {name}.");
                 long Long(int id) => Get(id) is { } v ? Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture) : 0;
                 int Int(int id) => Get(id) is { } v ? Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture) : 0;
                 long? OptionalLong(int id) => Get(id) is { } v ? Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture) : null;
 
                 rows.Add(new PartitionStatistics(
                     new PartitionData(values),
-                    Get(S.SpecIdId) is { } spec ? Convert.ToInt32(spec, System.Globalization.CultureInfo.InvariantCulture)
-                        : throw new InvalidDataException($"Partition statistics file '{path}' has a row with no spec_id."),
-                    Long(S.DataRecordCountId), Int(S.DataFileCountId), Long(S.TotalDataFileSizeInBytesId),
+                    Convert.ToInt32(Required(S.SpecIdId, "spec_id"), System.Globalization.CultureInfo.InvariantCulture),
+                    Convert.ToInt64(Required(S.DataRecordCountId, "data_record_count"), System.Globalization.CultureInfo.InvariantCulture),
+                    Convert.ToInt32(Required(S.DataFileCountId, "data_file_count"), System.Globalization.CultureInfo.InvariantCulture),
+                    Convert.ToInt64(Required(S.TotalDataFileSizeInBytesId, "total_data_file_size_in_bytes"), System.Globalization.CultureInfo.InvariantCulture),
                     Long(S.PositionDeleteRecordCountId), Int(S.PositionDeleteFileCountId),
                     Long(S.EqualityDeleteRecordCountId), Int(S.EqualityDeleteFileCountId),
                     OptionalLong(S.TotalRecordCountId), OptionalLong(S.LastUpdatedAtId), OptionalLong(S.LastUpdatedSnapshotIdId),

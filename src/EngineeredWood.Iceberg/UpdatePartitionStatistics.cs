@@ -53,12 +53,11 @@ public sealed class UpdatePartitionStatistics
         var files = new List<PartitionStatisticsFile>(metadata.PartitionStatistics ?? []);
         foreach (var file in _sets.Values)
         {
-            // In place, as the metadata builder replaces it, so a rewrite keeps the list's order.
+            // As the metadata builder (and Java's) sets one: every file the snapshot had is replaced, the new one taking
+            // the first one's place, so a rewrite keeps the list's order. Metadata from elsewhere may list several.
             int index = files.FindIndex(f => f.SnapshotId == file.SnapshotId);
-            if (index >= 0)
-                files[index] = file;
-            else
-                files.Add(file);
+            files.RemoveAll(f => f.SnapshotId == file.SnapshotId);
+            files.Insert(index >= 0 ? index : files.Count, file);
         }
         files.RemoveAll(f => _removals.Contains(f.SnapshotId));
 

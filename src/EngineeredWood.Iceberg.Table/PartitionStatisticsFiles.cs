@@ -137,12 +137,17 @@ public static class PartitionStatisticsFiles
                     values[f] = new PartitionValue(field.Id, field.Name, field.Type, ValueAt(partition.Fields[f], i, field.Type));
                 }
 
+                // A field every format version requires; the delete counts were optional before v3, so a file of
+                // v2 holds no value for them, and they read as 0.
+                int Missing(string name) =>
+                    throw new InvalidDataException($"Partition statistics file '{path}' has a row with no {name}.");
                 long? Long(int id) => Column(batch, schema, id) is Int64Array a ? a.GetValue(i) : null;
                 int? Int(int id) => Column(batch, schema, id) is Int32Array a ? a.GetValue(i) : null;
                 rows.Add(new PartitionStatistics(
                     new PartitionData(values),
-                    Int(S.SpecIdId) ?? throw new InvalidDataException($"Partition statistics file '{path}' has a row with no spec_id."),
-                    Long(S.DataRecordCountId) ?? 0, Int(S.DataFileCountId) ?? 0, Long(S.TotalDataFileSizeInBytesId) ?? 0,
+                    Int(S.SpecIdId) ?? Missing("spec_id"),
+                    Long(S.DataRecordCountId) ?? Missing("data_record_count"), Int(S.DataFileCountId) ?? Missing("data_file_count"),
+                    Long(S.TotalDataFileSizeInBytesId) ?? Missing("total_data_file_size_in_bytes"),
                     Long(S.PositionDeleteRecordCountId) ?? 0, Int(S.PositionDeleteFileCountId) ?? 0,
                     Long(S.EqualityDeleteRecordCountId) ?? 0, Int(S.EqualityDeleteFileCountId) ?? 0,
                     Long(S.TotalRecordCountId), Long(S.LastUpdatedAtId), Long(S.LastUpdatedSnapshotIdId),
@@ -197,12 +202,10 @@ public static class PartitionStatisticsFiles
         for (int f = 0; f < children.Length; f++)
         {
             var field = type.Fields[f];
-            var pieces = rows.Select(r =>
-            {
-                r.Partition.TryGetValue(field.Id, out var value);
-                return ArrowArrayFactory.BuildArray(ConstantArrays.Of(field.Type, value, 1));
-            }).ToList();
-            children[f] = pieces.Count == 1 ? pieces[0] : ArrowArrayConcatenator.Concatenate(pieces);
+            var values = new object?[rows.Count];
+            for (int r = 0; r < values.Length; r++)
+                rows[r].Partition.TryGetValue(field.Id, out values[r]);
+            children[f] = ArrowArrayFactory.BuildArray(ConstantArrays.Values(field.Type, values));
         }
         return new StructArray(arrowType, rows.Count, children, ArrowBuffer.Empty, nullCount: 0);
     }

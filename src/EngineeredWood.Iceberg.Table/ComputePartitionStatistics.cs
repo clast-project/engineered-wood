@@ -19,14 +19,18 @@ namespace EngineeredWood.Iceberg.Data;
 /// <see cref="FullCompute"/> always computes in full instead (see <see cref="PartitionStatisticsComputer"/> for how the
 /// two can differ).</item>
 /// <item>The file is written in the format <c>write.format.default</c> names: Parquet (the default) or Avro; any other is
-/// refused. It is named <c>partition-stats-&lt;snapshot id&gt;-&lt;uuid&gt;</c>, in the table's <c>metadata</c>
-/// directory.</item>
+/// refused, once a file is to be written. It is named <c>partition-stats-&lt;snapshot id&gt;-&lt;uuid&gt;</c>, in
+/// <c>write.metadata.path</c> when the table sets it (as Java's metastore catalogs place it; its Hadoop catalog does
+/// not), else in the table's <c>metadata</c> directory.</item>
 /// <item>An unpartitioned table is refused. A table with no snapshot, or whose snapshot has no file to count, gets no
 /// file and no commit.</item>
 /// </list>
 /// <para>Beyond Java, the registration is retried when another commit wins the race (statistics belong to their
 /// snapshot, so a newer commit does not make them wrong), and refused with <see cref="CommitValidationException"/> if
-/// the snapshot was expired meanwhile. When the registration fails, the file written for it is deleted. Java commits
+/// the snapshot was expired meanwhile. Over a REST catalog that check is the client's: the server is sent the update
+/// with no requirement that the snapshot exist, since none can say so, so an expiry landing between the two can leave
+/// the file registered for a snapshot the table no longer has. When the registration fails, the file written for it
+/// is deleted. Java commits
 /// once and leaves the file. A file the new one replaces (with <see cref="FullCompute"/>) is not deleted.</para>
 /// </summary>
 /// <example>
@@ -117,7 +121,6 @@ public sealed class ComputePartitionStatistics
         var snapshot = metadata.Snapshots.FirstOrDefault(s => s.SnapshotId == snapshotId)
             ?? throw new ArgumentException(
                 string.Format(CultureInfo.InvariantCulture, "Snapshot not found: {0}", snapshotId));
-        var format = WriteFormat(metadata);
         var schema = PartitionStatisticsSchema.For(partitionType, metadata.FormatVersion);
         var fs = new LocationFileSystem(_resolver);
         var computer = new PartitionStatisticsComputer(fs, metadata, partitionType);
@@ -149,7 +152,9 @@ public sealed class ComputePartitionStatistics
         if (rows.Count == 0)
             return new ComputePartitionStatisticsResult(table, null, how);
 
-        string path = StorageLocation.Parse(metadata.Location).Combine("metadata").ToString() + "/" + string.Format(
+        // As Java, the format is read only once a file is to be written: a snapshot's own file, or no rows, needs none.
+        var format = WriteFormat(metadata);
+        string path = MetadataDirectory(metadata) + "/" + string.Format(
             CultureInfo.InvariantCulture, "partition-stats-{0}-{1}.{2}",
             snapshotId, Guid.NewGuid(), format == FileFormat.Avro ? "avro" : "parquet");
         long size = await PartitionStatisticsFiles.WriteFileAsync(fs, path, format, schema, rows, cancellationToken)
@@ -168,10 +173,10 @@ public sealed class ComputePartitionStatistics
                 return new ValueTask<TableMetadata>(new UpdatePartitionStatistics(current).Set(file).Apply());
             }).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is CommitFailedException or CommitValidationException)
+        catch (Exception e) when (e is CommitFailedException or CommitValidationException or NoSuchTableException)
         {
-            // The commit is known not to have happened: nothing references the file. (After a
-            // CommitStateUnknownException it may be registered, so it stays.)
+            // The commit is known not to have happened (the table may also have been dropped meanwhile): nothing
+            // references the file. (After a CommitStateUnknownException it may be registered, so it stays.)
             try
             {
                 await fs.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);
@@ -184,6 +189,14 @@ public sealed class ComputePartitionStatistics
         }
         return new ComputePartitionStatisticsResult(committed, file, how);
     }
+
+    /// <summary>Where the file goes, as Java's metastore catalogs place metadata files
+    /// (<c>BaseMetastoreTableOperations.metadataFileLocation</c>): <c>write.metadata.path</c> when set, else
+    /// <c>&lt;location&gt;/metadata</c>.</summary>
+    private static string MetadataDirectory(TableMetadata metadata) =>
+        metadata.Properties.TryGetValue("write.metadata.path", out var path) && !string.IsNullOrEmpty(path)
+            ? StorageLocation.Parse(path.TrimEnd('/')).ToString()
+            : StorageLocation.Parse(metadata.Location).Combine("metadata").ToString();
 
     /// <summary>The format of <c>write.format.default</c>, as Java's <c>FileFormat.fromString</c> reads it and its
     /// <c>InternalData</c> writes it: Parquet or Avro.</summary>

@@ -221,13 +221,17 @@ public sealed class PartitionStatisticsTests : IDisposable
         Assert.Empty(StatisticsFilesOnDisk(after));
     }
 
-    [Fact]
-    public async Task AFailedRegistration_DeletesTheFile()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedRegistration_DeletesTheFile(bool dropped)
     {
         await CreateAsync(3);
-        var failing = new FailingCatalog(_catalog);
+        var failing = new FailingCatalog(_catalog, dropped
+            ? new NoSuchTableException(_id)
+            : new CommitFailedException("the commit lost a race"));
 
-        await Assert.ThrowsAsync<CommitFailedException>(() =>
+        await Assert.ThrowsAsync(dropped ? typeof(NoSuchTableException) : typeof(CommitFailedException), () =>
             new ComputePartitionStatistics(Resolver).ExecuteAsync(failing, _id, NoRetry));
 
         var md = await MetadataAsync();
@@ -329,6 +333,56 @@ public sealed class PartitionStatisticsTests : IDisposable
         Assert.Null(new UpdatePartitionStatistics(removed).Remove(ids[1]).Remove(ids[2]).Apply().PartitionStatistics);
     }
 
+    [Fact]
+    public async Task TheSnapshotsOwnFile_IsReturned_EvenWhenTheWriteFormatIsNoLongerOneAFileCanBeWrittenIn()
+    {
+        var table = await CreateAsync(3);
+        var first = await table.ComputePartitionStatisticsAsync(retry: Retry);
+        await _catalog.CommitTableAsync(await _catalog.LoadTableAsync(_id),
+            new PropertiesUpdate(await MetadataAsync()).Set("write.format.default", "orc").Apply());
+
+        var again = await table.ComputePartitionStatisticsAsync(retry: Retry);
+
+        Assert.Equal(PartitionStatisticsComputation.Existing, again.Computation);
+        Assert.Equal(first.StatisticsFile, again.StatisticsFile);
+        // A new file is refused, as Java refuses it.
+        await table.AppendAsync([RowLevelRows.Batch([(100, "x", 0)])]);
+        var e = await Assert.ThrowsAsync<NotSupportedException>(() => table.ComputePartitionStatisticsAsync(retry: Retry));
+        Assert.Equal("Cannot write using unregistered internal data format: ORC", e.Message);
+    }
+
+    [Fact]
+    public async Task TheFileGoesUnderWriteMetadataPath_WhenTheTableSetsIt()
+    {
+        string elsewhere = Path.Combine(_warehouse, "elsewhere", "meta");
+        string location = new Uri(elsewhere).AbsoluteUri + "/";
+        var table = await CreateAsync(3, properties: new Dictionary<string, string> { ["write.metadata.path"] = location });
+
+        var result = await table.ComputePartitionStatisticsAsync(retry: Retry);
+
+        string written = new Uri(result.StatisticsFile!.StatisticsPath).LocalPath;
+        Assert.Equal(Path.GetFullPath(elsewhere), Path.GetDirectoryName(written));
+        Assert.True(File.Exists(written));
+        Assert.Equal(2, (await table.ReadPartitionStatisticsAsync()).Count);
+    }
+
+    [Fact]
+    public async Task UpdatePartitionStatistics_ReplacesEveryFileASnapshotHad()
+    {
+        await CreateAsync(3, files: 2);
+        var md = await MetadataAsync();
+        var ids = md.Snapshots.OrderBy(s => s.SequenceNumber).Select(s => s.SnapshotId).ToList();
+        PartitionStatisticsFile File(int i, string name) => new(ids[i], $"file:/stats/{name}", 10);
+        // Metadata from elsewhere may list several files for one snapshot.
+        var several = md with { PartitionStatistics = [File(1, "a"), File(0, "b"), File(1, "c")] };
+
+        var set = new UpdatePartitionStatistics(several).Set(File(1, "d")).Apply();
+
+        Assert.Equal(["d", "b"], set.PartitionStatistics!.Select(f => f.StatisticsPath[^1..]));
+        // So the change is one a REST server can be sent.
+        Assert.Contains(TableCommit.Diff(several, set).Updates, u => u is TableUpdate.SetPartitionStatistics);
+    }
+
     // ── The file codecs ──
 
     public static TheoryData<FileFormat, int> Codecs() => new()
@@ -405,6 +459,37 @@ public sealed class PartitionStatisticsTests : IDisposable
         Assert.Equal(0, read.DvCount);
     }
 
+    /// <summary>A file without the data counts every format version requires is refused, not read as zeros; as the
+    /// base of an incremental compute, it means a full compute.</summary>
+    [Theory]
+    [InlineData(FileFormat.Parquet)]
+    [InlineData(FileFormat.Avro)]
+    public async Task AFileWithoutTheRequiredDataCounts_IsRefused_AndAsABaseMeansAFullCompute(FileFormat format)
+    {
+        var table = await CreateAsync(3);
+        var md = await MetadataAsync();
+        var full = PartitionStatisticsSchema.For(md);
+        var partial = new Schema(full.SchemaId, full.Fields.Where(f =>
+            f.Id is not (PartitionStatisticsSchema.DataRecordCountId or PartitionStatisticsSchema.DataFileCountId)).ToList());
+        var oldest = md.Snapshots.OrderBy(s => s.SequenceNumber).First();
+        var row = new PartitionStatistics(new PartitionData([new PartitionValue(1000, "p", IcebergType.Int, 1)]),
+            0, 2, 1, 100, 0, 0, 0, 0, null, oldest.TimestampMs, oldest.SnapshotId, 0);
+        var fs = new LocationFileSystem(Resolver);
+        string path = StorageLocation.Parse(new Uri(_warehouse).AbsoluteUri)
+            .Combine("partial." + format.ToString().ToLowerInvariant()).ToString();
+        long size = await PartitionStatisticsFiles.WriteFileAsync(fs, path, format, partial, [row], default);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => PartitionStatisticsFiles.ReadFileAsync(fs, path, full, default));
+
+        await _catalog.CommitTableAsync(await _catalog.LoadTableAsync(_id),
+            new UpdatePartitionStatistics(md).Set(new PartitionStatisticsFile(oldest.SnapshotId, path, size)).Apply());
+        var result = await table.ComputePartitionStatisticsAsync(retry: Retry);
+        Assert.Equal(PartitionStatisticsComputation.Full, result.Computation);
+        Assert.Equal(
+            ["p=0 spec=0 data=4/2 pos=0/0 eq=0/0 dv=0 total=null", "p=1 spec=0 data=4/2 pos=0/0 eq=0/0 dv=0 total=null"],
+            (await table.ReadPartitionStatisticsAsync()).Select(Show));
+    }
+
     private sealed class RaceOnCommitCatalog(ICatalog inner, int commit, Func<ICatalog, Task> rival)
         : ValidatingCatalog(inner, null)
     {
@@ -418,9 +503,9 @@ public sealed class PartitionStatisticsTests : IDisposable
         }
     }
 
-    private sealed class FailingCatalog(ICatalog inner) : ValidatingCatalog(inner, null)
+    private sealed class FailingCatalog(ICatalog inner, Exception failure) : ValidatingCatalog(inner, null)
     {
         public override Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default) =>
-            throw new CommitFailedException("the commit lost a race");
+            throw failure;
     }
 }
