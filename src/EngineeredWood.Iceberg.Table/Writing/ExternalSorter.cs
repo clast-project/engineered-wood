@@ -77,7 +77,8 @@ internal sealed class ExternalSorter : IAsyncDisposable
         _schema ??= batch.Schema;
         _buffer.Add(batch);
         RowCount += batch.Length;
-        _buffered += ArrowSizes.EstimatedBytes(batch);
+        // A z-value's keys are as many bytes a row whatever the rows hold: counted, so a wide one spills sooner.
+        _buffered += ArrowSizes.EstimatedBytes(batch) + (long)batch.Length * _keys.FixedKeyBytesPerRow;
         if (_buffered >= _bufferBytes)
             await SpillAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -28,7 +28,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// way to the maximum. In a format-version 3 table the rows keep their <c>_row_id</c> and
 /// <c>_last_updated_sequence_number</c>, written into the new files as Java's Spark rewrite writes them. With
 /// <see cref="Sort()"/> (Java's sort strategy) each group's rows are sorted, by the table's sort order or one given,
-/// and cut into the files the group expects, in ascending ranges of the order.</para>
+/// and cut into the files the group expects, in ascending ranges of the order. With <see cref="ZOrder(string[])"/>
+/// (Java's z-order strategy) they are sorted by the z-value of the columns given, which interleaves their bits so that
+/// rows near in every column land near one another.</para>
 /// <para><b>Committing</b> replaces each group's files and their deletion vectors with the files written. Position-delete
 /// and equality-delete files stay in the table, as in Java. The new files keep the planned snapshot's data sequence
 /// number (<see cref="UseStartingSequenceNumber"/>), so equality deletes committed meanwhile still apply to them; a
@@ -66,6 +68,9 @@ public sealed class RewriteDataFiles
     private bool _sort;
     private SortOrder? _sortOrder;
     private double? _compressionFactor;
+    private string[]? _zOrderColumns;
+    private bool _zOrderCaseSensitive;
+    private int? _varLengthContribution, _maxOutputSize;
     private long _sortBufferBytes = DefaultSortBufferBytes;
     private string? _spillDirectory;
 
@@ -194,14 +199,53 @@ public sealed class RewriteDataFiles
         return this;
     }
 
+    /// <summary>
+    /// <para>Rewrites with Java's z-order strategy, by <paramref name="columns"/>, named as in the table's current schema
+    /// (case ignored). Files are chosen and grouped as for bin-pack; each group's rows are sorted by their z-value and
+    /// written as <see cref="RewriteFileGroup.ExpectedOutputFiles"/> files of ascending z-value ranges.</para>
+    /// <para>The z-value interleaves the bits of each column's value, encoded to sort as the value does: 8 bytes for a
+    /// number, date, timestamp or boolean, and <see cref="VarLengthContribution"/> bytes (8 by default) of a string,
+    /// uuid (its text), binary or fixed value. Columns the table is identity-partitioned by are skipped, as their values
+    /// are constant within a partition. The new files record sort order 0, as Java's do.</para>
+    /// </summary>
+    /// <remarks>Java checks the columns when <c>zOrder</c> is called; here the table is not known until
+    /// <see cref="PlanAsync"/> or <see cref="ExecuteAsync"/>, which refuse an unknown column with Java's message. A
+    /// column of another type (decimal, time, a struct, list or map) or a nested column is refused there too; Java fails
+    /// each group as it rewrites it.</remarks>
+    /// <exception cref="ArgumentException">A sort or z-order was already asked for, or no columns are given.</exception>
+    public RewriteDataFiles ZOrder(params string[] columns) => ZOrder(caseSensitive: false, columns);
+
+    /// <summary>Rewrites with Java's z-order strategy, matching <paramref name="columns"/>' names case-sensitively or not
+    /// as Spark's <c>spark.sql.caseSensitive</c> does; see <see cref="ZOrder(string[])"/>.</summary>
+    /// <exception cref="ArgumentException">A sort or z-order was already asked for, or no columns are given.</exception>
+    public RewriteDataFiles ZOrder(bool caseSensitive, params string[] columns)
+    {
+        EnsureRewriteModeNotSet();
+        if (columns is null || columns.Length == 0)
+            throw new ArgumentException("Cannot ZOrder when no columns are specified");
+        if (columns.Any(c => c is null))
+            throw new ArgumentNullException(nameof(columns), "A z-order column name is null.");
+        _zOrderColumns = [.. columns];
+        _zOrderCaseSensitive = caseSensitive;
+        return this;
+    }
+
+    /// <summary><c>var-length-contribution</c>, for a z-order: the bytes of a string, uuid, binary or fixed value the
+    /// z-value takes; 8 by default.</summary>
+    public RewriteDataFiles VarLengthContribution(int bytes) { _varLengthContribution = bytes; return this; }
+
+    /// <summary><c>max-output-size</c>, for a z-order: the most bytes of a z-value, cutting off the columns' last bits;
+    /// unlimited by default.</summary>
+    public RewriteDataFiles MaxOutputSize(int bytes) { _maxOutputSize = bytes; return this; }
+
     /// <summary><c>compression-factor</c>, for a sort: how much larger (or smaller) the output is expected to be than the
     /// input, which scales the files each group expects to write; 1.0 by default.</summary>
     public RewriteDataFiles CompressionFactor(double factor) { _compressionFactor = factor; return this; }
 
     /// <summary>
-    /// For a sort: about how many bytes of a group's rows are held in memory (in their Arrow form) before they are
-    /// sorted and spilled to a temporary file; 256 MiB by default. A group that fits is sorted without spilling. Each
-    /// group being rewritten at once has a buffer of its own.
+    /// For a sort or z-order: about how many bytes of a group's rows are held in memory (in their Arrow form, with their
+    /// z-values) before they are sorted and spilled to a temporary file; 256 MiB by default. A group that fits is sorted
+    /// without spilling. Each group being rewritten at once has a buffer of its own.
     /// </summary>
     public RewriteDataFiles SortBufferBytes(long bytes)
     {
@@ -211,7 +255,7 @@ public sealed class RewriteDataFiles
         return this;
     }
 
-    /// <summary>For a sort: the local directory spilled rows go to, in a directory of their own that is deleted once the
+    /// <summary>For a sort or z-order: the local directory spilled rows go to, in a directory of their own that is deleted once the
     /// group is written; the system's temporary directory by default.</summary>
     public RewriteDataFiles SpillDirectory(string directory)
     {
@@ -221,8 +265,26 @@ public sealed class RewriteDataFiles
 
     private void EnsureRewriteModeNotSet()
     {
-        if (_sort)
-            throw new ArgumentException("Cannot set rewrite mode, it has already been set to SORT");
+        if (_sort || _zOrderColumns is not null)
+            throw new ArgumentException($"Cannot set rewrite mode, it has already been set to {Rewriter}");
+    }
+
+    /// <summary>The rewriter's description, as Java's messages name it.</summary>
+    private string Rewriter => _sort ? RewriteOptions.Sort : _zOrderColumns is not null ? RewriteOptions.ZOrder : RewriteOptions.BinPack;
+
+    /// <summary>Java's sort field for the z-value column, <c>ICEZVALUE</c> (field id 0) ascending, nulls last.</summary>
+    internal static readonly SortField ZValueSortField =
+        new(0, Transform.Identity, SortDirection.Asc, NullOrder.NullsLast);
+
+    /// <summary>The z-order columns asked for, checked against the table's current schema and spec.</summary>
+    private IReadOnlyList<NestedField>? ResolveZOrder(Table table)
+    {
+        if (_zOrderColumns is null)
+            return null;
+        var metadata = table.Metadata;
+        var schema = metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId);
+        var spec = metadata.PartitionSpecs.First(s => s.SpecId == metadata.DefaultSpecId);
+        return Writing.ZOrder.ResolveColumns(schema, spec, _zOrderColumns, _zOrderCaseSensitive);
     }
 
     /// <summary>
@@ -276,9 +338,11 @@ public sealed class RewriteDataFiles
         // Java refuses an unsorted table as sort() is called, before any option is checked or the table's snapshot
         // looked at.
         ResolveSortOrder(table);
+        ResolveZOrder(table);
         var options = RewriteOptions.Resolve(
             metadata, _target, _min, _max, _minInputFiles, _rewriteAll, _maxGroupSize, _maxGroupCount, _outputSpecId,
-            _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder, _sort, _compressionFactor);
+            _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder, Rewriter, _compressionFactor,
+            _varLengthContribution, _maxOutputSize);
         if (_maxConcurrent < 1)
             throw new ArgumentException(
                 $"Cannot set max-concurrent-file-group-rewrites to {_maxConcurrent}, the value must be positive.");
@@ -375,6 +439,7 @@ public sealed class RewriteDataFiles
         private readonly Schema _readSchema;
         private readonly bool _lineage;
         private readonly IReadOnlyList<SortField>? _sort;
+        private readonly IReadOnlyList<NestedField>? _zOrder;
         private readonly int _sortOrderId;
 
         public Run(RewriteDataFiles owner, ICatalog catalog, TableIdentifier identifier, RewriteDataFilesPlan plan,
@@ -394,9 +459,13 @@ public sealed class RewriteDataFiles
                 ? new Schema(schema.SchemaId, [.. schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber])
                 : schema;
             _sort = owner.ResolveSortOrder(plan.Table);
-            // Java's output-sort-order-id: the table's order with the fields asked for, else unsorted (0).
+            _zOrder = owner.ResolveZOrder(plan.Table);
+            // Java's output-sort-order-id: the table's order with the fields asked for, else unsorted (0). A z-order
+            // asks for its z-value column (field id 0), which no table order names in practice.
             if (_sort is not null)
                 _sortOrderId = SortOrderUtil.FindTableSortOrder(_metadata.SortOrders, _sort).OrderId;
+            else if (_zOrder is not null)
+                _sortOrderId = SortOrderUtil.FindTableSortOrder(_metadata.SortOrders, [ZValueSortField]).OrderId;
         }
 
         /// <summary>Java's <c>doExecute</c>: groups are written until one fails, then committed together.</summary>
@@ -597,9 +666,9 @@ public sealed class RewriteDataFiles
         /// was asked for. A failure deletes the files already closed.</summary>
         private async Task<IReadOnlyList<DataFile>> WriteGroupAsync(RewriteFileGroup group, CancellationToken ct)
         {
-            var files = _sort is null
+            var files = _sort is null && _zOrder is null
                 ? await WriteUnsortedAsync(group, ct).ConfigureAwait(false)
-                : await WriteSortedAsync(group, _sort, ct).ConfigureAwait(false);
+                : await WriteSortedAsync(group, ct).ConfigureAwait(false);
             if (_owner.AfterGroupWritten is { } hook)
             {
                 try
@@ -646,25 +715,40 @@ public sealed class RewriteDataFiles
         }
 
         /// <summary>
-        /// Java's <c>SparkSortFileRewriteRunner</c>: the rows sorted by <paramref name="requested"/> (with the output
-        /// spec's partition fields first when the group's first file is of another spec, as Java's
-        /// <c>outputSortOrder</c>), cut into the files the group expects as Spark's range partitioning cuts them when it
+        /// Java's <c>SparkSortFileRewriteRunner</c> and <c>SparkZOrderFileRewriteRunner</c>: the rows sorted by the
+        /// sort order asked for, or by their z-value (with the output spec's partition fields first when the group's
+        /// first file is of another spec, as Java's <c>outputSortOrder</c>), cut into the files the group expects as Spark's range partitioning cuts them when it
         /// samples every row (<c>RangePartitioner.determineBounds</c>): the <c>i</c>th cut follows the first row, at
         /// or past row <c>ceil(i * rows / files)</c>, whose key is past the last cut's, and waits for the end of its run
         /// of equal keys. A file still closes at the group's largest output size, and at a change of partition.
         /// </summary>
-        private async Task<IReadOnlyList<DataFile>> WriteSortedAsync(
-            RewriteFileGroup group, IReadOnlyList<SortField> requested, CancellationToken ct)
+        private async Task<IReadOnlyList<DataFile>> WriteSortedAsync(RewriteFileGroup group, CancellationToken ct)
         {
             var outputSpec = _metadata.PartitionSpecs.First(s => s.SpecId == group.OutputSpecId);
             bool prefixed = group.Tasks[0].SpecId != group.OutputSpecId;
-            var order = prefixed ? SortOrderUtil.BuildSortOrder(outputSpec, requested) : requested;
+            Writing.SortKeys keys;
+            if (_zOrder is null)
+            {
+                var order = prefixed ? SortOrderUtil.BuildSortOrder(outputSpec, _sort!) : _sort!;
+                keys = new Writing.SortKeys(_readSchema, order);
+            }
+            else
+            {
+                // Java's order is the z-value column alone, with the partition fields it prepends; the z-value
+                // matches no partition field, so every field left to cluster by goes first.
+                var order = prefixed ? SortOrderUtil.BuildSortOrder(outputSpec, [ZValueSortField]) : [ZValueSortField];
+                var zValue = new Writing.ZValue(
+                    _readSchema, _zOrder,
+                    _owner._varLengthContribution ?? Writing.ZOrder.DefaultVarLengthContribution,
+                    _owner._maxOutputSize ?? Writing.ZOrder.DefaultMaxOutputSize);
+                keys = new Writing.SortKeys(_readSchema, order.Take(order.Count - 1).ToList(), zValue);
+            }
+
             // Rows reach the writer grouped by output partition when the partition fields lead the order, or when the
             // group is one partition of the current spec written under it; then one file is open at a time.
             bool clustered = prefixed
                 || (group.OutputSpecId == _metadata.DefaultSpecId && group.Tasks.All(t => t.SpecId == _metadata.DefaultSpecId));
             int maxOpenFiles = clustered ? 1 : IcebergDataFileWriter.DefaultMaxOpenFiles;
-            var keys = new Writing.SortKeys(_readSchema, order);
 
             IcebergDataFileWriter NewWriter() => new(
                 _metadata, _owner._resolver, maxOpenFiles, _lineage, group.OutputSpecId, group.MaxOutputFileSize,

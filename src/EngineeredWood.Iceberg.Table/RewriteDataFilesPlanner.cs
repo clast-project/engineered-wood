@@ -37,6 +37,11 @@ internal sealed record RewriteOptions(
     internal const string DeleteRatioThresholdName = "delete-ratio-threshold";
     internal const string MaxFilesToRewriteName = "max-files-to-rewrite";
     internal const string CompressionFactorName = "compression-factor";
+    internal const string VarLengthContributionName = "var-length-contribution";
+    internal const string MaxOutputSizeName = "max-output-size";
+
+    /// <summary>The descriptions of Java's rewriters, as its messages name them.</summary>
+    internal const string BinPack = "BIN-PACK", Sort = "SORT", ZOrder = "Z-ORDER";
 
     /// <summary>Java's <c>MIN_FILE_SIZE_DEFAULT_RATIO</c>.</summary>
     internal const double MinFileSizeDefaultRatio = 0.75;
@@ -53,9 +58,24 @@ internal sealed record RewriteOptions(
     public static RewriteOptions Resolve(
         TableMetadata metadata, long? target, long? min, long? max, int? minInputFiles, bool rewriteAll,
         long? maxGroupSize, long? maxGroupCount, int? outputSpecId, int? deleteFileThreshold,
-        double? deleteRatioThreshold, int? maxFilesToRewrite, RewriteJobOrder jobOrder, bool shuffling = false,
-        double? compressionFactor = null)
+        double? deleteRatioThreshold, int? maxFilesToRewrite, RewriteJobOrder jobOrder, string rewriter = BinPack,
+        double? compressionFactor = null, int? varLengthContribution = null, int? maxOutputSize = null)
     {
+        // As Java's validateAndInitOptions, before the planner's and the runner's own checks: an option neither the
+        // action nor the rewriter supports is refused. The sort and z-order runners add compression-factor (through
+        // their planner); only z-order adds its two.
+        bool shuffling = rewriter != BinPack;
+        var unsupported = new List<string>();
+        if (!shuffling && compressionFactor is not null)
+            unsupported.Add(CompressionFactorName);
+        if (rewriter != ZOrder && maxOutputSize is not null)
+            unsupported.Add(MaxOutputSizeName);
+        if (rewriter != ZOrder && varLengthContribution is not null)
+            unsupported.Add(VarLengthContributionName);
+        if (unsupported.Count > 0)
+            throw new ArgumentException(
+                $"Cannot use options [{string.Join(", ", unsupported)}], they are not supported by the action or the rewriter {rewriter}");
+
         // sizeThresholds: the ratios apply to the resolved target, so an explicit target moves both.
         long t = target ?? TableTarget(metadata);
         long lo = min ?? (long)(t * MinFileSizeDefaultRatio);
@@ -87,19 +107,21 @@ internal sealed record RewriteOptions(
         Check(maxFilesToRewrite is null or > 0,
             $"Cannot set {MaxFilesToRewriteName} to {maxFilesToRewrite}, the value must be positive integer.");
 
-        // SparkShufflingDataRewritePlanner (sort and z-order) adds compression-factor; bin-pack refuses it, as Java's
-        // action refuses an option neither it nor the rewriter supports.
+        // SparkShufflingDataRewritePlanner (sort and z-order) adds compression-factor.
         double? factor = null;
         if (shuffling)
         {
             factor = compressionFactor ?? 1.0;
             Check(factor > 0, $"'{CompressionFactorName}' is set to {JavaDouble(factor.Value)} but must be > 0");
         }
-        else if (compressionFactor is not null)
-        {
-            throw new ArgumentException(
-                $"Cannot use options [{CompressionFactorName}], they are not supported by the action or the rewriter BIN-PACK");
-        }
+
+        // The z-order runner's init, after the planner's: max-output-size, then var-length-contribution.
+        int outputSize = maxOutputSize ?? Writing.ZOrder.DefaultMaxOutputSize;
+        Check(outputSize > 0,
+            $"Cannot have the interleaved ZOrder value use less than 1 byte, '{MaxOutputSizeName}' was set to {outputSize}");
+        int varLength = varLengthContribution ?? Writing.ZOrder.DefaultVarLengthContribution;
+        Check(varLength > 0,
+            $"Cannot use less than 1 byte for variable length types with ZOrder, '{VarLengthContributionName}' was set to {varLength}");
 
         return new RewriteOptions(
             t, lo, hi, inputs, rewriteAll, groupSize, groupCount, spec, deletes, ratio, maxFilesToRewrite, jobOrder,

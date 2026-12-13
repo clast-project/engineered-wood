@@ -6,8 +6,9 @@
 //
 //   plan    BinPackRewriteFilePlanner: which files a compaction rewrites and how it groups them, for each scenario's
 //           table and options (or the option check's refusal, with its message)   -> plan-vectors.json
-//           With "strategy": "sort" among the options, the planner is SparkShufflingDataRewritePlanner, the sort and
-//           z-order strategies' bin-pack subclass with compression-factor (package-private: built by reflection)
+//           With "strategy": "sort" or "zorder" among the options, the planner is SparkShufflingDataRewritePlanner, the
+//           sort and z-order strategies' bin-pack subclass with compression-factor (package-private: built by
+//           reflection). The z-order runner's own vectors come from ZOrderOracle.java.
 //   sortorder  SortOrderUtil.buildSortOrder (the partition fields a sorted rewrite prepends) and findTableSortOrder
 //           (the sort order id its files record)                                -> sort-order-vectors.json
 //   commit  RewriteDataFilesCommitManager.commitFileGroups: a compaction of the table's files, planned, then a rival
@@ -194,6 +195,18 @@ public class RewriteDataFilesOracle {
         opts("strategy", "sort", T, "1000", "compression-factor", "-0.5"), append("a:0:100:10")));
     all.add(plan("sort-bad-target-before-factor", false, opts("strategy", "sort", T, "0", "compression-factor", "0"),
         append("a:0:100:10")));
+    // The z-order strategy plans with the same planner.
+    all.add(plan("zorder-small-files", false, opts("strategy", "zorder", T, "1000"),
+        append("a:0:100:10", "b:0:100:10", "c:0:100:10", "d:0:100:10", "e:0:100:10", "f:0:100:10")));
+    all.add(plan("zorder-compression-factor", false,
+        opts("strategy", "zorder", T, "1000", "rewrite-all", "true", "max-file-group-size-bytes", "3000",
+            "compression-factor", "0.4"),
+        append("x2800:0:2800:10", "x2700:0:2700:10", "x2150:0:2150:10", "x999:0:999:10", "x1000:0:1000:10")));
+    all.add(plan("zorder-partitions", true, opts("strategy", "zorder", T, "1000", "compression-factor", "3"),
+        append("a1:1:300:10", "b1:1:300:10", "c1:1:300:10", "d1:1:300:10", "e1:1:300:10"),
+        append("a2:2:100:10", "b2:2:100:10", "c2:2:100:10")));
+    all.add(plan("zorder-bad-compression-factor", false, opts("strategy", "zorder", T, "1000", "compression-factor", "0"),
+        append("a:0:100:10")));
     return all;
   }
 
@@ -233,7 +246,8 @@ public class RewriteDataFilesOracle {
     try {
       Expression filter = s.filterP() == null ? Expressions.alwaysTrue() : Expressions.equal("p", s.filterP());
       var options = new LinkedHashMap<>(s.options());
-      boolean sort = "sort".equals(options.remove("strategy"));
+      String strategy = options.remove("strategy");
+      boolean sort = "sort".equals(strategy) || "zorder".equals(strategy);
       var planner = sort ? shufflingPlanner(table, filter) : new BinPackRewriteFilePlanner(table, filter);
       planner.init(options);
       var plan = planner.plan();

@@ -330,6 +330,34 @@ class V3Sorted:
     more = [("insert", None, "SELECT id, concat('n', id) FROM range(300, 305)"), ("delete", None, "id = 3")]
 
 
+class V3ZOrdered:
+    """v3, merge-on-read, with deletion vectors and a timestamptz column. Six inserts of ten rows hold s and ts values
+    out of id order, ts before and after 1970 with fractions of a second and some null, so a z-order by (ts, s, id)
+    puts rows far from id order. A z-ordered rewrite (EW's of the target, Spark's own of a twin built by the same
+    statements, `build`) writes files of ascending, disjoint ranges of the z-value; with id among the columns no two
+    rows share one. The stage is unused."""
+
+    name = "v3_zordered"
+    predicates = ["id = 3", "ts IS NULL", "s >= 'm'", "id >= 30", "ts < TIMESTAMP '1970-01-01 00:00:00+00:00'"]
+    lineage = True
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING, ts TIMESTAMP) USING iceberg TBLPROPERTIES ({_props(3, MOR)})")
+        if staged:
+            return
+        for start in range(0, 60, 10):
+            _sql(f"INSERT INTO {t} SELECT id, "
+                 f"concat(substr('qwertyuiopasdfghjklzxcvbnm', CAST(id * 7 % 26 + 1 AS INT), 1), id), "
+                 f"CASE WHEN id % 13 = 0 THEN NULL "
+                 f"ELSE timestamp_micros((id * 37 % 60 - 30) * 3600000000 + (id % 4 - 2) * 500000) END "
+                 f"FROM range({start}, {start + 10})")
+        _sql(f"DELETE FROM {t} WHERE id % 9 = 4")
+
+    more = [("insert", None, "SELECT id, concat('n', id), timestamp_micros(id) FROM range(300, 305)"),
+            ("delete", None, "id = 3")]
+
+
 class V3Overwrite:
     """v3, merge-on-read, partitioned by part, with deletion vectors in every partition. EW overwrites part = 1 by
     filter with the stage's rows (OverwriteFiles, #1065), which removes that partition's files and their DVs, then
@@ -400,7 +428,7 @@ class EwEvolved:
 
 
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Sorted, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans, EwEvolved)}
+                                 V3Evolved, V3Sorted, V3ZOrdered, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans, EwEvolved)}
 
 
 # ── What Spark reads ──
@@ -428,10 +456,10 @@ def _metadata_location(warehouse, table):
 
 def _pruned_counts(t, predicates):
     """For each predicate: rows Spark returns with its own pruning, and rows that match among ALL rows of the
-    table, filtered after the scan with nothing pruned."""
+    table, filtered after the scan with nothing pruned. The rows are checkpointed in the JVM rather than collected
+    into Python, which cannot hold a timestamp before 1970 on Windows (datetime.fromtimestamp refuses it)."""
     spark = _spark()
-    full = spark.table(t)
-    spark.createDataFrame(full.collect(), full.schema).createOrReplaceTempView("ew_unpruned")
+    spark.table(t).localCheckpoint(eager=True).createOrReplaceTempView("ew_unpruned")
     return [{"predicate": p,
              "pruned": spark.sql(f"SELECT count(*) AS n FROM {t} WHERE {p}").collect()[0].n,
              "unpruned": spark.sql(f"SELECT count(*) AS n FROM ew_unpruned WHERE {p}").collect()[0].n}
@@ -510,14 +538,17 @@ def cmd_files_in_order(args):
 
 
 def cmd_rewrite_data_files(args):
-    """Spark's own compaction of `table`: CALL system.rewrite_data_files with `strategy` and `options`. Returns the
+    """Spark's own compaction of `table`: CALL system.rewrite_data_files with `strategy`, `options` and, when given,
+    `sort_order` (such as 'zorder(a, b)'). Returns the
     procedure's counts and what files_in_order lists afterwards."""
     table = _plain(args["table"])
     catalog = _catalog(args["warehouse"])
     strategy = _plain(args["strategy"])
     options = ", ".join(f"'{k}', '{v}'" for k, v in args["options"].items())
+    sort_order = args.get("sort_order")
+    order = "" if sort_order is None else f"sort_order => '{sort_order}', "
     result = _sql(f"CALL {catalog}.system.rewrite_data_files(table => '{NS}.{table}', strategy => '{strategy}', "
-                  f"options => map({options}))").collect()[0].asDict()
+                  f"{order}options => map({options}))").collect()[0].asDict()
     return {"result": result, **cmd_files_in_order(args)}
 
 

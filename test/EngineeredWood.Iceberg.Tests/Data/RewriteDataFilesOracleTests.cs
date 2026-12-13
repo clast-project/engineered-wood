@@ -31,7 +31,7 @@ namespace EngineeredWood.Iceberg.Tests.Data;
 /// for an unpartitioned table. Java's scan of several manifests may also list a group's files in another order: files
 /// are compared as a set.</para>
 /// </summary>
-public sealed class RewriteDataFilesOracleTests : IDisposable
+public sealed partial class RewriteDataFilesOracleTests : IDisposable
 {
     private readonly string _warehouse = Path.Combine(Path.GetTempPath(), $"iceberg-rewrite-oracle-{Guid.NewGuid():N}");
     private readonly LocalTableFileSystem _fs;
@@ -86,7 +86,7 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
     public void TheVectorsCoverEveryScenario()
     {
         // Regenerate with RewriteDataFilesOracle.java if these change.
-        Assert.Equal(94, PlanVectors.Value.Count);
+        Assert.Equal(102, PlanVectors.Value.Count);
         Assert.Equal(31, SortOrderVectors.Value.Count);
         Assert.Equal(21, CommitVectors.Value.Count);
         // Java's scan task length is the file's size, which EW plans with.
@@ -444,7 +444,10 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
             case "strategy" when value == "sort":
                 rewrite.Sort(new SortOrder(1, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)]));
                 break;
+            case "strategy" when value == "zorder": rewrite.ZOrder("id"); break;
             case "compression-factor": rewrite.CompressionFactor(double.Parse(value, CultureInfo.InvariantCulture)); break;
+            case "var-length-contribution": rewrite.VarLengthContribution(Int()); break;
+            case "max-output-size": rewrite.MaxOutputSize(Int()); break;
             case "rewrite-job-order":
                 rewrite.JobOrder(value switch
                 {

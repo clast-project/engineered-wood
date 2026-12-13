@@ -1070,10 +1070,11 @@ manifest EW rewrote. Remaining gaps:
     As in Java, a commit that lands after the second load and references a file already older than the cutoff (one
     registered in place, not newly written) can still lose that file: the stores offer no delete conditional on the
     table's state. Don't register existing files under the table's location while orphan removal runs.
-  - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack and sort strategies (#1163).**
+  - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack, sort and z-order strategies (#1163).**
     `RewriteDataFiles` (in `EngineeredWood.Iceberg.Table`) has `PlanAsync` (a dry run) and `ExecuteAsync`. The
     oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit, the sort
-    strategy's `SparkShufflingDataRewritePlanner`, and `SortOrderUtil`.
+    strategy's `SparkShufflingDataRewritePlanner`, and `SortOrderUtil`. A second oracle, `ZOrderOracle.java`, calls
+    Spark's z-order UDF and `SparkZOrderFileRewriteRunner` for their bytes, column checks and option checks.
 
     As in Java:
     - **Options and defaults.** These match Java's: target, min and max file size; min-input-files; rewrite-all;
@@ -1096,6 +1097,21 @@ manifest EW rewrote. Remaining gaps:
       records the id of the table's order with the same fields as the order sorted by, or 0. Refusals use Java's
       messages. The Spark tier checks that EW's sorted files are Spark's own: as many, with the same rows in the same
       order.
+    - **Z-order** (`ZOrder(columns)`, `ZOrder(caseSensitive, columns)`). Groups and cuts are the sort strategy's, and
+      rows are ordered by Java's z-value. Each column contributes 8 bytes, or `var-length-contribution` bytes (default
+      8) for a string, uuid, binary or fixed column. The bytes interleave most significant bit first, and a column out
+      of bytes is skipped. The value is cut to `max-output-size` bytes (no limit by default).
+      - Value encodings are Java's. Whole numbers and dates have their sign bit flipped. Floating point is widened to
+        double, with the order-preserving bit flip. Booleans: true is `0x81` then seven zero bytes. Timestamps are
+        microseconds, but a `timestamptz` is whole seconds, floored, as Spark casts one to long. A string is its
+        UTF-8 prefix, cut at a character, and a uuid is its lowercase text. Nulls are zeros.
+      - Columns are checked as Java checks them, with its messages. Names are matched case-insensitively by default,
+        as Spark's default `spark.sql.caseSensitive`. Identity partition columns of the current spec are dropped, and
+        duplicates kept. A table column named `ICEZVALUE` is refused.
+      - When a group's spec is not the output spec, the output partition fields come before the z-value.
+      - Each file records sort order 0, since no table order names Java's z-value column.
+      - The Spark tier checks that EW's files are Spark's own `zorder(...)` rewrite's, over a `timestamptz`, a string
+        and a long.
 
     Where EW differs from Java:
     - Groups run one at a time by default (`MaxConcurrentFileGroupRewrites`; Java's default is 5).
@@ -1123,7 +1139,12 @@ manifest EW rewrote. Remaining gaps:
     - `shuffle-partitions-per-file` is not offered: it changes only how Spark shuffles, not the files written.
     - A sort order this library cannot evaluate (an unknown or multi-argument transform, a missing source column) is
       refused when planning. Java plans, and then fails each group as it rewrites it.
-    - Not yet ported: `remove-dangling-deletes` (#1164), and the z-order strategy (#1163's later PR).
+    - **The z-value is not a column.** Spark adds an `ICEZVALUE` column and sorts by it. EW computes each row's
+      z-value as a sort key, and a sort's buffer counts its bytes alongside the rows.
+    - **Z-order columns Java cannot encode are refused when planning.** These are nested columns, and `decimal`,
+      `time` or nested types. Java accepts them when the action is built, then fails each group as Spark resolves the
+      column or meets a type its UDF does not take.
+    - Not yet ported: `remove-dangling-deletes` (#1164).
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**
