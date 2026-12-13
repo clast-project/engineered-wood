@@ -167,7 +167,9 @@ internal sealed class PartitionStatisticsComputer
 
     /// <summary>
     /// The rows ordered by partition, as Java's <c>Comparators.forType</c> orders the unified type (nulls first), then
-    /// by spec id, where Java leaves the order of two specs' equal tuples to its map's iteration.
+    /// by spec id. Java sorts stably from its <c>PartitionMap</c>, whose <c>HashMap</c> of spec ids iterates them in
+    /// ascending order while every id is below the map's capacity (16 and up), so equal tuples of two specs come out
+    /// in spec-id order there too; only a table past that many spec ids could see Java's hash order differ.
     /// </summary>
     private static List<PartitionStatistics> Sorted(IEnumerable<Row> rows) =>
         rows.Select(r => r.ToStatistics()).OrderBy(r => r.Partition, PartitionComparer.Instance).ThenBy(r => r.SpecId).ToList();
