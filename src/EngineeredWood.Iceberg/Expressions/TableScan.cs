@@ -205,6 +205,39 @@ public sealed class TableScan
     }
 
     /// <summary>
+    /// The live delete files of the scan's snapshot that apply to none of its live data files, in the order its
+    /// manifests list them, as Iceberg Java 1.12's <c>RemoveDanglingDeleteFilesAction.findDanglingDeletes</c> finds
+    /// them: every data file is planned, with the scan's filter ignored, and a delete file the plan attaches to no data
+    /// file is dangling. Delete files are told apart by location, content offset and content size, so each deletion
+    /// vector in a Puffin file is judged on its own. Empty when the table has no snapshot.
+    /// </summary>
+    internal async ValueTask<IReadOnlyList<TrackedFile>> PlanDanglingDeletesAsync(CancellationToken ct = default)
+    {
+        var snapshot = _snapshotChosen ? _snapshot : _metadata.CurrentSnapshotOrNull();
+        _metadata.ThrowIfDataInaccessible(snapshot);
+        if (snapshot is null)
+            return [];
+        PartitionSpec? Spec(int id) => _metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == id);
+        var scanSchema = new ScanSchema(_schema ?? CurrentSchema());
+        var walk = new Walk(TruePredicate.Instance, scanSchema.Accessor, null, new DeleteIndex(Spec, FieldLookup(_metadata.Schemas)));
+        await VisitChildrenAsync(new ManifestListNode(_fs, _metadata, snapshot, scanSchema), walk, ct).ConfigureAwait(false);
+        var deletes = walk.Deletes;
+        if (deletes.Count == 0)
+            return [];
+
+        var attached = new HashSet<(string, long?, long?)>();
+        foreach (var data in walk.DataFiles)
+        {
+            foreach (var d in deletes.For(data))
+                attached.Add(DeleteFileKey(d.File));
+        }
+        return deletes.Files.Where(d => !attached.Contains(DeleteFileKey(d.File))).ToList();
+
+        static (string, long?, long?) DeleteFileKey(DataFile file) =>
+            (file.FilePath, file.ContentOffset, file.ContentSizeInBytes);
+    }
+
+    /// <summary>
     /// Reads <paramref name="node"/> and every node below it: keeps the live data files the filter may match,
     /// and indexes the live delete files. The node itself is not counted; every node below it is a manifest of
     /// the scan report.

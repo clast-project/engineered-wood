@@ -83,6 +83,7 @@ public abstract partial class SnapshotProducer
     private int _attempt;
     private int _manifestsWritten;
     private bool _applied;
+    private (long SnapshotId, Func<long?, string> Message)? _requiredHead;
 
     private protected SnapshotProducer(StorageResolver resolver)
     {
@@ -176,6 +177,18 @@ public abstract partial class SnapshotProducer
         if (_applied)
             throw new InvalidOperationException(
                 "This change has already been applied, and a retry reuses what it wrote; build a new one to change it.");
+    }
+
+    /// <summary>
+    /// Refuses every attempt unless <see cref="TargetBranch"/>'s head is still <paramref name="snapshotId"/>, with
+    /// <see cref="CommitValidationException"/> and the message <paramref name="message"/> makes of the head found (null
+    /// for none): Iceberg Java's <c>validateWith</c> with a validator of the branch's ancestry that accepts only an
+    /// unchanged head. A concurrent commit to the branch therefore fails the change, retry or not.
+    /// </summary>
+    private protected void SetRequiredBranchHead(long snapshotId, Func<long?, string> message)
+    {
+        ThrowIfApplied();
+        _requiredHead = (snapshotId, message ?? throw new ArgumentNullException(nameof(message)));
     }
 
     private protected void SetTargetBranch(string branch)
@@ -332,6 +345,8 @@ public abstract partial class SnapshotProducer
         }
 
         var parent = BranchHead(current);
+        if (_requiredHead is { } required && parent?.SnapshotId != required.SnapshotId)
+            throw new CommitValidationException(required.Message(parent?.SnapshotId));
         long sequenceNumber = SequenceNumberFor(current);
         ThrowIfDataSequenceNumbersInvalid(current, sequenceNumber);
         long snapshotId = SnapshotId;

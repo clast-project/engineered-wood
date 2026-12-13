@@ -14,22 +14,30 @@
 //   commit  RewriteDataFilesCommitManager.commitFileGroups: a compaction of the table's files, planned, then a rival
 //           commit, then the rewrite's commit: whether it commits (or Java's refusal), and the table it leaves
 //                                                                                -> commit-vectors.json
+//   dangling  RemoveDanglingDeleteFilesAction (#1164), the core action behind Spark's RemoveDanglingDeletesSparkAction
+//           and RewriteDataFiles' remove-dangling-deletes: which delete files it removes, with the rival steps run
+//           between its scan and its commit, and the snapshot and table it leaves (or Java's refusal)
+//                                                                                -> dangling-vectors.json
 //
 // Run with JDK 17+ and the Iceberg runtime jar the corpus is generated with:
 //
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java plan > plan-vectors.json
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java commit > commit-vectors.json
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java sortorder > sort-order-vectors.json
+//   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java dangling > dangling-vectors.json
 //
 // (slf4j-api from the same Ivy cache; use ':' in place of ';' outside Windows.)
 //
 // Every table is (id int, p int), partitioned by identity(p) unless a scenario says otherwise. Files are synthetic: no
 // bytes exist, only manifest entries, which is all planning and committing read. A file is written "name:p:size:rows"
-// (a data file of that many bytes and rows in partition p). Deletes are written:
+// (a data file of that many bytes and rows in partition p); "name:p:size:rows:lo-hi" also gives it metrics, with id
+// running from lo to hi and no nulls. Deletes are written:
 //   dv>f:rows        a deletion vector of data file f (v3), in a Puffin file of its own
 //   pos>f:rows       a position-delete file naming only data file f (v2): file-scoped
 //   ppos@p:rows      a position-delete file of partition p naming no single file (v2): partition-scoped
-//   eq@p:rows        an equality delete on id, in partition p
+//   eq@p:rows        an equality delete on id, in partition p ("eq@*:rows" in an unpartitioned table); with ":lo-hi"
+//                    after the rows, its deleted ids run from lo to hi
+// A partitioned delete is under the current spec, its id field (after evolveSpec) 0.
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -89,6 +97,12 @@ public class RewriteDataFilesOracle {
   static Step evolveSpec() { return new Step("evolveSpec", List.of()); }
   /** Sets a table property "key=value". */
   static Step property(String kv) { return new Step("property", List.of(kv)); }
+  /** Removes data files and adds one, "f1,f2>name:p:size:rows", validated from the current snapshot. */
+  static Step replace(String change) { return new Step("replace", List.of(change)); }
+  /** Upgrades the table to format version 3. */
+  static Step upgrade() { return new Step("upgrade", List.of()); }
+  /** Removes data files by name. */
+  static Step deleteData(String... files) { return new Step("deleteData", List.of(files)); }
 
   // ── plan scenarios ──
 
@@ -436,6 +450,116 @@ public class RewriteDataFilesOracle {
     return "[" + String.join(", ", files) + "]";
   }
 
+  // ── dangling scenarios ──
+
+  record DanglingScenario(String name, int minVersion, int maxVersion, boolean partitioned, List<Step> setup,
+      List<Step> rival, String branch, Map<String, String> properties) { }
+
+  static DanglingScenario dangling(String name, int min, int max, Step... setup) {
+    return new DanglingScenario(name, min, max, true, List.of(setup), List.of(), null, Map.of());
+  }
+
+  static List<DanglingScenario> danglingScenarios() {
+    var all = new ArrayList<DanglingScenario>();
+    all.add(dangling("empty-table", 2, 3));
+    all.add(dangling("no-deletes", 2, 3, append("f1:1:100:10")));
+    all.add(dangling("nothing-dangles", 2, 3, append("f1:1:100:10", "f2:1:100:10"), deletes("eq@1:1")));
+    all.add(dangling("file-position-delete-of-removed-file", 2, 2,
+        append("f1:1:100:10", "f2:1:100:10"), deletes("pos>f1:2"), deleteData("f1")));
+    all.add(dangling("dv-of-removed-file", 3, 3,
+        append("f1:1:100:10", "f2:1:100:10"), deletes("dv>f1:2"), deleteData("f1")));
+    all.add(dangling("partition-position-delete-of-empty-partition", 2, 2,
+        append("f1:1:100:10", "g1:2:100:10"), deletes("ppos@1:1", "ppos@2:1"), deleteData("f1")));
+    all.add(dangling("partition-position-delete-older-than-data", 2, 2,
+        append("f1:1:100:10", "g1:2:100:10"), deletes("ppos@1:1"), replace("f1>c1:1:100:9")));
+    all.add(dangling("file-position-delete-of-replaced-file", 2, 2,
+        append("f1:1:100:10", "g1:2:100:10"), deletes("pos>f1:1"), replace("f1>c1:1:100:9")));
+    all.add(dangling("equality-delete-older-than-data", 2, 3,
+        append("f1:1:100:10", "g1:2:100:10"), deletes("eq@1:1", "eq@2:1"), replace("f1>c1:1:100:9")));
+    all.add(dangling("equality-delete-outside-bounds", 2, 3,
+        append("f1:1:100:10:0-9", "f2:1:100:10:20-29"), deletes("eq@1:1:15-15", "eq@1:1:5-5", "eq@1:2:30-40")));
+    all.add(dangling("equality-delete-without-data-bounds", 2, 3,
+        append("f1:1:100:10", "f2:1:100:10:0-9"), deletes("eq@1:1:50-50")));
+    all.add(new DanglingScenario("global-equality-delete-outside-bounds", 2, 3, false,
+        List.of(append("f1:0:100:10:0-9"), deletes("eq@*:1:50-50", "eq@*:1:3-3")), List.of(), null, Map.of()));
+    all.add(dangling("equality-delete-of-another-spec", 2, 3,
+        append("f1:1:100:10"), evolveSpec(), deletes("eq@1:1")));
+    all.add(dangling("equality-delete-of-another-spec-with-data", 2, 3,
+        append("f1:1:100:10"), evolveSpec(), append("h1:1:100:10"), deletes("eq@1:1")));
+    all.add(dangling("position-deletes-hidden-by-a-dv", 2, 2,
+        append("f1:1:100:10", "f2:1:100:10"), deletes("pos>f1:1", "ppos@1:1"), upgrade(), deletes("dv>f1:2")));
+    all.add(new DanglingScenario("rival-commit", 2, 3, true,
+        List.of(append("f1:1:100:10", "g1:2:100:10"), deletes("eq@1:1"), replace("f1>c1:1:100:9")),
+        List.of(append("h1:3:100:10")), null, Map.of()));
+    all.add(new DanglingScenario("missing-branch", 2, 2, true,
+        List.of(append("f1:1:100:10")), List.of(), "nope", Map.of()));
+    all.add(new DanglingScenario("snapshot-property", 2, 2, true,
+        List.of(append("f1:1:100:10", "g1:2:100:10"), deletes("eq@1:1"), replace("f1>c1:1:100:9")),
+        List.of(), null, Map.of("k", "v")));
+    return all;
+  }
+
+  @SuppressWarnings("unchecked")
+  static String runDangling(int version, DanglingScenario s) {
+    Table table = createTable(version, s.partitioned());
+    for (Step step : s.setup()) apply(table, version, step);
+    table.refresh();
+    Long before = table.currentSnapshot() == null ? null : table.currentSnapshot().snapshotId();
+
+    // The action's own scan (its private findDanglingDeletes, on a second instance), then the rival steps, which land
+    // between its scan and its commit.
+    var finder = new org.apache.iceberg.actions.RemoveDanglingDeleteFilesAction(table);
+    var action = new org.apache.iceberg.actions.RemoveDanglingDeleteFilesAction(table, (snapshotId, manifests) -> {
+      try {
+        var find = org.apache.iceberg.actions.RemoveDanglingDeleteFilesAction.class
+            .getDeclaredMethod("findDanglingDeletes", long.class, List.class);
+        find.setAccessible(true);
+        var found = (java.util.Collection<DeleteFile>) find.invoke(finder, snapshotId, manifests);
+        for (Step r : s.rival()) apply(table, version, r);
+        return found;
+      } catch (ReflectiveOperationException e) {
+        throw new RuntimeException(e);
+      }
+    });
+    if (s.branch() != null) action.toBranch(s.branch());
+    for (var e : s.properties().entrySet()) action.set(e.getKey(), e.getValue());
+
+    var sb = new StringBuilder("{");
+    sb.append("\"formatVersion\": ").append(version);
+    sb.append(", \"scenario\": ").append(q(s.name()));
+    sb.append(", \"partitioned\": ").append(s.partitioned());
+    sb.append(", \"setup\": ").append(steps(s.setup()));
+    sb.append(", \"rival\": ").append(steps(s.rival()));
+    sb.append(", \"branch\": ").append(q(s.branch()));
+    sb.append(", \"properties\": ").append(options(s.properties()));
+    String error = null;
+    List<String> removed = new ArrayList<>();
+    try {
+      for (DeleteFile d : action.execute().removedDeleteFiles()) removed.add(q(name(d.location())));
+    } catch (RuntimeException e) {
+      error = e.getMessage();
+    }
+    Collections.sort(removed);
+    table.refresh();
+    sb.append(", \"error\": ").append(q(error));
+    sb.append(", \"removed\": [").append(String.join(", ", removed)).append("]");
+    Long after = table.currentSnapshot() == null ? null : table.currentSnapshot().snapshotId();
+    boolean committed = error == null && !java.util.Objects.equals(before, after);
+    sb.append(", \"committed\": ").append(committed);
+    if (committed) {
+      Snapshot snap = table.currentSnapshot();
+      sb.append(", \"operation\": ").append(q(snap.operation()));
+      var summary = new TreeMap<>(snap.summary());
+      summary.remove("iceberg-version");
+      List<String> kv = new ArrayList<>();
+      for (var e : summary.entrySet()) kv.add(q(e.getKey()) + ": " + q(e.getValue()));
+      sb.append(", \"summary\": {").append(String.join(", ", kv)).append("}");
+      sb.append(", \"sequenceNumber\": ").append(snap.sequenceNumber());
+    }
+    if (error == null && after != null) sb.append(", \"live\": ").append(live(table));
+    return sb.append("}").toString();
+  }
+
   // ── Main ──
 
   public static void main(String[] args) {
@@ -447,6 +571,9 @@ public class RewriteDataFilesOracle {
     for (int version = 2; version <= 3; version++) {
       if (args[0].equals("sortorder")) {
         if (version == 2) vectors.addAll(SortOrderVectors.run());
+      } else if (args[0].equals("dangling")) {
+        for (DanglingScenario s : danglingScenarios())
+          if (version >= s.minVersion() && version <= s.maxVersion()) vectors.add(runDangling(version, s));
       } else if (args[0].equals("plan")) {
         for (PlanScenario s : planScenarios())
           if (version >= s.minVersion() && version <= s.maxVersion()) vectors.add(runPlan(version, s));
@@ -483,6 +610,14 @@ public class RewriteDataFilesOracle {
         delete.commit();
       }
       case "evolveSpec" -> table.updateSpec().addField("id").commit();
+      case "upgrade" -> table.updateProperties().set("format-version", "3").commit();
+      case "replace" -> {
+        String change = step.items().get(0);
+        var rewrite = table.newRewrite().validateFromSnapshot(table.currentSnapshot().snapshotId());
+        for (String f : change.substring(0, change.indexOf('>')).split(",")) rewrite.deleteFile(liveData(table, f));
+        rewrite.addFile(data(table, change.substring(change.indexOf('>') + 1)));
+        rewrite.commit();
+      }
       case "property" -> {
         String kv = step.items().get(0);
         table.updateProperties().set(kv.substring(0, kv.indexOf('=')), kv.substring(kv.indexOf('=') + 1)).commit();
@@ -492,18 +627,45 @@ public class RewriteDataFilesOracle {
     table.refresh();
   }
 
-  /** "name:p:size:rows" under the table's current spec (an id field, if any, is 0). */
+  /** "name:p:size:rows[:lo-hi]" under the table's current spec (an id field, if any, is 0). */
   static DataFile data(Table table, String spec) {
     String[] parts = spec.split(":");
-    List<String> path = new ArrayList<>();
-    for (var field : table.spec().fields()) path.add(field.name() + "=" + (field.name().equals("p") ? parts[1] : "0"));
     var builder = DataFiles.builder(table.spec())
         .withPath(DATA + parts[0] + ".parquet")
         .withFormat(FileFormat.PARQUET)
         .withFileSizeInBytes(Long.parseLong(parts[2]))
         .withRecordCount(Long.parseLong(parts[3]));
-    if (!path.isEmpty()) builder.withPartitionPath(String.join("/", path));
+    String path = partitionPath(table, parts[1]);
+    if (!path.isEmpty()) builder.withPartitionPath(path);
+    if (parts.length > 4) builder.withMetrics(idMetrics(Long.parseLong(parts[3]), parts[4]));
     return builder.build();
+  }
+
+  /** The current spec's partition path for p (an id field, if any, is 0); empty when unpartitioned. */
+  static String partitionPath(Table table, String p) {
+    List<String> path = new ArrayList<>();
+    for (var field : table.spec().fields()) path.add(field.name() + "=" + (field.name().equals("p") ? p : "0"));
+    return String.join("/", path);
+  }
+
+  /** Metrics of id running from lo to hi ("lo-hi") over rows values, none null. */
+  static org.apache.iceberg.Metrics idMetrics(long rows, String range) {
+    int lo = Integer.parseInt(range.substring(0, range.indexOf('-')));
+    int hi = Integer.parseInt(range.substring(range.indexOf('-') + 1));
+    var type = Types.IntegerType.get();
+    return new org.apache.iceberg.Metrics(rows, null, Map.of(1, rows), Map.of(1, 0L), null,
+        Map.of(1, org.apache.iceberg.types.Conversions.toByteBuffer(type, lo)),
+        Map.of(1, org.apache.iceberg.types.Conversions.toByteBuffer(type, hi)));
+  }
+
+  /** The live data file named name (without ".parquet"). */
+  static DataFile liveData(Table table, String name) {
+    try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+      for (FileScanTask t : tasks) if (name(t.file().location()).equals(name + ".parquet")) return t.file();
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+    throw new IllegalArgumentException("no data file " + name);
   }
 
   static int deleteCount;
@@ -518,9 +680,10 @@ public class RewriteDataFilesOracle {
       kind = spec.substring(0, spec.indexOf('@'));
       target = spec.substring(spec.indexOf('@') + 1, spec.indexOf(':'));
     }
-    long rows = Long.parseLong(spec.substring(spec.lastIndexOf(':') + 1));
+    String[] fields = spec.split(":");
+    long rows = Long.parseLong(fields[1]);
     // Numbered from 0 in each table, so the replay names its files the same.
-    String name = kind + "-" + target + "-" + (deleteCount++);
+    String name = kind + "-" + (target.equals("*") ? "all" : target) + "-" + (deleteCount++);
     // A file-scoped delete takes its data file's partition; the data file is found by name in the current snapshot.
     String partitionPath;
     if (kind.equals("dv") || kind.equals("pos")) {
@@ -541,8 +704,9 @@ public class RewriteDataFilesOracle {
       return builder.withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET).withFileSizeInBytes(600).build();
     }
     var builder = FileMetadata.deleteFileBuilder(table.spec()).withRecordCount(rows)
-        .withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET).withFileSizeInBytes(700)
-        .withPartitionPath("p=" + target);
+        .withPath(DATA + name + ".parquet").withFormat(FileFormat.PARQUET).withFileSizeInBytes(700);
+    if (!target.equals("*")) builder.withPartitionPath(partitionPath(table, target));
+    if (fields.length > 2) builder.withMetrics(idMetrics(rows, fields[2]));
     if (kind.equals("ppos")) return builder.ofPositionDeletes().build();
     if (kind.equals("eq")) return builder.ofEqualityDeletes(1).build();
     throw new IllegalArgumentException(spec);

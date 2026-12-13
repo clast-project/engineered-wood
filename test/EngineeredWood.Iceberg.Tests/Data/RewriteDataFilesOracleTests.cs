@@ -353,6 +353,21 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
             case "evolveSpec":
                 await _catalog.CommitTableAsync(table, new PartitionSpecUpdate(table.Metadata).AddField("id").Apply());
                 break;
+            case "upgrade":
+                await _catalog.CommitTableAsync(table, new PropertiesUpdate(table.Metadata).Set("format-version", "3").Apply());
+                break;
+            case "replace":
+            {
+                // "f1,f2>name:p:size:rows": validated from the current snapshot, as the oracle's newRewrite.
+                string change = items[0];
+                var plan = await new EngineeredWood.Iceberg.Expressions.TableScan(table.Metadata, _resolver).PlanFilesAsync();
+                var rewrite = new RewriteFiles(_resolver).ValidateFromSnapshot(table.Metadata.CurrentSnapshotId!.Value);
+                foreach (var f in change[..change.IndexOf('>')].Split(','))
+                    rewrite.DeleteFile(plan.Tasks.Single(t => Name(t.File.FilePath) == f + ".parquet").File);
+                rewrite.AddFile(Data(change[(change.IndexOf('>') + 1)..], table.CurrentSpec));
+                await rewrite.CommitAsync(_catalog, _id);
+                break;
+            }
             case "property":
             {
                 string kv = items[0];
@@ -366,12 +381,12 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
         }
     }
 
-    /// <summary>"name:p:size:rows" under <paramref name="spec"/> (an id field, if any, is 0), as the oracle's.</summary>
+    /// <summary>"name:p:size:rows[:lo-hi]" under <paramref name="spec"/> (an id field, if any, is 0), as the oracle's.</summary>
     private DataFile Data(string description, PartitionSpec spec)
     {
         var parts = description.Split(':');
         int p = int.Parse(parts[1], CultureInfo.InvariantCulture);
-        return new DataFile
+        var file = new DataFile
         {
             FilePath = _data + parts[0] + ".parquet",
             FileFormat = FileFormat.Parquet,
@@ -380,6 +395,25 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
             SpecId = spec.SpecId,
             Partition = Partition(spec, p),
         };
+        return parts.Length > 4 ? WithIdMetrics(file, parts[4]) : file;
+    }
+
+    /// <summary>The oracle's <c>idMetrics</c>: id runs from lo to hi ("lo-hi") over every row, none null.</summary>
+    private static DataFile WithIdMetrics(DataFile file, string range)
+    {
+        int dash = range.IndexOf('-');
+        int lo = int.Parse(range[..dash], CultureInfo.InvariantCulture);
+        int hi = int.Parse(range[(dash + 1)..], CultureInfo.InvariantCulture);
+        return file with
+        {
+            ValueCounts = new Dictionary<int, long> { [1] = file.RecordCount },
+            NullValueCounts = new Dictionary<int, long> { [1] = 0 },
+            LowerBounds = new Dictionary<int, byte[]> { [1] = IntBound(lo) },
+            UpperBounds = new Dictionary<int, byte[]> { [1] = IntBound(hi) },
+        };
+
+        static byte[] IntBound(int value) =>
+            [(byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24)];
     }
 
     private static PartitionData Partition(PartitionSpec spec, int p) =>
@@ -393,8 +427,9 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
         int split = scoped ? description.IndexOf('>') : description.IndexOf('@');
         string kind = description[..split];
         string target = description[(split + 1)..description.IndexOf(':')];
-        long rows = long.Parse(description[(description.LastIndexOf(':') + 1)..], CultureInfo.InvariantCulture);
-        string name = $"{kind}-{target}-{_deleteCount++}";
+        var fields = description.Split(':');
+        long rows = long.Parse(fields[1], CultureInfo.InvariantCulture);
+        string name = $"{kind}-{(target == "*" ? "all" : target)}-{_deleteCount++}";
         if (scoped)
         {
             var plan = await new EngineeredWood.Iceberg.Expressions.TableScan(table.Metadata, _resolver).PlanFilesAsync();
@@ -413,14 +448,15 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
                     ReferencedDataFile = of.File.FilePath,
                 };
         }
-        int p = int.Parse(target, CultureInfo.InvariantCulture);
-        return new DataFile
+        int p = target == "*" ? 0 : int.Parse(target, CultureInfo.InvariantCulture);
+        var delete = new DataFile
         {
             Content = kind == "eq" ? FileContent.EqualityDeletes : FileContent.PositionDeletes,
             FilePath = _data + name + ".parquet", FileFormat = FileFormat.Parquet, FileSizeInBytes = 700, RecordCount = rows,
             SpecId = table.CurrentSpec.SpecId, Partition = Partition(table.CurrentSpec, p),
             EqualityIds = kind == "eq" ? [1] : null,
         };
+        return fields.Length > 2 ? WithIdMetrics(delete, fields[2]) : delete;
     }
 
     private static void Set(RewriteDataFiles rewrite, string option, string value)

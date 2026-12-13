@@ -32,7 +32,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// (Java's z-order strategy) they are sorted by the z-value of the columns given, which interleaves their bits so that
 /// rows near in every column land near one another.</para>
 /// <para><b>Committing</b> replaces each group's files and their deletion vectors with the files written. Position-delete
-/// and equality-delete files stay in the table, as in Java. The new files keep the planned snapshot's data sequence
+/// and equality-delete files stay in the table, as in Java, unless <see cref="RemoveDanglingDeletes"/> asks for those
+/// left applying to nothing to be removed after the rewrite. The new files keep the planned snapshot's data sequence
 /// number (<see cref="UseStartingSequenceNumber"/>), so equality deletes committed meanwhile still apply to them; a
 /// position delete or deletion vector committed meanwhile for a file being replaced fails the commit, which validates
 /// from the planned snapshot. Without partial progress all groups go in one commit; with it
@@ -73,6 +74,7 @@ public sealed class RewriteDataFiles
     private int? _varLengthContribution, _maxOutputSize;
     private long _sortBufferBytes = DefaultSortBufferBytes;
     private string? _spillDirectory;
+    private bool _removeDanglingDeletes;
 
     /// <summary>The default <see cref="SortBufferBytes"/>: 256 MiB.</summary>
     public const long DefaultSortBufferBytes = 256L * 1024 * 1024;
@@ -314,6 +316,18 @@ public sealed class RewriteDataFiles
         return fields;
     }
 
+    /// <summary>
+    /// After the rewrite, removes the delete files left applying to no live data file, with
+    /// <see cref="EngineeredWood.Iceberg.RemoveDanglingDeletes"/> on the same branch, as Java's
+    /// <c>remove-dangling-deletes</c> option (off by default) does. It runs even when nothing is rewritten, but not
+    /// on a table with no snapshot or after a rewrite that threw. Its commit is a <c>replace</c> snapshot of its own,
+    /// without the <see cref="SnapshotProperty"/> values, as in Java.
+    /// <para>Unlike Java, a failure of this step, once the rewrite has committed, is reported in
+    /// <see cref="RewriteDataFilesResult.DanglingDeletesError"/> rather than thrown, so the rewrite's result is not
+    /// lost. A cancellation is still thrown.</para>
+    /// </summary>
+    public RewriteDataFiles RemoveDanglingDeletes(bool enabled = true) { _removeDanglingDeletes = enabled; return this; }
+
     /// <summary>Sets a property in each commit's snapshot summary.</summary>
     public RewriteDataFiles SnapshotProperty(string key, string value)
     {
@@ -387,13 +401,52 @@ public sealed class RewriteDataFiles
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
         var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
         var plan = await PlanTableAsync(table, cancellationToken).ConfigureAwait(false);
+        RewriteDataFilesResult result;
         if (plan.Groups.Count == 0)
-            return new RewriteDataFilesResult(table, [], [], []);
+        {
+            result = new RewriteDataFilesResult(table, [], [], []);
+        }
+        else
+        {
+            var run = new Run(this, catalog, identifier, plan, retry);
+            result = _partialProgress
+                ? await run.WithPartialProgressAsync(cancellationToken).ConfigureAwait(false)
+                : await run.AllAtOnceAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-        var run = new Run(this, catalog, identifier, plan, retry);
-        return _partialProgress
-            ? await run.WithPartialProgressAsync(cancellationToken).ConfigureAwait(false)
-            : await run.AllAtOnceAsync(cancellationToken).ConfigureAwait(false);
+        // As Java: not on a table with no snapshot, which returns before planning.
+        if (!_removeDanglingDeletes || plan.StartingSnapshotId is null)
+            return result;
+        return await RemoveDanglingDeletesAsync(catalog, identifier, retry, result, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Java's <c>executeRemoveDanglingDeletes</c>, with a failure reported in the result instead of thrown.</summary>
+    private async Task<RewriteDataFilesResult> RemoveDanglingDeletesAsync(
+        ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? retry, RewriteDataFilesResult result,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var dangling = await new global::EngineeredWood.Iceberg.RemoveDanglingDeletes(_resolver).ToBranch(_branch ?? SnapshotRefs.MainBranch)
+                .ExecuteAsync(catalog, identifier, retry, cancellationToken).ConfigureAwait(false);
+            if (dangling.SnapshotId is not { } snapshotId)
+                return result;
+            return result with
+            {
+                Table = dangling.Table,
+                SnapshotIds = [.. result.SnapshotIds, snapshotId],
+                DanglingDeletesSnapshotId = snapshotId,
+                RemovedDanglingDeleteFiles = dangling.RemovedDeleteFiles,
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            return result with { DanglingDeletesError = e };
+        }
     }
 
     /// <summary>
