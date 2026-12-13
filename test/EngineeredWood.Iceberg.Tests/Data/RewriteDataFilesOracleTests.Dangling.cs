@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using EngineeredWood.Iceberg.Manifest;
 
 namespace EngineeredWood.Iceberg.Tests.Data;
 
@@ -31,6 +32,38 @@ public sealed partial class RewriteDataFilesOracleTests
         Assert.Contains(removed, r => r.StartsWith("ppos-", StringComparison.Ordinal));
         Assert.Contains(removed, r => r.StartsWith("eq-all-", StringComparison.Ordinal));
         Assert.Contains(removed, r => r.StartsWith("eq-1-", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Two live deletion-vector entries at one Puffin location and offset, differing only in content size: one of a
+    /// live data file, one of a data file the table never held. Only the second dangles, and only it may go: the
+    /// commit tells delete files apart by location, offset and size, as Java's <c>DeleteFileSet</c> does, so the first
+    /// stays.
+    /// </summary>
+    [Fact]
+    public async Task RemoveDanglingDeletes_TellsDeletionVectorsApartBySizeToo()
+    {
+        await CreateAsync(3, partitioned: true);
+        await ApplyAsync(3, JsonDocument.Parse("""{"op": "append", "items": ["f1:1:100:10", "f2:1:100:10"]}""").RootElement);
+        var table = await _catalog.LoadTableAsync(_id);
+        var spec = table.CurrentSpec;
+        DataFile Dv(string target, long size) => new()
+        {
+            Content = FileContent.PositionDeletes, FilePath = _data + "shared.puffin", FileFormat = FileFormat.Puffin,
+            FileSizeInBytes = 500, RecordCount = 1, SpecId = spec.SpecId, Partition = Data("x:1:1:1", spec).Partition,
+            ReferencedDataFile = _data + target + ".parquet", ContentOffset = 4, ContentSizeInBytes = size,
+        };
+        await new RowDelta(_resolver).AddDeletes(Dv("f1", 40)).AddDeletes(Dv("ghost", 41)).CommitAsync(_catalog, _id);
+
+        var result = await new RemoveDanglingDeletes(_resolver).ExecuteAsync(_catalog, _id);
+
+        var removed = Assert.Single(result.RemovedDeleteFiles);
+        Assert.Equal(41, removed.ContentSizeInBytes);
+        var md = (await _catalog.LoadTableAsync(_id)).Metadata;
+        Assert.Equal("1", md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId).Summary!["removed-dvs"]);
+        var plan = await new EngineeredWood.Iceberg.Expressions.TableScan(md, _resolver).PlanFilesAsync();
+        var f1 = plan.Tasks.Single(t => Name(t.File.FilePath) == "f1.parquet");
+        Assert.Equal(40, Assert.Single(f1.Deletes).File.ContentSizeInBytes);
     }
 
     [Theory]
