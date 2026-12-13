@@ -17,7 +17,9 @@ namespace EngineeredWood.Iceberg;
 /// replaces its manifest entry (and its metrics). As in Java, the change must delete at least one data file, and the
 /// commit is refused if a delete file another writer added since <see cref="ValidateFromSnapshot"/> (by default, at any
 /// time) applies to a file it deletes: those rows would come back in the files that replace it. The new files take the
-/// snapshot's sequence number.</para>
+/// snapshot's sequence number, or the one <see cref="DataSequenceNumber"/> gives them, in which case an equality delete
+/// committed since still applies to them and does not refuse the commit. A rewrite that adds more data rows than it
+/// removes is refused, as Java's <c>Invalid REPLACE operation</c> check refuses it.</para>
 ///
 /// <para>Delete files can be rewritten too, as in Java: position deletes merged into a deletion vector, or a data file's
 /// deletion vector listed again with the file. The delete files a rewrite adds must delete exactly the rows of those it
@@ -43,6 +45,8 @@ public sealed class RewriteFiles : SnapshotProducer
     private readonly Dictionary<string, DataFile> _addedDvsByDataFile = new(StringComparer.Ordinal);
     private readonly List<DataFile> _removed = [];
     private readonly RewriteValidation _validation = new();
+    private long? _newDataSequenceNumber;
+    private readonly HashSet<DataFile> _ownDataSequenceNumber = new(ReferenceEquality.Instance);
 
     /// <summary>Creates a rewrite that reads and writes manifests through <paramref name="resolver"/>.</summary>
     public RewriteFiles(StorageResolver resolver) : base(resolver) { }
@@ -70,6 +74,8 @@ public sealed class RewriteFiles : SnapshotProducer
         if (file.Content == FileContent.Data)
         {
             _added.Add(file);
+            if (_newDataSequenceNumber is { } sequenceNumber)
+                SetDataSequenceNumber(file, sequenceNumber);
             return this;
         }
         if (IsDeletionVector(file))
@@ -119,6 +125,33 @@ public sealed class RewriteFiles : SnapshotProducer
         ThrowIfInvalidDataSequenceNumber(file, dataSequenceNumber);
         AddFile(file);
         SetDataSequenceNumber(file, dataSequenceNumber);
+        _ownDataSequenceNumber.Add(file);
+        return this;
+    }
+
+    /// <summary>
+    /// Gives every data file the rewrite adds data sequence number <paramref name="dataSequenceNumber"/>, as Iceberg
+    /// Java's <c>RewriteFiles.dataSequenceNumber</c> does: a compaction passes the sequence number of the snapshot it
+    /// read, so delete files committed since still apply to the rows it moved. A file given its own with
+    /// <see cref="AddFile(DataFile, long)"/> keeps that one. Called again, the last value wins for every other data
+    /// file, added before or after, as in Java 1.12 (which keeps one value for all of them).
+    /// </summary>
+    /// <remarks>As in Java, the conflict check then allows equality deletes committed since
+    /// <see cref="ValidateFromSnapshot"/>, which still apply to the new files, and refuses only a new position delete or
+    /// deletion vector for a file the rewrite removes. An attempt is refused with
+    /// <see cref="CommitValidationException"/> if the table is format version 1 or the snapshot's sequence number is
+    /// below <paramref name="dataSequenceNumber"/>.</remarks>
+    public RewriteFiles DataSequenceNumber(long dataSequenceNumber)
+    {
+        ThrowIfApplied();
+        if (dataSequenceNumber < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(dataSequenceNumber), dataSequenceNumber, "A data sequence number cannot be negative.");
+        _newDataSequenceNumber = dataSequenceNumber;
+        _validation.IgnoreEqualityDeletes = true;
+        foreach (var file in _added)
+            if (!_ownDataSequenceNumber.Contains(file))
+                SetDataSequenceNumber(file, dataSequenceNumber);
         return this;
     }
 
@@ -198,9 +231,12 @@ public sealed class RewriteFiles : SnapshotProducer
     {
         public override bool IsActive => true;
 
+        /// <summary>Set with <see cref="DataSequenceNumber"/>, as Java passes <c>newDataFilesDataSequenceNumber != null</c>.</summary>
+        public bool IgnoreEqualityDeletes { get; set; }
+
         public override ValueTask ValidateAsync(
             ConflictValidator validator, RowFilter? rowFilter, IReadOnlyList<TrackedFile> removed,
             IReadOnlyList<TrackedFile> added, CancellationToken ct) =>
-            validator.ValidateNoNewDeletesForDataFilesAsync(conflictFilter: null, removed, ct);
+            validator.ValidateNoNewDeletesForDataFilesAsync(conflictFilter: null, removed, ct, IgnoreEqualityDeletes);
     }
 }

@@ -106,6 +106,18 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     /// which has no row lineage.</exception>
     public IcebergDataFileWriter(
         TableMetadata metadata, StorageResolver resolver, int maxOpenFiles = DefaultMaxOpenFiles, bool rowLineage = false)
+        : this(metadata, resolver, maxOpenFiles, rowLineage, specId: null, targetFileSize: null)
+    {
+    }
+
+    /// <summary>
+    /// A writer under partition spec <paramref name="specId"/> (the default spec when null) that closes a file once it
+    /// reaches <paramref name="targetFileSize"/> (<c>write.target-file-size-bytes</c> when null): a compaction's output, as
+    /// Iceberg Java's rewrite runners pass <c>output-spec-id</c> and the group's maximum output file size.
+    /// </summary>
+    internal IcebergDataFileWriter(
+        TableMetadata metadata, StorageResolver resolver, int maxOpenFiles, bool rowLineage, int? specId,
+        long? targetFileSize)
     {
         _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
         if (resolver is null)
@@ -121,8 +133,11 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         var schema = metadata.Schemas.FirstOrDefault(s => s.SchemaId == metadata.CurrentSchemaId)
             ?? throw new InvalidDataException($"The table's current schema {metadata.CurrentSchemaId} is not among its schemas.");
-        _spec = metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == metadata.DefaultSpecId)
-            ?? throw new InvalidDataException($"The table's default partition spec {metadata.DefaultSpecId} is not among its specs.");
+        int outputSpecId = specId ?? metadata.DefaultSpecId;
+        _spec = metadata.PartitionSpecs.FirstOrDefault(s => s.SpecId == outputSpecId)
+            ?? throw new InvalidDataException(specId is null
+                ? $"The table's default partition spec {outputSpecId} is not among its specs."
+                : $"Partition spec {outputSpecId} is not among the table's specs.");
         var sortOrder = metadata.SortOrders.FirstOrDefault(o => o.OrderId == metadata.DefaultSortOrderId);
 
         _fs = new LocationFileSystem(resolver);
@@ -133,9 +148,14 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         var properties = metadata.Properties;
         _dataLocation = DataLocations.For(metadata);
-        _targetFileSize = PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
+        if (targetFileSize is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(targetFileSize), targetFileSize, "The target file size must be positive.");
+        _targetFileSize = targetFileSize ?? PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
         _options = ParquetOptions(properties);
     }
+
+    /// <summary>The files closed so far, for a caller that abandons the write to delete.</summary>
+    internal IReadOnlyList<DataFile> WrittenFiles => _files;
 
     /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
     /// <exception cref="ArgumentException">The batch's columns do not fit the table's schema.</exception>

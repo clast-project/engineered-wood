@@ -343,6 +343,44 @@ public class RewriteFilesTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => new OverwriteFiles(_resolver).AddFile(File("b"), -1));
     }
 
+    /// <summary>
+    /// <c>DataSequenceNumber</c> called twice: the last value numbers every data file without one of its own, whether
+    /// added before or after, as Java 1.12 keeps one value for them all. A file given its own keeps it.
+    /// </summary>
+    [Fact]
+    public async Task DataSequenceNumber_CalledAgain_RenumbersEveryFileWithoutItsOwn()
+    {
+        var catalog = await CreateAsync("a", "b", "c");
+        await new AppendFiles(_resolver).AppendFile(File("d")).CommitAsync(catalog, _id);
+
+        var table = await new RewriteFiles(_resolver)
+            .DeleteFile(File("a")).DeleteFile(File("b")).DeleteFile(File("c"))
+            .DataSequenceNumber(2).AddFile(File("x"))
+            .AddFile(File("y"), dataSequenceNumber: 2)
+            .DataSequenceNumber(1).AddFile(File("z"))
+            .CommitAsync(catalog, _id);
+
+        var live = await LiveDataFilesAsync(table.Metadata);
+        Assert.Equal(1, live[Data + "x.parquet"].SequenceNumber);
+        Assert.Equal(2, live[Data + "y.parquet"].SequenceNumber);
+        Assert.Equal(1, live[Data + "z.parquet"].SequenceNumber);
+    }
+
+    /// <summary>A rewrite that adds more records than it replaces is refused with Java's message, before it writes a
+    /// manifest or manifest list.</summary>
+    [Fact]
+    public async Task ARewriteAddingRecords_IsRefused_AndWritesNoMetadata()
+    {
+        var catalog = await CreateAsync("a", "b");
+        int before = Directory.EnumerateFiles(_warehouse, "*.avro", SearchOption.AllDirectories).Count();
+
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => new RewriteFiles(_resolver)
+            .DeleteFile(File("a")).AddFile(File("a2", rows: 11)).CommitAsync(catalog, _id));
+
+        Assert.Equal("Invalid REPLACE operation: 11 added records > 10 replaced records", e.Message);
+        Assert.Equal(before, Directory.EnumerateFiles(_warehouse, "*.avro", SearchOption.AllDirectories).Count());
+    }
+
     [Fact]
     public async Task AnOlderDataSequenceNumber_KeepsTheDeletesThatApplyToIt()
     {

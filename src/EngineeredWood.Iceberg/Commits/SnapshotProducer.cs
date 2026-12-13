@@ -463,6 +463,11 @@ public abstract partial class SnapshotProducer
             manifests.Add(entry);
         }
 
+        // Checked before anything is written, so a refused change leaves no manifest behind.
+        var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
+            replacement?.EntriesProcessed);
+        ThrowIfReplaceAddsRecords(summary);
+
         // Write the manifests the list names that are still only encoded.
         foreach (var p in planned)
         {
@@ -484,8 +489,6 @@ public abstract partial class SnapshotProducer
             FirstRowId = firstRowId,
         }, ct).ConfigureAwait(false);
 
-        var summary = Summary(pinnedSpecId, parent, removed, created, kept: planned.Count - created, replaced,
-            replacement?.EntriesProcessed);
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var snapshot = new Snapshot(
             SnapshotId: snapshotId,
@@ -1005,6 +1008,24 @@ public abstract partial class SnapshotProducer
     private static bool HasLiveFiles(ManifestListEntry manifest) =>
         manifest.AddedDataFilesCount is not 0 || manifest.ExistingDataFilesCount is not 0;
 
+    /// <summary>
+    /// Iceberg Java's check in <c>SnapshotProducer.apply</c>: a <c>replace</c> snapshot may not add more records than it
+    /// removes, since it only rewrites rows the table already holds.
+    /// </summary>
+    internal static InvalidOperationException ReplaceAddsRecords(long added, long replaced) =>
+        new($"Invalid REPLACE operation: {added} added records > {replaced} replaced records");
+
+    private static void ThrowIfReplaceAddsRecords(Dictionary<string, string> summary)
+    {
+        if (!string.Equals(summary["operation"], "replace", StringComparison.Ordinal))
+            return;
+        long Count(string key) =>
+            summary.TryGetValue(key, out var text) ? long.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture) : 0;
+        long added = Count("added-records"), deleted = Count("deleted-records");
+        if (added > deleted)
+            throw ReplaceAddsRecords(added, deleted);
+    }
+
     /// <summary>The snapshot summary, as Iceberg Java's <c>SnapshotSummary</c> builds it.</summary>
     private Dictionary<string, string> Summary(
         int pinnedSpecId, Snapshot? parent, IReadOnlyList<DataFile> removed, int created, int kept, int replaced,
@@ -1166,7 +1187,7 @@ public abstract partial class SnapshotProducer
     private sealed record NewManifest(ManifestListEntry Entry, int FormatVersion);
 
     /// <summary>Compares files by reference: a data sequence number is given to the file added, not to an equal one.</summary>
-    private sealed class ReferenceEquality : IEqualityComparer<DataFile>
+    private protected sealed class ReferenceEquality : IEqualityComparer<DataFile>
     {
         public static readonly ReferenceEquality Instance = new();
 
