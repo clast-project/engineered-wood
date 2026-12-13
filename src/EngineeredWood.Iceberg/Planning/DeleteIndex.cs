@@ -38,6 +38,7 @@ internal sealed class DeleteIndex
     private readonly Dictionary<(int SpecId, PartitionData Partition), List<TrackedFile>> _positionByPartition = new();
     private readonly Dictionary<string, List<TrackedFile>> _positionByPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TrackedFile> _dvByPath = new(StringComparer.Ordinal);
+    private readonly List<TrackedFile> _files = [];
 
     /// <param name="specs">The table's partition specs, by id.</param>
     /// <param name="fields">
@@ -61,6 +62,9 @@ internal sealed class DeleteIndex
 
     /// <summary>Every indexed delete file.</summary>
     public int Count => DeletionVectors + PositionDeleteFiles + EqualityDeleteFiles;
+
+    /// <summary>The indexed delete files, in the order they were added.</summary>
+    public IReadOnlyList<TrackedFile> Files => _files;
 
     public void Add(TrackedFile delete)
     {
@@ -100,6 +104,7 @@ internal sealed class DeleteIndex
             default:
                 throw new ArgumentException($"'{file.FilePath}' is a data file, not a delete file.", nameof(delete));
         }
+        _files.Add(delete);
     }
 
     /// <summary>

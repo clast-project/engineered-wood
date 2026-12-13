@@ -20,7 +20,7 @@ namespace EngineeredWood.Iceberg.Tests.Data;
 /// files are cleaned up, and partial progress commits what it can. Planning and the commit's rules are checked against
 /// Java in <see cref="RewriteDataFilesOracleTests"/>.
 /// </summary>
-public sealed class RewriteDataFilesTests : IDisposable
+public sealed partial class RewriteDataFilesTests : IDisposable
 {
     private static readonly CommitRetryOptions Retry =
         new(5, TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(5), TimeSpan.FromMinutes(1));

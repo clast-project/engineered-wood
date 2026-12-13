@@ -1087,6 +1087,15 @@ manifest EW rewrote. Remaining gaps:
       A position delete or deletion vector committed meanwhile for an input file refuses it; an append or an equality
       delete does not. The deletion vectors of rewritten files are removed. Position-delete files and equality-delete
       files stay, as in Java, though they may apply to no file now.
+    - **Dangling deletes** (`RemoveDanglingDeletes()`, Java's `remove-dangling-deletes`, off by default; #1164). After
+      the rewrite, even one that rewrote nothing, the delete files that apply to no live data file leave in a
+      `replace` snapshot of their own, without the rewrite's snapshot properties. The same step is a builder of its
+      own, `RemoveDanglingDeletes` (in `EngineeredWood.Iceberg`), Java's core `RemoveDanglingDeleteFilesAction`. As in
+      Java, a delete file dangles when a scan of the whole branch head attaches it to no data file, by the scan's own
+      rules: sequence numbers, spec and partition, the referenced data file, a deletion vector hiding a file's
+      position deletes, and an equality delete's key bounds. Its commit is refused if anything reached the branch since
+      the scan. The oracle (`dangling-vectors.json`) replays the action, and the Spark tier checks that EW removes the
+      files Spark's own `rewrite_data_files` removes.
     - **Row lineage.** In v3 the new files store each row's `_row_id` and `_last_updated_sequence_number`, and take a
       new row-id range, as Spark's rewrite does.
     - **Cleanup.** A group whose write or commit fails has its new files deleted, unless the commit's outcome is
@@ -1122,6 +1131,14 @@ manifest EW rewrote. Remaining gaps:
       `min(groups, max-commits) - succeeded`, which can count a commit that never existed.
     - When every group fails under partial progress, the result reports the failures rather than throwing.
     - A failure without partial progress rethrows the original exception; Java wraps it.
+    - A failure to remove dangling deletes, after the rewrite has committed a snapshot, is returned in the result
+      (`DanglingDeletesError`) rather than thrown, so the rewrite's result is not lost. When the rewrite committed
+      nothing, the failure is thrown, as in Java. A cancellation is always thrown.
+    - Removing dangling deletes from a branch other than `main` is refused if the branch was removed after the scan.
+      Java's check of the branch head falls back to the current snapshot for a missing branch (`latestSnapshot`), so
+      Java would pass it and recreate the branch.
+    - EW may keep an equality delete that Java removes as dangling, never the reverse. It does not rule out a float or
+      double key by its bounds when data and deletes may both hold NaN, and it does not decode UUID bounds (#978).
     - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.
     - A tag given to `ToBranch` is refused when planning. Java writes the files first; its commit then refuses the tag
       and leaves them, as Java deletes only on a `CleanableFailure`. For the same reason Java leaves the files of a

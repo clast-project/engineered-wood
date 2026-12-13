@@ -83,6 +83,7 @@ public abstract partial class SnapshotProducer
     private int _attempt;
     private int _manifestsWritten;
     private bool _applied;
+    private (long SnapshotId, Func<long?, string> Message)? _requiredHead;
 
     private protected SnapshotProducer(StorageResolver resolver)
     {
@@ -176,6 +177,20 @@ public abstract partial class SnapshotProducer
         if (_applied)
             throw new InvalidOperationException(
                 "This change has already been applied, and a retry reuses what it wrote; build a new one to change it.");
+    }
+
+    /// <summary>
+    /// Refuses every attempt unless <see cref="TargetBranch"/>'s head is still <paramref name="snapshotId"/>, with
+    /// <see cref="CommitValidationException"/> and the message <paramref name="message"/> makes of the head found (null
+    /// for none): Iceberg Java's <c>validateWith</c> with a validator of the branch's ancestry that accepts only an
+    /// unchanged head. A concurrent commit to the branch therefore fails the change, retry or not. A branch other than
+    /// <c>main</c> that no longer exists has no head (null), and fails it too: Java's check sees the current snapshot
+    /// there instead, and would recreate the branch.
+    /// </summary>
+    private protected void SetRequiredBranchHead(long snapshotId, Func<long?, string> message)
+    {
+        ThrowIfApplied();
+        _requiredHead = (snapshotId, message ?? throw new ArgumentNullException(nameof(message)));
     }
 
     private protected void SetTargetBranch(string branch)
@@ -332,6 +347,17 @@ public abstract partial class SnapshotProducer
         }
 
         var parent = BranchHead(current);
+        if (_requiredHead is { } required)
+        {
+            // A branch other than main that no longer exists has no head, though BranchHead falls back to the current
+            // snapshot (as Java's latestSnapshot does) to create one. Java's ancestry check sees that fallback, and so
+            // would recreate a branch dropped since the scan; this refuses it.
+            long? head = TargetBranch != SnapshotRefs.MainBranch && !current.Refs.ContainsKey(TargetBranch)
+                ? null
+                : parent?.SnapshotId;
+            if (head != required.SnapshotId)
+                throw new CommitValidationException(required.Message(head));
+        }
         long sequenceNumber = SequenceNumberFor(current);
         ThrowIfDataSequenceNumbersInvalid(current, sequenceNumber);
         long snapshotId = SnapshotId;
@@ -848,7 +874,7 @@ public abstract partial class SnapshotProducer
         // since changed (another writer removed or rewrote it). Committing anyway would record a replacement for
         // rows that are already gone; retrying cannot help.
         var missing = namedData.Concat(namedDeletes).Where(k => !found.ContainsKey(k)).Distinct()
-            .Select(k => k.Replace(DvKeySeparator, " @ offset ")).ToList();
+            .Select(DescribeKey).ToList();
         if (missing.Count > 0)
             throw new CommitValidationException(
                 $"Cannot remove files the table does not contain: {string.Join(", ", missing.Take(5))}" +
@@ -1102,12 +1128,23 @@ public abstract partial class SnapshotProducer
 
     /// <summary>
     /// How a change names a file to remove. Several deletion vectors can share one Puffin file, each at its own
-    /// offset, so a DV is its path and content offset; any other file is its path.
+    /// offset, so a DV is its path, content offset and content size, as Iceberg Java's <c>DeleteFileSet</c> tells
+    /// delete files apart; any other file is its path.
     /// </summary>
     private protected static string FileKey(DataFile file) =>
         file.ContentOffset is { } offset
             ? file.FilePath + DvKeySeparator + offset.ToString(CultureInfo.InvariantCulture)
+                + DvKeySeparator + file.ContentSizeInBytes?.ToString(CultureInfo.InvariantCulture)
             : file.FilePath;
+
+    /// <summary>A <see cref="FileKey"/> as a message names it.</summary>
+    private static string DescribeKey(string key)
+    {
+        var parts = key.Split(DvKeySeparator[0]);
+        return parts.Length < 3
+            ? key
+            : $"{parts[0]} @ offset {parts[1]}" + (parts[2].Length > 0 ? $" (size {parts[2]})" : "");
+    }
 
     /// <summary>Java's <c>commit.manifest-merge.enabled</c>, read as Java's <c>Boolean.parseBoolean</c> reads it.</summary>
     private static bool ManifestMergeEnabled(TableMetadata table) =>

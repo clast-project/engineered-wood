@@ -86,7 +86,7 @@ public sealed record FileGroupFailureResult(FileGroupInfo Info, int DataFilesCou
 /// <summary>What <see cref="RewriteDataFiles.ExecuteAsync"/> did, as Iceberg Java's <c>RewriteDataFiles.Result</c>.</summary>
 /// <param name="Table">The table after the last commit; the table as planned when nothing was committed.</param>
 /// <param name="SnapshotIds">The snapshots committed, in commit order: one without partial progress, one per batch
-/// with it, none when nothing was rewritten.</param>
+/// with it, none when nothing was rewritten; then the one removing dangling delete files, if any.</param>
 /// <param name="RewriteResults">The groups committed.</param>
 /// <param name="RewriteFailures">The groups not committed (only with partial progress; without it a failure
 /// throws).</param>
@@ -105,8 +105,23 @@ public sealed record RewriteDataFilesResult(
     /// <summary>The replaced files' total size.</summary>
     public long RewrittenBytesCount => RewriteResults.Sum(r => r.RewrittenBytesCount);
 
-    /// <summary>The deletion vectors removed.</summary>
-    public int RemovedDeleteFilesCount => RewriteResults.Sum(r => r.RemovedDeleteFilesCount);
+    /// <summary>The delete files removed: the deletion vectors of the files rewritten, and, with
+    /// <see cref="RewriteDataFiles.RemoveDanglingDeletes"/>, the dangling delete files, as Java counts them.</summary>
+    public int RemovedDeleteFilesCount =>
+        RewriteResults.Sum(r => r.RemovedDeleteFilesCount) + RemovedDanglingDeleteFiles.Count;
+
+    /// <summary>The dangling delete files removed after the rewrite (<see cref="RewriteDataFiles.RemoveDanglingDeletes"/>),
+    /// in the order the branch head's manifests list them.</summary>
+    public IReadOnlyList<DataFile> RemovedDanglingDeleteFiles { get; init; } = [];
+
+    /// <summary>The <c>replace</c> snapshot that removed <see cref="RemovedDanglingDeleteFiles"/>, also last in
+    /// <see cref="SnapshotIds"/>; null when none was committed.</summary>
+    public long? DanglingDeletesSnapshotId { get; init; }
+
+    /// <summary>Why removing the dangling delete files failed, after the rewrite committed a snapshot; null when it
+    /// did not fail or did not run. Java throws it instead. When the rewrite committed nothing, the failure is thrown,
+    /// as in Java.</summary>
+    public Exception? DanglingDeletesError { get; init; }
 
     /// <summary>The data files of the groups not committed.</summary>
     public int FailedDataFilesCount => RewriteFailures.Sum(r => r.DataFilesCount);

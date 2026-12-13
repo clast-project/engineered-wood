@@ -177,6 +177,14 @@ public sealed class RewriteFiles : SnapshotProducer
         return this;
     }
 
+    /// <summary>Refuses the commit unless the target branch's head is still <paramref name="snapshotId"/> (see
+    /// <see cref="SnapshotProducer.SetRequiredBranchHead"/>).</summary>
+    internal RewriteFiles RequireBranchHead(long snapshotId, Func<long?, string> message)
+    {
+        SetRequiredBranchHead(snapshotId, message);
+        return this;
+    }
+
     /// <summary>Commits to <paramref name="branch"/> instead of <c>main</c>. A branch that does not exist is created
     /// from the current snapshot.</summary>
     public RewriteFiles ToBranch(string branch)

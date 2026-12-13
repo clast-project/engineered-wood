@@ -525,14 +525,16 @@ def cmd_build(args):
 
 
 def cmd_files_in_order(args):
-    """Each live data file of `table` (path, sort_order_id, record count, spec), and the table's rows with `columns`,
-    by file and position within it: the order each file holds its rows in."""
+    """Each live data file of `table` (path, sort_order_id, record count, spec), its live delete files (path,
+    content), and the table's rows with `columns`, by file and position within it: the order each file holds its rows
+    in."""
     table = _plain(args["table"])
     t = f"{_catalog(args['warehouse'])}.{NS}.{table}"
     columns = ", ".join(_plain(c) for c in args["columns"])
     return {
         "files": _rows(_sql(f"SELECT file_path, sort_order_id, record_count, spec_id FROM {t}.files "
                             f"WHERE content = 0 ORDER BY file_path")),
+        "delete_files": _rows(_sql(f"SELECT file_path, content FROM {t}.delete_files ORDER BY file_path")),
         "rows": _rows(_sql(f"SELECT {columns}, _file, _pos FROM {t} ORDER BY _file, _pos")),
     }
 
