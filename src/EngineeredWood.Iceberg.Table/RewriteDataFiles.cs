@@ -273,6 +273,9 @@ public sealed class RewriteDataFiles
     private async Task<RewriteDataFilesPlan> PlanTableAsync(Table table, CancellationToken cancellationToken)
     {
         var metadata = table.Metadata;
+        // Java refuses an unsorted table as sort() is called, before any option is checked or the table's snapshot
+        // looked at.
+        ResolveSortOrder(table);
         var options = RewriteOptions.Resolve(
             metadata, _target, _min, _max, _minInputFiles, _rewriteAll, _maxGroupSize, _maxGroupCount, _outputSpecId,
             _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder, _sort, _compressionFactor);
@@ -293,7 +296,6 @@ public sealed class RewriteDataFiles
         // without deleting what it wrote.
         if (head.Type != SnapshotRefType.Branch)
             throw new ArgumentException($"Cannot commit to '{branch}': it is a tag, not a branch.");
-        ResolveSortOrder(table);
 
         var scan = new TableScan(metadata, _resolver).UseRef(branch).Filter(_filter);
         var plan = await scan.PlanFilesAsync(cancellationToken).ConfigureAwait(false);
@@ -646,9 +648,10 @@ public sealed class RewriteDataFiles
         /// <summary>
         /// Java's <c>SparkSortFileRewriteRunner</c>: the rows sorted by <paramref name="requested"/> (with the output
         /// spec's partition fields first when the group's first file is of another spec, as Java's
-        /// <c>outputSortOrder</c>), cut into the files the group expects in equal numbers of rows. A cut waits for the
-        /// end of a run of equal keys, as Spark's range partitioning never splits a key; a file still closes at the
-        /// group's largest output size, and at a change of partition.
+        /// <c>outputSortOrder</c>), cut into the files the group expects as Spark's range partitioning cuts them when it
+        /// samples every row (<c>RangePartitioner.determineBounds</c>): the <c>i</c>th cut follows the first row, at
+        /// or past row <c>ceil(i * rows / files)</c>, whose key is past the last cut's, and waits for the end of its run
+        /// of equal keys. A file still closes at the group's largest output size, and at a change of partition.
         /// </summary>
         private async Task<IReadOnlyList<DataFile>> WriteSortedAsync(
             RewriteFileGroup group, IReadOnlyList<SortField> requested, CancellationToken ct)
@@ -679,9 +682,11 @@ public sealed class RewriteDataFiles
                 }
 
                 long expected = Math.Max(1, group.ExpectedOutputFiles);
-                long perFile = (sorter.RowCount + expected - 1) / expected;
+                // As determineBounds: the target advances by a step only as a cut is placed, summed in doubles.
+                double step = (double)sorter.RowCount / expected;
+                double target = step;
+                long cuts = 0, written = 0;
                 writer = NewWriter();
-                long inFile = 0;
                 Writing.KeyBlock? cutKeys = null;
                 int cutRow = 0;
                 await foreach (var rows in sorter.SortedAsync(ct).ConfigureAwait(false))
@@ -704,18 +709,30 @@ public sealed class RewriteDataFiles
                             files.AddRange(await writer.CompleteAsync(ct).ConfigureAwait(false));
                             await writer.DisposeAsync().ConfigureAwait(false);
                             writer = NewWriter();
-                            inFile = 0;
                             cutKeys = null;
                         }
 
-                        int take = (int)Math.Min(end - offset, perFile - inFile);
+                        if (cuts >= expected - 1)
+                        {
+                            await WriteRowsAsync(writer, rows.Batch, offset, end - offset, ct).ConfigureAwait(false);
+                            written += end - offset;
+                            offset = end;
+                            continue;
+                        }
+
+                        // Up to the row whose count reaches the target; that row's key is past the last cut's, whose
+                        // run is written.
+                        long cutAt = (long)Math.Ceiling(target);
+                        int take = (int)Math.Min(end - offset, Math.Max(1, cutAt - written));
                         await WriteRowsAsync(writer, rows.Batch, offset, take, ct).ConfigureAwait(false);
                         offset += take;
-                        inFile += take;
-                        if (inFile >= perFile)
+                        written += take;
+                        if (written >= cutAt)
                         {
                             cutKeys = rows.Keys;
                             cutRow = offset - 1;
+                            cuts++;
+                            target += step;
                         }
                     }
                 }

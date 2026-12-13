@@ -45,10 +45,10 @@ public sealed class SortKeysTests : IDisposable
     /// <summary>The row numbers of <paramref name="batch"/> in sorted order, through the external sorter.</summary>
     private async Task<List<int>> SortedAsync(
         Schema schema, IReadOnlyList<SortField> order, IEnumerable<RecordBatch> batches, long bufferBytes = 1L << 30,
-        Action<ExternalSorter>? check = null)
+        Action<ExternalSorter>? check = null, int maxFanIn = ExternalSorter.DefaultMaxFanIn)
     {
         var keys = new SortKeys(schema, order);
-        await using var sorter = new ExternalSorter(keys, bufferBytes, _spill);
+        await using var sorter = new ExternalSorter(keys, bufferBytes, _spill, maxFanIn);
         foreach (var batch in batches)
             await sorter.AddAsync(batch, CancellationToken.None);
         check?.Invoke(sorter);
@@ -60,6 +60,7 @@ public sealed class SortKeysTests : IDisposable
             for (int i = rows.Offset; i < rows.Offset + rows.Length; i++)
                 result.Add(n.GetValue(i)!.Value);
         }
+        check?.Invoke(sorter);
         return result;
     }
 
@@ -196,8 +197,12 @@ public sealed class SortKeysTests : IDisposable
         Assert.Equal([2, 1, 0], await SortedAsync(schema, [Asc(3)], [batch]));
     }
 
-    [Fact]
-    public async Task ManyRuns_MergeStably()
+    /// <summary>Twenty runs merge stably: at once, or, when a merge reads at most three, through intermediate merges
+    /// of three runs at a time.</summary>
+    [Theory]
+    [InlineData(ExternalSorter.DefaultMaxFanIn, 0)]
+    [InlineData(3, 9)]
+    public async Task ManyRuns_MergeStably(int maxFanIn, int intermediateMerges)
     {
         // 20 batches of 500 rows, keys 0-9 with many ties; a buffer smaller than a batch spills each as a run.
         var schema = new Schema(0, [new NestedField(1, "k", IcebergType.Int, true), new NestedField(2, "n", IcebergType.Int, true)]);
@@ -219,13 +224,42 @@ public sealed class SortKeysTests : IDisposable
             batches.Add(new RecordBatch(arrow, [k.Build(), n.Build()], 500));
         }
 
-        int runs = 0;
-        var order = await SortedAsync(schema, [Asc(1)], batches, bufferBytes: 1, check: s => runs = s.RunCount);
+        int runs = 0, merges = 0, chunkRows = 0;
+        var order = await SortedAsync(schema, [Asc(1)], batches, bufferBytes: 1,
+            check: s => (runs, merges, chunkRows) = (s.RunCount, s.IntermediateMerges, s.RunChunkRows), maxFanIn: maxFanIn);
 
         Assert.Equal(20, runs);
+        // 20 runs, three at a time: 7 merges (the last of two runs), then 2 of the 7, leaving 3 for the last merge.
+        Assert.Equal(intermediateMerges, merges);
+        // A buffer too small for a row: one row per batch, so the merge holds one row of each run.
+        Assert.Equal(1, chunkRows);
         // A stable sort: by key, ties in the order added.
         Assert.Equal(all.OrderBy(r => r.K).Select(r => r.N), order);
         Assert.Empty(Directory.EnumerateFileSystemEntries(_spill));
+    }
+
+    [Fact]
+    public async Task RunBatches_AreSizedSoAMergeHoldsAboutTheBuffer()
+    {
+        var schema = new Schema(0, [new NestedField(1, "k", IcebergType.Int, true), new NestedField(2, "n", IcebergType.Int, true)]);
+        var arrow = new Apache.Arrow.Schema([new Field("k", Int32Type.Default, true), new Field("n", Int32Type.Default, false)], null);
+        var k = new Int32Array.Builder();
+        var n = new Int32Array.Builder();
+        for (int i = 0; i < 100_000; i++)
+        {
+            k.Append(100_000 - i);
+            n.Append(i);
+        }
+        var batch = new RecordBatch(arrow, [k.Build(), n.Build()], 100_000);
+        long bytesPerRow = EngineeredWood.Arrow.ArrowSizes.EstimatedBytes(batch) / 100_000;
+        const long buffer = 256 * 1024;
+
+        int chunkRows = 0;
+        var order = await SortedAsync(schema, [Asc(1)], [batch], bufferBytes: buffer, check: s => chunkRows = s.RunChunkRows, maxFanIn: 4);
+
+        Assert.Equal(Enumerable.Range(0, 100_000).Reverse(), order);
+        // A batch of each of the four runs a merge reads takes half the buffer.
+        Assert.Equal(buffer / (2 * 4 * bytesPerRow), chunkRows);
     }
 
     [Fact]

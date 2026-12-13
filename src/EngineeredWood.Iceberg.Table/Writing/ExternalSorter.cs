@@ -15,29 +15,41 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 /// the buffer are sorted in memory, with no file written.
 /// </summary>
 /// <remarks>
-/// The sort is stable: rows with equal keys come out in the order they were added. Runs are uncompressed Arrow IPC
-/// streams in a directory of their own under the spill directory, deleted on disposal.
+/// <para>The sort is stable: rows with equal keys come out in the order they were added. Runs are uncompressed Arrow
+/// IPC streams in a directory of their own under the spill directory, deleted on disposal.</para>
+/// <para>A merge reads at most <c>maxFanIn</c> runs at once; more runs are first merged, that many at a time, into
+/// longer runs. A run's batches are sized so that one batch of each of <c>maxFanIn</c> runs takes about half the
+/// buffer, so the merge holds about as much as the buffer did, however many runs there are.</para>
 /// </remarks>
 internal sealed class ExternalSorter : IAsyncDisposable
 {
     /// <summary>The most rows in one sorted batch, written to a run or returned.</summary>
     internal const int ChunkRows = 64 * 1024;
 
+    /// <summary>The most runs one merge reads at once, by default.</summary>
+    internal const int DefaultMaxFanIn = 64;
+
     private readonly SortKeys _keys;
     private readonly long _bufferBytes;
     private readonly string _spillRoot;
+    private readonly int _maxFanIn;
     private readonly List<RecordBatch> _buffer = new();
     private readonly List<string> _runs = new();
     private long _buffered;
+    private int _runChunkRows = ChunkRows;
+    private int _nextRun;
     private string? _spillDirectory;
     private Apache.Arrow.Schema? _schema;
     private bool _disposed;
 
-    public ExternalSorter(SortKeys keys, long bufferBytes, string spillRoot)
+    public ExternalSorter(SortKeys keys, long bufferBytes, string spillRoot, int maxFanIn = DefaultMaxFanIn)
     {
+        if (maxFanIn < 2)
+            throw new ArgumentOutOfRangeException(nameof(maxFanIn), maxFanIn, "A merge must read at least two runs.");
         _keys = keys;
         _bufferBytes = bufferBytes;
         _spillRoot = spillRoot;
+        _maxFanIn = maxFanIn;
     }
 
     /// <summary>The rows added.</summary>
@@ -45,6 +57,13 @@ internal sealed class ExternalSorter : IAsyncDisposable
 
     /// <summary>The runs spilled so far.</summary>
     public int RunCount => _runs.Count;
+
+    /// <summary>The merges of runs into longer runs, before the last merge (none for <c>maxFanIn</c> runs or
+    /// fewer).</summary>
+    public int IntermediateMerges { get; private set; }
+
+    /// <summary>The most rows in one batch of a run.</summary>
+    internal int RunChunkRows => _runChunkRows;
 
     /// <summary>Adds a batch's rows, taking ownership of it.</summary>
     public async ValueTask AddAsync(RecordBatch batch, CancellationToken cancellationToken)
@@ -91,21 +110,53 @@ internal sealed class ExternalSorter : IAsyncDisposable
         if (_buffer.Count > 0)
             await SpillAsync(cancellationToken).ConfigureAwait(false);
 
-        var cursors = new List<Cursor>(_runs.Count);
-        try
+        // Merges consecutive runs, so a merged run's rows keep their order among the runs that follow: still stable.
+        var runs = new List<string>(_runs);
+        while (runs.Count > _maxFanIn)
         {
-            for (int run = 0; run < _runs.Count; run++)
+            var merged = new List<string>();
+            for (int i = 0; i < runs.Count; i += _maxFanIn)
             {
-                var cursor = new Cursor(run, _runs[run], _schema!, _keys);
-                cursors.Add(cursor);
-                if (await cursor.AdvanceBatchAsync(cancellationToken).ConfigureAwait(false))
-                    Push(cursor);
+                var group = runs.GetRange(i, Math.Min(_maxFanIn, runs.Count - i));
+                if (group.Count == 1)
+                {
+                    merged.Add(group[0]);
+                    continue;
+                }
+
+                merged.Add(await MergeToRunAsync(group, cancellationToken).ConfigureAwait(false));
+                IntermediateMerges++;
+                foreach (string path in group)
+                    File.Delete(path);
             }
 
-            var heap = _heap;
+            runs = merged;
+        }
+
+        await foreach (var rows in MergeAsync(runs, cancellationToken).ConfigureAwait(false))
+            yield return rows;
+    }
+
+    /// <summary>The rows of <paramref name="runs"/> merged, as stretches of a run's batch; a batch is valid until the
+    /// enumeration moves on.</summary>
+    private async IAsyncEnumerable<SortedRows> MergeAsync(
+        IReadOnlyList<string> runs, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var heap = new List<Cursor>(runs.Count);
+        var cursors = new List<Cursor>(runs.Count);
+        try
+        {
+            for (int run = 0; run < runs.Count; run++)
+            {
+                var cursor = new Cursor(run, runs[run], _schema!, _keys);
+                cursors.Add(cursor);
+                if (await cursor.AdvanceBatchAsync(cancellationToken).ConfigureAwait(false))
+                    Push(heap, cursor);
+            }
+
             while (heap.Count > 0)
             {
-                var top = Pop();
+                var top = Pop(heap);
                 // The rows of this run that come before the next run's current row: a sorted stretch, found by halving.
                 int end = top.Batch!.Length;
                 if (heap.Count > 0)
@@ -126,20 +177,92 @@ internal sealed class ExternalSorter : IAsyncDisposable
                 yield return new SortedRows(top.Batch, top.Keys!, top.Row, end - top.Row);
                 top.Row = end;
                 if (top.Row < top.Batch.Length || await top.AdvanceBatchAsync(cancellationToken).ConfigureAwait(false))
-                    Push(top);
+                    Push(heap, top);
             }
         }
         finally
         {
-            _heap.Clear();
             foreach (var cursor in cursors)
                 cursor.Dispose();
         }
     }
 
-    // A binary heap of cursors by their current row, ties broken by run, so the merge is stable.
-    private readonly List<Cursor> _heap = new();
+    /// <summary>Merges <paramref name="runs"/> into a new run, in batches of the runs' size.</summary>
+    private async ValueTask<string> MergeToRunAsync(IReadOnlyList<string> runs, CancellationToken cancellationToken)
+    {
+        string path = NewRunPath();
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
+        using var writer = new ArrowStreamWriter(stream, _schema!, leaveOpen: true);
+        var pending = new List<RecordBatch>();
+        int pendingRows = 0;
+        try
+        {
+            await foreach (var rows in MergeAsync(runs, cancellationToken).ConfigureAwait(false))
+            {
+                // Copied: the run's batch is disposed when its cursor moves on.
+                var indices = new int[rows.Length];
+                for (int i = 0; i < indices.Length; i++)
+                    indices[i] = rows.Offset + i;
+                pending.Add(ArrowCompute.Take(rows.Batch, _schema!, indices));
+                pendingRows += rows.Length;
+                if (pendingRows >= _runChunkRows)
+                {
+                    using (var chunk = Concatenate(pending))
+                        await writer.WriteRecordBatchAsync(chunk, cancellationToken).ConfigureAwait(false);
+                    pendingRows = 0;
+                }
+            }
 
+            if (pending.Count > 0)
+            {
+                using var chunk = Concatenate(pending);
+                await writer.WriteRecordBatchAsync(chunk, cancellationToken).ConfigureAwait(false);
+            }
+
+            await writer.WriteEndAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var batch in pending)
+                batch.Dispose();
+        }
+
+        return path;
+    }
+
+    /// <summary>The rows of <paramref name="batches"/> as one batch; the batches are disposed and the list
+    /// emptied.</summary>
+    private RecordBatch Concatenate(List<RecordBatch> batches)
+    {
+        if (batches.Count == 1)
+        {
+            var only = batches[0];
+            batches.Clear();
+            return only;
+        }
+
+        var columns = new IArrowArray[_schema!.FieldsList.Count];
+        for (int c = 0; c < columns.Length; c++)
+            columns[c] = ArrowCompute.Concatenate(batches.Select(b => b.Column(c)).ToList());
+        var all = new RecordBatch(_schema, columns, batches.Sum(b => b.Length));
+        foreach (var batch in batches)
+            batch.Dispose();
+        batches.Clear();
+        return all;
+    }
+
+    private string NewRunPath()
+    {
+        if (_spillDirectory is null)
+        {
+            _spillDirectory = Path.Combine(_spillRoot, "ew-iceberg-sort-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_spillDirectory);
+        }
+
+        return Path.Combine(_spillDirectory, $"run-{_nextRun++:D5}.arrows");
+    }
+
+    // A binary heap of cursors by their current row, ties broken by run, so the merge is stable.
     private bool Before(Cursor a, int row, Cursor b)
     {
         int c = _keys.Compare(a.Keys!, row, b.Keys!, b.Row);
@@ -148,39 +271,39 @@ internal sealed class ExternalSorter : IAsyncDisposable
 
     private bool Less(Cursor a, Cursor b) => Before(a, a.Row, b);
 
-    private void Push(Cursor cursor)
+    private void Push(List<Cursor> heap, Cursor cursor)
     {
-        _heap.Add(cursor);
-        int i = _heap.Count - 1;
+        heap.Add(cursor);
+        int i = heap.Count - 1;
         while (i > 0)
         {
             int parent = (i - 1) / 2;
-            if (!Less(_heap[i], _heap[parent]))
+            if (!Less(heap[i], heap[parent]))
                 break;
-            (_heap[i], _heap[parent]) = (_heap[parent], _heap[i]);
+            (heap[i], heap[parent]) = (heap[parent], heap[i]);
             i = parent;
         }
     }
 
-    private Cursor Pop()
+    private Cursor Pop(List<Cursor> heap)
     {
-        var top = _heap[0];
-        var last = _heap[_heap.Count - 1];
-        _heap.RemoveAt(_heap.Count - 1);
-        if (_heap.Count > 0)
+        var top = heap[0];
+        var last = heap[heap.Count - 1];
+        heap.RemoveAt(heap.Count - 1);
+        if (heap.Count > 0)
         {
-            _heap[0] = last;
+            heap[0] = last;
             int i = 0;
             while (true)
             {
                 int left = 2 * i + 1, right = left + 1, least = i;
-                if (left < _heap.Count && Less(_heap[left], _heap[least]))
+                if (left < heap.Count && Less(heap[left], heap[least]))
                     least = left;
-                if (right < _heap.Count && Less(_heap[right], _heap[least]))
+                if (right < heap.Count && Less(heap[right], heap[least]))
                     least = right;
                 if (least == i)
                     break;
-                (_heap[i], _heap[least]) = (_heap[least], _heap[i]);
+                (heap[i], heap[least]) = (heap[least], heap[i]);
                 i = least;
             }
         }
@@ -191,22 +314,7 @@ internal sealed class ExternalSorter : IAsyncDisposable
     /// <summary>The buffered rows as one batch, and the order of its rows. The buffer is emptied.</summary>
     private (RecordBatch All, int[] Order) SortBuffer()
     {
-        RecordBatch all;
-        if (_buffer.Count == 1)
-        {
-            all = _buffer[0];
-        }
-        else
-        {
-            var columns = new IArrowArray[_schema!.FieldsList.Count];
-            for (int c = 0; c < columns.Length; c++)
-                columns[c] = ArrowCompute.Concatenate(_buffer.Select(b => b.Column(c)).ToList());
-            all = new RecordBatch(_schema, columns, _buffer.Sum(b => b.Length));
-            foreach (var batch in _buffer)
-                batch.Dispose();
-        }
-
-        _buffer.Clear();
+        var all = Concatenate(_buffer);
         _buffered = 0;
 
         var keys = _keys.Of(all);
@@ -225,23 +333,22 @@ internal sealed class ExternalSorter : IAsyncDisposable
     /// <summary>Sorts the buffer and writes it to a new run.</summary>
     private async ValueTask SpillAsync(CancellationToken cancellationToken)
     {
+        long bytes = _buffered;
         var (all, order) = SortBuffer();
         using (all)
         {
-            if (_spillDirectory is null)
-            {
-                _spillDirectory = Path.Combine(_spillRoot, "ew-iceberg-sort-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(_spillDirectory);
-            }
-
-            string path = Path.Combine(_spillDirectory, $"run-{_runs.Count:D5}.arrows");
+            // Batches small enough that one from each of maxFanIn runs fills half the buffer.
+            long bytesPerRow = Math.Max(1, bytes / Math.Max(1, all.Length));
+            long rows = _bufferBytes / (2L * _maxFanIn * bytesPerRow);
+            _runChunkRows = (int)Math.Min(_runChunkRows, Math.Max(1, rows));
+            string path = NewRunPath();
             _runs.Add(path);
             using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
             using var writer = new ArrowStreamWriter(stream, all.Schema, leaveOpen: true);
-            for (int start = 0; start < order.Length; start += ChunkRows)
+            for (int start = 0; start < order.Length; start += _runChunkRows)
             {
                 using var chunk = ArrowCompute.Take(
-                    all, all.Schema, new ReadOnlySpan<int>(order, start, Math.Min(ChunkRows, order.Length - start)));
+                    all, all.Schema, new ReadOnlySpan<int>(order, start, Math.Min(_runChunkRows, order.Length - start)));
                 await writer.WriteRecordBatchAsync(chunk, cancellationToken).ConfigureAwait(false);
             }
 

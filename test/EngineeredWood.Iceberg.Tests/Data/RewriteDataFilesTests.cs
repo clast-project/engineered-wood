@@ -651,6 +651,63 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.Equal(24, file.Rows.Count);
     }
 
+    /// <summary>
+    /// The sorted rows are cut into as many files as the group expects, where Spark's range partitioning cuts them
+    /// when it samples every row (<c>RangePartitioner.determineBounds</c>): file <c>i</c> ends at row
+    /// <c>ceil(i * rows / files)</c>, the target summed in doubles. Equal row counts rounded up would make fewer
+    /// files: 24 rows in 10 files of 3 rows make 8.
+    /// </summary>
+    [Theory]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(10)]
+    public async Task Sort_WritesTheFilesExpected_CutAsSparksRangePartitioning(int expected)
+    {
+        await CreateAsync(2, files: 12);
+        long input = (await new RewriteDataFiles(Resolver).RewriteAll().PlanAsync(_catalog, _id)).Groups.Single().InputFilesSizeInBytes;
+        var byId = new SortOrder(0, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)]);
+        var rewrite = new RewriteDataFiles(Resolver).RewriteAll().Sort(byId).TargetFileSizeBytes(input / expected + 1);
+        Assert.Equal(expected, (await rewrite.PlanAsync(_catalog, _id)).Groups.Single().ExpectedOutputFiles);
+
+        var result = await rewrite.ExecuteAsync(_catalog, _id);
+
+        var sizes = new List<int>();
+        double step = 24.0 / expected, target = step;
+        int last = 0;
+        for (int count = 1; count <= 24 && sizes.Count < expected - 1; count++)
+        {
+            if (count >= target)
+            {
+                sizes.Add(count - last);
+                last = count;
+                target += step;
+            }
+        }
+        sizes.Add(24 - last);
+        var files = (await FilesAsync(result.Table.Metadata)).OrderBy(f => f.Rows[0].Id).ToList();
+        Assert.Equal(sizes, files.Select(f => f.Rows.Count));
+        Assert.Equal(Enumerable.Range(1, 24).Select(i => (long)i), files.SelectMany(f => f.Rows.Select(r => r.Id)));
+    }
+
+    /// <summary>
+    /// Java refuses to sort an unsorted table without an order as <c>sort()</c> is called, so before it looks for a
+    /// snapshot or checks an option. A table with no snapshot sorted by an order given plans nothing.
+    /// </summary>
+    [Fact]
+    public async Task Sort_OfATableWithNoSnapshot_IsRefused_UnlessGivenAnOrder()
+    {
+        await _catalog.CreateNamespaceAsync(_id.Namespace);
+        await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(withP: false), PartitionSpec.Unpartitioned,
+            properties: TestCatalogs.FormatVersion(2));
+        const string unsorted = "Cannot sort data without a valid sort order, table 'db.t' is unsorted and no sort order is provided";
+
+        Assert.Equal(unsorted, (await Assert.ThrowsAsync<ArgumentException>(
+            () => new RewriteDataFiles(Resolver).Sort().PlanAsync(_catalog, _id))).Message);
+        Assert.Equal(unsorted, (await Assert.ThrowsAsync<ArgumentException>(
+            () => new RewriteDataFiles(Resolver).Sort().CompressionFactor(0).ExecuteAsync(_catalog, _id))).Message);
+        Assert.Empty((await new RewriteDataFiles(Resolver).Sort(ByVDescending).PlanAsync(_catalog, _id)).Groups);
+    }
+
     [Fact]
     public async Task Sort_AppliesDeletes_AndDropsTheDeletionVectors()
     {
