@@ -141,6 +141,47 @@ public sealed class PartitionStatisticsTests : IDisposable
         Assert.Equal(3, fullRows.Count);
     }
 
+    /// <summary>
+    /// After the identity-partition source <c>p</c> is promoted from int to long, the manifests written before hold
+    /// int partition values and so does the base statistics file. Each is read as the current type (as Java's Avro
+    /// and Parquet readers resolve them), so the old and new files land in the same long-typed rows.
+    /// </summary>
+    [Theory]
+    [InlineData("parquet")]
+    [InlineData("avro")]
+    public async Task APromotedPartitionSource_ReadsOldManifestsAndTheBaseFileAsTheNewType(string format)
+    {
+        var table = await CreateAsync(2, properties: new Dictionary<string, string> { ["write.format.default"] = format });
+        await table.ComputePartitionStatisticsAsync(retry: Retry);
+        var loaded = await _catalog.LoadTableAsync(_id);
+        await _catalog.CommitTableAsync(loaded, new SchemaUpdate(loaded.Metadata).UpdateColumnType("p", IcebergType.Long).Apply());
+        await table.AppendAsync([new Apache.Arrow.RecordBatch(
+            new Apache.Arrow.Schema(
+            [
+                new("id", Apache.Arrow.Types.Int64Type.Default, true),
+                new("v", Apache.Arrow.Types.StringType.Default, true),
+                new("p", Apache.Arrow.Types.Int64Type.Default, true),
+            ], null),
+            [
+                new Apache.Arrow.Int64Array.Builder().Append(100).Append(101).Build(),
+                new Apache.Arrow.StringArray.Builder().Append("x").Append("y").Build(),
+                new Apache.Arrow.Int64Array.Builder().Append(1).Append(5_000_000_000).Build(),
+            ], 2)]);
+
+        var incremental = await table.ComputePartitionStatisticsAsync(retry: Retry);
+        var incrementalRows = (await table.ReadPartitionStatisticsAsync()).ToList();
+        await table.ComputePartitionStatisticsAsync(fullCompute: true, retry: Retry);
+        var fullRows = (await table.ReadPartitionStatisticsAsync()).ToList();
+
+        Assert.Equal(PartitionStatisticsComputation.Incremental, incremental.Computation);
+        Assert.Equal(
+            ["p=0 spec=0 data=4/2 pos=0/0 eq=0/0 dv=0 total=null", "p=1 spec=0 data=5/3 pos=0/0 eq=0/0 dv=0 total=null",
+             "p=5000000000 spec=0 data=1/1 pos=0/0 eq=0/0 dv=0 total=null"],
+            fullRows.Select(Show));
+        Assert.All(fullRows, r => Assert.IsType<long>(r.Partition.Values[0].Value));
+        Assert.Equal(fullRows, incrementalRows);
+    }
+
     [Fact]
     public async Task TheSnapshotsOwnFile_IsReturnedWithoutWritingOrCommitting()
     {
