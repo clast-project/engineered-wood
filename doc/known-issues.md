@@ -1131,8 +1131,9 @@ manifest EW rewrote. Remaining gaps:
       `min(groups, max-commits) - succeeded`, which can count a commit that never existed.
     - When every group fails under partial progress, the result reports the failures rather than throwing.
     - A failure without partial progress rethrows the original exception; Java wraps it.
-    - A failure to remove dangling deletes, after the rewrite has committed, is returned in the result
-      (`DanglingDeletesError`) rather than thrown, so the rewrite's result is not lost. A cancellation is still thrown.
+    - A failure to remove dangling deletes, after the rewrite has committed a snapshot, is returned in the result
+      (`DanglingDeletesError`) rather than thrown, so the rewrite's result is not lost. When the rewrite committed
+      nothing, the failure is thrown, as in Java. A cancellation is always thrown.
     - EW may keep an equality delete that Java removes as dangling, never the reverse. It does not rule out a float or
       double key by its bounds when data and deletes may both hold NaN, and it does not decode UUID bounds (#978).
     - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.

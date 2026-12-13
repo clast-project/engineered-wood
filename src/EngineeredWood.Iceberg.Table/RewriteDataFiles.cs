@@ -322,9 +322,9 @@ public sealed class RewriteDataFiles
     /// <c>remove-dangling-deletes</c> option (off by default) does. It runs even when nothing is rewritten, but not
     /// on a table with no snapshot or after a rewrite that threw. Its commit is a <c>replace</c> snapshot of its own,
     /// without the <see cref="SnapshotProperty"/> values, as in Java.
-    /// <para>Unlike Java, a failure of this step, once the rewrite has committed, is reported in
+    /// <para>Unlike Java, a failure of this step, once the rewrite has committed a snapshot, is reported in
     /// <see cref="RewriteDataFilesResult.DanglingDeletesError"/> rather than thrown, so the rewrite's result is not
-    /// lost. A cancellation is still thrown.</para>
+    /// lost. When the rewrite committed nothing, the failure is thrown, as in Java; so is a cancellation, always.</para>
     /// </summary>
     public RewriteDataFiles RemoveDanglingDeletes(bool enabled = true) { _removeDanglingDeletes = enabled; return this; }
 
@@ -420,7 +420,10 @@ public sealed class RewriteDataFiles
         return await RemoveDanglingDeletesAsync(catalog, identifier, retry, result, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Java's <c>executeRemoveDanglingDeletes</c>, with a failure reported in the result instead of thrown.</summary>
+    /// <summary>Java's <c>executeRemoveDanglingDeletes</c>. A failure after the rewrite committed a snapshot is reported
+    /// in the result instead of thrown, so the rewrite's result is not lost. When the rewrite committed nothing (an empty
+    /// plan, or partial progress with no batch committed), there is nothing to lose: the failure is thrown, as in Java.
+    /// A cancellation is always thrown.</summary>
     private async Task<RewriteDataFilesResult> RemoveDanglingDeletesAsync(
         ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? retry, RewriteDataFilesResult result,
         CancellationToken cancellationToken)
@@ -439,11 +442,7 @@ public sealed class RewriteDataFiles
                 RemovedDanglingDeleteFiles = dangling.RemovedDeleteFiles,
             };
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException && result.SnapshotIds.Count > 0)
         {
             return result with { DanglingDeletesError = e };
         }

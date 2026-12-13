@@ -118,8 +118,9 @@ public sealed record RewriteDataFilesResult(
     /// <see cref="SnapshotIds"/>; null when none was committed.</summary>
     public long? DanglingDeletesSnapshotId { get; init; }
 
-    /// <summary>Why removing the dangling delete files failed, after the rewrite was committed; null when it did not
-    /// fail or did not run. Java throws it instead.</summary>
+    /// <summary>Why removing the dangling delete files failed, after the rewrite committed a snapshot; null when it
+    /// did not fail or did not run. Java throws it instead. When the rewrite committed nothing, the failure is thrown,
+    /// as in Java.</summary>
     public Exception? DanglingDeletesError { get; init; }
 
     /// <summary>The data files of the groups not committed.</summary>

@@ -156,6 +156,35 @@ public sealed partial class RewriteDataFilesTests
     }
 
     [Fact]
+    public async Task RemoveDanglingDeletes_AFailureWhenNothingWasRewritten_IsThrown()
+    {
+        await CreateWithPositionDeleteAsync();
+        await new RewriteDataFiles(Resolver).ExecuteAsync(_catalog, _id);
+        long compacted = (await MetadataAsync()).CurrentSnapshotId!.Value;
+        // Nothing to rewrite, so the dangling step's commit is the first; an append lands as it commits.
+        var racing = new RaceOnCommitCatalog(_catalog, commit: 1, async inner =>
+            await new IcebergTable(inner, _id, Resolver).AppendAsync([RowLevelRows.Batch([(99, "new", null)])]));
+
+        // No rewrite was committed, so there is no result to keep: thrown, as in Java.
+        var e = await Assert.ThrowsAsync<CommitValidationException>(
+            () => new RewriteDataFiles(Resolver).RemoveDanglingDeletes().ExecuteAsync(racing, _id, Retry));
+
+        Assert.StartsWith("Cannot remove dangling deletes: current snapshot changed from ", e.Message);
+        Assert.Equal(compacted, Current(await MetadataAsync()).ParentSnapshotId);
+    }
+
+    [Fact]
+    public async Task RemoveDanglingDeletes_ACancellationNotOfTheCallersToken_IsThrown()
+    {
+        await CreateWithPositionDeleteAsync();
+        // The catalog cancels the dangling step's commit on its own, as a timed-out request does.
+        var canceling = new RaceOnCommitCatalog(_catalog, commit: 2, _ => throw new OperationCanceledException());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new RewriteDataFiles(Resolver).RemoveDanglingDeletes().ExecuteAsync(canceling, _id, Retry));
+    }
+
+    [Fact]
     public async Task RemoveDanglingDeletes_OnABranch_LeavesMainAlone()
     {
         var table = await CreateAsync(2, files: 5);
