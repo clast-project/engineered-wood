@@ -702,6 +702,8 @@ public sealed class RewriteDataFiles
                             if (equal > offset)
                             {
                                 await WriteRowsAsync(writer, rows.Batch, offset, equal - offset, ct).ConfigureAwait(false);
+                                // Counted, as determineBounds counts every row toward the next target.
+                                written += equal - offset;
                                 offset = equal;
                                 continue;
                             }

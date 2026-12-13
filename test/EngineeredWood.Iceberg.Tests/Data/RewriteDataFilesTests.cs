@@ -690,6 +690,45 @@ public sealed class RewriteDataFilesTests : IDisposable
     }
 
     /// <summary>
+    /// With ties, the cuts are still Spark's: <c>determineBounds</c> counts every row, the rows of a run of equal keys
+    /// a cut waited for included, and <c>getPartition</c> puts a key equal to a bound before it. truncate(2) of v
+    /// makes runs of 11 ("v1": v1, v10-v19) and 6 ("v2": v2, v20-v24) rows, then single rows ("v3" to "v9").
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task Sort_WithTies_CutsAsSparksRangePartitioning(int expected)
+    {
+        await CreateAsync(2, files: 12);
+        long input = (await new RewriteDataFiles(Resolver).RewriteAll().PlanAsync(_catalog, _id)).Groups.Single().InputFilesSizeInBytes;
+        var byPrefix = new SortOrder(0, [new SortField(2, new TruncateTransform(2), SortDirection.Asc, NullOrder.NullsFirst)]);
+        var rewrite = new RewriteDataFiles(Resolver).RewriteAll().Sort(byPrefix).TargetFileSizeBytes(input / expected + 1);
+        Assert.Equal(expected, (await rewrite.PlanAsync(_catalog, _id)).Groups.Single().ExpectedOutputFiles);
+
+        var result = await rewrite.ExecuteAsync(_catalog, _id);
+
+        // Spark, sampling every row: bounds where the count reaches the target at a key past the last bound, then
+        // each key in the first partition whose bound it does not exceed.
+        var sorted = Enumerable.Range(1, 24).Select(i => $"v{i}".Substring(0, 2)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var bounds = new List<string>();
+        double step = 24.0 / expected, target = step;
+        for (int i = 0; i < sorted.Count && bounds.Count < expected - 1; i++)
+        {
+            if (i + 1 >= target && (bounds.Count == 0 || string.CompareOrdinal(sorted[i], bounds[^1]) > 0))
+            {
+                bounds.Add(sorted[i]);
+                target += step;
+            }
+        }
+        var sizes = sorted.GroupBy(k => bounds.FindIndex(b => string.CompareOrdinal(k, b) <= 0) is int j and >= 0 ? j : bounds.Count)
+            .OrderBy(g => g.Key).Select(g => g.Count()).ToList();
+        var files = (await FilesAsync(result.Table.Metadata)).OrderBy(f => f.Rows[0].V.Substring(0, 2), StringComparer.Ordinal).ToList();
+        Assert.Equal(sizes, files.Select(f => f.Rows.Count));
+    }
+
+    /// <summary>
     /// Java refuses to sort an unsorted table without an order as <c>sort()</c> is called, so before it looks for a
     /// snapshot or checks an option. A table with no snapshot sorted by an order given plans nothing.
     /// </summary>
