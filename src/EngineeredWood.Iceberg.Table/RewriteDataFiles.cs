@@ -26,7 +26,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para><b>Rewriting</b> reads each group's rows with every delete applied (deletion vectors, position deletes and
 /// equality deletes) and writes them under <see cref="OutputSpecId"/>, closing a file at the target size plus half the
 /// way to the maximum. In a format-version 3 table the rows keep their <c>_row_id</c> and
-/// <c>_last_updated_sequence_number</c>, written into the new files as Java's Spark rewrite writes them.</para>
+/// <c>_last_updated_sequence_number</c>, written into the new files as Java's Spark rewrite writes them. With
+/// <see cref="Sort()"/> (Java's sort strategy) each group's rows are sorted, by the table's sort order or one given,
+/// and cut into the files the group expects, in ascending ranges of the order.</para>
 /// <para><b>Committing</b> replaces each group's files and their deletion vectors with the files written. Position-delete
 /// and equality-delete files stay in the table, as in Java. The new files keep the planned snapshot's data sequence
 /// number (<see cref="UseStartingSequenceNumber"/>), so equality deletes committed meanwhile still apply to them; a
@@ -61,6 +63,14 @@ public sealed class RewriteDataFiles
     private int? _maxFailedCommits;
     private int _maxConcurrent = 1;
     private readonly Dictionary<string, string> _properties = new(StringComparer.Ordinal);
+    private bool _sort;
+    private SortOrder? _sortOrder;
+    private double? _compressionFactor;
+    private long _sortBufferBytes = DefaultSortBufferBytes;
+    private string? _spillDirectory;
+
+    /// <summary>The default <see cref="SortBufferBytes"/>: 256 MiB.</summary>
+    public const long DefaultSortBufferBytes = 256L * 1024 * 1024;
 
     /// <summary>Java's default <c>partial-progress.max-commits</c>.</summary>
     public const int DefaultMaxCommits = 10;
@@ -153,6 +163,95 @@ public sealed class RewriteDataFiles
     /// 5), since each holds its open files' row groups in memory.</summary>
     public RewriteDataFiles MaxConcurrentFileGroupRewrites(int count) { _maxConcurrent = count; return this; }
 
+    /// <summary>
+    /// Rewrites with Java's sort strategy, by the table's default sort order. Files are chosen and grouped as for
+    /// bin-pack; each group's rows are sorted, and written as <see cref="RewriteFileGroup.ExpectedOutputFiles"/> files
+    /// of ascending key ranges, each recording the sort order's id.
+    /// </summary>
+    /// <remarks>Java checks for a sort order when <c>sort()</c> is called; here the table is not known until
+    /// <see cref="PlanAsync"/> or <see cref="ExecuteAsync"/>, which refuse an unsorted table with Java's message.</remarks>
+    /// <exception cref="ArgumentException">A sort was already asked for.</exception>
+    public RewriteDataFiles Sort()
+    {
+        EnsureRewriteModeNotSet();
+        _sort = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Rewrites with Java's sort strategy, by <paramref name="order"/>, whose fields name columns of the table's current
+    /// schema. The new files record the id of the table's sort order with the same fields, or 0 when it has none.
+    /// </summary>
+    /// <exception cref="ArgumentException">A sort was already asked for, or <paramref name="order"/> is null or has no
+    /// fields.</exception>
+    public RewriteDataFiles Sort(SortOrder order)
+    {
+        EnsureRewriteModeNotSet();
+        if (order is null || order.Fields.Count == 0)
+            throw new ArgumentException("Cannot sort data without a valid sort order, the provided sort order is null or empty");
+        _sort = true;
+        _sortOrder = order;
+        return this;
+    }
+
+    /// <summary><c>compression-factor</c>, for a sort: how much larger (or smaller) the output is expected to be than the
+    /// input, which scales the files each group expects to write; 1.0 by default.</summary>
+    public RewriteDataFiles CompressionFactor(double factor) { _compressionFactor = factor; return this; }
+
+    /// <summary>
+    /// For a sort: about how many bytes of a group's rows are held in memory (in their Arrow form) before they are
+    /// sorted and spilled to a temporary file; 256 MiB by default. A group that fits is sorted without spilling. Each
+    /// group being rewritten at once has a buffer of its own.
+    /// </summary>
+    public RewriteDataFiles SortBufferBytes(long bytes)
+    {
+        if (bytes <= 0)
+            throw new ArgumentOutOfRangeException(nameof(bytes), bytes, "The sort buffer must be positive.");
+        _sortBufferBytes = bytes;
+        return this;
+    }
+
+    /// <summary>For a sort: the local directory spilled rows go to, in a directory of their own that is deleted once the
+    /// group is written; the system's temporary directory by default.</summary>
+    public RewriteDataFiles SpillDirectory(string directory)
+    {
+        _spillDirectory = directory ?? throw new ArgumentNullException(nameof(directory));
+        return this;
+    }
+
+    private void EnsureRewriteModeNotSet()
+    {
+        if (_sort)
+            throw new ArgumentException("Cannot set rewrite mode, it has already been set to SORT");
+    }
+
+    /// <summary>
+    /// The sort order asked for, checked against the table: the table's default order for <see cref="Sort()"/>. Its
+    /// fields must name primitive columns of the current schema that take their transforms.
+    /// </summary>
+    private IReadOnlyList<SortField>? ResolveSortOrder(Table table)
+    {
+        if (!_sort)
+            return null;
+        var metadata = table.Metadata;
+        IReadOnlyList<SortField> fields;
+        if (_sortOrder is not null)
+        {
+            fields = _sortOrder.Fields;
+        }
+        else
+        {
+            fields = metadata.SortOrders.FirstOrDefault(o => o.OrderId == metadata.DefaultSortOrderId)?.Fields ?? [];
+            if (fields.Count == 0)
+                throw new ArgumentException(
+                    $"Cannot sort data without a valid sort order, table '{table.Identifier}' is unsorted and no sort order is provided");
+        }
+
+        var schema = metadata.Schemas.First(s => s.SchemaId == metadata.CurrentSchemaId);
+        _ = new Writing.SortKeys(schema, fields);
+        return fields;
+    }
+
     /// <summary>Sets a property in each commit's snapshot summary.</summary>
     public RewriteDataFiles SnapshotProperty(string key, string value)
     {
@@ -176,7 +275,7 @@ public sealed class RewriteDataFiles
         var metadata = table.Metadata;
         var options = RewriteOptions.Resolve(
             metadata, _target, _min, _max, _minInputFiles, _rewriteAll, _maxGroupSize, _maxGroupCount, _outputSpecId,
-            _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder);
+            _deleteFileThreshold, _deleteRatioThreshold, _maxFilesToRewrite, _jobOrder, _sort, _compressionFactor);
         if (_maxConcurrent < 1)
             throw new ArgumentException(
                 $"Cannot set max-concurrent-file-group-rewrites to {_maxConcurrent}, the value must be positive.");
@@ -194,6 +293,7 @@ public sealed class RewriteDataFiles
         // without deleting what it wrote.
         if (head.Type != SnapshotRefType.Branch)
             throw new ArgumentException($"Cannot commit to '{branch}': it is a tag, not a branch.");
+        ResolveSortOrder(table);
 
         var scan = new TableScan(metadata, _resolver).UseRef(branch).Filter(_filter);
         var plan = await scan.PlanFilesAsync(cancellationToken).ConfigureAwait(false);
@@ -272,6 +372,8 @@ public sealed class RewriteDataFiles
         private readonly IcebergTableReader _reader;
         private readonly Schema _readSchema;
         private readonly bool _lineage;
+        private readonly IReadOnlyList<SortField>? _sort;
+        private readonly int _sortOrderId;
 
         public Run(RewriteDataFiles owner, ICatalog catalog, TableIdentifier identifier, RewriteDataFilesPlan plan,
             CommitRetryOptions? retry)
@@ -289,6 +391,10 @@ public sealed class RewriteDataFiles
             _readSchema = _lineage
                 ? new Schema(schema.SchemaId, [.. schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber])
                 : schema;
+            _sort = owner.ResolveSortOrder(plan.Table);
+            // Java's output-sort-order-id: the table's order with the fields asked for, else unsorted (0).
+            if (_sort is not null)
+                _sortOrderId = SortOrderUtil.FindTableSortOrder(_metadata.SortOrders, _sort).OrderId;
         }
 
         /// <summary>Java's <c>doExecute</c>: groups are written until one fails, then committed together.</summary>
@@ -485,14 +591,35 @@ public sealed class RewriteDataFiles
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }
 
-        /// <summary>Reads a group's live rows (with their lineage, in v3) and writes them as new files. A failure deletes
-        /// the files already closed.</summary>
+        /// <summary>Reads a group's live rows (with their lineage, in v3) and writes them as new files, sorted when a sort
+        /// was asked for. A failure deletes the files already closed.</summary>
         private async Task<IReadOnlyList<DataFile>> WriteGroupAsync(RewriteFileGroup group, CancellationToken ct)
+        {
+            var files = _sort is null
+                ? await WriteUnsortedAsync(group, ct).ConfigureAwait(false)
+                : await WriteSortedAsync(group, _sort, ct).ConfigureAwait(false);
+            if (_owner.AfterGroupWritten is { } hook)
+            {
+                try
+                {
+                    await hook(group, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await DeleteAsync(files).ConfigureAwait(false);
+                    throw;
+                }
+            }
+
+            return files;
+        }
+
+        /// <summary>Bin-pack: the rows in the order read.</summary>
+        private async Task<IReadOnlyList<DataFile>> WriteUnsortedAsync(RewriteFileGroup group, CancellationToken ct)
         {
             var writer = new IcebergDataFileWriter(
                 _metadata, _owner._resolver, IcebergDataFileWriter.DefaultMaxOpenFiles, _lineage, group.OutputSpecId,
                 group.MaxOutputFileSize);
-            IReadOnlyList<DataFile>? files = null;
             try
             {
                 foreach (var task in group.Tasks)
@@ -503,20 +630,123 @@ public sealed class RewriteDataFiles
                             await writer.WriteAsync(batch, ct).ConfigureAwait(false);
                     }
                 }
-                files = await writer.CompleteAsync(ct).ConfigureAwait(false);
-                if (_owner.AfterGroupWritten is { } hook)
-                    await hook(group, ct).ConfigureAwait(false);
-                return files;
+                return await writer.CompleteAsync(ct).ConfigureAwait(false);
             }
             catch
             {
-                await DeleteAsync(files ?? writer.WrittenFiles.ToList()).ConfigureAwait(false);
+                await DeleteAsync(writer.WrittenFiles.ToList()).ConfigureAwait(false);
                 throw;
             }
             finally
             {
                 await writer.DisposeAsync().ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// Java's <c>SparkSortFileRewriteRunner</c>: the rows sorted by <paramref name="requested"/> (with the output
+        /// spec's partition fields first when the group's first file is of another spec, as Java's
+        /// <c>outputSortOrder</c>), cut into the files the group expects in equal numbers of rows. A cut waits for the
+        /// end of a run of equal keys, as Spark's range partitioning never splits a key; a file still closes at the
+        /// group's largest output size, and at a change of partition.
+        /// </summary>
+        private async Task<IReadOnlyList<DataFile>> WriteSortedAsync(
+            RewriteFileGroup group, IReadOnlyList<SortField> requested, CancellationToken ct)
+        {
+            var outputSpec = _metadata.PartitionSpecs.First(s => s.SpecId == group.OutputSpecId);
+            bool prefixed = group.Tasks[0].SpecId != group.OutputSpecId;
+            var order = prefixed ? SortOrderUtil.BuildSortOrder(outputSpec, requested) : requested;
+            // Rows reach the writer grouped by output partition when the partition fields lead the order, or when the
+            // group is one partition of the current spec written under it; then one file is open at a time.
+            bool clustered = prefixed
+                || (group.OutputSpecId == _metadata.DefaultSpecId && group.Tasks.All(t => t.SpecId == _metadata.DefaultSpecId));
+            int maxOpenFiles = clustered ? 1 : IcebergDataFileWriter.DefaultMaxOpenFiles;
+            var keys = new Writing.SortKeys(_readSchema, order);
+
+            IcebergDataFileWriter NewWriter() => new(
+                _metadata, _owner._resolver, maxOpenFiles, _lineage, group.OutputSpecId, group.MaxOutputFileSize,
+                _sortOrderId);
+
+            var files = new List<DataFile>();
+            IcebergDataFileWriter? writer = null;
+            var sorter = new Writing.ExternalSorter(keys, _owner._sortBufferBytes, _owner._spillDirectory ?? Path.GetTempPath());
+            try
+            {
+                foreach (var task in group.Tasks)
+                {
+                    await foreach (var batch in _reader.ReadAsync(task, _readSchema, ct).ConfigureAwait(false))
+                        await sorter.AddAsync(batch, ct).ConfigureAwait(false);
+                }
+
+                long expected = Math.Max(1, group.ExpectedOutputFiles);
+                long perFile = (sorter.RowCount + expected - 1) / expected;
+                writer = NewWriter();
+                long inFile = 0;
+                Writing.KeyBlock? cutKeys = null;
+                int cutRow = 0;
+                await foreach (var rows in sorter.SortedAsync(ct).ConfigureAwait(false))
+                {
+                    int offset = rows.Offset, end = rows.Offset + rows.Length;
+                    while (offset < end)
+                    {
+                        if (cutKeys is not null)
+                        {
+                            int equal = offset;
+                            while (equal < end && keys.Compare(cutKeys, cutRow, rows.Keys, equal) == 0)
+                                equal++;
+                            if (equal > offset)
+                            {
+                                await WriteRowsAsync(writer, rows.Batch, offset, equal - offset, ct).ConfigureAwait(false);
+                                offset = equal;
+                                continue;
+                            }
+
+                            files.AddRange(await writer.CompleteAsync(ct).ConfigureAwait(false));
+                            await writer.DisposeAsync().ConfigureAwait(false);
+                            writer = NewWriter();
+                            inFile = 0;
+                            cutKeys = null;
+                        }
+
+                        int take = (int)Math.Min(end - offset, perFile - inFile);
+                        await WriteRowsAsync(writer, rows.Batch, offset, take, ct).ConfigureAwait(false);
+                        offset += take;
+                        inFile += take;
+                        if (inFile >= perFile)
+                        {
+                            cutKeys = rows.Keys;
+                            cutRow = offset - 1;
+                        }
+                    }
+                }
+
+                files.AddRange(await writer.CompleteAsync(ct).ConfigureAwait(false));
+                return files;
+            }
+            catch
+            {
+                await DeleteAsync(files.Concat(writer?.WrittenFiles ?? []).ToList()).ConfigureAwait(false);
+                throw;
+            }
+            finally
+            {
+                if (writer is not null)
+                    await writer.DisposeAsync().ConfigureAwait(false);
+                await sorter.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Writes <paramref name="count"/> rows of <paramref name="batch"/> from <paramref name="offset"/>.</summary>
+        private static ValueTask WriteRowsAsync(
+            IcebergDataFileWriter writer, Apache.Arrow.RecordBatch batch, int offset, int count, CancellationToken ct)
+        {
+            if (offset == 0 && count == batch.Length)
+                return writer.WriteAsync(batch, ct);
+            // Slices share the batch's buffers; they are not disposed, the batch is.
+            var columns = new Apache.Arrow.IArrowArray[batch.ColumnCount];
+            for (int c = 0; c < columns.Length; c++)
+                columns[c] = Apache.Arrow.ArrowArrayFactory.BuildArray(batch.Column(c).Data.Slice(offset, count));
+            return writer.WriteAsync(new Apache.Arrow.RecordBatch(batch.Schema, columns, count), ct);
         }
 
         /// <summary>

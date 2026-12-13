@@ -68,6 +68,7 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
 
     private static readonly Lazy<List<JsonElement>> PlanVectors = new(() => Load("plan-vectors.json"));
     private static readonly Lazy<List<JsonElement>> CommitVectors = new(() => Load("commit-vectors.json"));
+    private static readonly Lazy<List<JsonElement>> SortOrderVectors = new(() => Load("sort-order-vectors.json"));
 
     private static TheoryData<int, string> Names(List<JsonElement> vectors)
     {
@@ -85,7 +86,8 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
     public void TheVectorsCoverEveryScenario()
     {
         // Regenerate with RewriteDataFilesOracle.java if these change.
-        Assert.Equal(74, PlanVectors.Value.Count);
+        Assert.Equal(94, PlanVectors.Value.Count);
+        Assert.Equal(31, SortOrderVectors.Value.Count);
         Assert.Equal(21, CommitVectors.Value.Count);
         // Java's scan task length is the file's size, which EW plans with.
         Assert.All(PlanVectors.Value.Where(v => v.GetProperty("error").ValueKind == JsonValueKind.Null),
@@ -235,6 +237,78 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
         }
     }
 
+    public static TheoryData<int, string> SortOrderScenarios()
+    {
+        var data = new TheoryData<int, string>();
+        for (int i = 0; i < SortOrderVectors.Value.Count; i++)
+        {
+            var v = SortOrderVectors.Value[i];
+            data.Add(i, $"{v.GetProperty("kind").GetString()} {v.GetProperty("scenario").GetString()}");
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// <c>sort-order-vectors.json</c>: Java's <c>SortOrderUtil.buildSortOrder</c> (the partition fields a sorted
+    /// rewrite puts first) and <c>findTableSortOrder</c> (the sort order id its files record).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SortOrderScenarios))]
+    public void SortOrdersAsJavaDoes(int index, string scenario)
+    {
+        _ = scenario;
+        var v = SortOrderVectors.Value[index];
+        if (v.GetProperty("kind").GetString() == "build")
+        {
+            var spec = new PartitionSpec(0, v.GetProperty("spec").EnumerateArray()
+                .Select((f, i) =>
+                {
+                    var (transform, source) = Term(f.GetString()!);
+                    return new PartitionField(source, 1000 + i, $"f{i}", transform);
+                }).ToList());
+            var built = SortOrderUtil.BuildSortOrder(spec, Fields(v.GetProperty("order")));
+            Assert.Equal(v.GetProperty("result").EnumerateArray().Select(f => f.GetString()!), built.Select(ShowField));
+            return;
+        }
+
+        var orders = v.GetProperty("tableOrders").EnumerateArray()
+            .Select(o => new SortOrder(o.GetProperty("id").GetInt32(), Fields(o.GetProperty("fields")))).ToList();
+        Assert.Equal(v.GetProperty("orderId").GetInt32(),
+            SortOrderUtil.FindTableSortOrder(orders, Fields(v.GetProperty("requested"))).OrderId);
+    }
+
+    /// <summary>"bucket[16](1)": a transform and its source.</summary>
+    private static (Transform Transform, int Source) Term(string term)
+    {
+        int open = term.LastIndexOf('(');
+        return (EngineeredWood.Iceberg.Serialization.TransformConverter.Parse(term[..open]),
+            int.Parse(term[(open + 1)..^1], CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>Java's sort fields, each "transform(source) ASC NULLS FIRST".</summary>
+    private static List<SortField> Fields(JsonElement fields) => fields.EnumerateArray().Select(f =>
+    {
+        var parts = f.GetString()!.Split(' ');
+        var (transform, source) = Term(parts[0]);
+        return new SortField(source, transform, parts[1] == "ASC" ? SortDirection.Asc : SortDirection.Desc,
+            parts[3] == "FIRST" ? NullOrder.NullsFirst : NullOrder.NullsLast);
+    }).ToList();
+
+    private static string ShowField(SortField f) =>
+        $"{EngineeredWood.Iceberg.Serialization.TransformConverter.Format(f.Transform)}({f.SourceId}) " +
+        $"{(f.Direction == SortDirection.Asc ? "ASC" : "DESC")} NULLS {(f.NullOrder == NullOrder.NullsFirst ? "FIRST" : "LAST")}";
+
+    [Fact]
+    public async Task CompressionFactorIsRefusedForBinPack()
+    {
+        // Java's action refuses an option that neither it nor the bin-pack rewriter takes.
+        await CreateAsync(2, partitioned: false);
+        await ApplyAsync(2, JsonDocument.Parse("""{"op": "append", "items": ["a:0:100:10"]}""").RootElement);
+        var e = await Assert.ThrowsAsync<ArgumentException>(
+            () => new RewriteDataFiles(_resolver).CompressionFactor(2).PlanAsync(_catalog, _id));
+        Assert.Equal("Cannot use options [compression-factor], they are not supported by the action or the rewriter BIN-PACK", e.Message);
+    }
+
     // ── Replay ──
 
     private async Task CreateAsync(int version, bool partitioned)
@@ -366,6 +440,11 @@ public sealed class RewriteDataFilesOracleTests : IDisposable
             case "delete-ratio-threshold": rewrite.DeleteRatioThreshold(double.Parse(value, CultureInfo.InvariantCulture)); break;
             case "max-files-to-rewrite": rewrite.MaxFilesToRewrite(Int()); break;
             case "output-spec-id": rewrite.OutputSpecId(Int()); break;
+            // Java's sort planner, SparkShufflingDataRewritePlanner: any order will do, as it plans as bin-pack does.
+            case "strategy" when value == "sort":
+                rewrite.Sort(new SortOrder(1, [new SortField(1, Transform.Identity, SortDirection.Asc, NullOrder.NullsFirst)]));
+                break;
+            case "compression-factor": rewrite.CompressionFactor(double.Parse(value, CultureInfo.InvariantCulture)); break;
             case "rewrite-job-order":
                 rewrite.JobOrder(value switch
                 {

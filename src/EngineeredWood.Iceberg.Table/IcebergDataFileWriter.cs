@@ -46,7 +46,7 @@ namespace EngineeredWood.Iceberg.Data;
 /// (512 MiB). The Parquet writer takes <c>write.parquet.compression-codec</c> (zstd) and
 /// <c>-level</c>, <c>write.parquet.row-group-size-bytes</c> (128 MiB), <c>write.parquet.page-size-bytes</c> (1 MiB) and
 /// <c>write.parquet.dict-size-bytes</c> (2 MiB). Rows are written in the order given: they are not sorted, and no file
-/// records a sort order.</para>
+/// records a sort order (a sorted compaction, <c>RewriteDataFiles.Sort</c>, sorts the rows itself).</para>
 /// <para><b>Metrics.</b> Each file's column sizes, value, null and NaN counts and lower and upper bounds follow
 /// <c>write.metadata.metrics.default</c> (<c>truncate(16)</c>), <c>write.metadata.metrics.column.&lt;name&gt;</c> and
 /// <c>write.metadata.metrics.max-inferred-column-defaults</c>, as Iceberg Java's <c>ParquetMetrics</c> computes them. A
@@ -82,6 +82,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     private readonly Dictionary<PartitionData, PartitionFiles> _open = new();
     private readonly List<DataFile> _files = new();
     private readonly int _maxOpenFiles;
+    private readonly int? _sortOrderId;
     private int _fileCount;
     private long _clock;
     private Exception? _fault;
@@ -113,12 +114,14 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     /// <summary>
     /// A writer under partition spec <paramref name="specId"/> (the default spec when null) that closes a file once it
     /// reaches <paramref name="targetFileSize"/> (<c>write.target-file-size-bytes</c> when null): a compaction's output, as
-    /// Iceberg Java's rewrite runners pass <c>output-spec-id</c> and the group's maximum output file size.
+    /// Iceberg Java's rewrite runners pass <c>output-spec-id</c> and the group's maximum output file size. Each file
+    /// records <paramref name="sortOrderId"/>, when given, as a sorted rewrite's <c>output-sort-order-id</c>.
     /// </summary>
     internal IcebergDataFileWriter(
         TableMetadata metadata, StorageResolver resolver, int maxOpenFiles, bool rowLineage, int? specId,
-        long? targetFileSize)
+        long? targetFileSize, int? sortOrderId = null)
     {
+        _sortOrderId = sortOrderId;
         _metadata = metadata ?? throw new ArgumentNullException(nameof(metadata));
         if (resolver is null)
             throw new ArgumentNullException(nameof(resolver));
@@ -315,6 +318,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             LowerBounds = metrics.LowerBounds,
             UpperBounds = metrics.UpperBounds,
             SplitOffsets = metrics.SplitOffsets,
+            SortOrderId = _sortOrderId,
         };
     }
 

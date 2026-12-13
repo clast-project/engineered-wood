@@ -55,6 +55,25 @@ internal static class IcebergSpark
     public static JsonElement Create(string warehouse, string scenario) =>
         Driver.Invoke("create", new { warehouse, scenario });
 
+    /// <summary>Builds <paramref name="table"/> as <paramref name="scenario"/> builds its target, by the same
+    /// statements, and returns what Spark reads of it: a twin of the target.</summary>
+    public static JsonElement Build(string warehouse, string scenario, string table) =>
+        Driver.Invoke("build", new { warehouse, scenario, table });
+
+    /// <summary>Each live data file of <paramref name="table"/> (<c>files</c>: path, sort_order_id, record count,
+    /// spec), and its rows with <paramref name="columns"/>, <c>_file</c> and <c>_pos</c>, by file and position
+    /// (<c>rows</c>).</summary>
+    public static JsonElement FilesInOrder(string warehouse, string table, IReadOnlyList<string> columns) =>
+        Driver.Invoke("files_in_order", new { warehouse, table, columns });
+
+    /// <summary>Spark's own compaction of <paramref name="table"/> (<c>CALL system.rewrite_data_files</c>) with
+    /// <paramref name="strategy"/> and <paramref name="options"/>: its counts under <c>result</c>, and
+    /// <see cref="FilesInOrder"/> afterwards.</summary>
+    public static JsonElement RewriteDataFiles(
+        string warehouse, string table, string strategy, IReadOnlyDictionary<string, string> options,
+        IReadOnlyList<string> columns) =>
+        Driver.Invoke("rewrite_data_files", new { warehouse, table, strategy, options, columns });
+
     /// <summary>What Spark reads of the target table now.</summary>
     public static JsonElement Describe(string warehouse, string scenario) =>
         Driver.Invoke("describe", new { warehouse, scenario });
