@@ -1113,9 +1113,10 @@ manifest EW rewrote. Remaining gaps:
       message, not Java's `Missing required files to delete`.
     - **How a sort runs.** Spark range-partitions a group's rows into as many partitions as files it expects and sorts
       each. EW sorts the group (in memory up to `SortBufferBytes`, 256 MiB by default, past that by spilling sorted
-      runs to `SpillDirectory` and merging them) and cuts the sorted rows into the expected files in equal numbers of
-      rows. A cut waits for the end of a run of equal keys, as range partitioning never splits a key. Ties keep the
-      order rows were read in.
+      runs to `SpillDirectory` and merging them, at most 64 runs at a time) and cuts the sorted rows where Spark's
+      `RangePartitioner` puts its bounds when it samples every row: file `i` ends at the run of equal keys holding
+      row `ceil(i * rows / files)`, or the next key past the last cut. Spark samples a large group, so its cuts there
+      fall near these but not on them. Ties keep the order rows were read in.
     - **The sort's value order** is Spark's: strings by their UTF-8 bytes, `binary`, `fixed` and `uuid` by their bytes
       unsigned, floating point as Java's `Double.compare` (`-0` before `0`, NaN last). Java's core comparators order a
       UUID by its signed halves; Spark sorts its text.
