@@ -257,6 +257,51 @@ public sealed class ZOrderTests : IDisposable
         Assert.Contains("max-output-size or var-length-contribution", e.Message);
     }
 
+    /// <summary>
+    /// One batch whose z-values alone are 40 times the buffer is added a slice at a time, each spilled as it fills the
+    /// buffer, so no spill computes keys for much more than the buffer holds; the rows still come out in z-value order,
+    /// ties in the order added.
+    /// </summary>
+    [Fact]
+    public async Task ABatchLargerThanTheBuffer_IsSpilledInSlices_OfAboutTheBuffer()
+    {
+        const int rows = 10_000;
+        const long buffer = 1 << 20;
+        var keys = new SortKeys(ThreeColumns, [], new ZValue(ThreeColumns, ThreeColumns.Fields, 4096, int.MaxValue));
+        var random = new Random(1168);
+        var data = Enumerable.Range(0, rows)
+            .Select(n => ((long)random.Next(-50, 50), (double)random.Next(-5, 5), $"s{random.Next(0, 20)}")).ToArray();
+
+        byte[][] z;
+        using (var whole = Batch(data))
+            z = Reference(whole, [IcebergType.Long, IcebergType.Double, IcebergType.String], 4096, int.MaxValue);
+        var expected = Enumerable.Range(0, rows)
+            .OrderBy(i => z[i], Comparer<byte[]>.Create((x, y) => x.AsSpan().SequenceCompareTo(y)))
+            .Select(i => data[i]).ToList();
+
+        var actual = new List<(long, double, string)>();
+        int runs;
+        await using (var sorter = new ExternalSorter(keys, buffer, _spill))
+        {
+            await sorter.AddAsync(Batch(data), CancellationToken.None);
+            runs = sorter.RunCount;
+            await foreach (var sorted in sorter.SortedAsync(CancellationToken.None))
+            {
+                var ids = (Int64Array)sorted.Batch.Column(0);
+                var ds = (DoubleArray)sorted.Batch.Column(1);
+                var ss = (StringArray)sorted.Batch.Column(2);
+                for (int r = sorted.Offset; r < sorted.Offset + sorted.Length; r++)
+                    actual.Add((ids.GetValue(r)!.Value, ds.GetValue(r)!.Value, ss.GetString(r)));
+            }
+        }
+
+        // 4,112 bytes of z-value a row and a few of Arrow: about 255 rows fill the buffer.
+        long rowBytes = 8 + 8 + 4096;
+        Assert.InRange(runs, rows * rowBytes / buffer - 2, rows * rowBytes / buffer + 2);
+        Assert.Equal(expected, actual);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_spill).SelectMany(d => Directory.EnumerateFiles(d)));
+    }
+
     private static RecordBatch Batch(IEnumerable<(long I, double D, string S)> rows)
     {
         var i = new Int64Array.Builder();
