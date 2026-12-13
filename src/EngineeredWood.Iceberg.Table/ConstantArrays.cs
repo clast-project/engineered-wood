@@ -33,42 +33,134 @@ internal static class ConstantArrays
                     SetAll(bits, length);
                 return Fixed(arrowType, length, bits);
             }
+            case StringType:
+                return Variable(arrowType, length, System.Text.Encoding.UTF8.GetBytes((string)value));
+            case BinaryType or GeometryType or GeographyType:
+                return Variable(arrowType, length, (byte[])value);
+            default:
+            {
+                // Encoded once, before any row: a value that does not fit is refused even for no rows.
+                var one = new byte[Width(type)];
+                Write(type, value, one);
+                return Repeat(arrowType, length, one.Length, span => one.CopyTo(span));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A column of <paramref name="values"/>, each a value of <paramref name="type"/> in its Iceberg physical form (as
+    /// <see cref="Manifest.PartitionData"/> holds it) or null: built in one pass, not a constant array per row.
+    /// </summary>
+    public static ArrayData Values(IcebergType type, IReadOnlyList<object?> values)
+    {
+        var arrowType = IcebergArrowSchema.ToArrowType(type);
+        int length = values.Count;
+        var validity = new byte[(length + 7) / 8];
+        int nulls = 0;
+        for (int i = 0; i < length; i++)
+        {
+            if (values[i] is null)
+                nulls++;
+            else
+                validity[i >> 3] |= (byte)(1 << (i & 7));
+        }
+        var validityBuffer = nulls == 0 ? ArrowBuffer.Empty : new ArrowBuffer(validity);
+
+        switch (type)
+        {
+            case BooleanType:
+            {
+                var bits = new byte[(length + 7) / 8];
+                for (int i = 0; i < length; i++)
+                {
+                    if (values[i] is true)
+                        bits[i >> 3] |= (byte)(1 << (i & 7));
+                }
+                return new ArrayData(arrowType, length, nulls, 0, [validityBuffer, new ArrowBuffer(bits)]);
+            }
+            case StringType or BinaryType or GeometryType or GeographyType:
+            {
+                var offsets = new byte[checked((length + 1) * 4)];
+                var encoded = new byte[length][];
+                int total = 0;
+                for (int i = 0; i < length; i++)
+                {
+                    encoded[i] = values[i] switch
+                    {
+                        null => [],
+                        string text => System.Text.Encoding.UTF8.GetBytes(text),
+                        var bytes => (byte[])bytes,
+                    };
+                    total = checked(total + encoded[i].Length);
+                    BinaryPrimitives.WriteInt32LittleEndian(offsets.AsSpan((i + 1) * 4), total);
+                }
+                var data = new byte[total];
+                for (int i = 0, at = 0; i < length; at += encoded[i].Length, i++)
+                    encoded[i].CopyTo(data, at);
+                return new ArrayData(arrowType, length, nulls, 0,
+                    [validityBuffer, new ArrowBuffer(offsets), new ArrowBuffer(data)]);
+            }
+            default:
+            {
+                int width = Width(type);
+                var data = new byte[checked(length * width)];
+                for (int i = 0; i < length; i++)
+                {
+                    if (values[i] is { } value)
+                        Write(type, value, data.AsSpan(i * width, width));
+                }
+                return new ArrayData(arrowType, length, nulls, 0, [validityBuffer, new ArrowBuffer(data)]);
+            }
+        }
+    }
+
+    /// <summary>The bytes a value of fixed-width <paramref name="type"/> takes in its Arrow column.</summary>
+    private static int Width(IcebergType type) => type switch
+    {
+        IntegerType or DateType or FloatType => 4,
+        LongType or TimeType or TimestampType or TimestamptzType or TimestampNsType or TimestamptzNsType or DoubleType => 8,
+        DecimalType or UuidType => 16,
+        FixedType f => f.Length,
+        _ => throw new NotSupportedException($"A constant {type} column is not supported."),
+    };
+
+    /// <summary>Writes <paramref name="value"/>, of fixed-width <paramref name="type"/>, as its Arrow column holds it.</summary>
+    private static void Write(IcebergType type, object value, Span<byte> span)
+    {
+        switch (type)
+        {
             case IntegerType or DateType:
-                return Repeat(arrowType, length, 4, span => BinaryPrimitives.WriteInt32LittleEndian(span, (int)value));
+                BinaryPrimitives.WriteInt32LittleEndian(span, (int)value);
+                break;
             case LongType or TimeType or TimestampType or TimestamptzType or TimestampNsType or TimestamptzNsType:
-                return Repeat(arrowType, length, 8, span => BinaryPrimitives.WriteInt64LittleEndian(span, (long)value));
+                BinaryPrimitives.WriteInt64LittleEndian(span, (long)value);
+                break;
             case FloatType:
-                return Repeat(arrowType, length, 4, span => BinaryPrimitives.WriteInt32LittleEndian(span, SingleToInt32Bits((float)value)));
+                BinaryPrimitives.WriteInt32LittleEndian(span, SingleToInt32Bits((float)value));
+                break;
             case DoubleType:
-                return Repeat(arrowType, length, 8, span => BinaryPrimitives.WriteInt64LittleEndian(span, BitConverter.DoubleToInt64Bits((double)value)));
+                BinaryPrimitives.WriteInt64LittleEndian(span, BitConverter.DoubleToInt64Bits((double)value));
+                break;
             case DecimalType:
             {
                 byte[] unscaled = ((BigInteger)value).ToByteArray(); // little-endian two's complement
                 if (unscaled.Length > 16)
                     throw new InvalidDataException($"Decimal value {value} does not fit {type}.");
-                byte fill = (unscaled[unscaled.Length - 1] & 0x80) != 0 ? (byte)0xFF : (byte)0;
-                return Repeat(arrowType, length, 16, span =>
-                {
-                    span.Fill(fill);
-                    unscaled.CopyTo(span);
-                });
+                span.Fill((unscaled[unscaled.Length - 1] & 0x80) != 0 ? (byte)0xFF : (byte)0);
+                unscaled.CopyTo(span);
+                break;
             }
             case UuidType:
-            {
-                byte[] bytes = SingleValueBinary.UuidBytes((Guid)value);
-                return Repeat(arrowType, length, 16, span => bytes.CopyTo(span));
-            }
+                SingleValueBinary.UuidBytes((Guid)value).CopyTo(span);
+                break;
             case FixedType f:
             {
                 byte[] bytes = (byte[])value;
                 if (bytes.Length != f.Length)
                     throw new InvalidDataException($"A {type} value holds {bytes.Length} bytes.");
-                return Repeat(arrowType, length, f.Length, span => bytes.CopyTo(span));
+                bytes.CopyTo(span);
+                break;
             }
-            case StringType:
-                return Variable(arrowType, length, System.Text.Encoding.UTF8.GetBytes((string)value));
-            case BinaryType or GeometryType or GeographyType:
-                return Variable(arrowType, length, (byte[])value);
             default:
                 throw new NotSupportedException($"A constant {type} column is not supported.");
         }

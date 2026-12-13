@@ -75,6 +75,15 @@ internal static class IcebergSpark
         IReadOnlyList<string> columns, string? sortOrder = null) =>
         Driver.Invoke("rewrite_data_files", new { warehouse, table, strategy, options, columns, sort_order = sortOrder });
 
+    /// <summary>Partition statistics (#1170): runs <paramref name="statements"/> against <paramref name="table"/>
+    /// (<c>{t}</c> stands for its name), then, when <paramref name="compute"/>, Spark's
+    /// <c>CALL system.compute_partition_stats</c>. Returns main's <c>snapshot_id</c>, the registered <c>files</c>, and
+    /// under <c>reads</c> the rows of each snapshot in <paramref name="read"/> as Iceberg's
+    /// <c>PartitionStatisticsScan</c> reads them (<c>_partition_stats_rows</c> in the driver).</summary>
+    public static JsonElement PartitionStats(
+        string warehouse, string table, IReadOnlyList<string> statements, bool compute, IEnumerable<long> read) =>
+        Driver.Invoke("partition_stats", new { warehouse, table, statements, compute, read = read.ToArray() });
+
     /// <summary>What Spark reads of the target table now.</summary>
     public static JsonElement Describe(string warehouse, string scenario) =>
         Driver.Invoke("describe", new { warehouse, scenario });

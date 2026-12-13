@@ -45,6 +45,36 @@ public sealed class IcebergTable
     public Task<Table> LoadAsync(CancellationToken cancellationToken = default) =>
         Catalog.LoadTableAsync(Identifier, cancellationToken);
 
+    /// <summary>
+    /// Computes, writes and registers the partition statistics of the current snapshot, or of
+    /// <paramref name="snapshotId"/> (see <see cref="ComputePartitionStatistics"/>).
+    /// </summary>
+    /// <param name="snapshotId">The snapshot; the current one when null.</param>
+    /// <param name="fullCompute">Compute from all the snapshot's manifests, never from an ancestor's file.</param>
+    /// <param name="retry">Retry limits for the registration; by default, the table's <c>commit.retry.*</c> properties.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public Task<ComputePartitionStatisticsResult> ComputePartitionStatisticsAsync(
+        long? snapshotId = null, bool fullCompute = false, CommitRetryOptions? retry = null,
+        CancellationToken cancellationToken = default)
+    {
+        var action = new ComputePartitionStatistics(_resolver).FullCompute(fullCompute);
+        if (snapshotId is { } id)
+            action.Snapshot(id);
+        return action.ExecuteAsync(Catalog, Identifier, retry, cancellationToken);
+    }
+
+    /// <summary>
+    /// The partition statistics registered for the current snapshot, or for <paramref name="snapshotId"/>: none when
+    /// it has no file (see <see cref="PartitionStatisticsFiles"/>).
+    /// </summary>
+    public async Task<IReadOnlyList<PartitionStatistics>> ReadPartitionStatisticsAsync(
+        long? snapshotId = null, CancellationToken cancellationToken = default)
+    {
+        var table = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        return await PartitionStatisticsFiles.ReadAsync(table.Metadata, _resolver, snapshotId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>Appends <paramref name="batches"/>' rows as one new <c>append</c> snapshot.</summary>
     /// <param name="batches">The rows, as batches of the table's schema (see <see cref="IcebergDataFileWriter"/>).</param>
     /// <param name="branch">The branch to commit to; <c>main</c> when null. A branch that does not exist is created

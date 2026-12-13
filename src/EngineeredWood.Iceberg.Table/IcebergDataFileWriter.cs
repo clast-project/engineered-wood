@@ -351,7 +351,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     /// The Parquet writer's options under the table's <c>write.parquet.*</c> properties, or for delete files its
     /// <c>write.delete.parquet.*</c> ones first. An invalid value is reported under the property it came from.
     /// </summary>
-    private static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties, bool deletes = false)
+    internal static ParquetWriteOptions ParquetOptions(IReadOnlyDictionary<string, string> properties, bool deletes = false)
     {
         string codecName = Lookup(properties, "compression-codec", deletes, out string codecKey) ?? "zstd";
         var codec = codecName.ToLowerInvariant() switch
