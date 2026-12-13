@@ -27,6 +27,7 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 internal sealed class SortKeys
 {
     private readonly Field[] _fields;
+    private readonly ZValue? _zValue;
 
     /// <summary>The fields of <paramref name="order"/>, resolved against <paramref name="schema"/>.</summary>
     /// <exception cref="NotSupportedException">A field's transform is unknown (Java's <c>Unknown transform %s is not
@@ -34,7 +35,18 @@ internal sealed class SortKeys
     /// <exception cref="ArgumentException">A field's source is not a primitive column outside lists and maps, or does
     /// not take its transform.</exception>
     public SortKeys(Schema schema, IReadOnlyList<SortField> order)
+        : this(schema, order, zValue: null)
     {
+    }
+
+    /// <summary>
+    /// The fields of <paramref name="order"/>, then, when <paramref name="zValue"/> is given, the rows' z-value,
+    /// ascending: Java's z-order sort, whose order is the output spec's partition fields (when they are prepended) and
+    /// then the z-value column.
+    /// </summary>
+    public SortKeys(Schema schema, IReadOnlyList<SortField> order, ZValue? zValue)
+    {
+        _zValue = zValue;
         var fields = new List<Field>(order.Count);
         foreach (var field in order)
         {
@@ -59,14 +71,20 @@ internal sealed class SortKeys
     }
 
     /// <summary>Whether there is anything to sort by.</summary>
-    public bool IsEmpty => _fields.Length == 0;
+    public bool IsEmpty => _fields.Length == 0 && _zValue is null;
+
+    /// <summary>The bytes each row's keys take whatever its values: the z-value's width, which a sort's buffer counts.
+    /// Other keys are not counted.</summary>
+    public int FixedKeyBytesPerRow => _zValue?.Width ?? 0;
 
     /// <summary>The keys of each row of <paramref name="batch"/>, a batch of the table's rows in its Arrow form.</summary>
     public KeyBlock Of(RecordBatch batch)
     {
-        var columns = new KeyColumn[_fields.Length];
+        var columns = new KeyColumn[_fields.Length + (_zValue is null ? 0 : 1)];
         for (int f = 0; f < _fields.Length; f++)
             columns[f] = _fields[f].Keys(batch);
+        if (_zValue is not null)
+            columns[_fields.Length] = _zValue.Keys(batch);
         return new KeyBlock(columns, batch.Length);
     }
 
@@ -94,7 +112,8 @@ internal sealed class SortKeys
                 return _fields[f].Descending ? -c : c;
         }
 
-        return 0;
+        // The z-value is never null, and sorts ascending.
+        return _zValue is null ? 0 : a.Columns[_fields.Length].CompareTo(i, b.Columns[_fields.Length], j);
     }
 
     /// <summary>A sort field resolved against the schema.</summary>
@@ -263,6 +282,83 @@ internal sealed class SortKeys
     }
 }
 
+/// <summary>
+/// The z-value of a table's rows: Java's <c>ICEZVALUE</c>, the interleaved ordered bytes of its columns
+/// (<see cref="ZOrder"/>), compared as unsigned bytes, as Spark compares binary.
+/// </summary>
+internal sealed class ZValue
+{
+    private readonly int[][] _paths;
+    private readonly IcebergType[] _types;
+    private readonly int[] _contributions;
+    private readonly int[] _stored;
+
+    /// <summary>About the most bytes of encoded columns a batch is interleaved from at once; a batch is encoded in
+    /// chunks of rows that fit.</summary>
+    internal const int ScratchBytes = 1 << 20;
+
+    /// <summary>The z-value of <paramref name="columns"/>, top-level primitive columns of <paramref name="schema"/>
+    /// that <see cref="ZOrder.Supports"/>, in order.</summary>
+    public ZValue(Schema schema, IReadOnlyList<NestedField> columns, int varLengthContribution, int maxOutputSize)
+    {
+        _paths = new int[columns.Count][];
+        _types = new IcebergType[columns.Count];
+        for (int c = 0; c < columns.Count; c++)
+        {
+            var (path, type) = SourceColumns.Find(schema, columns[c].Id)
+                ?? throw new ArgumentException($"Z-order column {columns[c].Id} is not a primitive column of the schema.");
+            _paths[c] = path;
+            _types[c] = type;
+        }
+
+        (_contributions, Width) = ZOrder.Widths(_types, varLengthContribution, maxOutputSize);
+        // A z-value of Width bytes reads no column past its first Width bytes: interleaving reads a column's byte j
+        // only once j whole bytes of it are already in the z-value. So a column stores no more than Width bytes,
+        // whatever its contribution, and max-output-size bounds every buffer.
+        _stored = _contributions.Select(c => Math.Min(c, Width)).ToArray();
+    }
+
+    /// <summary>The bytes of each row's z-value.</summary>
+    public int Width { get; }
+
+    public KeyColumn Keys(RecordBatch batch)
+    {
+        int length = batch.Length;
+        long total = (long)length * Width;
+        if (total > int.MaxValue)
+            throw new InvalidOperationException(
+                $"The z-values of a batch of {length} rows, {Width} bytes each, do not fit in one array; lower " +
+                "max-output-size or var-length-contribution.");
+        var data = new byte[total];
+        if (length == 0)
+            return new FixedBytesKeys(data, Width);
+
+        var leaves = new IArrowArray[_types.Length];
+        for (int c = 0; c < _types.Length; c++)
+        {
+            var path = SourceColumns.Arrays(batch, _paths[c]);
+            leaves[c] = path[path.Length - 1];
+        }
+
+        // Encode a chunk of rows at a time, so the encoded columns stay near ScratchBytes however wide they are.
+        long rowBytes = _stored.Sum(s => (long)s);
+        int chunk = (int)Math.Max(1, Math.Min(length, ScratchBytes / rowBytes));
+        var encoded = new byte[_types.Length][];
+        for (int c = 0; c < _types.Length; c++)
+            encoded[c] = new byte[chunk * _stored[c]];
+        for (int start = 0; start < length; start += chunk)
+        {
+            int count = Math.Min(chunk, length - start);
+            for (int c = 0; c < _types.Length; c++)
+                ZOrder.Encode(leaves[c], _types[c], _contributions[c], _stored[c], start, count, encoded[c]);
+            for (int r = 0; r < count; r++)
+                ZOrder.Interleave(encoded, _stored, r, data.AsSpan((start + r) * Width, Width));
+        }
+
+        return new FixedBytesKeys(data, Width);
+    }
+}
+
 /// <summary>The sort keys of a batch's rows, one column per sort field.</summary>
 internal sealed class KeyBlock(KeyColumn[] columns, int length)
 {
@@ -358,4 +454,14 @@ internal sealed class BytesKeys(byte[] data, int[] offsets, bool[]? nulls) : Key
 
     public override int CompareTo(int row, KeyColumn other, int otherRow) =>
         Math.Sign(Value(row).SequenceCompareTo(((BytesKeys)other).Value(otherRow)));
+}
+
+/// <summary>Keys of one width, never null, compared as unsigned bytes, held in one buffer.</summary>
+internal sealed class FixedBytesKeys(byte[] data, int width) : KeyColumn(null)
+{
+    /// <summary>A row's key.</summary>
+    public ReadOnlySpan<byte> Value(int row) => data.AsSpan(row * width, width);
+
+    public override int CompareTo(int row, KeyColumn other, int otherRow) =>
+        Math.Sign(Value(row).SequenceCompareTo(((FixedBytesKeys)other).Value(otherRow)));
 }

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Data.Writing;
 using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO.Local;
 
@@ -146,6 +147,97 @@ public sealed partial class IcebergSparkInteropTests
             result.SnapshotIds.Single(), Items(after, "lineage"));
 
         static string Show(List<(long Id, string? S)> rows) => string.Join(",", rows.Select(r => $"{r.Id}:{r.S ?? "null"}"));
+    }
+
+    /// <summary>
+    /// <para>EW z-orders Spark's v3 table by (ts, s, id), a timestamptz, a string and a long, with deletion vectors
+    /// applied (#1163), and Spark z-orders a twin built by the same statements with its own <c>rewrite_data_files</c>
+    /// (strategy sort, sort order <c>zorder(ts, s, id)</c>), both with the same target file size. Spark reads EW's
+    /// table with the same rows and lineage, time-travels to every earlier snapshot, and commits on top.</para>
+    /// <para>The two rewrites write the same files: as many, each holding the same rows in the same order, in ranges
+    /// of the z-value that follow one another, each recording sort order 0 (no table order names Java's z-value
+    /// column).</para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Spark_ReadsTheSameRowsAndLineage_AfterEwZOrdersATable_AsSparksOwnZOrderedRewriteDoes()
+    {
+        const string scenario = "v3_zordered";
+        IcebergSpark.Require();
+        var before = IcebergSpark.Create(_warehouse, scenario).GetProperty("target");
+        Assert.Contains(Items(before, "files"), f => f.GetProperty("content").GetInt32() == 1);
+        IcebergSpark.Build(_warehouse, scenario, "twin");
+        long input = Items(before, "files").Where(f => f.GetProperty("content").GetInt32() == 0)
+            .Sum(f => f.GetProperty("file_size_in_bytes").GetInt64());
+        long target = input / 3 + 1;
+        string[] columns = ["id", "s", "ts"];
+        var spark = IcebergSpark.RewriteDataFiles(_warehouse, "twin", "sort",
+            new Dictionary<string, string>
+            {
+                ["rewrite-all"] = "true",
+                ["target-file-size-bytes"] = target.ToString(CultureInfo.InvariantCulture),
+            },
+            columns, sortOrder: "zorder(ts, s, id)");
+
+        var (catalog, result, after) = await CompactAsync(scenario, before, r => r.ZOrder("ts", "s", "id").TargetFileSizeBytes(target));
+
+        Assert.True(result.RemovedDeleteFilesCount > 0);
+        AssertSameRows(WithoutFile(Items(before, "lineage")), WithoutFile(Items(after, "lineage")));
+        var ew = IcebergSpark.FilesInOrder(_warehouse, "target", columns);
+        var ewFiles = FilesByZValue(ew);
+        var sparkFiles = FilesByZValue(spark);
+        Assert.Equal(3, sparkFiles.Count);
+        Assert.Equal(sparkFiles.Count, ewFiles.Count);
+        Assert.All(Items(ew, "files"), f => Assert.Equal(0, f.GetProperty("sort_order_id").GetInt32()));
+        Assert.All(Items(spark, "files"), f => Assert.Equal(0, f.GetProperty("sort_order_id").GetInt32()));
+        foreach (var files in new[] { ewFiles, sparkFiles })
+        {
+            foreach (var rows in files)
+            {
+                for (int i = 1; i < rows.Count; i++)
+                    Assert.True(rows[i - 1].Z.AsSpan().SequenceCompareTo(rows[i].Z) < 0);
+            }
+            for (int i = 1; i < files.Count; i++)
+                Assert.True(files[i - 1][^1].Z.AsSpan().SequenceCompareTo(files[i][0].Z) < 0);
+        }
+        // Not id order, nor ts order: the z-value interleaves them.
+        var ids = ewFiles.SelectMany(f => f.Select(r => r.Id)).ToList();
+        Assert.NotEqual(ids.OrderBy(i => i), ids);
+        // The same rows in each file, in the same order.
+        Assert.Equal(sparkFiles.Select(Show), ewFiles.Select(Show));
+
+        await AssertSparkCommitsOnTopAsync(scenario, catalog, new TestTableOps(catalog.Resolver),
+            result.SnapshotIds.Single(), Items(after, "lineage"));
+
+        static string Show(List<(long Id, byte[] Z)> rows) => string.Join(",", rows.Select(r => r.Id));
+    }
+
+    /// <summary>Each file's rows (id and z-value over ts, s and id, as Java computes it) in file order, from
+    /// <see cref="IcebergSpark.FilesInOrder"/>, the files in the order of their first rows' z-values.</summary>
+    private static List<List<(long Id, byte[] Z)>> FilesByZValue(JsonElement filesInOrder) =>
+        Items(filesInOrder, "rows")
+            .GroupBy(r => r.GetProperty("_file").GetString())
+            .Select(g => g.OrderBy(r => r.GetProperty("_pos").GetInt64()).Select(r => (r.GetProperty("id").GetInt64(), ZValueOf(r))).ToList())
+            .OrderBy(rows => rows[0].Item2, Comparer<byte[]>.Create((a, b) => a.AsSpan().SequenceCompareTo(b)))
+            .ToList();
+
+    /// <summary>A v3_zordered row's z-value over (ts, s, id): ts as whole seconds (Spark's cast of a timestamp to
+    /// long), floored, and 8 zero bytes when null; s's first 8 UTF-8 bytes; id's ordered bytes.</summary>
+    private static byte[] ZValueOf(JsonElement row)
+    {
+        var ts = new byte[ZOrder.PrimitiveBytes];
+        if (row.TryGetProperty("ts", out var t) && t.ValueKind == JsonValueKind.String)
+        {
+            long micros = (DateTimeOffset.Parse(t.GetString()!, CultureInfo.InvariantCulture).UtcTicks - new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks) / 10;
+            long seconds = micros / 1_000_000 - (micros % 1_000_000 < 0 ? 1 : 0);
+            ZOrder.WholeNumber(seconds, ts, 0);
+        }
+        var s = new byte[ZOrder.DefaultVarLengthContribution];
+        ZOrder.Utf8Prefix(System.Text.Encoding.UTF8.GetBytes(row.GetProperty("s").GetString()!), s);
+        var id = new byte[ZOrder.PrimitiveBytes];
+        ZOrder.WholeNumber(row.GetProperty("id").GetInt64(), id, 0);
+        var z = new byte[ts.Length + s.Length + id.Length];
+        ZOrder.Interleave([ts, s, id], z);
+        return z;
     }
 
     /// <summary>The v3_sorted scenario's order: s descending with nulls last, then id.</summary>

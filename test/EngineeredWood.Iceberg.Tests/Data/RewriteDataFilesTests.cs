@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Data.Writing;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Commits;
@@ -709,11 +710,21 @@ public sealed class RewriteDataFilesTests : IDisposable
 
         var result = await rewrite.ExecuteAsync(_catalog, _id);
 
-        // Spark, sampling every row: bounds where the count reaches the target at a key past the last bound, then
-        // each key in the first partition whose bound it does not exceed.
-        var sorted = Enumerable.Range(1, 24).Select(i => $"v{i}".Substring(0, 2)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var sizes = SparkCutSizes(Enumerable.Range(1, 24).Select(i => $"v{i}".Substring(0, 2)).ToList(), expected);
+        var files = (await FilesAsync(result.Table.Metadata)).OrderBy(f => f.Rows[0].V.Substring(0, 2), StringComparer.Ordinal).ToList();
+        Assert.Equal(sizes, files.Select(f => f.Rows.Count));
+    }
+
+    /// <summary>
+    /// The rows of each file Spark writes when it range-partitions <paramref name="keys"/> into
+    /// <paramref name="expected"/> partitions, sampling every row: bounds where the count reaches the target at a key
+    /// past the last bound, then each key in the first partition whose bound it does not exceed.
+    /// </summary>
+    private static List<int> SparkCutSizes(List<string> keys, int expected)
+    {
+        var sorted = keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
         var bounds = new List<string>();
-        double step = 24.0 / expected, target = step;
+        double step = (double)sorted.Count / expected, target = step;
         for (int i = 0; i < sorted.Count && bounds.Count < expected - 1; i++)
         {
             if (i + 1 >= target && (bounds.Count == 0 || string.CompareOrdinal(sorted[i], bounds[^1]) > 0))
@@ -722,10 +733,8 @@ public sealed class RewriteDataFilesTests : IDisposable
                 target += step;
             }
         }
-        var sizes = sorted.GroupBy(k => bounds.FindIndex(b => string.CompareOrdinal(k, b) <= 0) is int j and >= 0 ? j : bounds.Count)
+        return sorted.GroupBy(k => bounds.FindIndex(b => string.CompareOrdinal(k, b) <= 0) is int j and >= 0 ? j : bounds.Count)
             .OrderBy(g => g.Key).Select(g => g.Count()).ToList();
-        var files = (await FilesAsync(result.Table.Metadata)).OrderBy(f => f.Rows[0].V.Substring(0, 2), StringComparer.Ordinal).ToList();
-        Assert.Equal(sizes, files.Select(f => f.Rows.Count));
     }
 
     /// <summary>
@@ -836,4 +845,238 @@ public sealed class RewriteDataFilesTests : IDisposable
         Assert.All(files, f => Assert.Equal(4, f.Rows.Count));
         AssertSortedAcrossFiles(files, VDescending);
     }
+
+    // ── Z-order ──
+
+    /// <summary>A row's z-value over (id, v), as Java's z-order computes it: id's 8 ordered bytes and
+    /// <paramref name="varLength"/> bytes of v, interleaved.</summary>
+    private static byte[] ZValueOf((long Id, string V, int? P) row, int varLength = ZOrder.DefaultVarLengthContribution)
+    {
+        var id = new byte[ZOrder.PrimitiveBytes];
+        ZOrder.WholeNumber(row.Id, id, 0);
+        var v = new byte[varLength];
+        ZOrder.Utf8Prefix(System.Text.Encoding.UTF8.GetBytes(row.V), v);
+        var z = new byte[id.Length + v.Length];
+        ZOrder.Interleave([id, v], z);
+        return z;
+    }
+
+    private static int ByZValue((long Id, string V, int? P) a, (long Id, string V, int? P) b) =>
+        ZValueOf(a).AsSpan().SequenceCompareTo(ZValueOf(b));
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ZOrder_WritesTheExpectedFiles_InZOrderWithinAndAcross_WithTheSameRowsAndLineage(int formatVersion)
+    {
+        await CreateAsync(formatVersion, files: 12, sortOrder: ByVDescending);
+        var before = await MetadataAsync();
+        var rows = await RowsAsync(before);
+        long input = (await new RewriteDataFiles(Resolver).RewriteAll().ZOrder("id", "v").PlanAsync(_catalog, _id)).Groups.Single().InputFilesSizeInBytes;
+        var rewrite = new RewriteDataFiles(Resolver).RewriteAll().ZOrder("id", "v").TargetFileSizeBytes(input / 3 + 1);
+        Assert.Equal(3, (await rewrite.PlanAsync(_catalog, _id)).Groups.Single().ExpectedOutputFiles);
+
+        var result = await rewrite.ExecuteAsync(_catalog, _id);
+
+        var after = result.Table.Metadata;
+        Assert.Equal(12, result.RewrittenDataFilesCount);
+        Assert.Equal(3, result.AddedDataFilesCount);
+        Assert.Equal("replace", after.Snapshots.Single(s => s.SnapshotId == after.CurrentSnapshotId).Summary!["operation"]);
+        // The same rows, and in v3 the same _row_id and _last_updated_sequence_number.
+        Assert.Equal(rows, await RowsAsync(after));
+        var files = await FilesAsync(after);
+        Assert.Equal(3, files.Count);
+        Assert.All(files, f => Assert.Equal(8, f.Rows.Count));
+        AssertSortedAcrossFiles(files, ByZValue);
+        // Not the id order: the z-value interleaves v's bits with id's.
+        Assert.NotEqual(Enumerable.Range(1, 24).Select(i => (long)i),
+            files.OrderBy(f => f.Rows[0], Comparer<(long, string, int?)>.Create(ByZValue)).SelectMany(f => f.Rows.Select(r => r.Id)));
+        // Java's z-order sorts by its z-value column, which no table order names: the files record order 0, though
+        // the table is sorted by another.
+        Assert.All(files, f => Assert.Equal(0, f.File.SortOrderId));
+        Assert.Equal(1, after.DefaultSortOrderId);
+
+        Assert.Equal(rows, await RowsAsync(TimeTravelTo(after, before.CurrentSnapshotId!.Value)));
+    }
+
+    /// <summary>
+    /// Runs of equal z-values that a cut falls in are not split: the cuts are Spark's range partitioning's, as for a
+    /// sort. One column's z-value is its ordered bytes, so z-ordering v by two bytes cuts where sorting by
+    /// truncate(2) does: runs of 11 ("v1", "v10"-"v19") and 6 ("v2", "v20"-"v24") rows, then single rows. Ties keep the
+    /// order the rows were read in.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task ZOrder_RunsOfEqualZValuesThatCrossACut_StayInOneFile(int expected)
+    {
+        await CreateAsync(2, files: 12);
+        var read = await ReadOrderAsync();
+        long input = (await new RewriteDataFiles(Resolver).RewriteAll().PlanAsync(_catalog, _id)).Groups.Single().InputFilesSizeInBytes;
+        var rewrite = new RewriteDataFiles(Resolver).RewriteAll().ZOrder("v").VarLengthContribution(2)
+            .TargetFileSizeBytes(input / expected + 1);
+        Assert.Equal(expected, (await rewrite.PlanAsync(_catalog, _id)).Groups.Single().ExpectedOutputFiles);
+
+        var result = await rewrite.ExecuteAsync(_catalog, _id);
+
+        var files = (await FilesAsync(result.Table.Metadata)).OrderBy(f => f.Rows[0].V.Substring(0, 2), StringComparer.Ordinal).ToList();
+        Assert.Equal(SparkCutSizes(Enumerable.Range(1, 24).Select(i => $"v{i}".Substring(0, 2)).ToList(), expected),
+            files.Select(f => f.Rows.Count));
+        foreach (var (_, fileRows) in files)
+        {
+            // In z-value order, and within a run of one z-value in the order read.
+            Assert.Equal(fileRows.OrderBy(r => r.V.Substring(0, 2), StringComparer.Ordinal).ThenBy(r => read[r.Id]), fileRows);
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ZOrder_ThatSpills_WritesTheSameFiles_AndLeavesNoSpillBehind(int formatVersion)
+    {
+        await CreateAsync(formatVersion, files: 12);
+        var rows = await RowsAsync(await MetadataAsync());
+        long input = (await new RewriteDataFiles(Resolver).RewriteAll().PlanAsync(_catalog, _id)).Groups.Single().InputFilesSizeInBytes;
+        string spill = Path.Combine(_warehouse, "spill");
+        Directory.CreateDirectory(spill);
+
+        var result = await new RewriteDataFiles(Resolver).RewriteAll().ZOrder("id", "v").TargetFileSizeBytes(input / 3 + 1)
+            .SortBufferBytes(1).SpillDirectory(spill).ExecuteAsync(_catalog, _id);
+
+        var after = result.Table.Metadata;
+        Assert.Equal(rows, await RowsAsync(after));
+        var files = await FilesAsync(after);
+        Assert.Equal(3, files.Count);
+        Assert.All(files, f => Assert.Equal(8, f.Rows.Count));
+        AssertSortedAcrossFiles(files, ByZValue);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(spill));
+    }
+
+    [Fact]
+    public async Task ZOrder_OfAPartitionedTable_SkipsTheIdentityColumn_AndOrdersEachPartitionsGroup()
+    {
+        await CreateAsync(3, files: 15, partitions: 3);
+        var rows = await RowsAsync(await MetadataAsync());
+
+        // p is an identity partition column: skipped, as constant within a partition.
+        var result = await new RewriteDataFiles(Resolver).ZOrder("p", "id", "v").ExecuteAsync(_catalog, _id);
+
+        Assert.Equal(3, result.RewriteResults.Count);
+        var after = result.Table.Metadata;
+        Assert.Equal(rows, await RowsAsync(after));
+        var files = await FilesAsync(after);
+        Assert.Equal(3, files.Count);
+        foreach (var (file, fileRows) in files)
+        {
+            Assert.Single(fileRows.Select(r => r.P).Distinct());
+            Assert.Equal(fileRows.OrderBy(r => r, Comparer<(long, string, int?)>.Create(ByZValue)), fileRows);
+            Assert.Equal(0, file.SortOrderId);
+        }
+    }
+
+    [Fact]
+    public async Task ZOrder_OfAnOlderSpecsFiles_ClustersThemByTheNewPartition()
+    {
+        // Unpartitioned files with a p column, then a spec partitioned by p: the older files make one group, whose
+        // first file's spec is not the output spec, so Java puts p before the z-value and the files split by p.
+        await _catalog.CreateNamespaceAsync(_id.Namespace);
+        await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(withP: true), PartitionSpec.Unpartitioned,
+            properties: TestCatalogs.FormatVersion(2));
+        var table = new IcebergTable(_catalog, _id, Resolver);
+        for (int i = 1; i <= 6; i++)
+            await table.AppendAsync([RowLevelRows.Batch([(2 * i - 1, $"v{2 * i - 1}", i % 3), (2 * i, $"v{2 * i}", (i + 1) % 3)])]);
+        var md = await MetadataAsync();
+        await _catalog.CommitTableAsync(await _catalog.LoadTableAsync(_id), new PartitionSpecUpdate(md).AddField("p").Apply());
+        var rows = await RowsAsync(await MetadataAsync());
+
+        var result = await new RewriteDataFiles(Resolver).ZOrder("id", "v").ExecuteAsync(_catalog, _id);
+
+        var after = result.Table.Metadata;
+        Assert.Equal(rows, await RowsAsync(after));
+        var files = await FilesAsync(after);
+        Assert.Equal(3, files.Count);
+        foreach (var (file, fileRows) in files)
+        {
+            Assert.Equal(after.DefaultSpecId, file.SpecId);
+            var p = Assert.Single(fileRows.Select(r => r.P).Distinct());
+            Assert.Equal(p, (int?)file.Partition!.Values[0].Value);
+            Assert.Equal(fileRows.OrderBy(r => r, Comparer<(long, string, int?)>.Create(ByZValue)), fileRows);
+        }
+    }
+
+    [Fact]
+    public async Task ZOrder_AppliesDeletes_AndDropsTheDeletionVectors()
+    {
+        var table = await CreateAsync(3, files: 6);
+        await table.DeleteAsync(IcebergExpressions.Equal("id", 3L), RowDeleteMode.DeletionVector, retry: Retry);
+        var rows = await RowsAsync(await MetadataAsync());
+
+        var result = await new RewriteDataFiles(Resolver).ZOrder("v", "id").ExecuteAsync(_catalog, _id);
+
+        Assert.Equal(1, result.RemovedDeleteFilesCount);
+        var after = result.Table.Metadata;
+        Assert.Equal(rows, await RowsAsync(after));
+        var plan = await new TableScan(after, Resolver).PlanFilesAsync();
+        Assert.All(plan.Tasks, t => Assert.Empty(t.Deletes));
+        Assert.DoesNotContain((await FilesAsync(after)).SelectMany(f => f.Rows), r => r.Id == 3);
+    }
+
+    [Fact]
+    public async Task ZOrder_IsRefusedAsJavaRefusesIt_BeforeAnythingIsWritten()
+    {
+        await CreateAsync(2, files: 6, partitions: 2);
+        async Task<string> RefusedAsync(RewriteDataFiles rewrite) =>
+            (await Assert.ThrowsAsync<ArgumentException>(() => rewrite.ExecuteAsync(_catalog, _id))).Message;
+
+        Assert.Equal("Cannot ZOrder when no columns are specified",
+            Assert.Throws<ArgumentException>(() => new RewriteDataFiles(Resolver).ZOrder()).Message);
+        Assert.Equal("Cannot set rewrite mode, it has already been set to Z-ORDER",
+            Assert.Throws<ArgumentException>(() => new RewriteDataFiles(Resolver).ZOrder("id").Sort(ByVDescending)).Message);
+        Assert.Equal("Cannot set rewrite mode, it has already been set to SORT",
+            Assert.Throws<ArgumentException>(() => new RewriteDataFiles(Resolver).Sort(ByVDescending).ZOrder("id")).Message);
+        Assert.Equal("Cannot ZOrder, all columns provided were identity partition columns and cannot be used",
+            await RefusedAsync(new RewriteDataFiles(Resolver).ZOrder("p")));
+        Assert.StartsWith("Cannot find column 'ID' in table schema (case sensitive = true): struct<1: id: optional long",
+            await RefusedAsync(new RewriteDataFiles(Resolver).ZOrder(caseSensitive: true, "ID")));
+        Assert.Equal("Cannot use less than 1 byte for variable length types with ZOrder, 'var-length-contribution' was set to 0",
+            await RefusedAsync(new RewriteDataFiles(Resolver).ZOrder("id").VarLengthContribution(0)));
+        Assert.Equal("Cannot have the interleaved ZOrder value use less than 1 byte, 'max-output-size' was set to 0",
+            await RefusedAsync(new RewriteDataFiles(Resolver).ZOrder("id").MaxOutputSize(0)));
+        Assert.Equal("Cannot use options [max-output-size], they are not supported by the action or the rewriter BIN-PACK",
+            await RefusedAsync(new RewriteDataFiles(Resolver).MaxOutputSize(4)));
+        Assert.Empty(await UnreferencedDataFilesAsync());
+    }
+
+    [Fact]
+    public async Task ZOrder_MatchesNamesCaseInsensitively_ByDefault()
+    {
+        await CreateAsync(2, files: 6);
+
+        var result = await new RewriteDataFiles(Resolver).ZOrder("ID", "V").ExecuteAsync(_catalog, _id);
+
+        var file = Assert.Single(await FilesAsync(result.Table.Metadata));
+        Assert.Equal(file.Rows.OrderBy(r => r, Comparer<(long, string, int?)>.Create(ByZValue)), file.Rows);
+    }
+
+    [Fact]
+    public async Task ZOrder_WithAMaxOutputSize_OrdersByTheZValuesFirstBytes()
+    {
+        await CreateAsync(2, files: 12);
+        var read = await ReadOrderAsync();
+
+        // One byte: the top four bits of id and of v. Every id is under 2^60 and every v starts "v", so every row's
+        // z-value is equal; one file, in the order read.
+        var result = await new RewriteDataFiles(Resolver).RewriteAll().ZOrder("id", "v").MaxOutputSize(1)
+            .ExecuteAsync(_catalog, _id);
+
+        var file = Assert.Single(await FilesAsync(result.Table.Metadata));
+        Assert.Equal(read.OrderBy(r => r.Value).Select(r => r.Key), file.Rows.Select(r => r.Id));
+    }
+
+    /// <summary>Each row's place, by id, in the order a rewrite of every file reads them: the scan's.</summary>
+    private async Task<Dictionary<long, int>> ReadOrderAsync() =>
+        (await FilesAsync(await MetadataAsync())).SelectMany(f => f.Rows).Select((r, i) => (r.Id, i))
+            .ToDictionary(p => p.Id, p => p.i);
 }

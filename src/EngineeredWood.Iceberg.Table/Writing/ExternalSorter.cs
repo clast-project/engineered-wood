@@ -10,7 +10,8 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 
 /// <summary>
 /// Sorts rows by their <see cref="SortKeys"/>, holding at most about <c>bufferBytes</c> of them in memory: an external
-/// merge sort. Rows are buffered as they are added; when the buffer fills, it is sorted and spilled to a temporary
+/// merge sort. Rows are buffered as they are added (a batch larger than the room left, a slice at a time); when the
+/// buffer fills, it is sorted and spilled to a temporary
 /// file as a run, and the runs are merged when the rows are read back (<see cref="SortedAsync"/>). Rows that fit in
 /// the buffer are sorted in memory, with no file written.
 /// </summary>
@@ -65,7 +66,11 @@ internal sealed class ExternalSorter : IAsyncDisposable
     /// <summary>The most rows in one batch of a run.</summary>
     internal int RunChunkRows => _runChunkRows;
 
-    /// <summary>Adds a batch's rows, taking ownership of it.</summary>
+    /// <summary>
+    /// Adds a batch's rows, taking ownership of it. A batch larger than the room left in the buffer is added a slice at
+    /// a time, each spilled as it fills the buffer, so the keys a spill computes (a z-value's, as many bytes a row
+    /// whatever the rows hold) stay within about the buffer, however large the batch.
+    /// </summary>
     public async ValueTask AddAsync(RecordBatch batch, CancellationToken cancellationToken)
     {
         if (batch.Length == 0)
@@ -75,11 +80,43 @@ internal sealed class ExternalSorter : IAsyncDisposable
         }
 
         _schema ??= batch.Schema;
-        _buffer.Add(batch);
         RowCount += batch.Length;
-        _buffered += ArrowSizes.EstimatedBytes(batch);
-        if (_buffered >= _bufferBytes)
-            await SpillAsync(cancellationToken).ConfigureAwait(false);
+        long arrowBytes = ArrowSizes.EstimatedBytes(batch);
+        long bytes = arrowBytes + (long)batch.Length * _keys.FixedKeyBytesPerRow;
+        if (_buffered + bytes <= _bufferBytes)
+        {
+            _buffer.Add(batch);
+            _buffered += bytes;
+            if (_buffered >= _bufferBytes)
+                await SpillAsync(cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        using (batch)
+        {
+            long bytesPerRow = Math.Max(1, arrowBytes / batch.Length + _keys.FixedKeyBytesPerRow);
+            for (int offset = 0; offset < batch.Length;)
+            {
+                // Enough rows to fill the buffer, and at least one.
+                long room = Math.Max(1, _bufferBytes - _buffered);
+                int count = (int)Math.Min(batch.Length - offset, Math.Max(1, (room + bytesPerRow - 1) / bytesPerRow));
+                _buffer.Add(Slice(batch, offset, count));
+                _buffered += count * bytesPerRow;
+                offset += count;
+                if (_buffered >= _bufferBytes)
+                    await SpillAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Rows of <paramref name="batch"/> sharing its buffers, reference-counted: disposing the slice releases
+    /// only its own hold on them.</summary>
+    private static RecordBatch Slice(RecordBatch batch, int offset, int count)
+    {
+        var columns = new IArrowArray[batch.ColumnCount];
+        for (int c = 0; c < columns.Length; c++)
+            columns[c] = ArrowArrayFactory.BuildArray(batch.Column(c).Data.SliceShared(offset, count));
+        return new RecordBatch(batch.Schema, columns, count);
     }
 
     /// <summary>

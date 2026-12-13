@@ -67,12 +67,13 @@ internal static class IcebergSpark
         Driver.Invoke("files_in_order", new { warehouse, table, columns });
 
     /// <summary>Spark's own compaction of <paramref name="table"/> (<c>CALL system.rewrite_data_files</c>) with
-    /// <paramref name="strategy"/> and <paramref name="options"/>: its counts under <c>result</c>, and
+    /// <paramref name="strategy"/>, <paramref name="options"/> and, when given, <paramref name="sortOrder"/> (such as
+    /// <c>zorder(a, b)</c>): its counts under <c>result</c>, and
     /// <see cref="FilesInOrder"/> afterwards.</summary>
     public static JsonElement RewriteDataFiles(
         string warehouse, string table, string strategy, IReadOnlyDictionary<string, string> options,
-        IReadOnlyList<string> columns) =>
-        Driver.Invoke("rewrite_data_files", new { warehouse, table, strategy, options, columns });
+        IReadOnlyList<string> columns, string? sortOrder = null) =>
+        Driver.Invoke("rewrite_data_files", new { warehouse, table, strategy, options, columns, sort_order = sortOrder });
 
     /// <summary>What Spark reads of the target table now.</summary>
     public static JsonElement Describe(string warehouse, string scenario) =>

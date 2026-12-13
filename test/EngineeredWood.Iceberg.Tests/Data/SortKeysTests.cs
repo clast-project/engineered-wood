@@ -204,7 +204,7 @@ public sealed class SortKeysTests : IDisposable
     [InlineData(3, 9)]
     public async Task ManyRuns_MergeStably(int maxFanIn, int intermediateMerges)
     {
-        // 20 batches of 500 rows, keys 0-9 with many ties; a buffer smaller than a batch spills each as a run.
+        // 20 batches of 500 rows, keys 0-9 with many ties; a buffer of one batch spills each as a run.
         var schema = new Schema(0, [new NestedField(1, "k", IcebergType.Int, true), new NestedField(2, "n", IcebergType.Int, true)]);
         var arrow = new Apache.Arrow.Schema([new Field("k", Int32Type.Default, true), new Field("n", Int32Type.Default, false)], null);
         var random = new Random(1163);
@@ -224,15 +224,16 @@ public sealed class SortKeysTests : IDisposable
             batches.Add(new RecordBatch(arrow, [k.Build(), n.Build()], 500));
         }
 
+        long buffer = EngineeredWood.Arrow.ArrowSizes.EstimatedBytes(batches[0]);
         int runs = 0, merges = 0, chunkRows = 0;
-        var order = await SortedAsync(schema, [Asc(1)], batches, bufferBytes: 1,
+        var order = await SortedAsync(schema, [Asc(1)], batches, bufferBytes: buffer,
             check: s => (runs, merges, chunkRows) = (s.RunCount, s.IntermediateMerges, s.RunChunkRows), maxFanIn: maxFanIn);
 
         Assert.Equal(20, runs);
         // 20 runs, three at a time: 7 merges (the last of two runs), then 2 of the 7, leaving 3 for the last merge.
         Assert.Equal(intermediateMerges, merges);
-        // A buffer too small for a row: one row per batch, so the merge holds one row of each run.
-        Assert.Equal(1, chunkRows);
+        // A run's batches are sized so that one of each of maxFanIn runs takes half the buffer.
+        Assert.Equal(buffer / (2 * maxFanIn * Math.Max(1, buffer / 500)), chunkRows);
         // A stable sort: by key, ties in the order added.
         Assert.Equal(all.OrderBy(r => r.K).Select(r => r.N), order);
         Assert.Empty(Directory.EnumerateFileSystemEntries(_spill));
