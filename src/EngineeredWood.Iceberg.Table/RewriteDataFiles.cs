@@ -754,16 +754,22 @@ public sealed class RewriteDataFiles
         }
 
         /// <summary>Writes <paramref name="count"/> rows of <paramref name="batch"/> from <paramref name="offset"/>.</summary>
-        private static ValueTask WriteRowsAsync(
+        private static async ValueTask WriteRowsAsync(
             IcebergDataFileWriter writer, Apache.Arrow.RecordBatch batch, int offset, int count, CancellationToken ct)
         {
             if (offset == 0 && count == batch.Length)
-                return writer.WriteAsync(batch, ct);
-            // Slices share the batch's buffers; they are not disposed, the batch is.
+            {
+                await writer.WriteAsync(batch, ct).ConfigureAwait(false);
+                return;
+            }
+
+            // Reference-counted slices: disposing them releases only their own hold on the batch's buffers. The writer
+            // keeps nothing of a batch once WriteAsync returns.
             var columns = new Apache.Arrow.IArrowArray[batch.ColumnCount];
             for (int c = 0; c < columns.Length; c++)
-                columns[c] = Apache.Arrow.ArrowArrayFactory.BuildArray(batch.Column(c).Data.Slice(offset, count));
-            return writer.WriteAsync(new Apache.Arrow.RecordBatch(batch.Schema, columns, count), ct);
+                columns[c] = Apache.Arrow.ArrowArrayFactory.BuildArray(batch.Column(c).Data.SliceShared(offset, count));
+            using var slice = new Apache.Arrow.RecordBatch(batch.Schema, columns, count);
+            await writer.WriteAsync(slice, ct).ConfigureAwait(false);
         }
 
         /// <summary>

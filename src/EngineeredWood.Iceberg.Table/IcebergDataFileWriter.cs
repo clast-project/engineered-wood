@@ -197,7 +197,14 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             foreach (var key in order)
             {
                 var indices = groups[key];
-                var part = indices.Count == rows.Length ? rows : ArrowCompute.Take(rows, rows.Schema, indices);
+                if (indices.Count == rows.Length)
+                {
+                    await WriteAsync(key, rows, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                // A copy of the partition's rows, released once written: the file writer keeps nothing of a batch.
+                using var part = ArrowCompute.Take(rows, rows.Schema, indices);
                 await WriteAsync(key, part, cancellationToken).ConfigureAwait(false);
             }
         }
