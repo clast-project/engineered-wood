@@ -21,7 +21,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// <item>The file is written in the format <c>write.format.default</c> names: Parquet (the default) or Avro; any other is
 /// refused, once a file is to be written. It is named <c>partition-stats-&lt;snapshot id&gt;-&lt;uuid&gt;</c>, in
 /// <c>write.metadata.path</c> when the table sets it (as Java's metastore catalogs place it; its Hadoop catalog does
-/// not), else in the table's <c>metadata</c> directory.</item>
+/// not; EW honours it under every catalog, and its manifests do not yet: #1172), else in the table's <c>metadata</c>
+/// directory.</item>
 /// <item>An unpartitioned table is refused. A table with no snapshot, or whose snapshot has no file to count, gets no
 /// file and no commit.</item>
 /// </list>

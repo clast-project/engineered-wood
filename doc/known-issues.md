@@ -1176,8 +1176,9 @@ manifest EW rewrote. Remaining gaps:
       `dv_count` is added with a default of 0. `total_record_count` is always null. The file is Parquet or Avro, by
       `write.format.default`; any other format is refused with Java's message, once a file is to be written. It is
       named `partition-stats-<snapshot>-<uuid>.<ext>`, under `write.metadata.path` when the table sets it (as Java's
-      metastore catalogs place metadata files; its Hadoop catalog does not), else under `<location>/metadata`. EW's own
-      manifests and metadata files do not honour `write.metadata.path` yet.
+      metastore catalogs place metadata files), else under `<location>/metadata`. That holds under every catalog,
+      `FileSystemCatalog` included, where Java's Hadoop catalog ignores the property; and EW's own manifests and
+      manifest lists ignore it under every catalog. Both are #1172.
     - **Required counts.** A file whose rows lack `spec_id` or a data count, which every format version requires, is
       refused rather than read as zeros. As the base of an incremental compute it means a full compute. A delete count
       or `dv_count` missing from a file written before v3 reads as 0.
