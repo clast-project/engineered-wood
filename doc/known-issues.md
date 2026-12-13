@@ -1070,9 +1070,10 @@ manifest EW rewrote. Remaining gaps:
     As in Java, a commit that lands after the second load and references a file already older than the cutoff (one
     registered in place, not newly written) can still lose that file: the stores offer no delete conditional on the
     table's state. Don't register existing files under the table's location while orphan removal runs.
-  - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack strategy (#1163).**
+  - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack and sort strategies (#1163).**
     `RewriteDataFiles` (in `EngineeredWood.Iceberg.Table`) has `PlanAsync` (a dry run) and `ExecuteAsync`. The
-    oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit.
+    oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit, the sort
+    strategy's `SparkShufflingDataRewritePlanner`, and `SortOrderUtil`.
 
     As in Java:
     - **Options and defaults.** These match Java's: target, min and max file size; min-input-files; rewrite-all;
@@ -1089,6 +1090,12 @@ manifest EW rewrote. Remaining gaps:
       new row-id range, as Spark's rewrite does.
     - **Cleanup.** A group whose write or commit fails has its new files deleted, unless the commit's outcome is
       unknown.
+    - **Sort** (`Sort()` by the table's order, `Sort(order)`). Files are chosen and grouped as for bin-pack;
+      `compression-factor` scales the files a group expects. When a group's first file is of another spec than the
+      output spec, the output spec's partition fields go first in the order, by Java's `buildSortOrder`. Each new file
+      records the id of the table's order with the same fields as the order sorted by, or 0. Refusals use Java's
+      messages. The Spark tier checks that EW's sorted files are Spark's own: as many, with the same rows in the same
+      order.
 
     Where EW differs from Java:
     - Groups run one at a time by default (`MaxConcurrentFileGroupRewrites`; Java's default is 5).
@@ -1104,7 +1111,19 @@ manifest EW rewrote. Remaining gaps:
       to a commit. A commit already under way keeps its files either way, since its outcome is unknown.
     - A removed file the table no longer holds fails with EW's `Cannot remove files the table does not contain`
       message, not Java's `Missing required files to delete`.
-    - Not yet ported: `remove-dangling-deletes` (#1164), and the sort and z-order strategies (#1163's later PRs).
+    - **How a sort runs.** Spark range-partitions a group's rows into as many partitions as files it expects and sorts
+      each. EW sorts the group (in memory up to `SortBufferBytes`, 256 MiB by default, past that by spilling sorted
+      runs to `SpillDirectory` and merging them, at most 64 runs at a time) and cuts the sorted rows where Spark's
+      `RangePartitioner` puts its bounds when it samples every row: file `i` ends at the run of equal keys holding
+      row `ceil(i * rows / files)`, or the next key past the last cut. Spark samples a large group, so its cuts there
+      fall near these but not on them. Ties keep the order rows were read in.
+    - **The sort's value order** is Spark's: strings by their UTF-8 bytes, `binary`, `fixed` and `uuid` by their bytes
+      unsigned, floating point as Java's `Double.compare` (`-0` before `0`, NaN last). Java's core comparators order a
+      UUID by its signed halves; Spark sorts its text.
+    - `shuffle-partitions-per-file` is not offered: it changes only how Spark shuffles, not the files written.
+    - A sort order this library cannot evaluate (an unknown or multi-argument transform, a missing source column) is
+      refused when planning. Java plans, and then fails each group as it rewrites it.
+    - Not yet ported: `remove-dangling-deletes` (#1164), and the z-order strategy (#1163's later PR).
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**

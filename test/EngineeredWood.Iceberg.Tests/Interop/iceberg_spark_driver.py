@@ -305,6 +305,31 @@ class V3Evolved:
     more = [("insert", None, "SELECT id, concat('row', id), 2 FROM range(300, 304)"), ("delete", None, "id IN (4, 21)")]
 
 
+class V3Sorted:
+    """v3, merge-on-read, with a sort order (s DESC NULLS LAST, id) and deletion vectors. Six inserts of ten rows hold
+    s values out of id order, some null, so the files' ranges of the order overlap. A sorted rewrite (EW's of the
+    target, Spark's own of a twin built by the same statements, `build`) writes files of ascending, disjoint ranges.
+    The stage is unused."""
+
+    name = "v3_sorted"
+    predicates = ["id = 3", "s IS NULL", "s >= 'm'", "id >= 30"]
+    lineage = True
+
+    @staticmethod
+    def build(t, staged):
+        _sql(f"CREATE TABLE {t} (id BIGINT, s STRING) USING iceberg TBLPROPERTIES ({_props(3, MOR)})")
+        _sql(f"ALTER TABLE {t} WRITE ORDERED BY s DESC NULLS LAST, id")
+        if staged:
+            return
+        for start in range(0, 60, 10):
+            _sql(f"INSERT INTO {t} SELECT id, CASE WHEN id % 11 = 0 THEN NULL "
+                 f"ELSE concat(substr('qwertyuiopasdfghjklzxcvbnm', CAST(id * 7 % 26 + 1 AS INT), 1), id) END "
+                 f"FROM range({start}, {start + 10})")
+        _sql(f"DELETE FROM {t} WHERE id % 9 = 4")
+
+    more = [("insert", None, "SELECT id, concat('n', id) FROM range(300, 305)"), ("delete", None, "id = 3")]
+
+
 class V3Overwrite:
     """v3, merge-on-read, partitioned by part, with deletion vectors in every partition. EW overwrites part = 1 by
     filter with the stage's rows (OverwriteFiles, #1065), which removes that partition's files and their DVs, then
@@ -375,7 +400,7 @@ class EwEvolved:
 
 
 SCENARIOS = {s.name: s for s in (V2Typed, V2Partitioned, V2Evolved, V2PositionDeletes, V2Branches, V3DeletionVectors,
-                                 V3Evolved, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans, EwEvolved)}
+                                 V3Evolved, V3Sorted, V3Overwrite, EwUpgraded, EwDefaults, EwBooleans, EwEvolved)}
 
 
 # ── What Spark reads ──
@@ -455,6 +480,45 @@ def cmd_describe(args):
     scenario = SCENARIOS[args["scenario"]]
     # A caller may name the predicates to prune by, for a table whose columns the scenario does not know.
     return _describe(args["warehouse"], args.get("table", "target"), scenario, args.get("predicates"))
+
+
+def _plain(name):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise ValueError("table must be a plain identifier")
+    return name
+
+
+def cmd_build(args):
+    """Builds `table` as a scenario builds its target, by the same statements: a twin to compare the target with."""
+    scenario = SCENARIOS[args["scenario"]]
+    table = _plain(args["table"])
+    scenario.build(f"{_catalog(args['warehouse'])}.{NS}.{table}", False)
+    return _describe(args["warehouse"], table, scenario)
+
+
+def cmd_files_in_order(args):
+    """Each live data file of `table` (path, sort_order_id, record count, spec), and the table's rows with `columns`,
+    by file and position within it: the order each file holds its rows in."""
+    table = _plain(args["table"])
+    t = f"{_catalog(args['warehouse'])}.{NS}.{table}"
+    columns = ", ".join(_plain(c) for c in args["columns"])
+    return {
+        "files": _rows(_sql(f"SELECT file_path, sort_order_id, record_count, spec_id FROM {t}.files "
+                            f"WHERE content = 0 ORDER BY file_path")),
+        "rows": _rows(_sql(f"SELECT {columns}, _file, _pos FROM {t} ORDER BY _file, _pos")),
+    }
+
+
+def cmd_rewrite_data_files(args):
+    """Spark's own compaction of `table`: CALL system.rewrite_data_files with `strategy` and `options`. Returns the
+    procedure's counts and what files_in_order lists afterwards."""
+    table = _plain(args["table"])
+    catalog = _catalog(args["warehouse"])
+    strategy = _plain(args["strategy"])
+    options = ", ".join(f"'{k}', '{v}'" for k, v in args["options"].items())
+    result = _sql(f"CALL {catalog}.system.rewrite_data_files(table => '{NS}.{table}', strategy => '{strategy}', "
+                  f"options => map({options}))").collect()[0].asDict()
+    return {"result": result, **cmd_files_in_order(args)}
 
 
 def _commit(t, ops):
@@ -710,6 +774,9 @@ def cmd_scan_path(args):
 
 COMMANDS = {
     "create": cmd_create,
+    "build": cmd_build,
+    "files_in_order": cmd_files_in_order,
+    "rewrite_data_files": cmd_rewrite_data_files,
     "describe": cmd_describe,
     "commit_on_top": cmd_commit_on_top,
     "dml_fuzz": cmd_dml_fuzz,

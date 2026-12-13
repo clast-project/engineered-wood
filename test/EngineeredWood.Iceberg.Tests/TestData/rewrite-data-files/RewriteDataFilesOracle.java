@@ -6,6 +6,10 @@
 //
 //   plan    BinPackRewriteFilePlanner: which files a compaction rewrites and how it groups them, for each scenario's
 //           table and options (or the option check's refusal, with its message)   -> plan-vectors.json
+//           With "strategy": "sort" among the options, the planner is SparkShufflingDataRewritePlanner, the sort and
+//           z-order strategies' bin-pack subclass with compression-factor (package-private: built by reflection)
+//   sortorder  SortOrderUtil.buildSortOrder (the partition fields a sorted rewrite prepends) and findTableSortOrder
+//           (the sort order id its files record)                                -> sort-order-vectors.json
 //   commit  RewriteDataFilesCommitManager.commitFileGroups: a compaction of the table's files, planned, then a rival
 //           commit, then the rewrite's commit: whether it commits (or Java's refusal), and the table it leaves
 //                                                                                -> commit-vectors.json
@@ -14,6 +18,7 @@
 //
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java plan > plan-vectors.json
 //   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java commit > commit-vectors.json
+//   java -cp "iceberg-spark-runtime-4.1_2.13-1.12.0.jar;slf4j-api-2.0.13.jar" RewriteDataFilesOracle.java sortorder > sort-order-vectors.json
 //
 // (slf4j-api from the same Ivy cache; use ':' in place of ';' outside Windows.)
 //
@@ -172,7 +177,37 @@ public class RewriteDataFilesOracle {
     all.add(plan("bad-delete-ratio-over-one", false, opts(T, "1000", "delete-ratio-threshold", "1.5"), append("a:0:100:10")));
     all.add(plan("bad-max-files", false, opts(T, "1000", "max-files-to-rewrite", "0"), append("a:0:100:10")));
     all.add(plan("empty-table", false, opts(T, "1000")));
+    // The sort strategy's planner: the same selection, with expectedOutputFiles scaled by compression-factor.
+    all.add(plan("sort-small-files", false, opts("strategy", "sort", T, "1000"),
+        append("a:0:100:10", "b:0:100:10", "c:0:100:10", "d:0:100:10", "e:0:100:10", "f:0:100:10")));
+    for (String factor : List.of("1.0", "2.0", "0.5", "1.3", "0.01"))
+      all.add(plan("sort-compression-factor-" + factor, false,
+          opts("strategy", "sort", T, "1000", "rewrite-all", "true", "max-file-group-size-bytes", "3000",
+              "compression-factor", factor),
+          append("x2800:0:2800:10", "x2700:0:2700:10", "x2150:0:2150:10", "x999:0:999:10", "x1000:0:1000:10")));
+    all.add(plan("sort-partitions", true, opts("strategy", "sort", T, "1000", "compression-factor", "3"),
+        append("a1:1:300:10", "b1:1:300:10", "c1:1:300:10", "d1:1:300:10", "e1:1:300:10"),
+        append("a2:2:100:10", "b2:2:100:10", "c2:2:100:10")));
+    all.add(plan("sort-bad-compression-factor-zero", false, opts("strategy", "sort", T, "1000", "compression-factor", "0"),
+        append("a:0:100:10")));
+    all.add(plan("sort-bad-compression-factor-negative", false,
+        opts("strategy", "sort", T, "1000", "compression-factor", "-0.5"), append("a:0:100:10")));
+    all.add(plan("sort-bad-target-before-factor", false, opts("strategy", "sort", T, "0", "compression-factor", "0"),
+        append("a:0:100:10")));
     return all;
+  }
+
+  /** SparkShufflingDataRewritePlanner, which is package-private: its constructor is the action's. */
+  static BinPackRewriteFilePlanner shufflingPlanner(Table table, Expression filter) {
+    try {
+      var type = Class.forName("org.apache.iceberg.spark.actions.SparkShufflingDataRewritePlanner");
+      var ctor = type.getDeclaredConstructor(Table.class, Expression.class, Long.class, boolean.class);
+      ctor.setAccessible(true);
+      Long snapshotId = table.currentSnapshot() == null ? null : table.currentSnapshot().snapshotId();
+      return (BinPackRewriteFilePlanner) ctor.newInstance(table, filter, snapshotId, true);
+    } catch (ReflectiveOperationException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   static PlanScenario plan(String name, boolean partitioned, Map<String, String> options, Step... steps) {
@@ -197,8 +232,10 @@ public class RewriteDataFilesOracle {
     sb.append(", \"filterP\": ").append(s.filterP());
     try {
       Expression filter = s.filterP() == null ? Expressions.alwaysTrue() : Expressions.equal("p", s.filterP());
-      var planner = new BinPackRewriteFilePlanner(table, filter);
-      planner.init(s.options());
+      var options = new LinkedHashMap<>(s.options());
+      boolean sort = "sort".equals(options.remove("strategy"));
+      var planner = sort ? shufflingPlanner(table, filter) : new BinPackRewriteFilePlanner(table, filter);
+      planner.init(options);
       var plan = planner.plan();
       List<String> groups = new ArrayList<>();
       boolean lengthsAreSizes = true;
@@ -394,7 +431,9 @@ public class RewriteDataFilesOracle {
 
     List<String> vectors = new ArrayList<>();
     for (int version = 2; version <= 3; version++) {
-      if (args[0].equals("plan")) {
+      if (args[0].equals("sortorder")) {
+        if (version == 2) vectors.addAll(SortOrderVectors.run());
+      } else if (args[0].equals("plan")) {
         for (PlanScenario s : planScenarios())
           if (version >= s.minVersion() && version <= s.maxVersion()) vectors.add(runPlan(version, s));
       } else {
@@ -523,5 +562,103 @@ public class RewriteDataFilesOracle {
       }
     }
     return sb.append('"').toString();
+  }
+
+  // ── sort-order scenarios ──
+
+  /** SortOrderUtil.buildSortOrder and findTableSortOrder over a schema of several types. */
+  static final class SortOrderVectors {
+    static final Schema S = new Schema(
+        Types.NestedField.optional(1, "id", Types.LongType.get()),
+        Types.NestedField.optional(2, "s", Types.StringType.get()),
+        Types.NestedField.optional(3, "ts", Types.TimestampType.withoutZone()),
+        Types.NestedField.optional(4, "d", Types.DateType.get()),
+        Types.NestedField.optional(5, "c", Types.IntegerType.get()));
+
+    interface SpecBuild { PartitionSpec.Builder apply(PartitionSpec.Builder b); }
+    interface OrderBuild { org.apache.iceberg.SortOrder.Builder apply(org.apache.iceberg.SortOrder.Builder b); }
+
+    static final org.apache.iceberg.NullOrder NF = org.apache.iceberg.NullOrder.NULLS_FIRST;
+    static final org.apache.iceberg.NullOrder NL = org.apache.iceberg.NullOrder.NULLS_LAST;
+
+    static List<String> run() {
+      var out = new ArrayList<String>();
+      build(out, "unpartitioned-unsorted", b -> b, o -> o);
+      build(out, "unpartitioned-sorted", b -> b, o -> o.asc("id"));
+      build(out, "identity-prefixed", b -> b.identity("c"), o -> o.asc("id"));
+      build(out, "identity-unsorted", b -> b.identity("c"), o -> o);
+      build(out, "identity-already-leading", b -> b.identity("c"), o -> o.desc("c", NL).asc("id"));
+      build(out, "identity-second", b -> b.identity("c"), o -> o.asc("id").asc("c"));
+      build(out, "hour-satisfies-day", b -> b.day("ts"), o -> o.asc(Expressions.hour("ts")));
+      build(out, "day-does-not-satisfy-hour", b -> b.hour("ts"), o -> o.asc(Expressions.day("ts")));
+      build(out, "identity-satisfies-day", b -> b.day("ts"), o -> o.asc("ts", NL));
+      build(out, "identity-satisfies-month-of-date", b -> b.month("d"), o -> o.desc("d"));
+      build(out, "month-satisfies-year", b -> b.year("ts"), o -> o.asc(Expressions.month("ts")));
+      build(out, "year-does-not-satisfy-month", b -> b.month("ts"), o -> o.asc(Expressions.year("ts")));
+      build(out, "identity-does-not-satisfy-bucket", b -> b.bucket("id", 16), o -> o.asc("id"));
+      build(out, "bucket-exact", b -> b.bucket("id", 16), o -> o.desc(Expressions.bucket("id", 16)));
+      build(out, "bucket-other-count", b -> b.bucket("id", 16), o -> o.asc(Expressions.bucket("id", 8)));
+      build(out, "wider-truncate-satisfies", b -> b.truncate("s", 4), o -> o.asc(Expressions.truncate("s", 8)));
+      build(out, "narrower-truncate-does-not", b -> b.truncate("s", 8), o -> o.asc(Expressions.truncate("s", 4)));
+      build(out, "identity-satisfies-truncate", b -> b.truncate("s", 4), o -> o.asc("s"));
+      build(out, "two-fields-first-exact", b -> b.identity("c").day("ts"), o -> o.asc("c").asc("id"));
+      build(out, "two-fields-walk-stops", b -> b.identity("c").day("ts"), o -> o.asc("id").asc("c"));
+      build(out, "two-fields-both-satisfied", b -> b.identity("c").day("ts"), o -> o.asc("c").desc(Expressions.hour("ts")));
+      build(out, "two-fields-second-before-first", b -> b.identity("c").day("ts"), o -> o.asc("ts").asc("c"));
+      build(out, "void-field", b -> b.alwaysNull("c"), o -> o.asc("id"));
+      build(out, "void-and-identity", b -> b.alwaysNull("c").identity("d"), o -> o.asc("id"));
+
+      find(out, "match-first", List.of(o -> o.asc("id"), o -> o.desc("s", NL).asc("id")), o -> o.asc("id"));
+      find(out, "match-second", List.of(o -> o.asc("id"), o -> o.desc("s", NL).asc("id")), o -> o.desc("s", NL).asc("id"));
+      find(out, "null-order-differs", List.of(o -> o.asc("id"), o -> o.desc("s", NL).asc("id")), o -> o.asc("id", NL));
+      find(out, "prefix-only", List.of(o -> o.asc("id"), o -> o.desc("s", NL).asc("id")), o -> o.desc("s", NL));
+      find(out, "transform-differs", List.of(o -> o.asc(Expressions.bucket("id", 16))), o -> o.asc(Expressions.bucket("id", 8)));
+      find(out, "transform-matches", List.of(o -> o.asc(Expressions.bucket("id", 16))), o -> o.asc(Expressions.bucket("id", 16)));
+      find(out, "unsorted-table", List.of(), o -> o.asc("id"));
+      return out;
+    }
+
+    static void build(List<String> out, String name, SpecBuild spec, OrderBuild order) {
+      var p = spec.apply(PartitionSpec.builderFor(S)).build();
+      var o = order.apply(org.apache.iceberg.SortOrder.builderFor(S)).build();
+      var result = org.apache.iceberg.util.SortOrderUtil.buildSortOrder(S, p, o);
+      var fields = new ArrayList<String>();
+      for (var f : p.fields()) fields.add(q(f.transform() + "(" + f.sourceId() + ")"));
+      out.add("{\"kind\": \"build\", \"scenario\": " + q(name)
+          + ", \"spec\": [" + String.join(", ", fields) + "]"
+          + ", \"order\": " + fields(o) + ", \"result\": " + fields(result) + "}");
+    }
+
+    static void find(List<String> out, String name, List<OrderBuild> orders, OrderBuild requested) {
+      Table table = catalog.createTable(TableIdentifier.of("db", "o" + (tableCount++)), S, PartitionSpec.unpartitioned(),
+          Map.of("format-version", "2"));
+      for (var order : orders) {
+        var replace = table.replaceSortOrder();
+        var built = order.apply(org.apache.iceberg.SortOrder.builderFor(S)).build();
+        for (var f : built.fields()) {
+          var term = Expressions.transform(S.findColumnName(f.sourceId()), f.transform());
+          if (f.direction() == org.apache.iceberg.SortDirection.ASC) replace.asc(term, f.nullOrder());
+          else replace.desc(term, f.nullOrder());
+        }
+        replace.commit();
+      }
+      table.refresh();
+      var r = requested.apply(org.apache.iceberg.SortOrder.builderFor(S)).build();
+      var found = org.apache.iceberg.util.SortOrderUtil.findTableSortOrder(table, r);
+      var tableOrders = new ArrayList<String>();
+      for (var o : table.sortOrders().values())
+        tableOrders.add("{\"id\": " + o.orderId() + ", \"fields\": " + fields(o) + "}");
+      out.add("{\"kind\": \"find\", \"scenario\": " + q(name)
+          + ", \"tableOrders\": [" + String.join(", ", tableOrders) + "]"
+          + ", \"requested\": " + fields(r) + ", \"orderId\": " + found.orderId() + "}");
+    }
+
+    /** Each field as "transform(source) DIRECTION NULL_ORDER". */
+    static String fields(org.apache.iceberg.SortOrder order) {
+      var parts = new ArrayList<String>();
+      for (var f : order.fields())
+        parts.add(q(f.transform() + "(" + f.sourceId() + ") " + f.direction() + " " + f.nullOrder()));
+      return "[" + String.join(", ", parts) + "]";
+    }
   }
 }

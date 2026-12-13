@@ -24,7 +24,8 @@ internal sealed record RewriteOptions(
     int DeleteFileThreshold,
     double DeleteRatioThreshold,
     int? MaxFilesToRewrite,
-    RewriteJobOrder JobOrder)
+    RewriteJobOrder JobOrder,
+    double? CompressionFactor = null)
 {
     internal const string TargetFileSizeBytes = "target-file-size-bytes";
     internal const string MinFileSizeBytes = "min-file-size-bytes";
@@ -35,6 +36,7 @@ internal sealed record RewriteOptions(
     internal const string DeleteFileThresholdName = "delete-file-threshold";
     internal const string DeleteRatioThresholdName = "delete-ratio-threshold";
     internal const string MaxFilesToRewriteName = "max-files-to-rewrite";
+    internal const string CompressionFactorName = "compression-factor";
 
     /// <summary>Java's <c>MIN_FILE_SIZE_DEFAULT_RATIO</c>.</summary>
     internal const double MinFileSizeDefaultRatio = 0.75;
@@ -51,7 +53,8 @@ internal sealed record RewriteOptions(
     public static RewriteOptions Resolve(
         TableMetadata metadata, long? target, long? min, long? max, int? minInputFiles, bool rewriteAll,
         long? maxGroupSize, long? maxGroupCount, int? outputSpecId, int? deleteFileThreshold,
-        double? deleteRatioThreshold, int? maxFilesToRewrite, RewriteJobOrder jobOrder)
+        double? deleteRatioThreshold, int? maxFilesToRewrite, RewriteJobOrder jobOrder, bool shuffling = false,
+        double? compressionFactor = null)
     {
         // sizeThresholds: the ratios apply to the resolved target, so an explicit target moves both.
         long t = target ?? TableTarget(metadata);
@@ -84,8 +87,23 @@ internal sealed record RewriteOptions(
         Check(maxFilesToRewrite is null or > 0,
             $"Cannot set {MaxFilesToRewriteName} to {maxFilesToRewrite}, the value must be positive integer.");
 
+        // SparkShufflingDataRewritePlanner (sort and z-order) adds compression-factor; bin-pack refuses it, as Java's
+        // action refuses an option neither it nor the rewriter supports.
+        double? factor = null;
+        if (shuffling)
+        {
+            factor = compressionFactor ?? 1.0;
+            Check(factor > 0, $"'{CompressionFactorName}' is set to {JavaDouble(factor.Value)} but must be > 0");
+        }
+        else if (compressionFactor is not null)
+        {
+            throw new ArgumentException(
+                $"Cannot use options [{CompressionFactorName}], they are not supported by the action or the rewriter BIN-PACK");
+        }
+
         return new RewriteOptions(
-            t, lo, hi, inputs, rewriteAll, groupSize, groupCount, spec, deletes, ratio, maxFilesToRewrite, jobOrder);
+            t, lo, hi, inputs, rewriteAll, groupSize, groupCount, spec, deletes, ratio, maxFilesToRewrite, jobOrder,
+            factor);
     }
 
     /// <summary>Java's <c>writeMaxFileSize</c>: halfway from the target to the maximum.</summary>
@@ -276,15 +294,33 @@ internal static class RewriteDataFilesPlanner
 
     private static long InputSize(List<FileScanTask> group) => group.Sum(Length);
 
-    /// <summary>Java's <c>SizeBasedFileRewritePlanner.expectedOutputFiles</c>.</summary>
+    /// <summary>
+    /// Java's <c>SizeBasedFileRewritePlanner.expectedOutputFiles</c>; for a sort, Java's
+    /// <c>SparkShufflingDataRewritePlanner</c> override, which applies it to the input scaled by the compression factor
+    /// and expects at least one file.
+    /// </summary>
     internal static int ExpectedOutputFiles(long inputSize, RewriteOptions options)
+    {
+        if (options.CompressionFactor is { } factor)
+            return Math.Max(1, SizeBasedExpectedOutputFiles(JavaDoubleToLong(inputSize * factor), options));
+        return SizeBasedExpectedOutputFiles(inputSize, options);
+    }
+
+    /// <summary>Java's <c>d2l</c>: NaN is 0, and values past the range saturate.</summary>
+    private static long JavaDoubleToLong(double value) =>
+        double.IsNaN(value) ? 0
+        : value >= 9223372036854775807.0 ? long.MaxValue
+        : value <= -9223372036854775808.0 ? long.MinValue
+        : (long)value;
+
+    private static int SizeBasedExpectedOutputFiles(long inputSize, RewriteOptions options)
     {
         long target = options.TargetFileSize;
         if (inputSize < target)
             return 1;
-        long ceiling = (inputSize + target - 1) / target;
         long floor = inputSize / target;
         long remainder = inputSize % target;
+        long ceiling = remainder == 0 ? floor : floor + 1;
         if (remainder > options.MinFileSize)
             return checked((int)ceiling);
         long average = inputSize / floor;
