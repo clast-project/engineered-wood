@@ -71,7 +71,7 @@ public sealed class PartitionStatisticsOracleTests : IDisposable
     public void TheVectorsCoverEveryScenario()
     {
         // Regenerate with PartitionStatsOracle.java if this changes.
-        Assert.Equal(48, Vectors.Value.Count);
+        Assert.Equal(52, Vectors.Value.Count);
     }
 
     [Theory]
@@ -254,7 +254,8 @@ public sealed class PartitionStatisticsOracleTests : IDisposable
         }
     }
 
-    /// <summary>"name:p:size:rows" under <paramref name="spec"/> (an id field, if any, is 0), as the oracle's.</summary>
+    /// <summary>"name:p:size:rows[:id]" under <paramref name="spec"/> (an id field, if any, is 0 or id, "null" for
+    /// none), as the oracle's.</summary>
     private static DataFile DataFile(string description, PartitionSpec spec)
     {
         var parts = description.Split(':');
@@ -265,13 +266,15 @@ public sealed class PartitionStatisticsOracleTests : IDisposable
             FileSizeInBytes = long.Parse(parts[2], CultureInfo.InvariantCulture),
             RecordCount = long.Parse(parts[3], CultureInfo.InvariantCulture),
             SpecId = spec.SpecId,
-            Partition = Partition(spec, parts[1]),
+            Partition = Partition(spec, parts[1], parts.Length > 4 ? parts[4] : "0"),
         };
     }
 
-    private static PartitionData Partition(PartitionSpec spec, string p) =>
+    private static PartitionData Partition(PartitionSpec spec, string p, string id = "0") =>
         new(spec.Fields.Select(f => new PartitionValue(
-            f.FieldId, f.Name, IcebergType.Int, f.Name == "p" ? int.Parse(p, CultureInfo.InvariantCulture) : 0)).ToList());
+            f.FieldId, f.Name, IcebergType.Int, f.Name == "p" ? Int(p) : Int(id))).ToList());
+
+    private static int? Int(string value) => value == "null" ? null : int.Parse(value, CultureInfo.InvariantCulture);
 
     private async Task<EngineeredWood.Iceberg.Expressions.FileScanTask> TaskAsync(Table table, string name)
     {

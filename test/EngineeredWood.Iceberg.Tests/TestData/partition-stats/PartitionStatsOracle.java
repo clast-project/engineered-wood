@@ -19,7 +19,8 @@
 //   pos>f:rows       a position-delete file naming only data file f (v2)
 //   ppos@p:rows      a position-delete file of partition p naming no single file (v2)
 //   eq@p:rows        an equality delete on id, in partition p
-// A partitioned file is under the current spec, its id field (after evolveSpec) 0.
+// A partitioned file is under the current spec, its id field (after evolveSpec) 0, or the fifth part of
+// "name:p:size:rows:id" when there is one ("null" for a null id).
 //
 // Snapshots are labelled s0, s1, ... in the order the steps create them. Steps:
 //   append, deletes, deleteData, replace ("f1,f2>name:p:size:rows"), evolveSpec, upgrade, property ("k=v") as in
@@ -50,6 +51,7 @@ import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.FileMetadata;
 import org.apache.iceberg.FileScanTask;
+import org.apache.iceberg.PartitionData;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.PartitionStatistics;
 import org.apache.iceberg.PartitionStatisticsFile;
@@ -131,6 +133,11 @@ public class PartitionStatsOracle {
     both(out, "partition evolution", append("a:1:100:10"), step("evolveSpec"), append("b:2:200:20", "c:1:300:30"), stats());
     both(out, "incremental across partition evolution",
         append("a:1:100:10"), stats(), step("evolveSpec"), append("b:1:200:20"), stats());
+    // Equal tuples under two specs: Java sorts stably from its PartitionMap, whose HashMap keeps spec ids ascending.
+    both(out, "equal partitions under two specs",
+        append("a:1:100:10"), step("evolveSpec"), append("b:1:200:20:null", "c:2:5:1:null", "d:1:300:30"), stats());
+    both(out, "incremental with equal partitions under two specs",
+        append("a:1:100:10"), stats(), step("evolveSpec"), append("b:1:200:20:null", "d:1:300:30"), stats());
     v(out, 2, "incremental across an upgrade to v3",
         append("a:1:100:10", "b:2:200:20"), stats(), step("upgrade"), deletes("dv>a:2"), stats());
     both(out, "an empty table", stats());
@@ -321,7 +328,8 @@ public class PartitionStatsOracle {
     }
   }
 
-  /** "name:p:size:rows" under the table's current spec (an id field, if any, is 0; p is "*" when unpartitioned). */
+  /** "name:p:size:rows[:id]" under the table's current spec (an id field, if any, is 0 or id; p is "*" when
+   * unpartitioned). */
   static DataFile data(Table table, String spec) {
     String[] parts = spec.split(":");
     var builder = DataFiles.builder(table.spec())
@@ -329,6 +337,16 @@ public class PartitionStatsOracle {
         .withFormat(FileFormat.PARQUET)
         .withFileSizeInBytes(Long.parseLong(parts[2]))
         .withRecordCount(Long.parseLong(parts[3]));
+    if (parts.length > 4) {
+      // A path cannot spell a null, so the tuple is built.
+      var partition = new PartitionData(table.spec().partitionType());
+      var fields = table.spec().fields();
+      for (int i = 0; i < fields.size(); i++) {
+        String value = fields.get(i).name().equals("p") ? parts[1] : parts[4];
+        partition.set(i, value.equals("null") ? null : Integer.valueOf(value));
+      }
+      return builder.withPartition(partition).build();
+    }
     String path = partitionPath(table, parts[1]);
     if (!path.isEmpty()) builder.withPartitionPath(path);
     return builder.build();
