@@ -36,7 +36,8 @@ internal static class ZOrder
     /// </summary>
     /// <remarks>Java finds the columns when <c>zOrder</c> is called, and fails each group later on a type its UDF cannot
     /// encode or a nested column Spark cannot resolve by name; both are refused here, before anything is written.</remarks>
-    /// <exception cref="ArgumentException">No columns, a table column named <c>ICEZVALUE</c>, a name the schema does not
+    /// <exception cref="ArgumentException">No columns, two fields whose names differ only in case (unless
+    /// <paramref name="caseSensitive"/>), a table column named <c>ICEZVALUE</c>, a name the schema does not
     /// hold, only identity partition columns (each with Java's message); or a nested column, or one of a type that
     /// cannot be z-ordered.</exception>
     public static IReadOnlyList<NestedField> ResolveColumns(
@@ -74,7 +75,8 @@ internal static class ZOrder
     }
 
     /// <summary>Java's <c>TypeUtil.indexByName</c>: every field by its full name (<c>s.a</c>, <c>l.element</c>,
-    /// <c>m.key</c>), lowercased for a case-insensitive lookup.</summary>
+    /// <c>m.key</c>), lowercased for a case-insensitive lookup (<c>indexByLowerCaseName</c>), which refuses names that
+    /// collide.</summary>
     private static Dictionary<string, (NestedField Field, string FullName, bool Nested)> IndexByName(
         Schema schema, bool caseSensitive)
     {
@@ -88,12 +90,11 @@ internal static class ZOrder
             foreach (var field in fields)
             {
                 string fullName = prefix is null ? field.Name : prefix + "." + field.Name;
-#if NETSTANDARD2_0 || NETFRAMEWORK
-                if (!index.ContainsKey(fullName))
-                    index[fullName] = (field, fullName, prefix is not null);
-#else
-                index.TryAdd(fullName, (field, fullName, prefix is not null));
-#endif
+                // Java's indexByLowerCaseName refuses two fields whose names differ only in case; its message names
+                // them in hash order, EW's in schema order.
+                if (index.TryGetValue(fullName, out var earlier))
+                    throw new ArgumentException($"Cannot build lower case index: {earlier.Item2} and {fullName} collide");
+                index[fullName] = (field, fullName, prefix is not null);
                 VisitType(field.Type, fullName);
             }
         }
@@ -146,25 +147,33 @@ internal static class ZOrder
         return (contributions, total);
     }
 
+    /// <summary>The ordered bytes of every value of <paramref name="leaf"/>, <paramref name="width"/> bytes a row, as
+    /// Java's z-order UDF writes them for a column contributing <paramref name="width"/> bytes.</summary>
+    public static void Encode(IArrowArray leaf, IcebergType type, int width, byte[] output) =>
+        Encode(leaf, type, width, width, 0, leaf.Length, output);
+
     /// <summary>
-    /// Writes each row's ordered bytes for <paramref name="leaf"/>, a column of <paramref name="type"/>, into
-    /// <paramref name="output"/>: row <c>r</c>'s <paramref name="width"/> bytes start at <c>r * width</c>. A null is
-    /// all zeros, as Java's <c>PRIMITIVE_EMPTY</c> and its zero-filled string and binary buffers.
+    /// The ordered bytes of rows <paramref name="start"/> to <paramref name="start"/> + <paramref name="count"/> of
+    /// <paramref name="leaf"/>, as Java's z-order UDF writes them for a column contributing
+    /// <paramref name="contribution"/> bytes, but only the first <paramref name="stored"/> bytes of each: row
+    /// <c>r</c>'s at <c>r * stored</c> in <paramref name="output"/>. A z-value of <c>w</c> bytes reads no column past
+    /// its first <c>w</c> bytes, so a column need store no more; a string is still cut to a whole character at its
+    /// full contribution.
     /// </summary>
-    public static void Encode(IArrowArray leaf, IcebergType type, int width, byte[] output)
+    public static void Encode(
+        IArrowArray leaf, IcebergType type, int contribution, int stored, int start, int count, byte[] output)
     {
-        int length = leaf.Length;
-        System.Array.Clear(output, 0, length * width);
+        System.Array.Clear(output, 0, count * stored);
         switch (type)
         {
             case BooleanType:
             {
                 var array = (BooleanArray)leaf;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
                     // Java's booleanToOrderedBytesUDF: -127 (0x81) for true; the other seven bytes stay zero.
-                    if (array.GetValue(r) == true)
-                        output[r * width] = 0x81;
+                    if (array.GetValue(start + r) == true)
+                        output[r * stored] = 0x81;
                 }
                 return;
             }
@@ -172,10 +181,10 @@ internal static class ZOrder
             {
                 var array = (Int32Array)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        WholeNumber(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(WholeNumberBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -184,10 +193,10 @@ internal static class ZOrder
                 // unix_date(c) cast to long: the days since the epoch.
                 var array = (Date32Array)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        WholeNumber(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(WholeNumberBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -195,10 +204,10 @@ internal static class ZOrder
             {
                 var array = (Int64Array)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        WholeNumber(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(WholeNumberBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -207,10 +216,10 @@ internal static class ZOrder
                 // Spark's TimestampNTZType; DateTimeUtil.microsFromTimestamp, the micros.
                 var array = (TimestampArray)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        WholeNumber(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(WholeNumberBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -219,10 +228,10 @@ internal static class ZOrder
                 // Spark's TimestampType, cast to long: Spark's cast gives the seconds, rounded down.
                 var array = (TimestampArray)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        WholeNumber(FloorDiv(values[r], 1_000_000), output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(WholeNumberBits(FloorDiv(values[start + r], 1_000_000)), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -230,10 +239,10 @@ internal static class ZOrder
             {
                 var array = (FloatArray)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        FloatingPoint(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(FloatingPointBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -241,20 +250,20 @@ internal static class ZOrder
             {
                 var array = (DoubleArray)leaf;
                 var values = array.Values;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        FloatingPoint(values[r], output, r * width);
+                    if (!array.IsNull(start + r))
+                        Put(FloatingPointBits(values[start + r]), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
             case StringType:
             {
                 var array = (StringArray)leaf;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        Utf8Prefix(array.GetBytes(r), output.AsSpan(r * width, width));
+                    if (!array.IsNull(start + r))
+                        Utf8Prefix(array.GetBytes(start + r), contribution, output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -263,32 +272,32 @@ internal static class ZOrder
                 // Spark reads a uuid as a string: its text, lowercase, with hyphens.
                 var array = (FixedSizeBinaryArray)leaf;
                 Span<byte> text = stackalloc byte[36];
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (array.IsNull(r))
+                    if (array.IsNull(start + r))
                         continue;
-                    UuidText(array.GetBytes(r), text);
-                    TruncateOrFill(text, output.AsSpan(r * width, width));
+                    UuidText(array.GetBytes(start + r), text);
+                    TruncateOrFill(text, output.AsSpan(r * stored, stored));
                 }
                 return;
             }
             case BinaryType:
             {
                 var array = (BinaryArray)leaf;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        TruncateOrFill(array.GetBytes(r), output.AsSpan(r * width, width));
+                    if (!array.IsNull(start + r))
+                        TruncateOrFill(array.GetBytes(start + r), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
             case FixedType:
             {
                 var array = (FixedSizeBinaryArray)leaf;
-                for (int r = 0; r < length; r++)
+                for (int r = 0; r < count; r++)
                 {
-                    if (!array.IsNull(r))
-                        TruncateOrFill(array.GetBytes(r), output.AsSpan(r * width, width));
+                    if (!array.IsNull(start + r))
+                        TruncateOrFill(array.GetBytes(start + r), output.AsSpan(r * stored, stored));
                 }
                 return;
             }
@@ -297,19 +306,36 @@ internal static class ZOrder
         }
     }
 
+    /// <summary>The first <c>output.Length</c> bytes of <paramref name="ordered"/>, big-endian.</summary>
+    private static void Put(long ordered, Span<byte> output)
+    {
+        if (output.Length >= PrimitiveBytes)
+        {
+            BinaryPrimitives.WriteInt64BigEndian(output, ordered);
+            return;
+        }
+        Span<byte> bytes = stackalloc byte[PrimitiveBytes];
+        BinaryPrimitives.WriteInt64BigEndian(bytes, ordered);
+        bytes.Slice(0, output.Length).CopyTo(output);
+    }
+
     /// <summary>Java's <c>wholeNumberOrderedBytes</c>: the value with its sign bit flipped, big-endian.</summary>
     public static void WholeNumber(long value, byte[] output, int at) =>
-        BinaryPrimitives.WriteInt64BigEndian(output.AsSpan(at, PrimitiveBytes), value ^ long.MinValue);
+        BinaryPrimitives.WriteInt64BigEndian(output.AsSpan(at, PrimitiveBytes), WholeNumberBits(value));
+
+    private static long WholeNumberBits(long value) => value ^ long.MinValue;
 
     /// <summary>
     /// Java's <c>floatingPointOrderedBytes</c>: <c>Double.doubleToLongBits</c> (every NaN made the canonical NaN), the
     /// sign bit flipped for a positive value and every bit for a negative one, big-endian.
     /// </summary>
-    public static void FloatingPoint(double value, byte[] output, int at)
+    public static void FloatingPoint(double value, byte[] output, int at) =>
+        BinaryPrimitives.WriteInt64BigEndian(output.AsSpan(at, PrimitiveBytes), FloatingPointBits(value));
+
+    private static long FloatingPointBits(double value)
     {
         long bits = double.IsNaN(value) ? 0x7ff8000000000000L : BitConverter.DoubleToInt64Bits(value);
-        bits ^= (bits >> 63) | long.MinValue;
-        BinaryPrimitives.WriteInt64BigEndian(output.AsSpan(at, PrimitiveBytes), bits);
+        return bits ^ ((bits >> 63) | long.MinValue);
     }
 
     /// <summary>Java's <c>byteTruncateOrFill</c>: the first bytes of <paramref name="value"/>, the rest of
@@ -323,7 +349,12 @@ internal static class ZOrder
     /// does not fit whole. Bytes that are not valid UTF-8 are decoded with replacement characters first, as Spark's
     /// <c>UTF8String.toString</c> decodes them.
     /// </summary>
-    public static void Utf8Prefix(ReadOnlySpan<byte> utf8, Span<byte> output)
+    public static void Utf8Prefix(ReadOnlySpan<byte> utf8, Span<byte> output) => Utf8Prefix(utf8, output.Length, output);
+
+    /// <summary>The first <c>output.Length</c> bytes of <see cref="Utf8Prefix(ReadOnlySpan{byte}, Span{byte})"/> into
+    /// a buffer of <paramref name="contribution"/> bytes: the cut to a whole character is made at
+    /// <paramref name="contribution"/>, not at <c>output.Length</c>.</summary>
+    public static void Utf8Prefix(ReadOnlySpan<byte> utf8, int contribution, Span<byte> output)
     {
         if (!IsValidUtf8(utf8))
         {
@@ -331,17 +362,15 @@ internal static class ZOrder
             utf8 = decoded;
         }
 
-        if (utf8.Length <= output.Length)
+        int end = utf8.Length;
+        if (end > contribution)
         {
-            utf8.CopyTo(output);
-            return;
+            // Back off to the start of the character the cut falls in: a continuation byte is 10xxxxxx.
+            end = contribution;
+            while (end > 0 && (utf8[end] & 0xC0) == 0x80)
+                end--;
         }
-
-        // Back off to the start of the character the cut falls in: a continuation byte is 10xxxxxx.
-        int end = output.Length;
-        while (end > 0 && (utf8[end] & 0xC0) == 0x80)
-            end--;
-        utf8.Slice(0, end).CopyTo(output);
+        utf8.Slice(0, Math.Min(end, output.Length)).CopyTo(output);
     }
 
     /// <summary>Java's <c>interleaveBits</c> over one value per column: <see cref="Interleave(byte[][], int[], int, Span{byte})"/>

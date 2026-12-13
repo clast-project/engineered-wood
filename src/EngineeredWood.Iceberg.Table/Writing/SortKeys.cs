@@ -291,6 +291,11 @@ internal sealed class ZValue
     private readonly int[][] _paths;
     private readonly IcebergType[] _types;
     private readonly int[] _contributions;
+    private readonly int[] _stored;
+
+    /// <summary>About the most bytes of encoded columns a batch is interleaved from at once; a batch is encoded in
+    /// chunks of rows that fit.</summary>
+    internal const int ScratchBytes = 1 << 20;
 
     /// <summary>The z-value of <paramref name="columns"/>, top-level primitive columns of <paramref name="schema"/>
     /// that <see cref="ZOrder.Supports"/>, in order.</summary>
@@ -307,6 +312,10 @@ internal sealed class ZValue
         }
 
         (_contributions, Width) = ZOrder.Widths(_types, varLengthContribution, maxOutputSize);
+        // A z-value of Width bytes reads no column past its first Width bytes: interleaving reads a column's byte j
+        // only once j whole bytes of it are already in the z-value. So a column stores no more than Width bytes,
+        // whatever its contribution, and max-output-size bounds every buffer.
+        _stored = _contributions.Select(c => Math.Min(c, Width)).ToArray();
     }
 
     /// <summary>The bytes of each row's z-value.</summary>
@@ -315,17 +324,36 @@ internal sealed class ZValue
     public KeyColumn Keys(RecordBatch batch)
     {
         int length = batch.Length;
-        var encoded = new byte[_types.Length][];
+        long total = (long)length * Width;
+        if (total > int.MaxValue)
+            throw new InvalidOperationException(
+                $"The z-values of a batch of {length} rows, {Width} bytes each, do not fit in one array; lower " +
+                "max-output-size or var-length-contribution.");
+        var data = new byte[total];
+        if (length == 0)
+            return new FixedBytesKeys(data, Width);
+
+        var leaves = new IArrowArray[_types.Length];
         for (int c = 0; c < _types.Length; c++)
         {
             var path = SourceColumns.Arrays(batch, _paths[c]);
-            encoded[c] = new byte[length * _contributions[c]];
-            ZOrder.Encode(path[path.Length - 1], _types[c], _contributions[c], encoded[c]);
+            leaves[c] = path[path.Length - 1];
         }
 
-        var data = new byte[length * Width];
-        for (int r = 0; r < length; r++)
-            ZOrder.Interleave(encoded, _contributions, r, data.AsSpan(r * Width, Width));
+        // Encode a chunk of rows at a time, so the encoded columns stay near ScratchBytes however wide they are.
+        long rowBytes = _stored.Sum(s => (long)s);
+        int chunk = (int)Math.Max(1, Math.Min(length, ScratchBytes / rowBytes));
+        var encoded = new byte[_types.Length][];
+        for (int c = 0; c < _types.Length; c++)
+            encoded[c] = new byte[chunk * _stored[c]];
+        for (int start = 0; start < length; start += chunk)
+        {
+            int count = Math.Min(chunk, length - start);
+            for (int c = 0; c < _types.Length; c++)
+                ZOrder.Encode(leaves[c], _types[c], _contributions[c], _stored[c], start, count, encoded[c]);
+            for (int r = 0; r < count; r++)
+                ZOrder.Interleave(encoded, _stored, r, data.AsSpan((start + r) * Width, Width));
+        }
 
         return new FixedBytesKeys(data, Width);
     }

@@ -1107,7 +1107,9 @@ manifest EW rewrote. Remaining gaps:
         UTF-8 prefix, cut at a character, and a uuid is its lowercase text. Nulls are zeros.
       - Columns are checked as Java checks them, with its messages. Names are matched case-insensitively by default,
         as Spark's default `spark.sql.caseSensitive`. Identity partition columns of the current spec are dropped, and
-        duplicates kept. A table column named `ICEZVALUE` is refused.
+        duplicates kept. A table column named `ICEZVALUE` is refused. When matching case-insensitively, two fields whose
+        names differ only in case are refused, as Java's lower-case index refuses them. Java names the pair in hash
+        order, EW in schema order.
       - When a group's spec is not the output spec, the output partition fields come before the z-value.
       - Each file records sort order 0, since no table order names Java's z-value column.
       - The Spark tier checks that EW's files are Spark's own `zorder(...)` rewrite's, over a `timestamptz`, a string

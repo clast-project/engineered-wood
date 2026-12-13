@@ -303,6 +303,17 @@ public class ZOrderOracle {
       var exact = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()),
           Types.NestedField.optional(2, "ICEZVALUE", Types.BinaryType.get()));
       columns(out, "conflict-exact", exact, PartitionSpec.unpartitioned(), cs, "id");
+      // Field names that differ only in case: Java's lower-case index refuses them, whichever column is named.
+      var collide = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()),
+          Types.NestedField.optional(2, "a", Types.IntegerType.get()),
+          Types.NestedField.optional(3, "A", Types.IntegerType.get()));
+      columns(out, "case-collision", collide, PartitionSpec.unpartitioned(), cs, "A");
+      columns(out, "case-collision-other-column", collide, PartitionSpec.unpartitioned(), cs, "id");
+      var nestedCollide = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()),
+          Types.NestedField.optional(2, "st", Types.StructType.of(
+              Types.NestedField.optional(3, "x", Types.IntegerType.get()),
+              Types.NestedField.optional(4, "X", Types.IntegerType.get()))));
+      columns(out, "nested-case-collision", nestedCollide, PartitionSpec.unpartitioned(), cs, "id");
     }
 
     // The identity source is the table's current spec's: once identity(p) is dropped from the spec, p is kept.

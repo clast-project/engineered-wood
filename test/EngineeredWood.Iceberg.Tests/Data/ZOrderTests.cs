@@ -151,6 +151,112 @@ public sealed class ZOrderTests : IDisposable
         Assert.True(await RunsAsync(varLength: 64) > 0);
     }
 
+    /// <summary>The z-values of <paramref name="batch"/> as Java computes them: every column encoded at its whole
+    /// contribution, then interleaved into the first width bytes.</summary>
+    private static byte[][] Reference(RecordBatch batch, IcebergType[] types, int varLength, int maxOutput)
+    {
+        var (contributions, width) = ZOrder.Widths(types, varLength, maxOutput);
+        var encoded = new byte[types.Length][];
+        for (int c = 0; c < types.Length; c++)
+        {
+            encoded[c] = new byte[batch.Length * contributions[c]];
+            ZOrder.Encode(batch.Column(c), types[c], contributions[c], encoded[c]);
+        }
+        var values = new byte[batch.Length][];
+        for (int r = 0; r < batch.Length; r++)
+        {
+            values[r] = new byte[width];
+            ZOrder.Interleave(encoded, contributions, r, values[r]);
+        }
+        return values;
+    }
+
+    private static readonly Schema ThreeColumns = new(0,
+    [
+        new NestedField(1, "i", IcebergType.Long, false),
+        new NestedField(2, "d", IcebergType.Double, false),
+        new NestedField(3, "s", IcebergType.String, false),
+    ]);
+
+    /// <summary>
+    /// A column stores no more of its bytes than the z-value can read, and a batch is encoded a chunk of rows at a time:
+    /// the z-values are still Java's. A string is cut to a whole character at its contribution, not at what is stored:
+    /// "aaé" in 8 bytes keeps é's first byte (0xC3) among the 3 a z-value of 3 bytes reads, where a cut at 3 would not.
+    /// </summary>
+    [Theory]
+    [InlineData(8, 3, 40)]
+    [InlineData(8, 1, 40)]
+    [InlineData(3, 20, 40)]
+    [InlineData(100_000, 200_000, 50)]
+    [InlineData(100_000, 5, 50)]
+    public void ClampedChunkedZValues_AreJavas(int varLength, int maxOutput, int rows)
+    {
+        var random = new Random(varLength ^ maxOutput);
+        string[] words = ["aaé", "aé", "é", "a\U0001F600b", "", "zz", "\u00FFx", "abcdefghij"];
+        var data = Enumerable.Range(0, rows)
+            .Select(n => ((long)random.Next(-500, 500), (random.NextDouble() - 0.5) * 1e3, words[random.Next(words.Length)] + new string('q', random.Next(0, 3))))
+            .ToArray();
+        using var batch = Batch(data);
+        var zValue = new ZValue(ThreeColumns, ThreeColumns.Fields, varLength, maxOutput);
+
+        var keys = (FixedBytesKeys)zValue.Keys(batch);
+
+        var expected = Reference(batch, [IcebergType.Long, IcebergType.Double, IcebergType.String], varLength, maxOutput);
+        for (int r = 0; r < rows; r++)
+            Assert.Equal(expected[r], keys.Value(r).ToArray());
+    }
+
+    [Fact]
+    public void AStringPrefix_IsCutAtItsContribution_ThenStored()
+    {
+        byte[] aae = System.Text.Encoding.UTF8.GetBytes("aaé");
+        var whole = new byte[8];
+        ZOrder.Utf8Prefix(aae, whole);
+        var stored = new byte[3];
+        ZOrder.Utf8Prefix(aae, 8, stored);
+        Assert.Equal(whole.Take(3), stored);
+        Assert.Equal(new byte[] { 0x61, 0x61, 0xC3 }, stored);
+        // Cut at 3 itself, é does not fit whole.
+        var cut = new byte[3];
+        ZOrder.Utf8Prefix(aae, cut);
+        Assert.Equal(new byte[] { 0x61, 0x61, 0x00 }, cut);
+    }
+
+    /// <summary>A wide contribution cut short by max-output-size allocates for what the z-value reads: 65,536 rows of
+    /// a 65,536-byte contribution would be 4 GiB encoded whole (an int product that wraps to 0).</summary>
+    [Fact]
+    public void AWideContribution_CutShortByMaxOutputSize_EncodesWithinBounds()
+    {
+        var schema = new Schema(0, [new NestedField(1, "s", IcebergType.String, false)]);
+        var s = new StringArray.Builder();
+        for (int i = 0; i < 65_536; i++)
+            s.Append(i % 2 == 0 ? "b" : "a");
+        using var batch = new RecordBatch(new Apache.Arrow.Schema([new Field("s", Apache.Arrow.Types.StringType.Default, false)], null),
+            [s.Build()], 65_536);
+        var zValue = new ZValue(schema, schema.Fields, varLengthContribution: 65_536, maxOutputSize: 1);
+
+        var keys = (FixedBytesKeys)zValue.Keys(batch);
+
+        Assert.Equal(1, zValue.Width);
+        Assert.Equal((byte)'b', keys.Value(0)[0]);
+        Assert.Equal((byte)'a', keys.Value(1)[0]);
+    }
+
+    [Fact]
+    public void ZValuesThatCannotFitOneArray_AreRefusedClearly()
+    {
+        var schema = new Schema(0, [new NestedField(1, "s", IcebergType.String, false)]);
+        var s = new StringArray.Builder();
+        for (int i = 0; i < 3; i++)
+            s.Append("x");
+        using var batch = new RecordBatch(new Apache.Arrow.Schema([new Field("s", Apache.Arrow.Types.StringType.Default, false)], null),
+            [s.Build()], 3);
+        var zValue = new ZValue(schema, schema.Fields, varLengthContribution: int.MaxValue, maxOutputSize: int.MaxValue);
+
+        var e = Assert.Throws<InvalidOperationException>(() => zValue.Keys(batch));
+        Assert.Contains("max-output-size or var-length-contribution", e.Message);
+    }
+
     private static RecordBatch Batch(IEnumerable<(long I, double D, string S)> rows)
     {
         var i = new Int64Array.Builder();

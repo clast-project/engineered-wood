@@ -17,7 +17,7 @@ namespace EngineeredWood.Iceberg.Tests.Data;
 /// <c>TestData/rewrite-data-files/ZOrderOracle.java</c> ran Java's z-order classes in a local Spark session:</para>
 /// <list type="bullet">
 /// <item><c>encode</c>: <c>SparkZOrderUDF</c>'s ordered bytes of each supported type's edge values, through Spark's
-/// own casts and conversions. EW encodes the same values as Arrow arrays (<see cref="ZOrder.Encode"/>).</item>
+/// own casts and conversions. EW encodes the same values as Arrow arrays (<see cref="ZOrder.Encode(Apache.Arrow.IArrowArray, IcebergType, int, byte[])"/>).</item>
 /// <item><c>interleave</c>: <c>ZOrderByteUtils.interleaveBits</c>.</item>
 /// <item><c>zvalue</c>: whole rows' z-values, several columns at once, with and without <c>max-output-size</c>.</item>
 /// <item><c>columns</c>: the runner's column checks. Where Java keeps a nested column or one of a type its UDF cannot
@@ -40,7 +40,7 @@ public sealed partial class RewriteDataFilesOracleTests
         Assert.Equal(176, ZOrderKind("encode").Count());
         Assert.Equal(17, ZOrderKind("interleave").Count());
         Assert.Equal(5, ZOrderKind("zvalue").Count());
-        Assert.Equal(33, ZOrderKind("columns").Count());
+        Assert.Equal(39, ZOrderKind("columns").Count());
         Assert.Equal(16, ZOrderKind("options").Count());
         Assert.Equal(3, ZOrderKind("mode").Count());
     }
@@ -115,7 +115,7 @@ public sealed partial class RewriteDataFilesOracleTests
             if (v.TryGetProperty("error", out var error))
             {
                 var e = Assert.Throws<ArgumentException>(Resolve);
-                Assert.True(error.GetString() == e.Message, $"{scenario}: Java '{error.GetString()}', EW '{e.Message}'");
+                Assert.True(SameRefusal(error.GetString()!, e.Message), $"{scenario}: Java '{error.GetString()}', EW '{e.Message}'");
                 continue;
             }
 
@@ -143,6 +143,17 @@ public sealed partial class RewriteDataFilesOracleTests
         return data;
     }
 
+
+    /// <summary>The same message, except that Java names two colliding fields in its hash map's order and EW in the
+    /// schema's.</summary>
+    private static bool SameRefusal(string java, string ew)
+    {
+        if (java == ew)
+            return true;
+        var collide = new System.Text.RegularExpressions.Regex("^Cannot build lower case index: (.+) and (.+) collide$");
+        var (j, e) = (collide.Match(java), collide.Match(ew));
+        return j.Success && e.Success && j.Groups[1].Value == e.Groups[2].Value && j.Groups[2].Value == e.Groups[1].Value;
+    }
     [Theory]
     [MemberData(nameof(ZOrderOptionScenarios))]
     public async Task ChecksZOrderOptionsAsJavaDoes(string scenario)
