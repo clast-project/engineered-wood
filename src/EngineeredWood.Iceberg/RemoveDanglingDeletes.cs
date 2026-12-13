@@ -20,7 +20,8 @@ namespace EngineeredWood.Iceberg;
 /// position deletes. Each deletion vector in a Puffin file is judged on its own.</para>
 /// <para>The dangling files leave in one <c>replace</c> snapshot. As in Java, the commit is refused with
 /// <see cref="CommitValidationException"/> if anything was committed to the branch since it was scanned, on a retry
-/// too. When nothing dangles, nothing is committed.</para>
+/// too. It is also refused if the branch (other than <c>main</c>) was removed since: Java's check then sees the current
+/// snapshot, and would recreate the branch. When nothing dangles, nothing is committed.</para>
 /// <para>EngineeredWood may keep an equality delete Java removes, never the reverse: it does not rule out a float or
 /// double key whose data and deletes may both hold NaN by its bounds, and it does not decode UUID bounds.</para>
 /// </summary>
@@ -62,7 +63,8 @@ public sealed class RemoveDanglingDeletes
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="ArgumentException">The branch does not exist (other than <c>main</c>, which has no snapshot
     /// in an empty table), or is a tag.</exception>
-    /// <exception cref="CommitValidationException">Another commit reached the branch after it was scanned.</exception>
+    /// <exception cref="CommitValidationException">Another commit reached the branch after it was scanned, or the branch
+    /// was removed since.</exception>
     public async Task<RemoveDanglingDeletesResult> ExecuteAsync(
         ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? retry = null,
         CancellationToken cancellationToken = default)

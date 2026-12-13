@@ -183,7 +183,9 @@ public abstract partial class SnapshotProducer
     /// Refuses every attempt unless <see cref="TargetBranch"/>'s head is still <paramref name="snapshotId"/>, with
     /// <see cref="CommitValidationException"/> and the message <paramref name="message"/> makes of the head found (null
     /// for none): Iceberg Java's <c>validateWith</c> with a validator of the branch's ancestry that accepts only an
-    /// unchanged head. A concurrent commit to the branch therefore fails the change, retry or not.
+    /// unchanged head. A concurrent commit to the branch therefore fails the change, retry or not. A branch other than
+    /// <c>main</c> that no longer exists has no head (null), and fails it too: Java's check sees the current snapshot
+    /// there instead, and would recreate the branch.
     /// </summary>
     private protected void SetRequiredBranchHead(long snapshotId, Func<long?, string> message)
     {
@@ -345,8 +347,17 @@ public abstract partial class SnapshotProducer
         }
 
         var parent = BranchHead(current);
-        if (_requiredHead is { } required && parent?.SnapshotId != required.SnapshotId)
-            throw new CommitValidationException(required.Message(parent?.SnapshotId));
+        if (_requiredHead is { } required)
+        {
+            // A branch other than main that no longer exists has no head, though BranchHead falls back to the current
+            // snapshot (as Java's latestSnapshot does) to create one. Java's ancestry check sees that fallback, and so
+            // would recreate a branch dropped since the scan; this refuses it.
+            long? head = TargetBranch != SnapshotRefs.MainBranch && !current.Refs.ContainsKey(TargetBranch)
+                ? null
+                : parent?.SnapshotId;
+            if (head != required.SnapshotId)
+                throw new CommitValidationException(required.Message(head));
+        }
         long sequenceNumber = SequenceNumberFor(current);
         ThrowIfDataSequenceNumbersInvalid(current, sequenceNumber);
         long snapshotId = SnapshotId;

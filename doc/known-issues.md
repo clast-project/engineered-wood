@@ -1134,6 +1134,9 @@ manifest EW rewrote. Remaining gaps:
     - A failure to remove dangling deletes, after the rewrite has committed a snapshot, is returned in the result
       (`DanglingDeletesError`) rather than thrown, so the rewrite's result is not lost. When the rewrite committed
       nothing, the failure is thrown, as in Java. A cancellation is always thrown.
+    - Removing dangling deletes from a branch other than `main` is refused if the branch was removed after the scan.
+      Java's check of the branch head falls back to the current snapshot for a missing branch (`latestSnapshot`), so
+      Java would pass it and recreate the branch.
     - EW may keep an equality delete that Java removes as dangling, never the reverse. It does not rule out a float or
       double key by its bounds when data and deletes may both hold NaN, and it does not decode UUID bounds (#978).
     - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.

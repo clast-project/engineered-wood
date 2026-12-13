@@ -206,6 +206,32 @@ public sealed partial class RewriteDataFilesTests
     }
 
     [Fact]
+    public async Task RemoveDanglingDeletes_ABranchRemovedAfterTheScan_IsNotRecreated()
+    {
+        await CreateWithPositionDeleteAsync();
+        await new RewriteDataFiles(Resolver).ExecuteAsync(_catalog, _id);
+        var md = await MetadataAsync();
+        long head = md.CurrentSnapshotId!.Value;
+        // b and main at the same snapshot, whose position delete dangles; b is dropped after the scan. Java's check sees
+        // main's snapshot for the missing branch, passes, and would recreate b.
+        await _catalog.CommitTableAsync(await _catalog.LoadTableAsync(_id), SnapshotRefs.SetBranch(md, "b", head));
+        var table = await _catalog.LoadTableAsync(_id);
+
+        var e = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new RemoveDanglingDeletes(Resolver).ToBranch("b").ExecuteAsync(table, async rewrite =>
+            {
+                var current = await _catalog.LoadTableAsync(_id);
+                await _catalog.CommitTableAsync(current, SnapshotRefs.RemoveRef(current.Metadata, "b"));
+                return await rewrite.CommitAsync(_catalog, _id, Retry);
+            }, CancellationToken.None));
+
+        Assert.Equal($"Cannot remove dangling deletes: current snapshot changed from {head} to null", e.Message);
+        var after = await MetadataAsync();
+        Assert.False(after.Refs.ContainsKey("b"));
+        Assert.Equal(head, after.CurrentSnapshotId);
+    }
+
+    [Fact]
     public async Task RemoveDanglingDeletes_Standalone_RefusesATagAndAMissingBranch()
     {
         await CreateWithPositionDeleteAsync();
