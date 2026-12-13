@@ -110,11 +110,14 @@ public static class PartitionStatisticsFiles
         return null;
     }
 
+    // One Arrow decimal type per Iceberg decimal, whatever physical type the writer stored it in (as the table reader).
+    private static readonly ParquetReadOptions ReadOptions = new() { DecimalOutput = DecimalOutputKind.Decimal128 };
+
     private static async Task<List<PartitionStatistics>> ReadParquetAsync(
         ITableFileSystem fs, string path, Schema schema, CancellationToken cancellationToken)
     {
         var file = await fs.OpenReadAsync(path, cancellationToken).ConfigureAwait(false);
-        using var reader = new ParquetFileReader(file, ownsFile: true);
+        using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
         var projection = new FileProjection(
             schema.Fields, new Dictionary<int, PartitionValue>(),
             await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false), mapping: null);
