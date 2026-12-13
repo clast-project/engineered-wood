@@ -49,7 +49,7 @@ public sealed class PartitionStatisticsTests : IDisposable
     {
         await _catalog.CreateNamespaceAsync(_id.Namespace);
         var spec = new PartitionSpec(0, [new PartitionField(3, 1000, "p", Transform.Identity)]);
-        var all = new Dictionary<string, string>(TestCatalogs.FormatVersion(formatVersion));
+        var all = TestCatalogs.FormatVersion(formatVersion).ToDictionary(p => p.Key, p => p.Value);
         foreach (var pair in properties ?? new Dictionary<string, string>())
             all[pair.Key] = pair.Value;
         await _catalog.CreateTableAsync(_id, RowLevelRows.Schema(withP: true), spec, properties: all);
@@ -65,7 +65,7 @@ public sealed class PartitionStatisticsTests : IDisposable
         new Uri(StorageLocation.Parse(md.Location).Combine("metadata").ToString()).LocalPath;
 
     private List<string> StatisticsFilesOnDisk(TableMetadata md) =>
-        Directory.GetFiles(MetadataDirectory(md), "partition-stats-*").Select(Path.GetFileName).Order().ToList()!;
+        Directory.GetFiles(MetadataDirectory(md), "partition-stats-*").Select(Path.GetFileName).OrderBy(n => n, StringComparer.Ordinal).ToList()!;
 
     private static string Show(PartitionStatistics r) =>
         $"p={r.Partition.Values[0].Value} spec={r.SpecId} data={r.DataRecordCount}/{r.DataFileCount} " +

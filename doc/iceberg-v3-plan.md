@@ -323,7 +323,7 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
 - Rewrite manifests.
 - Merge manifests at commit, as Java's merging operations do by default (`commit.manifest-merge.enabled`,
   `commit.manifest.min-count-to-merge`), so a busy table's manifest list stays bounded without maintenance.
-- Write partition stats files (including `dv_count`), and keep table statistics.
+- Write partition stats files (including `dv_count`), and keep table statistics. Partition stats: #1170.
 - Variant bounds.
 - ORC and Avro data files on read.
 

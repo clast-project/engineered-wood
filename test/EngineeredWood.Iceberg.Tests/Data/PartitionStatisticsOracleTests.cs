@@ -81,7 +81,7 @@ public sealed class PartitionStatisticsOracleTests : IDisposable
         _ = scenario;
         var v = Vectors.Value[index];
         int version = v.GetProperty("formatVersion").GetInt32();
-        var properties = new Dictionary<string, string>(TestCatalogs.FormatVersion(version));
+        var properties = TestCatalogs.FormatVersion(version).ToDictionary(p => p.Key, p => p.Value);
         foreach (var p in v.GetProperty("properties").EnumerateObject())
             properties[p.Name] = p.Value.GetString()!;
         await CreateAsync(v.GetProperty("partitioned").GetBoolean(), properties);

@@ -1163,7 +1163,34 @@ manifest EW rewrote. Remaining gaps:
     - **Z-order columns Java cannot encode are refused when planning.** These are nested columns, and `decimal`,
       `time` or nested types. Java accepts them when the action is built, then fails each group as Spark resolves the
       column or meets a type its UDF does not take.
-    - Not yet ported: `remove-dangling-deletes` (#1164).
+  - **Partition statistics files follow Java 1.12's `PartitionStatsHandler` (#1170).** `ComputePartitionStatistics`
+    (in `EngineeredWood.Iceberg.Table`, also `IcebergTable.ComputePartitionStatisticsAsync`) computes a snapshot's
+    file, writes it and registers it. `PartitionStatisticsFiles.ReadAsync` reads one back, as Java's
+    `PartitionStatisticsScan` does. `UpdatePartitionStatistics` (in `EngineeredWood.Iceberg`) sets and removes the
+    metadata entries. The oracle in `TestData/partition-stats` replays Java's core classes. The Spark tier checks
+    that Spark's scan reads EW's files, that Spark's `compute_partition_stats` computes incrementally from them, and
+    that EW reads Spark's files.
+
+    As in Java:
+    - **The file.** The schema follows Java's for each format version. In v3 the delete counts are required, and
+      `dv_count` is added with a default of 0. `total_record_count` is always null. The file is Parquet or Avro, by
+      `write.format.default`; any other format is refused with Java's message. It is written to
+      `metadata/partition-stats-<snapshot>-<uuid>.<ext>`.
+    - **The counts.** Rows are keyed by spec and partition. The partition is coerced into the table's unified
+      partition type, and rows are sorted with nulls first. A deletion vector adds to `dv_count` and to the
+      position-delete record count, but not to the position-delete file count. A row is dated by the latest snapshot
+      that added to it, while that snapshot still exists.
+    - **Incremental compute.** The base is the file of the nearest ancestor that has one; a snapshot that already
+      has a file gets that file back. The manifests added since the base are applied: added entries add and deleted
+      entries subtract. A base that cannot be read means a full compute. As in Java, an incremental compute keeps a
+      row whose counts reach zero, while a full compute drops a partition only older deleted entries named.
+    - **Reading.** A file is read only for the exact snapshot it belongs to. Scan planning does not use the files.
+
+    Where EW differs from Java:
+    - `FullCompute()` computes in full even when a base file exists. Java has no such option.
+    - The registration retries on a conflicting commit, as EW's other commits do; Java tries once. Each attempt
+      refuses a snapshot that was expired in the meantime, and a registration that fails deletes the file it wrote.
+      Java leaves the file.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**

@@ -18,6 +18,7 @@ commits to the same tables between commands, through its own FileSystemCatalog (
 The Iceberg runtime comes from EW_ICEBERG_SPARK_JAR (a local iceberg-spark-runtime jar) when set, else from
 spark.jars.packages (Maven, cached by Ivy after the first run).
 """
+import decimal
 import hashlib
 import json
 import os
@@ -654,6 +655,57 @@ def cmd_time_travel(args):
     return {"reads": reads, "history": _table_rows(f"{t}.history", ["made_current_at", "snapshot_id"])}
 
 
+def _partition_stats_rows(t, snapshot_id):
+    """The rows of `t`'s partition statistics file for `snapshot_id`, as Iceberg's own PartitionStatisticsScan reads
+    them (the one reader Java has): spec|partition|counts|total|last_updated_snapshot_id|last_updated_at|dv_count, the
+    partition's values as Java holds them (a decimal as its unscaled value), dv_count '-' below v3."""
+    spark = _spark()
+    jvm = spark._jvm
+    table = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, t)
+    v3 = jvm.org.apache.iceberg.TableUtil.formatVersion(table) >= 3
+    obj = jvm.java.lang.Class.forName("java.lang.Object")
+    rows = []
+    it = table.newPartitionStatisticsScan().useSnapshot(snapshot_id).scan().iterator()
+    while it.hasNext():
+        r = it.next()
+        p = r.partition()
+        values = []
+        for i in range(p.size()):
+            v = p.get(i, obj)
+            if isinstance(v, decimal.Decimal):
+                v = int(v.scaleb(-v.as_tuple().exponent))  # py4j converts a BigDecimal; its unscaled value
+            elif v is not None and not isinstance(v, (int, str, float, bool)):
+                name = v.getClass().getName()
+                v = v.unscaledValue().toString() if name == "java.math.BigDecimal" else v.toString()
+            values.append("null" if v is None else str(v))
+        fields = [r.specId(), "(" + ",".join(values) + ")", r.dataRecordCount(), r.dataFileCount(),
+                  r.totalDataFileSizeInBytes(), r.positionDeleteRecordCount(), r.positionDeleteFileCount(),
+                  r.equalityDeleteRecordCount(), r.equalityDeleteFileCount(), r.totalRecords(),
+                  r.lastUpdatedSnapshotId(), r.lastUpdatedAt(), r.dvCount() if v3 else "-"]
+        rows.append("|".join("null" if f is None else str(f) for f in fields))
+    return rows
+
+
+def cmd_partition_stats(args):
+    """Partition statistics (#1170): runs `statements` against `table` (each with {t} for its name), then, when
+    `compute`, Spark's CALL system.compute_partition_stats on main's current snapshot; and returns main's snapshot,
+    the registered files (snapshot_id, path), and the rows of each snapshot in `read` as Java reads them."""
+    table = _plain(args["table"])
+    catalog = _catalog(args["warehouse"])
+    t = f"{catalog}.{NS}.{table}"
+    for statement in args.get("statements", []):
+        _sql(statement.replace("{t}", t))
+    computed = None
+    if args.get("compute"):
+        computed = _sql(f"CALL {catalog}.system.compute_partition_stats(table => '{NS}.{table}')").collect()[0][0]
+    spark = _spark()
+    jtable = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, t)
+    current = jtable.currentSnapshot()
+    files = [{"snapshot_id": f.snapshotId(), "path": f.path()} for f in jtable.partitionStatisticsFiles()]
+    return {"snapshot_id": None if current is None else current.snapshotId(), "computed": computed, "files": files,
+            "reads": {str(s): _partition_stats_rows(t, int(s)) for s in args.get("read", [])}}
+
+
 FUZZ_COLUMNS = "id, s, part, n"
 
 
@@ -806,6 +858,7 @@ def cmd_scan_path(args):
 
 
 COMMANDS = {
+    "partition_stats": cmd_partition_stats,
     "create": cmd_create,
     "build": cmd_build,
     "files_in_order": cmd_files_in_order,
