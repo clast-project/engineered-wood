@@ -376,7 +376,7 @@ public sealed class ManifestCleanupTests : IDisposable
     private async Task CreateAsync(int version, bool merging)
     {
         await _catalog.CreateNamespaceAsync(_id.Namespace);
-        var properties = new Dictionary<string, string>(TestCatalogs.FormatVersion(version));
+        var properties = TestCatalogs.FormatVersion(version).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         if (merging)
             properties[SnapshotProducer.MinCountToMergeProperty] = "2";
         await _catalog.CreateTableAsync(_id, TableSchema, Spec, properties: properties);
