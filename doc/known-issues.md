@@ -936,6 +936,20 @@ manifest EW rewrote. Remaining gaps:
   - **iceberg-go v0.8.0-rc0 cannot open a file under an escaped partition path.** EW, like Java, escapes a
     partition value in the path (a truncated binary's base64 `=` is `%3D`), and iceberg-go decodes it. It fails
     on Spark's own tables the same way. `IcebergPartitionEvolutionInteropTests` pins it.
+- **Identifier fields survive schema changes (#1086).** `SchemaUpdate` keeps the table's identifier fields unless
+  `SetIdentifierFields` replaces them. Until #1086, any schema change without that call wrote a schema with none,
+  and a dropped identifier column was accepted. Checked against `TestData/identifier-fields/IdentifierFieldsOracle.java`
+  (`IdentifierFieldsOracleTests`).
+  - **Carried by id.** A rename or a promotion keeps an identifier field. Dropping one, or the struct that holds one,
+    is refused with Java's message, unless the same update calls `SetIdentifierFields` without it.
+  - **`SetIdentifierFields` follows Java's names.** Full names (`s.k` for a nested field) are resolved in the new
+    schema. A later `RenameColumn` of a named field carries the name. A name is also checked against the table's
+    schema, so dropping `id`, re-adding a column called `id` and naming it in one update is refused, as in Java.
+  - **Deviation from Java:** renaming a struct that holds an identifier field keeps the field. Java refuses the
+    rename: it carries the field by its old dotted name, which the new schema doesn't have.
+  - **Tables changed by an earlier release lost theirs.** Every release up to v0.4.0 dropped them. The table's
+    earlier schemas still list `identifier-field-ids`. `SetIdentifierFields` with those fields' current names
+    restores them. EW does not restore them by itself: it can't tell a lost set from one cleared on purpose.
 - **v1 metadata is written as Java writes it (#1067).** The current schema as `schema` and the default spec's
   fields as `partition-spec`, and no `last-sequence-number` or snapshot `sequence-number`. pyiceberg refuses v1
   metadata without `schema`, and iceberg-go refuses v1 metadata with sequence numbers. When v1 metadata is read,

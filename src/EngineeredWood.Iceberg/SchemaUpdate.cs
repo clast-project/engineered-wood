@@ -18,6 +18,9 @@ namespace EngineeredWood.Iceberg;
 /// version 3, as do the types v3 introduced; a <c>write-default</c> is allowed in every version.</para>
 /// <para>Columns are named at the top level only: there is no nested add, and no default for a field inside a
 /// struct.</para>
+/// <para>The table's identifier fields are kept, by id, unless <see cref="SetIdentifierFields"/> replaces them: a
+/// rename or a promotion keeps them, and dropping one (or a struct that holds one) is refused unless the same update
+/// sets identifier fields without it, as in Iceberg Java 1.12.</para>
 /// </summary>
 public sealed class SchemaUpdate
 {
@@ -32,7 +35,9 @@ public sealed class SchemaUpdate
     // Existing column -> new write-default, and the type it is a value of: the column's type when it was set, so a
     // promotion in the same update converts a default set before it and leaves one set after it as it is.
     private readonly Dictionary<string, (JsonElement? Json, IcebergType Type)> _writeDefaults = [];
-    private string[]? _identifierFieldNames;
+    // The identifier fields SetIdentifierFields named, by full name, as Java's SchemaUpdate keeps them; null keeps the
+    // table's own, by id.
+    private List<string>? _identifierFieldNames;
     private bool _allowIncompatibleChanges;
 
     public SchemaUpdate(TableMetadata metadata)
@@ -209,6 +214,17 @@ public sealed class SchemaUpdate
             throw new ArgumentException($"Cannot rename missing column: {oldName}", nameof(oldName));
         ThrowIfDropped(oldName, "rename");
         _renamedColumns[oldName] = newName;
+        // As Java's renameColumn does, an identifier field named by SetIdentifierFields follows the rename.
+        if (_identifierFieldNames is not null)
+        {
+            int named = _identifierFieldNames.IndexOf(oldName);
+            if (named >= 0)
+            {
+                _identifierFieldNames.RemoveAt(named);
+                if (!_identifierFieldNames.Contains(newName))
+                    _identifierFieldNames.Insert(named, newName);
+            }
+        }
         return this;
     }
 
@@ -260,10 +276,25 @@ public sealed class SchemaUpdate
     /// <summary>Whether the table's current schema has a top-level column of this name.</summary>
     private bool InTable(string name) => _current.Fields.Any(f => f.Name == name);
 
-    /// <summary>Sets the identifier (primary key) fields for the new schema by column name.</summary>
+    /// <summary>
+    /// <para>Replaces the identifier (primary key) fields of the new schema. Without a call, the table's are kept.</para>
+    /// <para>As in Iceberg Java, a name is a field's full name (<c>s.k</c> for the field <c>k</c> of the struct
+    /// <c>s</c>), resolved in the new schema when the update is applied: a column added in this update can be named,
+    /// and a column renamed in this update by its new name. A <see cref="RenameColumn"/> after this call carries the
+    /// name along. The fields this names are checked against the table's current schema too: one this update drops
+    /// cannot be named, even if a column added under the same name replaces it.</para>
+    /// </summary>
+    /// <param name="fieldNames">The full names of the identifier fields; none to clear them.</param>
     public SchemaUpdate SetIdentifierFields(params string[] fieldNames)
     {
-        _identifierFieldNames = fieldNames;
+        if (fieldNames is null) throw new ArgumentNullException(nameof(fieldNames));
+        _identifierFieldNames = [];
+        foreach (var name in fieldNames)
+        {
+            if (name is null) throw new ArgumentException("Identifier field names cannot be null.", nameof(fieldNames));
+            if (!_identifierFieldNames.Contains(name))
+                _identifierFieldNames.Add(name);
+        }
         return this;
     }
 
@@ -275,8 +306,13 @@ public sealed class SchemaUpdate
     /// <exception cref="ArgumentException">The new schema no longer has a column the default partition spec uses
     /// (Java: "Cannot find source column for partition field"), or an identifier field is not a required primitive
     /// (not a float or a double) inside required structs only.</exception>
+    /// <exception cref="ArgumentException">A dropped column is an identifier field or holds one, and
+    /// <see cref="SetIdentifierFields"/> was not called without it; or a name given to
+    /// <see cref="SetIdentifierFields"/> is not a field of the new schema.</exception>
     public TableMetadata Apply()
     {
+        ThrowIfDroppingIdentifierField();
+
         var fields = new List<NestedField>();
 
         foreach (var field in _current.Fields)
@@ -313,14 +349,17 @@ public sealed class SchemaUpdate
 
         fields.AddRange(_addedColumns);
 
-        // Resolve identifier fields by name
-        IReadOnlyList<int>? identifierFieldIds = null;
+        // The table's identifier fields, by id (a rename or a promotion keeps a field's id), or the ones
+        // SetIdentifierFields named, resolved in the new schema as Java resolves them.
+        var identifierFieldIds = _current.IdentifierFieldIds;
         if (_identifierFieldNames is not null)
         {
+            var newIndex = FieldIndex.Of(fields);
             identifierFieldIds = _identifierFieldNames
-                .Select(name => fields.FirstOrDefault(f => f.Name == name)
-                    ?? throw new ArgumentException($"Identifier field not found: {name}"))
-                .Select(f => f.Id)
+                .Select(name => newIndex.ByName.TryGetValue(name, out var field)
+                    ? field.Id
+                    : throw new ArgumentException(
+                        $"Cannot add field {name} as an identifier field: not found in current schema or added columns"))
                 .ToList();
         }
 
@@ -363,6 +402,80 @@ public sealed class SchemaUpdate
             CurrentSchemaId = existing?.SchemaId ?? newSchemaId,
             Schemas = schemas,
         };
+    }
+
+    /// <summary>
+    /// Refuses to drop an identifier field, or a struct that holds one, as Java's <c>applyChanges</c> does: the
+    /// identifier fields are the table's, or those <see cref="SetIdentifierFields"/> named, looked up by name in the
+    /// table's current schema (a name it does not have is skipped).
+    /// </summary>
+    private void ThrowIfDroppingIdentifierField()
+    {
+        if (_droppedColumns.Count == 0)
+            return;
+        var current = FieldIndex.Of(_current.Fields);
+        var dropped = new HashSet<int>(_current.Fields.Where(f => _droppedColumns.Contains(f.Name)).Select(f => f.Id));
+
+        var identifiers = _identifierFieldNames is not null
+            ? _identifierFieldNames.Select(name => current.ByName.TryGetValue(name, out var f) ? f : null)
+            : (_current.IdentifierFieldIds ?? []).Select(id => current.ById.TryGetValue(id, out var f) ? f : null);
+        foreach (var field in identifiers)
+        {
+            if (field is null)
+                continue;
+            if (dropped.Contains(field.Id))
+                throw new ArgumentException(
+                    $"Cannot delete identifier field {IcebergLiterals.JavaNestedField(field)}. To force deletion, also call " +
+                    "setIdentifierFields to update identifier fields.");
+            for (int id = field.Id; current.Parents.TryGetValue(id, out var parentId); id = parentId)
+            {
+                if (dropped.Contains(parentId))
+                    throw new ArgumentException(
+                        $"Cannot delete field {IcebergLiterals.JavaNestedField(current.ById[parentId])} as it will delete " +
+                        $"nested identifier field {IcebergLiterals.JavaNestedField(field)}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A schema's fields by full name (as Java's <c>TypeUtil.indexByName</c> names them: <c>s.k</c>, <c>l.element</c>,
+    /// <c>m.key</c>, <c>m.value</c>) and by id, and each nested field's parent id.
+    /// </summary>
+    private sealed class FieldIndex
+    {
+        public Dictionary<string, NestedField> ByName { get; } = [];
+        public Dictionary<int, NestedField> ById { get; } = [];
+        public Dictionary<int, int> Parents { get; } = [];
+
+        public static FieldIndex Of(IReadOnlyList<NestedField> fields)
+        {
+            var index = new FieldIndex();
+            foreach (var field in fields)
+                index.Add(field, null, null);
+            return index;
+        }
+
+        private void Add(NestedField field, string? prefix, int? parent)
+        {
+            var name = prefix is null ? field.Name : prefix + "." + field.Name;
+            ByName.TryAdd(name, field);
+            if (ById.TryAdd(field.Id, field) && parent is { } p)
+                Parents.Add(field.Id, p);
+            switch (field.Type)
+            {
+                case StructType st:
+                    foreach (var child in st.Fields)
+                        Add(child, name, field.Id);
+                    break;
+                case ListType lt:
+                    Add(new NestedField(lt.ElementId, "element", lt.ElementType, lt.ElementRequired), name, field.Id);
+                    break;
+                case MapType mt:
+                    Add(new NestedField(mt.KeyId, "key", mt.KeyType, true), name, field.Id);
+                    Add(new NestedField(mt.ValueId, "value", mt.ValueType, mt.ValueRequired), name, field.Id);
+                    break;
+            }
+        }
     }
 
     /// <summary>A default of <paramref name="from"/> as the same value of the promoted type.</summary>
