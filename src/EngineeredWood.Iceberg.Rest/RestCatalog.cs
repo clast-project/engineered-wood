@@ -392,16 +392,18 @@ public sealed class RestCatalog : ICatalog, IDisposable
     }
 
     /// <inheritdoc/>
-    /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>) and the commit may or may not have
-    /// been written.</exception>
+    /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>), the connection dropped once the
+    /// request could have been sent, or a retry after either was refused: the commit may or may not have been written.
+    /// </exception>
     public Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default) =>
         CommitTableCoreAsync(baseTable, newMetadata, [], ct);
 
     /// <inheritdoc/>
     /// <remarks>The commit carries the requirements <see cref="TableCommit.Diff"/> derives from the change, as Iceberg
     /// Java's client sends them, then each of <paramref name="requirements"/> that is not among them.</remarks>
-    /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>) and the commit may or may not have
-    /// been written.</exception>
+    /// <exception cref="CommitStateUnknownException">The server failed (a <c>5xx</c>), the connection dropped once the
+    /// request could have been sent, or a retry after either was refused: the commit may or may not have been written.
+    /// </exception>
     public Task<Table> CommitTableAsync(
         Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements,
         CancellationToken ct = default)
@@ -477,20 +479,23 @@ public sealed class RestCatalog : ICatalog, IDisposable
             return await IssueAsync(identifier, response.Json(), (baseTable, state), ct).ConfigureAwait(false);
 
         var (type, message) = response.Error();
+        if (response.RetriedAfterServerError || response.Status is 500 or 502 or 503 or 504)
+        {
+            // After a 5xx or a dropped connection, the attempt that failed may have been written, so a refusal of its
+            // retry (a 409, or a 400, 401, 403 or 404) says nothing about the commit. Thrown as a refusal, it would let
+            // the caller delete the files that commit references (#1123).
+            var unknown = new CommitStateUnknownException(identifier,
+                response.RetriedAfterServerError
+                    ? $"an attempt failed and its retry was answered {response.Status} ({message})"
+                    : $"Service failed: {response.Status}: {message}");
+            return await ReconcileAsync(baseTable, state, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
+        }
         switch (response.Status)
         {
             case 404:
                 throw new NoSuchTableException(identifier);
-            case 409 when !response.RetriedAfterServerError:
-                throw new CommitFailedException(identifier, message);
             case 409:
-            case 500 or 502 or 503 or 504:
-                // After a 5xx, a retried commit that is refused may have been written by the attempt that failed.
-                var unknown = new CommitStateUnknownException(identifier,
-                    response.Status == 409
-                        ? $"an attempt failed and its retry was refused ({message})"
-                        : $"Service failed: {response.Status}: {message}");
-                return await ReconcileAsync(baseTable, state, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
+                throw new CommitFailedException(identifier, message);
             default:
                 throw Default(response.Status, type, message);
         }

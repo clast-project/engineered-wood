@@ -292,6 +292,47 @@ public sealed class FailedWriteCleanupTests : IDisposable
 
     // ── The writers ──
 
+    /// <summary>A file is published, then its disposal fails: the write fails before the file is described, and the
+    /// published file must still go.</summary>
+    [Fact]
+    public async Task AFileWhoseDisposalFailsAfterPublishing_IsStillDeleted()
+    {
+        var table = await CreateAsync(3);
+        var before = Files();
+        _fs.FailDispose = (path, published) => published && path.EndsWith(".parquet", StringComparison.Ordinal);
+        _fs.Published.Clear();
+
+        var e = await Assert.ThrowsAsync<IOException>(() => table.AppendAsync([Rows((7, "g"))]));
+
+        Assert.StartsWith("Injected: disposing", e.Message);
+        AssertNothingLeft(before);
+    }
+
+    /// <summary>The second file's write fails while it is open, and abandoning it fails too: the first, closed file
+    /// must still go, and the write's failure is the one thrown.</summary>
+    [Fact]
+    public async Task AnOpenFileWhoseAbandonmentFails_StillLetsTheClosedFilesGo()
+    {
+        var table = await CreateAsync(3);
+        var before = Files();
+        var seen = new List<string>();
+        _fs.FailWrite = (path, _) =>
+        {
+            if (!path.EndsWith(".parquet", StringComparison.Ordinal))
+                return false;
+            if (!seen.Contains(path))
+                seen.Add(path);
+            return seen.IndexOf(path) == 1;
+        };
+        _fs.FailDispose = (path, published) => !published && path.EndsWith(".parquet", StringComparison.Ordinal);
+        _fs.Published.Clear();
+
+        var e = await Assert.ThrowsAsync<IOException>(() => table.AppendAsync([Rows((7, "g")), Rows((8, "h"))]));
+
+        Assert.StartsWith("Injected: cannot write", e.Message);
+        AssertNothingLeft(before);
+    }
+
     [Fact]
     public async Task ADataWriterDisposedBeforeCompleting_DeletesTheFilesItClosed()
     {
@@ -595,6 +636,14 @@ public sealed class FailedWriteCleanupTests : IDisposable
 
         public bool FailDeletes { get; set; }
 
+        /// <summary>Fails a write to a file, given its path and how many files have been created.</summary>
+        public Func<string, int, bool>? FailWrite { get; set; }
+
+        /// <summary>Fails the disposal of a file, given its path and whether it was published.</summary>
+        public Func<string, bool, bool>? FailDispose { get; set; }
+
+        private int _createdCount;
+
         public bool Exists(string path) => inner.ExistsAsync(path).AsTask().GetAwaiter().GetResult();
 
         public PathNameConstraints PathConstraints => inner.PathConstraints;
@@ -610,7 +659,7 @@ public sealed class FailedWriteCleanupTests : IDisposable
             if (FailCreate?.Invoke(path) == true)
                 throw new IOException($"Injected: cannot create '{path}'.");
             var file = await inner.CreateAsync(path, overwrite, cancellationToken);
-            return IsTableFile(path) ? new Recorded(this, path, file) : file;
+            return IsTableFile(path) ? new Recorded(this, path, file, Interlocked.Increment(ref _createdCount)) : file;
         }
 
         public ValueTask DeleteAsync(string path, CancellationToken cancellationToken = default) =>
@@ -630,12 +679,16 @@ public sealed class FailedWriteCleanupTests : IDisposable
 
         private static bool IsTableFile(string path) => !path.Replace('\\', '/').Split('/').Contains("metadata");
 
-        private sealed class Recorded(RecordingFileSystem owner, string path, ISequentialFile file) : ISequentialFile
+        private sealed class Recorded(RecordingFileSystem owner, string path, ISequentialFile file, int number) : ISequentialFile
         {
+            private bool _published;
+
             public long Position => file.Position;
 
             public ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
-                file.WriteAsync(data, cancellationToken);
+                owner.FailWrite?.Invoke(path, number) == true
+                    ? throw new IOException($"Injected: cannot write '{path}'.")
+                    : file.WriteAsync(data, cancellationToken);
 
             public ValueTask FlushAsync(CancellationToken cancellationToken = default) => file.FlushAsync(cancellationToken);
 
@@ -644,13 +697,24 @@ public sealed class FailedWriteCleanupTests : IDisposable
                 if (owner.FailComplete?.Invoke(path) == true)
                     throw new IOException($"Injected: cannot publish '{path}'.");
                 await file.CompleteAsync(cancellationToken);
+                _published = true;
                 lock (owner._gate)
                     owner._published.Add(path);
             }
 
-            public ValueTask DisposeAsync() => file.DisposeAsync();
+            public async ValueTask DisposeAsync()
+            {
+                await file.DisposeAsync();
+                if (owner.FailDispose?.Invoke(path, _published) == true)
+                    throw new IOException($"Injected: disposing '{path}' failed.");
+            }
 
-            public void Dispose() => file.Dispose();
+            public void Dispose()
+            {
+                file.Dispose();
+                if (owner.FailDispose?.Invoke(path, _published) == true)
+                    throw new IOException($"Injected: disposing '{path}' failed.");
+            }
         }
     }
 }
