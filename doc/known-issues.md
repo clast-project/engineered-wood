@@ -1025,7 +1025,8 @@ manifest EW rewrote. Remaining gaps:
     reported in `FailedDeletes`, not thrown. `ApplyAsync`, which deleted before the caller committed, is gone.
 
     Where EW deliberately differs from Java:
-    - A file outside the table's location is never deleted. It is reported in `FilesOutsideTable` instead.
+    - A file outside both the table's location and the directory its `write.metadata.path` names (#1172) is never
+      deleted. It is reported in `FilesOutsideTable` instead.
     - File references are compared as locations, not strings.
     - A statistics file that a kept snapshot still reaches as a deletion vector's Puffin file is kept.
     - A kept snapshot's manifest list that cannot be read fails the expiration before anything is committed, and so
@@ -1058,7 +1059,7 @@ manifest EW rewrote. Remaining gaps:
 
     Beyond Java:
     - A cutoff less than a day ago is refused unless `AllowCutoffUnderOneDay()` is called.
-    - The location must be under the table's.
+    - The location must be under the table's. So a `write.metadata.path` outside the table is never swept (#1173).
     - The table is loaded again after the listing, so a commit that lands meanwhile keeps its files.
     - A file whose modification time the store does not report is kept.
     - A reference that is not an absolute location fails the removal, and so does a load that does not say where
@@ -1070,6 +1071,32 @@ manifest EW rewrote. Remaining gaps:
     As in Java, a commit that lands after the second load and references a file already older than the cutoff (one
     registered in place, not newly written) can still lose that file: the stores offer no delete conditional on the
     table's state. Don't register existing files under the table's location while orphan removal runs.
+  - **Metadata files follow `write.metadata.path` as Java 1.12's metastore catalogs place them (#1172).** Manifests,
+    manifest lists (from every change, merge at commit and `RewriteManifests` included) and partition statistics files
+    go under `write.metadata.path` when the table sets it, else under `<location>/metadata`. That is
+    `BaseMetastoreTableOperations.metadataFileLocation`, which `RESTTableOperations` repeats. The oracle in
+    `TestData/metadata-path` replays Java's core `InMemoryCatalog` and `HadoopTables`. The REST tier checks that Java's
+    REST server writes its metadata JSON under the same directory, and the Spark tier that Spark and EW put their
+    manifests in one place and read each other's commits.
+
+    As in Java:
+    - **Trailing slashes** are stripped, every one of them (`LocationUtil.stripTrailingSlash`). An **empty value** is
+      refused with Java's message, "path must not be null or empty", by every commit that writes a manifest.
+    - **When the value is read.** Each commit attempt reads it from the metadata it is based on. A manifest keeps the
+      path its first attempt gave it; a retry places its manifest list by the new base.
+    - **The Hadoop layout refuses it.** `FileSystemCatalog` and `FileSystemTables` refuse a create or commit whose
+      metadata sets the property, as `HadoopTableOperations.commit` does ("Hadoop path-based tables cannot relocate
+      metadata"), so their metadata files stay under `<location>/metadata`. A table that carries the property still
+      loads, and a commit that removes it is accepted. The Delta UniForm converter writes that layout whatever Delta
+      sets, as before.
+    - `InMemoryCatalog`'s metadata location follows the rule too.
+
+    Beyond Java:
+    - A value that is not an absolute location is refused. Java writes `relative/meta/snap-...`, `/snap-...` or
+      `s3:///snap-...` for the values `relative/meta`, `/` and `s3://`.
+    - Expiry deletes the expired files under the configured directory, as under the table's location, but not one
+      under a directory the property named before it changed (`FilesOutsideTable`). Orphan removal does not sweep it
+      yet (#1173).
   - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack, sort and z-order strategies (#1163).**
     `RewriteDataFiles` (in `EngineeredWood.Iceberg.Table`) has `PlanAsync` (a dry run) and `ExecuteAsync`. The
     oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit, the sort
@@ -1175,10 +1202,8 @@ manifest EW rewrote. Remaining gaps:
     - **The file.** The schema follows Java's for each format version. In v3 the delete counts are required, and
       `dv_count` is added with a default of 0. `total_record_count` is always null. The file is Parquet or Avro, by
       `write.format.default`; any other format is refused with Java's message, once a file is to be written. It is
-      named `partition-stats-<snapshot>-<uuid>.<ext>`, under `write.metadata.path` when the table sets it (as Java's
-      metastore catalogs place metadata files), else under `<location>/metadata`. That holds under every catalog,
-      `FileSystemCatalog` included, where Java's Hadoop catalog ignores the property; and EW's own manifests and
-      manifest lists ignore it under every catalog. Both are #1172.
+      named `partition-stats-<snapshot>-<uuid>.<ext>`, in the table's metadata directory, as manifests are placed
+      (see `write.metadata.path` below).
     - **Required counts.** A file whose rows lack `spec_id` or a data count, which every format version requires, is
       refused rather than read as zeros. As the base of an incremental compute it means a full compute. A delete count
       or `dv_count` missing from a file written before v3 reads as 0.

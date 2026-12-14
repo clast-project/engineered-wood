@@ -185,7 +185,9 @@ Snapshots are expired as delta-spark expires them:
   the same file.
   - Data files belong to Delta, and VACUUM deletes them.
   - Old `metadata.json` files are kept.
-  - Nothing is deleted when `write.metadata.path` moves the metadata elsewhere.
+  - Nothing is deleted when `write.metadata.path` is set to another directory. The converter still writes its own
+    metadata files under `<table>/metadata` in the Hadoop layout, whatever the property says (#1172); delta-spark's
+    converter, which commits through a metastore's table operations, writes them under the property.
 
 `history.expire.max-snapshot-age-ms` follows Delta's retention:
 
