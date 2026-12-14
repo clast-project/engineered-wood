@@ -261,15 +261,25 @@ public sealed class DeleteOrphanFiles
         // The candidates: old enough and not hidden. Listed before the table is loaded again, so whatever commits
         // while this lists is in the second load.
         var candidates = new List<StorageLocation>();
-        foreach (var file in listed ?? await ListAsync(fs, root, ct).ConfigureAwait(false))
+        if (listed is not null)
+        {
+            foreach (var file in listed)
+                Consider(file);
+        }
+        else
+        {
+            await foreach (var file in fs.ListAsync(root.ToString(), ct).ConfigureAwait(false))
+                Consider(file);
+        }
+
+        void Consider(TableFileInfo file)
         {
             if (file.LastModified == default || file.LastModified.ToUnixTimeMilliseconds() >= cutoff)
-                continue;
+                return;
             if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
-                continue;
-            if (IsHidden(location.RelativeTo(root), hiddenPartitionDirs))
-                continue;
-            candidates.Add(location);
+                return;
+            if (!IsHidden(location.RelativeTo(root), hiddenPartitionDirs))
+                candidates.Add(location);
         }
 
         if (AfterListing is { } afterListing)
