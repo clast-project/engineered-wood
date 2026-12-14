@@ -88,6 +88,9 @@ public sealed class HadoopLostReplyTests : IDisposable
             Assert.IsType(expected, thrown);
         if (thrown is CommitStateUnknownException unknown)
             Assert.NotNull(unknown.InnerException);
+        // A cancellation is the write's own, rethrown without a read-back.
+        if (reply == Reply.LandedThenCancelled)
+            Assert.Same(_fs.Cancellation, thrown);
         var loaded = await _catalog.LoadTableAsync(_id);
         Assert.Equal(landed, loaded.Metadata.Properties.TryGetValue("marker", out var marker) && marker == "mine");
     }
@@ -168,6 +171,9 @@ public sealed class HadoopLostReplyTests : IDisposable
         private CancellationTokenSource? _cts;
         private string? _unreadable;
 
+        /// <summary>The cancellation the armed write threw.</summary>
+        public OperationCanceledException? Cancellation { get; private set; }
+
         public void Arm(Reply reply, CancellationTokenSource? cts) => (_reply, _cts) = (reply, cts);
 
         public PathNameConstraints PathConstraints => inner.PathConstraints;
@@ -227,7 +233,7 @@ public sealed class HadoopLostReplyTests : IDisposable
                 case Reply.LandedThenCancelled:
                     await inner.TryWriteAllBytesAsync(path, data, ct);
                     _cts!.Cancel();
-                    throw new OperationCanceledException(_cts.Token);
+                    throw Cancellation = new OperationCanceledException(_cts.Token);
                 default:
                     throw new ArgumentOutOfRangeException(nameof(reply));
             }
