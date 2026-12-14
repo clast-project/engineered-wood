@@ -284,6 +284,56 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
         Assert.False(File.Exists(new Uri(first.ManifestList).LocalPath));
     }
 
+    /// <summary>
+    /// Orphan removal over <c>write.metadata.path</c> (#1173), with the metadata files Java's server writes. The property
+    /// moves from <c>meta1</c> to <c>meta2</c>: <c>meta1</c> is found as a former directory from the server's own
+    /// metadata files, which the log reaches, and is swept. Then a second table is created with <c>meta2</c> too, and
+    /// the server writes that table's metadata file there, so <c>meta2</c> is refused as shared.
+    /// </summary>
+    [SkippableFact]
+    public async Task WriteMetadataPath_OrphanRemovalSweepsTheCurrentAndFormerDirectories_AndRefusesASharedOne()
+    {
+        var (catalog, resolver, ns) = await StartAsync();
+        using var _ = catalog;
+        string meta1 = fixture.WarehouseUri + "/meta1_" + ns.Levels[0];
+        string meta2 = fixture.WarehouseUri + "/meta2_" + ns.Levels[0];
+        var properties = TestCatalogs.FormatVersion(2).ToDictionary(p => p.Key, p => p.Value);
+        properties["write.metadata.path"] = meta1;
+        var id = new TableIdentifier(ns, "t");
+        var table = await catalog.CreateTableAsync(id, WriterRows.Schema(), properties: properties);
+        table = await AppendAsync(catalog, resolver, table, 0, 10);
+        await catalog.CommitWithRetryAsync(id, (md, _) =>
+            new ValueTask<TableMetadata>(new PropertiesUpdate(md).Set("write.metadata.path", meta2).Apply()));
+        table = await AppendAsync(catalog, resolver, await catalog.LoadTableAsync(id), 10, 10);
+        string Stray(string directory)
+        {
+            string path = Path.Combine(new Uri(directory).LocalPath, $"{Guid.NewGuid()}-m0.avro");
+            File.WriteAllBytes(path, [1, 2, 3]);
+            return new Uri(path).AbsoluteUri;
+        }
+        string stray1 = Stray(meta1);
+        string stray2 = Stray(meta2);
+
+        OrphanFilesResult result;
+        using (OperationClock.Fix(DateTimeOffset.UtcNow.AddDays(10)))
+            result = await new DeleteOrphanFiles(resolver).Location(meta1).ExecuteAsync(catalog, id);
+        Assert.Equal([StorageLocation.Parse(stray1)], result.DeletedFiles.Select(StorageLocation.Parse));
+        Assert.Empty(result.FailedDeletes);
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => (long)i), await IdsAsync(loaded, resolver));
+        Assert.All(loaded.Metadata.MetadataLog, e => Assert.True(File.Exists(new Uri(e.MetadataFile).LocalPath), e.MetadataFile));
+
+        var other = await catalog.CreateTableAsync(new TableIdentifier(ns, "u"), WriterRows.Schema(),
+            properties: new Dictionary<string, string> { ["write.metadata.path"] = meta2 });
+        using (OperationClock.Fix(DateTimeOffset.UtcNow.AddDays(10)))
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new DeleteOrphanFiles(resolver).Location(meta2).ExecuteAsync(catalog, id));
+            Assert.Contains(other.Metadata.TableUuid, ex.Message);
+        }
+        Assert.True(File.Exists(new Uri(stray2).LocalPath));
+    }
+
     private static async Task<Table> AppendAsync(ICatalog catalog, StorageResolver resolver, Table table, int start, int count) =>
         await catalog.CommitTableAsync(table,
             await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, await WriteAsync(table, resolver, start, count)));
