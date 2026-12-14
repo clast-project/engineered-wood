@@ -253,7 +253,7 @@ public sealed class DeleteOrphanFiles
             {
                 var files = directory.Equals(root) ? listed : await ListAsync(fs, directory, ct).ConfigureAwait(false);
                 await ThrowIfSharedAsync(
-                    fs, before.Metadata.TableUuid, directory, files, seenMetadataFiles, hiddenPartitionDirs, ct)
+                    fs, before.Metadata.TableUuid, directory, root, files, seenMetadataFiles, hiddenPartitionDirs, ct)
                     .ConfigureAwait(false);
             }
         }
@@ -338,11 +338,12 @@ public sealed class DeleteOrphanFiles
     /// Refuses a <c>write.metadata.path</c> directory outside the table that another table's metadata files are in too.
     /// Only a metadata file says which table it belongs to (its <c>table-uuid</c>); manifests, manifest lists and
     /// statistics files do not, so another table's would all look orphaned here. Every metadata file under
-    /// <paramref name="directory"/> is read, whatever its age, except this table's own (which its log reaches) and hidden
-    /// ones (which are never deleted).
+    /// <paramref name="directory"/> is read, whatever its age, except this table's own (which its log reaches) and ones
+    /// hidden as the listing of <paramref name="root"/> sees them (which this run never deletes).
     /// </summary>
     private static async Task ThrowIfSharedAsync(
-        ITableFileSystem fs, string tableUuid, StorageLocation directory, IEnumerable<TableFileInfo> files,
+        ITableFileSystem fs, string tableUuid, StorageLocation directory, StorageLocation root,
+        IEnumerable<TableFileInfo> files,
         HashSet<string> ownMetadataFiles, HashSet<string> hiddenPartitionDirs, CancellationToken ct)
     {
         foreach (var file in files)
@@ -350,8 +351,11 @@ public sealed class DeleteOrphanFiles
             if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
                 continue;
             string relative = location.RelativeTo(directory);
+            // Hidden as the listing sees it: a file under the location is judged from there, as a candidate is,
+            // so a hidden directory given as the location is still checked.
+            string listed = location.IsUnder(root) ? location.RelativeTo(root) : relative;
             if (!IsMetadataFileName(relative.Substring(relative.LastIndexOf('/') + 1))
-                || ownMetadataFiles.Contains(file.Path) || IsHidden(relative, hiddenPartitionDirs))
+                || ownMetadataFiles.Contains(file.Path) || IsHidden(listed, hiddenPartitionDirs))
                 continue;
             string? uuid;
             try

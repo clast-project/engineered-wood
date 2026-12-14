@@ -245,6 +245,26 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
         Assert.Equal([stray], plan.OrphanFiles);
     }
 
+    [Fact]
+    public async Task AHiddenDirectoryGivenAsTheLocation_IsCheckedForAnotherTable()
+    {
+        // Hidden relative to the configured directory, but listed as the location itself, so its files could be
+        // deleted: the check must see them as the listing does.
+        var catalog = await CatalogAsync(Uri("meta"));
+        await catalog.CreateTableAsync(_other, TableSchema, Spec, properties: MetadataPath(Uri("meta")));
+        var other = await catalog.LoadTableAsync(_other);
+        WriteMetadataFile(Local("meta", "_other", "00000-x.metadata.json"), other.Metadata);
+        string stray = Write("meta", "_other", "stray-m0.avro");
+
+        InvalidOperationException ex;
+        using (Later())
+            ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new DeleteOrphanFiles(_resolver).Location(Uri("meta", "_other")).ExecuteAsync(catalog, _id));
+
+        Assert.Contains(other.Metadata.TableUuid, ex.Message);
+        Assert.True(File.Exists(LocalOf(stray)));
+    }
+
     /// <summary>
     /// The property moved from <c>meta1</c> to <c>meta2</c> after the first append. The current metadata's log names the
     /// version written before the move, which sets <c>meta1</c>, so <c>meta1</c> may be swept.
