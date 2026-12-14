@@ -30,6 +30,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />
+    <InternalsVisibleTo Include="EngineeredWood.Iceberg.Benchmarks" />
   </ItemGroup>
 
   <ItemGroup>
