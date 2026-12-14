@@ -1,7 +1,9 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Net;
 using System.Net.Http;
+using System.Text;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Rest;
 using EngineeredWood.Iceberg.Tests.Data;
@@ -106,6 +108,28 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         // Only the rival's file is new, and the table references it.
         Assert.Single(rivals);
         Assert.Equal(["1:a", "9:z"], await RowsAsync(table));
+    }
+
+    /// <summary>The server refuses the commit as an illegal argument (a 400 that Java's client, and EW's, throw as
+    /// <c>IllegalArgumentException</c> / <see cref="ArgumentException"/>): it was not written, so the files go.</summary>
+    [SkippableFact]
+    public async Task ACommitRefusedAsAnIllegalArgument_DeletesTheFilesWritten()
+    {
+        var (table, hook) = await StartAsync();
+        var before = DataFiles(await table.LoadAsync());
+        hook.OnCommit = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StringContent(
+                """{"error":{"message":"bad update","type":"IllegalArgumentException","code":400}}""",
+                Encoding.UTF8, "application/json"),
+        });
+
+        await Assert.ThrowsAsync<RestIllegalArgumentException>(
+            () => table.AppendAsync([RowLevelRows.Batch([(2, "b", null)])], retry: NoRetry));
+
+        hook.OnCommit = null;
+        Assert.Equal(before, DataFiles(await table.LoadAsync()));
+        Assert.Equal(["1:a"], await RowsAsync(table));
     }
 
     private StorageResolver Resolver => TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));

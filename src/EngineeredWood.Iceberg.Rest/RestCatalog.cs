@@ -620,7 +620,7 @@ public sealed class RestCatalog : ICatalog, IDisposable
 
     private static Exception Default(int status, string? type, string message) => status switch
     {
-        400 when type == "IllegalArgumentException" => new ArgumentException(message),
+        400 when type == "IllegalArgumentException" => new RestIllegalArgumentException(status, type, message),
         400 => new RestBadRequestException(status, type, message),
         401 => new RestNotAuthorizedException(status, type, message),
         403 => new RestForbiddenException(status, type, message),

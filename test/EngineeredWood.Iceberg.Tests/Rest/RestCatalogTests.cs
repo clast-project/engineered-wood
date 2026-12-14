@@ -275,9 +275,20 @@ public class RestCatalogTests
     [InlineData(403, "ForbiddenException")]
     [InlineData(404, "NoSuchTableException")]
     [InlineData(409, "CommitFailedException")]
-    public async Task ARetryRefusedAfterAFailedAttempt_IsOfUnknownOutcome(int status, string type)
+    public Task ARetryRefusedAfterAFailedAttempt_IsOfUnknownOutcome(int status, string type)
     {
         string refusal = "{\"error\":{\"message\":\"no\",\"type\":\"" + type + "\",\"code\":" + status + "}}";
+        return CheckAsync(status, refusal);
+    }
+
+    /// <summary>A 400 of type <c>IllegalArgumentException</c> is an <see cref="ArgumentException"/>, as Java's is, and
+    /// after a failed attempt says no more about the commit than any other refusal (#1123).</summary>
+    [Fact]
+    public Task ARetryRefusedAsAnIllegalArgument_IsOfUnknownOutcome() =>
+        CheckAsync(400, """{"error":{"message":"no","type":"IllegalArgumentException","code":400}}""", typeof(ArgumentException));
+
+    private static async Task CheckAsync(int status, string refusal, Type? alsoA = null)
+    {
         int posts = 0;
         var handler = new Handler(
             (r, _) => r.Method == HttpMethod.Post && IsTable(r) ? (++posts == 1 ? Respond(503, "{}") : Respond(status, refusal)) : null,
@@ -298,6 +309,8 @@ public class RestCatalogTests
         var again = await refused.LoadTableAsync(Id);
         var thrown = await Record.ExceptionAsync(() => refused.CommitTableAsync(again, WithProperty(again.Metadata)));
         Assert.IsAssignableFrom<ICleanableFailure>(thrown);
+        if (alsoA is not null)
+            Assert.IsAssignableFrom(alsoA, thrown);
     }
 
     /// <summary>Java reconciles only a commit that adds one snapshot and sets <c>main</c> to it; anything else after a
