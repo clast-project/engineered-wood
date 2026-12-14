@@ -479,13 +479,15 @@ public sealed class RestCatalog : ICatalog, IDisposable
             return await IssueAsync(identifier, response.Json(), (baseTable, state), ct).ConfigureAwait(false);
 
         var (type, message) = response.Error();
-        if (response.RetriedAfterServerError || response.Status is 500 or 502 or 503 or 504)
+        bool server = response.Status is 500 or 502 or 503 or 504;
+        if (server || (response.RetriedAfterServerError && response.Status is 400 or 401 or 403 or 404 or 409))
         {
             // After a 5xx or a dropped connection, the attempt that failed may have been written, so a refusal of its
-            // retry (a 409, or a 400, 401, 403 or 404) says nothing about the commit. Thrown as a refusal, it would let
-            // the caller delete the files that commit references (#1123).
+            // retry (a 400, 401, 403, 404 or 409) says nothing about the commit. Thrown as the refusal it is, it would
+            // let the caller delete the files that commit references (#1123). Any other answer already ends as a
+            // RestException, which is not a known failure, as Java's does.
             var unknown = new CommitStateUnknownException(identifier,
-                response.RetriedAfterServerError
+                !server
                     ? $"an attempt failed and its retry was answered {response.Status} ({message})"
                     : $"Service failed: {response.Status}: {message}");
             return await ReconcileAsync(baseTable, state, commit.Updates, ct).ConfigureAwait(false) ?? throw unknown;
