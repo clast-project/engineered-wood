@@ -193,6 +193,15 @@ public class IdentifierFieldEvolutionTests
     }
 
     [Fact]
+    public async Task SetIdentifierFields_NamesAFieldOnce()
+    {
+        // Java keeps the names as a set.
+        var (catalog, table) = await CreateAsync();
+        var schema = await CommitAsync(catalog, table, u => u.SetIdentifierFields("id", "id"));
+        Assert.Equal([1], schema.IdentifierFieldIds!);
+    }
+
+    [Fact]
     public async Task ANamedField_FollowsALaterRename()
     {
         var (catalog, table) = await CreateAsync(1);
