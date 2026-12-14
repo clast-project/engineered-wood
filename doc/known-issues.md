@@ -945,6 +945,8 @@ manifest EW rewrote. Remaining gaps:
   - **`SetIdentifierFields` follows Java's names.** Full names (`s.k` for a nested field) are resolved in the new
     schema. A later `RenameColumn` of a named field carries the name. A name is also checked against the table's
     schema, so dropping `id`, re-adding a column called `id` and naming it in one update is refused, as in Java.
+    A name two fields share (a top-level column named `s.k` beside struct `s`'s field `k`, which EW allows, #771)
+    is refused rather than resolved by schema order. Java refuses such a schema outright.
   - **Deviation from Java:** renaming a struct that holds an identifier field keeps the field. Java refuses the
     rename: it carries the field by its old dotted name, which the new schema doesn't have.
   - **Tables changed by an earlier release lost theirs.** Every release up to v0.4.0 dropped them. The table's

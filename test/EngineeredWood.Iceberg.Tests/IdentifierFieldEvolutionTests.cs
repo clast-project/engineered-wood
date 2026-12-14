@@ -222,6 +222,52 @@ public class IdentifierFieldEvolutionTests
             "Cannot add field id as an identifier field: not found in current schema or added columns", ex.Message);
     }
 
+    // ── A full name two fields share ──
+
+    /// <summary>A top-level column named "s.k" beside struct s's field k: both full names are "s.k". EW allows such a
+    /// schema (#771); Java refuses it ("Invalid schema: multiple fields for name s.k").</summary>
+    private static async Task<(ValidatingCatalog Catalog, Table Table)> CreateCollidingAsync(bool structFirst, params int[] identifierFieldIds)
+    {
+        var dotted = new NestedField(1, "s.k", IcebergType.Int, true);
+        var s = new NestedField(2, "s", new StructType([new NestedField(3, "k", IcebergType.Int, true)]), true);
+        var catalog = TestCatalogs.InMemory();
+        await catalog.CreateNamespaceAsync(Namespace.Of("db"));
+        var table = await catalog.CreateTableAsync(
+            new TableIdentifier(Namespace.Of("db"), "t"),
+            new Schema(0, structFirst ? [s, dotted] : [dotted, s], identifierFieldIds),
+            properties: TestCatalogs.FormatVersion(3));
+        return (catalog, table);
+    }
+
+    [Theory]
+    [InlineData(true, "fields 3 and 1")]
+    [InlineData(false, "fields 1 and 3")]
+    public async Task SetIdentifierFields_RefusesANameTwoFieldsShare(bool structFirst, string fields)
+    {
+        var (_, table) = await CreateCollidingAsync(structFirst);
+        var ex = Assert.Throws<ArgumentException>(() => new SchemaUpdate(table.Metadata).SetIdentifierFields("s.k").Apply());
+        Assert.StartsWith($"Cannot add field s.k as an identifier field: the name is ambiguous, {fields} have it", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task IdentifierFieldsCarriedById_DoNotDependOnNames(int identifierFieldId)
+    {
+        var (catalog, table) = await CreateCollidingAsync(structFirst: true, identifierFieldId);
+        var schema = await CommitAsync(catalog, table, u => u.AddColumn("y", IcebergType.Int));
+        Assert.Equal([identifierFieldId], schema.IdentifierFieldIds!);
+    }
+
+    [Fact]
+    public async Task ANameTwoFieldsShare_ResolvesOnceTheUpdateDropsOne()
+    {
+        // The table's schema only decides whether a named field is dropped; the new schema has one "s.k".
+        var (catalog, table) = await CreateCollidingAsync(structFirst: false);
+        var schema = await CommitAsync(catalog, table, u => u.DropColumn("s.k").SetIdentifierFields("s.k"));
+        Assert.Equal([3], schema.IdentifierFieldIds!);
+    }
+
     [Fact]
     public async Task AnUpdateThatChangesNothing_IsNoChange()
     {

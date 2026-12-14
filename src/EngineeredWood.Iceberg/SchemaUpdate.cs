@@ -356,7 +356,7 @@ public sealed class SchemaUpdate
         {
             var newIndex = FieldIndex.Of(fields);
             identifierFieldIds = _identifierFieldNames
-                .Select(name => newIndex.ByName.TryGetValue(name, out var field)
+                .Select(name => newIndex.FindIdentifier(name, refuseAmbiguous: true) is { } field
                     ? field.Id
                     : throw new ArgumentException(
                         $"Cannot add field {name} as an identifier field: not found in current schema or added columns"))
@@ -417,7 +417,7 @@ public sealed class SchemaUpdate
         var dropped = new HashSet<int>(_current.Fields.Where(f => _droppedColumns.Contains(f.Name)).Select(f => f.Id));
 
         var identifiers = _identifierFieldNames is not null
-            ? _identifierFieldNames.Select(name => current.ByName.TryGetValue(name, out var f) ? f : null)
+            ? _identifierFieldNames.Select(name => current.FindIdentifier(name, refuseAmbiguous: false))
             : (_current.IdentifierFieldIds ?? []).Select(id => current.ById.TryGetValue(id, out var f) ? f : null);
         foreach (var field in identifiers)
         {
@@ -443,9 +443,27 @@ public sealed class SchemaUpdate
     /// </summary>
     private sealed class FieldIndex
     {
-        public Dictionary<string, NestedField> ByName { get; } = [];
+        private readonly Dictionary<string, NestedField> _byName = [];
+        // A full name two fields share (a top-level "s.k" beside struct s's field k), with the second field's id.
+        private readonly Dictionary<string, int> _ambiguous = [];
         public Dictionary<int, NestedField> ById { get; } = [];
         public Dictionary<int, int> Parents { get; } = [];
+
+        /// <summary>
+        /// The field a name given to <see cref="SetIdentifierFields"/> names, or <see langword="null"/> if none does.
+        /// A name two fields share is never resolved by schema order: it is refused, or, in the table's current
+        /// schema (where it only decides whether the update drops the named field), taken as no field, leaving the
+        /// new schema to resolve it. Java cannot get here: its <c>Schema</c> refuses a schema with such a name
+        /// ("Invalid schema: multiple fields for name").
+        /// </summary>
+        public NestedField? FindIdentifier(string name, bool refuseAmbiguous)
+        {
+            if (_ambiguous.TryGetValue(name, out var second))
+                return !refuseAmbiguous ? null : throw new ArgumentException(
+                    $"Cannot add field {name} as an identifier field: the name is ambiguous, fields {_byName[name].Id} " +
+                    $"and {second} have it");
+            return _byName.TryGetValue(name, out var field) ? field : null;
+        }
 
         public static FieldIndex Of(IReadOnlyList<NestedField> fields)
         {
@@ -458,8 +476,10 @@ public sealed class SchemaUpdate
         private void Add(NestedField field, string? prefix, int? parent)
         {
             var name = prefix is null ? field.Name : prefix + "." + field.Name;
-            if (!ByName.ContainsKey(name))
-                ByName.Add(name, field);
+            if (!_byName.ContainsKey(name))
+                _byName.Add(name, field);
+            else if (!_ambiguous.ContainsKey(name))
+                _ambiguous.Add(name, field.Id);
             if (!ById.ContainsKey(field.Id))
             {
                 ById.Add(field.Id, field);
