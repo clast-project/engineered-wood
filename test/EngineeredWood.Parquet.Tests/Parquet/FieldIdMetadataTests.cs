@@ -186,14 +186,15 @@ public class FieldIdMetadataTests : IDisposable
         Assert.Equal(ExpectedIds, Ids(arrayFields));
     }
 
-    [Fact]
-    public async Task ZeroRowFile_KeepsTheIdsOfRescaledNestedFields()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task ZeroRowFile_KeepsTheIdsOfRescaledNestedFields(DeclaringWriterKind kind)
     {
         // With no rows, the footer comes from rescaling the declared SCHEMA rather than a batch — a separate
         // rewrite of the type tree that rebuilt every field it touched without its metadata.
         string path = TempPath("tagged_empty.parquet");
         await using (var file = new LocalSequentialFile(path))
-        await using (var writer = new ParquetFileWriter(file, ownsFile: false))
+        await using (var writer = new DeclaringWriter(kind, file))
         {
             writer.DeclareSchema(TaggedBatch().Schema);
             await writer.CloseAsync();

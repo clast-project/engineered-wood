@@ -44,6 +44,12 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     private IReadOnlyList<SchemaElement>? _parquetSchema;
     private SchemaElement[]? _topLevelElements;
     private Apache.Arrow.Schema? _arrowSchema;
+    /// <summary>
+    /// The schema of the batch <see cref="_arrowSchema"/> was captured from, as the caller gave it: before rescaling,
+    /// layout normalization and shredding. What <c>ARROW:schema</c> records once there is one.
+    /// </summary>
+    private Apache.Arrow.Schema? _batchSchema;
+    /// <summary>The schema <see cref="DeclareSchema"/> was given: the footer's only when no batch's schema is captured.</summary>
     private Apache.Arrow.Schema? _declaredSchema;
     private Dictionary<string, Apache.Arrow.Operations.Shredding.ShredSchema?>? _variantShredDecisions;
     private bool _closed;
@@ -69,6 +75,35 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
 
     /// <summary>Number of rows currently buffered and not yet flushed.</summary>
     public int BufferedRows => _bufferedRows;
+
+    /// <summary>
+    /// Declares the schema to record when no batch is ever appended, so that a zero-row table keeps its columns
+    /// instead of producing a file whose footer declares an empty schema.
+    /// </summary>
+    /// <remarks>
+    /// As <see cref="ParquetFileWriter.DeclareSchema"/>, this is a footer fallback only. The moment the schema is
+    /// captured from a batch (the first one appended, even an empty one), that batch's schema wins and this
+    /// declaration is ignored, in the Parquet schema and in <c>ARROW:schema</c> both, whether it was made before the
+    /// batch or after. It therefore cannot desynchronize the footer from the encoded data, nor <c>ARROW:schema</c>
+    /// from the Parquet schema.
+    /// </remarks>
+    /// <param name="schema">The Arrow schema the empty file should declare.</param>
+    /// <exception cref="ArgumentException">The schema has two top-level columns of the same name.</exception>
+    public void DeclareSchema(Apache.Arrow.Schema schema)
+    {
+#if NET8_0_OR_GREATER
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(schema);
+#else
+        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (schema is null) throw new ArgumentNullException(nameof(schema));
+#endif
+        if (_closed)
+            throw new InvalidOperationException("Writer has been closed.");
+
+        RowGroupSchemaCheck.EnsureUniqueTopLevelNames(schema);
+        _declaredSchema = schema;
+    }
 
     /// <summary>
     /// Appends a <see cref="RecordBatch"/> to the buffer. Dictionary indices are accumulated;
@@ -128,7 +163,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
                 _topLevelElements = ArrowToSchemaConverter.TopLevelElements(parquetSchema);
                 _parquetSchema = parquetSchema;
                 _arrowSchema = batch.Schema;
-                _declaredSchema = declared;
+                _batchSchema = declared;
                 _variantShredDecisions = decisions;
                 await _assembler.WriteHeaderAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -327,6 +362,12 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
         if (_closed)
             return;
 
+        // As in ParquetFileWriter: with no batch captured, the declaration is the footer's, rescaled out of second
+        // precision as a batch would have been. Converted before the writer counts as closed, so a declaration the
+        // converter refuses throws here rather than leaving a closed writer that never wrote its footer.
+        if (_parquetSchema is null && _declaredSchema is not null)
+            _parquetSchema = ArrowToSchemaConverter.Convert(TimeUnitRescaler.ToParquetUnits(_declaredSchema), _options);
+
         _closed = true;
 
         // Flush remaining buffered data
@@ -339,7 +380,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
             _parquetSchema ??= [new SchemaElement { Name = "schema", NumChildren = 0 }];
         }
 
-        await _assembler.WriteFooterAsync(_parquetSchema!, _declaredSchema, cancellationToken)
+        await _assembler.WriteFooterAsync(_parquetSchema!, _arrowSchema is null ? _declaredSchema : _batchSchema, cancellationToken)
             .ConfigureAwait(false);
     }
 

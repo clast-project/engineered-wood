@@ -30,7 +30,8 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
             Directory.Delete(_tempDir, recursive: true);
     }
 
-    public enum Write { RowGroup, Batch, EmptyBatch }
+    // Buffered and BufferedEmpty append to BufferedParquetWriter, whose DeclareSchema shares the contract (#1110).
+    public enum Write { RowGroup, Batch, EmptyBatch, Buffered, BufferedEmpty }
 
     public enum When { Before, After }
 
@@ -53,6 +54,19 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
     {
         string path = Path.Combine(_tempDir, Guid.NewGuid().ToString("N") + ".parquet");
         await using var file = new LocalSequentialFile(path);
+        if (write is Write.Buffered or Write.BufferedEmpty)
+        {
+            await using var buffered = new BufferedParquetWriter(file, ownsFile: false);
+            if (declared is not null && when == When.Before)
+                buffered.DeclareSchema(declared);
+            if (batch is not null)
+                await buffered.AppendAsync(write == Write.BufferedEmpty ? batch.Slice(0, 0) : batch);
+            if (declared is not null && when == When.After)
+                buffered.DeclareSchema(declared);
+            await buffered.CloseAsync();
+            return path;
+        }
+
         await using var writer = new ParquetFileWriter(file, ownsFile: false);
         if (declared is not null && when == When.Before)
             writer.DeclareSchema(declared);
@@ -129,21 +143,25 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
     }
 
     // With no batch at all, the declaration is all there is, zone and metadata included.
-    [Fact]
-    public async Task WithNoBatch_TheDeclarationIsRecorded()
+    [Theory]
+    [InlineData(Write.Batch)]
+    [InlineData(Write.Buffered)]
+    public async Task WithNoBatch_TheDeclarationIsRecorded(Write write)
     {
-        var declared = Zoned("America/New_York", new Dictionary<string, string> { ["PARQUET:field_id"] = "7" });
-        string path = await WriteAsync(declared, When.Before, Write.Batch, batch: null);
+        var declared = Zoned("America/New_York", new Dictionary<string, string> { ["PARQUET:field_id"] = "7" },
+            new Dictionary<string, string> { ["origin"] = "declared" });
+        string path = await WriteAsync(declared, When.Before, write, batch: null);
 
         var (arrow, recorded, parquet) = await ReadAsync(path);
         Assert.Equal("America/New_York", ZoneOf(arrow));
         Assert.Equal("America/New_York", ZoneOf(recorded!));
         Assert.Equal(7, parquet[1].FieldId);
+        Assert.Equal("7", recorded!.FieldsList[0].Metadata["PARQUET:field_id"]);
+        Assert.Equal("declared", recorded.Metadata["origin"]);
     }
 
     // A first batch the schema converter refuses captures nothing: the next batch's schema is the file's, in the Parquet
-    // schema and ARROW:schema both. BufferedParquetWriter has no DeclareSchema, but kept a refused batch's schema for
-    // ARROW:schema the same way.
+    // schema and ARROW:schema both. BufferedParquetWriter kept a refused batch's schema for ARROW:schema the same way.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -162,6 +180,7 @@ public class DeclaredSchemaPrecedenceTests : IDisposable
             if (buffered)
             {
                 await using var writer = new BufferedParquetWriter(file, ownsFile: false);
+                writer.DeclareSchema(Zoned("UTC"));
                 await Assert.ThrowsAsync<NotSupportedException>(async () => await writer.AppendAsync(refused));
                 await writer.AppendAsync(Batch(Zoned("America/New_York"), 2));
                 await writer.CloseAsync();

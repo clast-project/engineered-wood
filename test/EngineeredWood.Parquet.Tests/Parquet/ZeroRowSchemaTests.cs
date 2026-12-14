@@ -6,6 +6,7 @@ using Apache.Arrow.Types;
 using EngineeredWood.Compression;
 using EngineeredWood.IO.Local;
 using EngineeredWood.Parquet;
+using EngineeredWood.Tests.Parquet.Interop;
 
 namespace EngineeredWood.Tests.Parquet;
 
@@ -43,14 +44,15 @@ public class ZeroRowSchemaTests : IDisposable
             .Field(new Field("label", StringType.Default, nullable: true))
             .Build();
 
-    [Fact]
-    public async Task ATableWithNoRowsKeepsItsColumns()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task ATableWithNoRowsKeepsItsColumns(DeclaringWriterKind kind)
     {
         string path = TempPath("declared.parquet");
         var declared = TwoColumns();
 
         await using (var file = new LocalSequentialFile(path))
-        await using (var writer = new ParquetFileWriter(file, ownsFile: false, Uncompressed))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
         {
             writer.DeclareSchema(declared);
             await writer.CloseAsync();
@@ -69,15 +71,16 @@ public class ZeroRowSchemaTests : IDisposable
         Assert.True(arrow.FieldsList[1].IsNullable);
     }
 
-    [Fact]
-    public async Task WithoutADeclarationAnEmptyFileStillDeclaresNothing()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task WithoutADeclarationAnEmptyFileStillDeclaresNothing(DeclaringWriterKind kind)
     {
         // The declaration is the fix, not a change to what an undeclared empty write does. This
         // pins that so the two cases cannot quietly merge.
         string path = TempPath("undeclared.parquet");
 
         await using (var file = new LocalSequentialFile(path))
-        await using (var writer = new ParquetFileWriter(file, ownsFile: false, Uncompressed))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
         {
             await writer.CloseAsync();
         }
@@ -88,8 +91,9 @@ public class ZeroRowSchemaTests : IDisposable
         Assert.Empty((await reader.GetArrowSchemaAsync()).FieldsList);
     }
 
-    [Fact]
-    public async Task AWrittenRowGroupWinsOverTheDeclaration()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task AWrittenRowGroupWinsOverTheDeclaration(DeclaringWriterKind kind)
     {
         // The declaration is a footer fallback only. Were it to win, a caller could describe the
         // file as something other than what was encoded -- and variant shredding rewrites column
@@ -102,10 +106,10 @@ public class ZeroRowSchemaTests : IDisposable
             encoded, [new Int32Array.Builder().Append(1).Append(2).Build()], length: 2);
 
         await using (var file = new LocalSequentialFile(path))
-        await using (var writer = new ParquetFileWriter(file, ownsFile: false, Uncompressed))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
         {
             writer.DeclareSchema(TwoColumns());
-            await writer.WriteRowGroupAsync(batch);
+            await writer.WriteAsync(batch);
             await writer.CloseAsync();
         }
 
@@ -116,8 +120,9 @@ public class ZeroRowSchemaTests : IDisposable
         Assert.Equal(["actual"], arrow.FieldsList.Select(field => field.Name));
     }
 
-    [Fact]
-    public async Task TheArrowSchemaMatchesWhatABatchWouldCarry()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task TheArrowSchemaMatchesWhatABatchWouldCarry(DeclaringWriterKind kind)
     {
         // GetArrowSchemaAsync exists so a caller can see the schema without data, so it must be
         // the same schema -- not merely a compatible one -- as the batches carry when there are any.
@@ -132,9 +137,9 @@ public class ZeroRowSchemaTests : IDisposable
             length: 1);
 
         await using (var file = new LocalSequentialFile(path))
-        await using (var writer = new ParquetFileWriter(file, ownsFile: false, Uncompressed))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
         {
-            await writer.WriteRowGroupAsync(batch);
+            await writer.WriteAsync(batch);
             await writer.CloseAsync();
         }
 
@@ -148,12 +153,13 @@ public class ZeroRowSchemaTests : IDisposable
             withoutData.FieldsList.Select(field => $"{field.Name}:{field.DataType}:{field.IsNullable}"));
     }
 
-    [Fact]
-    public async Task DeclaringNothingOrDeclaringLateIsRefused()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task DeclaringNothingOrDeclaringLateIsRefused(DeclaringWriterKind kind)
     {
         string path = TempPath("refused.parquet");
         await using var file = new LocalSequentialFile(path);
-        await using var writer = new ParquetFileWriter(file, ownsFile: false, Uncompressed);
+        await using var writer = new DeclaringWriter(kind, file, Uncompressed);
 
         Assert.Throws<ArgumentNullException>(() => writer.DeclareSchema(null!));
 
@@ -161,5 +167,73 @@ public class ZeroRowSchemaTests : IDisposable
 
         // After close the footer is already written, so a declaration could not reach it.
         Assert.Throws<InvalidOperationException>(() => writer.DeclareSchema(TwoColumns()));
+    }
+
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task DeclaringTwice_TheLaterDeclarationIsRecorded(DeclaringWriterKind kind)
+    {
+        string path = TempPath("twice.parquet");
+
+        await using (var file = new LocalSequentialFile(path))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
+        {
+            writer.DeclareSchema(TwoColumns());
+            writer.DeclareSchema(new Apache.Arrow.Schema.Builder()
+                .Field(new Field("later", DoubleType.Default, nullable: true))
+                .Build());
+            await writer.CloseAsync();
+        }
+
+        await using var readFile = new LocalRandomAccessFile(path);
+        await using var reader = new ParquetFileReader(readFile, ownsFile: false);
+        var arrow = await reader.GetArrowSchemaAsync();
+
+        Assert.Equal(["later"], arrow.FieldsList.Select(field => field.Name));
+        Assert.IsType<DoubleType>(arrow.FieldsList[0].DataType);
+    }
+
+    // A declaration is converted only at close. One the converter refuses fails every close, never letting a later
+    // one return as if the footer had been written.
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task ARefusedDeclarationFailsEveryClose(DeclaringWriterKind kind)
+    {
+        string path = TempPath("refused-declaration.parquet");
+        await using var file = new LocalSequentialFile(path);
+        await using var writer = new DeclaringWriter(kind, file, Uncompressed);
+        writer.DeclareSchema(new Apache.Arrow.Schema.Builder()
+            .Field(new Field("big", new LargeListType(Int32Type.Default), nullable: true))
+            .Build());
+
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await writer.CloseAsync());
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await writer.CloseAsync());
+    }
+
+    // Another reader sees the declared columns too: DuckDB decodes from its own reading of the spec, and DataFusion
+    // through arrow-rs.
+    [SkippableTheory]
+    [InlineData(ExternalParquetReaders.DuckDb, DeclaringWriterKind.File)]
+    [InlineData(ExternalParquetReaders.DuckDb, DeclaringWriterKind.Buffered)]
+    [InlineData(ExternalParquetReaders.DataFusion, DeclaringWriterKind.File)]
+    [InlineData(ExternalParquetReaders.DataFusion, DeclaringWriterKind.Buffered)]
+    public async Task ExternalReaders_SeeTheDeclaredColumns(string externalReader, DeclaringWriterKind kind)
+    {
+        ExternalParquetReaders.Require();
+
+        string path = TempPath("external.parquet");
+        await using (var file = new LocalSequentialFile(path))
+        await using (var writer = new DeclaringWriter(kind, file, Uncompressed))
+        {
+            writer.DeclareSchema(TwoColumns());
+            await writer.CloseAsync();
+        }
+
+        var outcome = ExternalParquetReaders.Read(externalReader, path);
+        Skip.IfNot(outcome.Installed, $"{externalReader} is not installed: {outcome.Error}");
+
+        Assert.True(outcome.Result is not null, outcome.Error);
+        Assert.Equal(0, outcome.Result!.Rows);
+        Assert.Equal(["id", "label"], outcome.Result.Columns.Select(column => column.Name));
     }
 }

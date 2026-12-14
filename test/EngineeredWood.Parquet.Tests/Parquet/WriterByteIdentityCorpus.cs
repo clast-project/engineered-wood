@@ -80,6 +80,13 @@ public class WriterByteIdentityCorpus
             await using var writer = new BufferedParquetWriter(file, ownsFile: false, Base);
             await writer.CloseAsync();
         });
+        await Record("buffered-empty-declared", async path =>
+        {
+            await using var file = new LocalSequentialFile(path);
+            await using var writer = new BufferedParquetWriter(file, ownsFile: false, Base);
+            writer.DeclareSchema(full.Schema);
+            await writer.CloseAsync();
+        });
 
         manifest.Sort(StringComparer.Ordinal);
         File.WriteAllLines(Path.Combine(dir!, "manifest.txt"), manifest);

@@ -218,16 +218,19 @@ public class SecondPrecisionInContainersTests : IDisposable
 
     // A declared schema reaches the footer without passing any batch when no row group is written, and had the same gap.
     [Theory]
-    [InlineData("ree", false)]
-    [InlineData("ext", false)]
-    [InlineData("ext<struct>", true)]
-    public async Task AZeroRowFile_DeclaringOne_IsWritten(string shape, bool time)
+    [InlineData("ree", false, DeclaringWriterKind.File)]
+    [InlineData("ext", false, DeclaringWriterKind.File)]
+    [InlineData("ext<struct>", true, DeclaringWriterKind.File)]
+    [InlineData("ree", false, DeclaringWriterKind.Buffered)]
+    [InlineData("ext", false, DeclaringWriterKind.Buffered)]
+    [InlineData("ext<struct>", true, DeclaringWriterKind.Buffered)]
+    public async Task AZeroRowFile_DeclaringOne_IsWritten(string shape, bool time, DeclaringWriterKind kind)
     {
         var column = Column(shape, time);
         string path = Path.Combine(_tempDir, Guid.NewGuid().ToString("N") + ".parquet");
         await using (var file = new LocalSequentialFile(path))
         {
-            await using var w = new ParquetFileWriter(file, ownsFile: false);
+            await using var w = new DeclaringWriter(kind, file);
             w.DeclareSchema(new Apache.Arrow.Schema([new Field("c", column.Data.DataType, nullable: true)], null));
             await w.CloseAsync();
         }
