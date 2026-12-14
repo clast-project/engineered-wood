@@ -202,6 +202,9 @@ public sealed class RewriteManifests : SnapshotProducer
         return new ManifestReplacement(_plan.Created, replaced, _plan.EntriesProcessed);
     }
 
+    // The plan's manifests were deleted: the next commit plans again.
+    private protected override void OnWrittenManifestsForgotten() => _plan = null;
+
     private static long ActiveFiles(ManifestListEntry manifest)
     {
         if (manifest.AddedDataFilesCount is not { } added || manifest.ExistingDataFilesCount is not { } existing)
@@ -317,7 +320,7 @@ public sealed class RewriteManifests : SnapshotProducer
         IReadOnlyList<ManifestEntry> entries, byte[] data, ManifestWriteOptions options, string metadataDir, CancellationToken ct)
     {
         string path = NewManifestPath(metadataDir);
-        await FileSystem.WriteAllBytesAsync(path, data, ct).ConfigureAwait(false);
+        await WriteManifestAsync(path, data, ct).ConfigureAwait(false);
         var files = entries.Select(e => e.DataFile).ToList();
         var entry = new ManifestListEntry
         {

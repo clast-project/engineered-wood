@@ -1464,8 +1464,8 @@ manifest EW rewrote. Remaining gaps:
     own files, as EW's writers do.
   - **Best effort:** cleanup takes no cancellation token, ignores a delete that fails, and never replaces the
     exception being thrown. There is no opt-out, as in Java. What is left is for `DeleteOrphanFiles`.
-  - **Not covered:** the manifests and manifest lists a failed commit wrote, which Java's `SnapshotProducer`
-    deletes (#1176).
+  - **Manifests and manifest lists** follow the same rule, in every snapshot producer's `CommitAsync` (#1176).
+    See "Commit attempts' manifests" below.
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
   `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync` remove a data
   file only when its partition, or its column metrics, prove that every row matches.
@@ -1514,9 +1514,9 @@ manifest EW rewrote. Remaining gaps:
     the target, the bins, and so which manifests merge, can differ from Java's.
   - A bin with a base manifest that holds fields EW does not model is left
     unmerged, where Java merges it: merging would drop those fields.
-  - A merged manifest from an attempt that lost a race is left behind, like
-    everything else an abandoned attempt wrote; Java deletes it once the
-    commit succeeds. A manifest folded into a merged one is never written.
+  - A merged manifest from an attempt that lost a race is deleted once the
+    commit ends, as Java deletes it (#1176). A manifest folded into a merged
+    one is never written.
 - **`RewriteManifests` splits a group evenly instead of rolling.** Java's
   `RewriteManifests` writes each group (cluster key and spec) to a manifest
   until it reaches `commit.manifest.target-size-bytes`, then starts another. EW
@@ -1628,8 +1628,27 @@ unreadable. Gaps:
   the table no longer holds (`CommitValidationException`). An overwrite or
   delete therefore commits over a concurrent append that added rows its
   filter would have matched. There is no isolation-level choice.
-- Manifests and manifest lists written by an abandoned attempt are left
-  behind; there is no orphan-file removal.
+- **Commit attempts' manifests (#1176).** A snapshot producer's `CommitAsync`
+  records every manifest and manifest list its attempts write, and once the
+  commit ends deletes the ones the table can't be using:
+  - committed: everything but the committed snapshot's manifest list and the
+    manifests it names, whichever attempt landed (after a REST reconcile too);
+  - known not to be written (#1123's rule: a failure before the catalog call,
+    or an `ICleanableFailure` from it): everything;
+  - unknown: everything but the final attempt's list and the manifests it
+    names. That attempt may have been written, and every earlier one was
+    refused. **Differs from Java**, which deletes nothing here.
+  - A manifest handed to `RewriteManifests.AddManifest` is copied, and never
+    deleted. Java's merging producers also delete a caller's appended
+    manifest once a merge folds it away; EW has no `appendManifest`.
+  - Only the commit's own attempts count: what `ApplyAsync` wrote when the
+    caller called it before `CommitAsync` is never deleted, since the caller
+    may have committed it.
+  - Not covered, and left to `DeleteOrphanFiles`: a caller's own retry loop
+    over `ApplyAsync` (`CatalogCommitExtensions.CommitWithRetryAsync`), and
+    the Delta UniForm converter, which builds new producers each attempt.
+  - Best effort, as #1123's cleanup is: no cancellation token, a delete that
+    fails is ignored, and the commit's result or exception is unchanged.
 - Over REST, a commit carries the requirements Iceberg Java derives from its
   updates, and an operation can add its own
   (`CommitTableAsync(baseTable, newMetadata, requirements)`). A snapshot

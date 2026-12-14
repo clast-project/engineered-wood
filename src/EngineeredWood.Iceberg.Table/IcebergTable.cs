@@ -25,7 +25,8 @@ namespace EngineeredWood.Iceberg.Data;
 /// out) nothing is deleted, since the table may now reference the files: reload the table to find out. The table's
 /// existing files, including the delete files a new deletion vector replaces, are never deleted. Deleting is best effort:
 /// a delete that fails is ignored, never replacing the exception being thrown, and leaves the file for orphan-file
-/// removal (<see cref="DeleteOrphanFiles"/>), as do the manifests and manifest lists a failed commit wrote (#1176).</para>
+/// removal (<see cref="DeleteOrphanFiles"/>). The manifests and manifest lists a commit's attempts wrote follow the same
+/// rule, and after a commit the ones the table does not use are deleted too (see <see cref="SnapshotProducer.CommitAsync(ICatalog, TableIdentifier, CommitRetryOptions?, System.Threading.CancellationToken)"/>, #1176).</para>
 /// </summary>
 public sealed class IcebergTable
 {

@@ -117,7 +117,17 @@ public sealed class FileSystemTables
         string location,
         Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>> update,
         CommitRetryOptions? options = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        CommitWithProgressAsync(location, update, options, ct, progress: null);
+
+    /// <summary><see cref="CommitWithRetryAsync"/>, recording in <paramref name="progress"/> whether a failure came from
+    /// inside a commit call.</summary>
+    internal Task<Table> CommitWithProgressAsync(
+        string location,
+        Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>> update,
+        CommitRetryOptions? options,
+        CancellationToken ct,
+        CommitProgress? progress)
     {
         if (update is null) throw new ArgumentNullException(nameof(update));
         var store = Store(Parse(location));
@@ -125,7 +135,7 @@ public sealed class FileSystemTables
             store.Identifier,
             token => store.LoadAsync(token).AsTask(),
             (table, metadata, token) => store.CommitAsync(table, metadata, token).AsTask(),
-            update, options, ct);
+            update, options, ct, progress);
     }
 
     /// <summary>

@@ -499,13 +499,14 @@ public abstract partial class SnapshotProducer
         {
             if (_staged.TryGetValue(p.Entry.ManifestPath, out var data))
             {
-                await FileSystem.WriteAllBytesAsync(p.Entry.ManifestPath, data, ct).ConfigureAwait(false);
+                await WriteManifestAsync(p.Entry.ManifestPath, data, ct).ConfigureAwait(false);
                 _staged.Remove(p.Entry.ManifestPath);
             }
         }
 
         int attempt = _attempt++;
         string manifestListPath = $"{metadataDir}/snap-{snapshotId}-{attempt}-{Guid.NewGuid():N}.avro";
+        RecordAttempt(manifestListPath, manifests.Select(m => m.ManifestPath));
         await ManifestIO.WriteManifestListAsync(FileSystem, manifestListPath, manifests, new ManifestListWriteOptions
         {
             FormatVersion = current.FormatVersion,
@@ -597,16 +598,18 @@ public abstract partial class SnapshotProducer
 
     /// <summary>
     /// Commits this change to <paramref name="identifier"/> in <paramref name="catalog"/>, retrying after a
-    /// concurrent commit as <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> does.
+    /// concurrent commit as <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> does. Once the commit ends, the
+    /// manifests and manifest lists its attempts wrote that the table does not use are deleted (#1176): see
+    /// <see cref="CommitAndCleanUpAsync"/>.
     /// </summary>
     /// <returns>The committed table.</returns>
     public Task<Table> CommitAsync(
         ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? options = null, CancellationToken ct = default)
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
-        return CatalogCommitExtensions.CommitWithRetryCoreAsync(
+        return CommitAndCleanUpAsync(() => CatalogCommitExtensions.CommitWithRetryCoreAsync(
             identifier, token => catalog.LoadTableAsync(identifier, token), catalog.CommitTableAsync, ApplyAsync, options,
-            ct, Progress);
+            ct, Progress));
     }
 
     /// <summary>Where <see cref="CommitAsync(ICatalog, TableIdentifier, CommitRetryOptions?, CancellationToken)"/> has
@@ -615,14 +618,15 @@ public abstract partial class SnapshotProducer
 
     /// <summary>
     /// Commits this change to the table at <paramref name="location"/> in <paramref name="tables"/>, retrying after a
-    /// concurrent commit as <see cref="FileSystemTables.CommitWithRetryAsync"/> does.
+    /// concurrent commit as <see cref="FileSystemTables.CommitWithRetryAsync"/> does, and then deletes what its attempts
+    /// wrote that the table does not use, as the catalog overload does.
     /// </summary>
     /// <returns>The committed table.</returns>
     public Task<Table> CommitAsync(
         FileSystemTables tables, string location, CommitRetryOptions? options = null, CancellationToken ct = default)
     {
         if (tables is null) throw new ArgumentNullException(nameof(tables));
-        return tables.CommitWithRetryAsync(location, ApplyAsync, options, ct);
+        return CommitAndCleanUpAsync(() => tables.CommitWithProgressAsync(location, ApplyAsync, options, ct, Progress));
     }
 
     /// <summary>
