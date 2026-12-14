@@ -14,6 +14,9 @@ namespace EngineeredWood.Iceberg;
 /// <para>Every location it writes into table metadata is absolute, under the warehouse (for example
 /// <c>file:///C:/wh/db/t</c> or <c>s3://bucket/wh/db/t</c>), as other engines require. Files a table names
 /// elsewhere are reached through the same <see cref="Resolver"/>.</para>
+/// <para>A table's metadata files stay under <c>&lt;location&gt;/metadata</c>: a create or commit whose metadata sets
+/// <c>write.metadata.path</c> is refused with <see cref="ArgumentException"/>, as Java's Hadoop catalog refuses it
+/// ("Hadoop path-based tables cannot relocate metadata").</para>
 /// </summary>
 public sealed class FileSystemCatalog : ICatalog
 {

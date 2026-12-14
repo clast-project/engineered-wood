@@ -1,0 +1,37 @@
+{"metastore": [
+  {"name": "unset", "location": "s3://bucket/db/t", "property": null, "metadataJson": "s3://bucket/db/t/metadata/00000-8f41e5a0-3674-4f8f-bbad-5416dad1a174.metadata.json", "manifestList": "s3://bucket/db/t/metadata/snap-7688845114020036860-1-6d3a178c-979f-462e-a7e9-60adc690bbc9.avro", "manifests": [
+  "s3://bucket/db/t/metadata/6d3a178c-979f-462e-a7e9-60adc690bbc9-m1.avro"
+], "partitionStats": "s3://bucket/db/t/metadata/partition-stats-7688845114020036860-1fd9f23d-b7c1-4e75-ab27-bf06ac4733dc.parquet"},
+  {"name": "unset-location-slash", "location": "s3://bucket/db/t/", "property": null, "metadataJson": "s3://bucket/db/t/metadata/00000-32ca17e9-bcd1-44e0-9262-b27a1a7c68db.metadata.json", "manifestList": "s3://bucket/db/t/metadata/snap-5733566227769518643-1-79717e87-d62a-4af4-92cc-3cc1a351813c.avro", "manifests": [
+  "s3://bucket/db/t/metadata/79717e87-d62a-4af4-92cc-3cc1a351813c-m1.avro"
+], "partitionStats": "s3://bucket/db/t/metadata/partition-stats-5733566227769518643-33639000-0e40-4995-bb52-514e5e7fbc72.parquet"},
+  {"name": "set", "location": "s3://bucket/db/t", "property": "s3://bucket/meta", "metadataJson": "s3://bucket/meta/00000-fc0745e3-8fbf-4f95-b11d-51bffb3ee16e.metadata.json", "manifestList": "s3://bucket/meta/snap-5534255142072860891-1-68175106-7279-49a6-90dd-fb1c85def7f4.avro", "manifests": [
+  "s3://bucket/meta/68175106-7279-49a6-90dd-fb1c85def7f4-m1.avro"
+], "partitionStats": "s3://bucket/meta/partition-stats-5534255142072860891-e97fde56-2cc2-4966-8f88-f471aabe83ae.parquet"},
+  {"name": "set-slash", "location": "s3://bucket/db/t", "property": "s3://bucket/meta/", "metadataJson": "s3://bucket/meta/00000-355918da-b598-4bc0-be53-5f0902446c7d.metadata.json", "manifestList": "s3://bucket/meta/snap-5405973589110412576-1-97366210-c63b-4d97-9c23-f3bab75509a5.avro", "manifests": [
+  "s3://bucket/meta/97366210-c63b-4d97-9c23-f3bab75509a5-m1.avro"
+], "partitionStats": "s3://bucket/meta/partition-stats-5405973589110412576-fb254e0f-49d0-4d2e-9213-88af53808657.parquet"},
+  {"name": "set-slashes", "location": "s3://bucket/db/t", "property": "s3://bucket/meta///", "metadataJson": "s3://bucket/meta/00000-8a3fd312-f5d2-40b5-b60b-f98efa071f82.metadata.json", "manifestList": "s3://bucket/meta/snap-821668942731593229-1-2ab8c020-9ca2-4188-9624-8f326978d6cc.avro", "manifests": [
+  "s3://bucket/meta/2ab8c020-9ca2-4188-9624-8f326978d6cc-m1.avro"
+], "partitionStats": "s3://bucket/meta/partition-stats-821668942731593229-7de08e4b-1433-4b1f-a7af-fd9436b7d89e.parquet"},
+  {"name": "set-other-bucket", "location": "s3://bucket/db/t", "property": "gs://other/a/b", "metadataJson": "gs://other/a/b/00000-0357d45c-8a6c-4b49-a4d3-ece31c8bcd25.metadata.json", "manifestList": "gs://other/a/b/snap-5904871954484588083-1-22f5f724-ef72-4ebd-abba-14176aa2fc1d.avro", "manifests": [
+  "gs://other/a/b/22f5f724-ef72-4ebd-abba-14176aa2fc1d-m1.avro"
+], "partitionStats": "gs://other/a/b/partition-stats-5904871954484588083-b343fe0c-b8cc-4155-9769-c0e3decd6365.parquet"},
+  {"name": "set-under-table", "location": "s3://bucket/db/t", "property": "s3://bucket/db/t/meta", "metadataJson": "s3://bucket/db/t/meta/00000-5982729b-a72d-4216-a9f5-5f34545292d9.metadata.json", "manifestList": "s3://bucket/db/t/meta/snap-5763424296394333792-1-02dc9f91-f74b-4ff2-9700-ce72c09ac391.avro", "manifests": [
+  "s3://bucket/db/t/meta/02dc9f91-f74b-4ff2-9700-ce72c09ac391-m1.avro"
+], "partitionStats": "s3://bucket/db/t/meta/partition-stats-5763424296394333792-7853687f-25f9-4b87-9488-b856f4627a49.parquet"},
+  {"name": "empty", "location": "s3://bucket/db/t", "property": "", "error": "IllegalArgumentException: path must not be null or empty"},
+  {"name": "scheme-only", "location": "s3://bucket/db/t", "property": "s3://", "metadataJson": "s3:///00000-9e2e762a-09d2-4a3a-bc31-9a205edb92bb.metadata.json", "manifestList": "s3:///snap-6863273488343830641-1-b9b3c5e7-34af-4a20-816c-78c00698a590.avro", "manifests": [
+  "s3:///b9b3c5e7-34af-4a20-816c-78c00698a590-m1.avro"
+], "partitionStats": "s3:///partition-stats-6863273488343830641-f1bd8842-ec6d-4897-a568-59f9e9c8863e.parquet"},
+  {"name": "root", "location": "s3://bucket/db/t", "property": "/", "metadataJson": "/00000-cd87d34d-c7ea-404a-88f0-26ae7a16f81e.metadata.json", "manifestList": "/snap-3528931408086707948-1-ef6565f7-cccd-4ebd-a113-ffefa3df92da.avro", "manifests": [
+  "/ef6565f7-cccd-4ebd-a113-ffefa3df92da-m1.avro"
+], "partitionStats": "/partition-stats-3528931408086707948-86c5518a-a077-4860-baaf-5fdc3f4bf66c.parquet"},
+  {"name": "relative", "location": "s3://bucket/db/t", "property": "relative/meta", "metadataJson": "relative/meta/00000-da1ebc06-1a05-4ef7-a4eb-335dd2f99b03.metadata.json", "manifestList": "relative/meta/snap-5054985372264655517-1-1593d9db-03d6-4e45-9b5f-915f1e59a5af.avro", "manifests": [
+  "relative/meta/1593d9db-03d6-4e45-9b5f-915f1e59a5af-m1.avro"
+], "partitionStats": "relative/meta/partition-stats-5054985372264655517-ad065bb5-1de4-457c-9c07-a79e37ab10f4.parquet"}
+], "hadoop": [
+  {"name": "unset", "property": null, "create": "ok"},
+  {"name": "set", "property": "s3://bucket/meta", "create": "IllegalArgumentException: Hadoop path-based tables cannot relocate metadata", "set": "IllegalArgumentException: Hadoop path-based tables cannot relocate metadata"},
+  {"name": "empty", "property": "", "create": "IllegalArgumentException: Hadoop path-based tables cannot relocate metadata", "set": "IllegalArgumentException: Hadoop path-based tables cannot relocate metadata"}
+]}

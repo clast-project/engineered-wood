@@ -147,7 +147,9 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             throw new ArgumentException(
                 $"'{tableLocation}' is not an absolute location (s3://..., file:/...).", nameof(tableLocation));
         }
-        _tables = new Ice.FileSystemTables(resolver);
+        // Delta may set write.metadata.path among the Iceberg properties; the converter keeps its metadata files under
+        // <location>/metadata regardless, in the Hadoop layout (#1172).
+        _tables = new Ice.FileSystemTables(resolver, allowsWriteMetadataPath: true);
         _location = location!;
     }
 
@@ -767,6 +769,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 if (snapshotId is { } m) rowDelta.UseSnapshotId(m);
                 break;
         }
+        producer.IgnoresWriteMetadataPath = true;
         return await producer.ApplyAsync(metadata, cancellationToken).ConfigureAwait(false);
     }
 

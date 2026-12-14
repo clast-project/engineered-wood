@@ -393,11 +393,23 @@ public sealed class PartitionStatisticsTests : IDisposable
     }
 
     [Fact]
-    public async Task TheFileGoesUnderWriteMetadataPath_WhenTheTableSetsIt()
+    public async Task TheFileGoesUnderWriteMetadataPath_InAMetastoreCatalog()
     {
+        // As Java's metastore catalogs place it (#1172). FileSystemCatalog, as Java's Hadoop catalog, refuses the
+        // property: WriteMetadataPathTests.
         string elsewhere = Path.Combine(_warehouse, "elsewhere", "meta");
         string location = new Uri(elsewhere).AbsoluteUri + "/";
-        var table = await CreateAsync(3, properties: new Dictionary<string, string> { ["write.metadata.path"] = location });
+        var resolver = TestResolvers.For(new LocalTableFileSystem(_warehouse));
+        var catalog = TestCatalogs.InMemory(new Uri(Path.Combine(_warehouse, "wh")).AbsoluteUri, resolver);
+        await catalog.CreateNamespaceAsync(_id.Namespace);
+        var properties = TestCatalogs.FormatVersion(3).ToDictionary(p => p.Key, p => p.Value);
+        properties["write.metadata.path"] = location;
+        await catalog.CreateTableAsync(
+            _id, RowLevelRows.Schema(withP: true), new PartitionSpec(0, [new PartitionField(3, 1000, "p", Transform.Identity)]),
+            properties: properties);
+        var table = new IcebergTable(catalog, _id, resolver);
+        for (int i = 1; i <= 2; i++)
+            await table.AppendAsync([RowLevelRows.Batch([(i, $"v{i}", i % 2)])]);
 
         var result = await table.ComputePartitionStatisticsAsync(retry: Retry);
 
@@ -405,6 +417,7 @@ public sealed class PartitionStatisticsTests : IDisposable
         Assert.Equal(Path.GetFullPath(elsewhere), Path.GetDirectoryName(written));
         Assert.True(File.Exists(written));
         Assert.Equal(2, (await table.ReadPartitionStatisticsAsync()).Count);
+        Assert.False(Directory.Exists(Path.Combine(_warehouse, "wh", "db", "t", "metadata")));
     }
 
     [Fact]
