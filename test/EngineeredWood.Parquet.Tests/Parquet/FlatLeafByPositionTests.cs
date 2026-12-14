@@ -179,12 +179,13 @@ public class FlatLeafByPositionTests : IDisposable
         Assert.Equal(Rows(valid), await ReadRowsAsync(path));
     }
 
-    [Fact]
-    public async Task DeclareSchema_RefusesDuplicateTopLevelNames()
+    [Theory]
+    [MemberData(nameof(DeclaringWriter.Kinds), MemberType = typeof(DeclaringWriter))]
+    public async Task DeclareSchema_RefusesDuplicateTopLevelNames(DeclaringWriterKind kind)
     {
         string path = Path.Combine(_tempDir, Guid.NewGuid().ToString("N") + ".parquet");
         await using var file = new LocalSequentialFile(path);
-        await using var w = new ParquetFileWriter(file, ownsFile: false);
+        await using var w = new DeclaringWriter(kind, file);
         var schema = Batch(("id", Int32s(1)), ("id", Int64s(1))).Schema;
         var e = Assert.Throws<ArgumentException>(() => w.DeclareSchema(schema));
         Assert.Contains("more than one top-level column named 'id'", e.Message);
