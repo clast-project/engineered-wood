@@ -137,6 +137,8 @@ byte with what it sent. The commit id inside every commit makes the bytes unique
 | this commit's bytes | committed; post-commit work runs as usual |
 | another writer's bytes | `DeltaConflictException`, so the loop rebases as for any collision |
 | nothing, or it can't be read, after a throw | `DeltaCommitStateUnknownException` (`DELTA_COMMIT_STATE_UNKNOWN`) |
+| nothing, after "already exists" | `DeltaConflictException`: log cleanup removed another writer's commit |
+| something that can't be read, after "already exists" | `DeltaCommitStateUnknownException` |
 
 An absent version settles nothing, because a request already sent can still land. A cancellation out of the
 write is rethrown as it is, with no read-back. Nothing is written again: the SDK has already retried.
