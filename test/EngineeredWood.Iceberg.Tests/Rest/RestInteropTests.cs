@@ -101,6 +101,45 @@ public sealed class RestInteropTests(RestFixture fixture) : IClassFixture<RestFi
         }
     }
 
+    /// <summary>
+    /// Orphan removal over a <c>write.metadata.path</c> outside the table (#1173), where Spark and EW have both written
+    /// manifests and the server its metadata files: EW deletes only the stray file, and Spark still reads every row.
+    /// </summary>
+    [SkippableFact]
+    public async Task UnderWriteMetadataPath_EwRemovesOnlyTheOrphans_AndSparkStillReadsTheTable()
+    {
+        await fixture.StartAsync();
+        IcebergSpark.Require();
+        var ns = "o_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var id = new TableIdentifier(new Namespace([ns]), "t");
+        string meta = fixture.WarehouseUri + "/meta_" + ns;
+        IcebergSpark.RestWrite(fixture.Uri, ns, "t", [1, 2], SparkCredential,
+            new Dictionary<string, string> { ["write.metadata.path"] = meta, ["format-version"] = "2" });
+        var resolver = TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));
+        using var catalog = await fixture.CatalogAsync(resolver, new Dictionary<string, string> { ["credential"] = "ew:test-secret" });
+        var table = await catalog.LoadTableAsync(id);
+        var append = new AppendFiles(table.Resolver!);
+        foreach (var file in await WriteAsync(table, table.Resolver!, 3, 4))
+            append.AppendFile(file);
+        await append.CommitAsync(catalog, id);
+        IcebergSpark.RestWrite(fixture.Uri, ns, "t", [5], SparkCredential);
+        string stray = Path.Combine(new Uri(meta).LocalPath, $"snap-1-1-{Guid.NewGuid()}.avro");
+        File.WriteAllBytes(stray, [1, 2, 3]);
+        int before = Directory.GetFiles(new Uri(meta).LocalPath).Length;
+
+        OrphanFilesResult result;
+        using (OperationClock.Fix(DateTimeOffset.UtcNow.AddDays(10)))
+        {
+            table = await catalog.LoadTableAsync(id);
+            result = await new DeleteOrphanFiles(table.Resolver).Location(meta).ExecuteAsync(catalog, id);
+        }
+
+        Assert.Equal([StorageLocation.Parse(new Uri(stray).AbsoluteUri)], result.DeletedFiles.Select(StorageLocation.Parse));
+        Assert.Empty(result.FailedDeletes);
+        Assert.Equal(before - 1, Directory.GetFiles(new Uri(meta).LocalPath).Length);
+        Assert.Equal(Rows("spark", 1, 2).Concat(Rows("ew", 3, 4)).Concat(Rows("spark", 5)).ToList(), Scan("spark", ns));
+    }
+
     private void Write(string engine, string ns, long[] ids)
     {
         if (engine == "pyiceberg")
