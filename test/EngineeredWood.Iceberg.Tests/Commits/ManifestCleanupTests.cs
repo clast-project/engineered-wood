@@ -226,6 +226,31 @@ public sealed class ManifestCleanupTests : IDisposable
         Assert.Empty(left.Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// A <see cref="FileSystemTables"/> commit whose write of the new version throws: its outcome is unknown, so the
+    /// attempt's manifest list and manifests are kept.
+    /// </summary>
+    [Fact]
+    public async Task AFileSystemTablesCommitOfUnknownOutcome_KeepsItsAttempt()
+    {
+        var tables = new FileSystemTables(_resolver);
+        string location = new Uri(Path.Combine(_warehouse, "loose")).AbsoluteUri;
+        await tables.CreateTableAsync(location, TableSchema, Spec, properties: TestCatalogs.FormatVersion(3));
+        await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(tables, location);
+        string dir = Path.Combine(_warehouse, "loose", "metadata");
+        var before = Directory.EnumerateFiles(dir, "*.avro").ToList();
+        var change = new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1);
+        _fs.FailVersionWrites = true;
+
+        var thrown = await Record.ExceptionAsync(() => change.CommitAsync(tables, location, NoRetry));
+
+        Assert.NotNull(thrown);
+        Assert.IsNotType<CommitFailedException>(thrown);
+        var left = Directory.EnumerateFiles(dir, "*.avro").Except(before).ToList();
+        Assert.Single(left, f => IsList(f));
+        Assert.Equal(3, left.Count); // the list, the new files' manifest and the rewrite of f1..f3's
+    }
+
     private static bool Raced(Outcome outcome) => outcome.ToString().StartsWith("LostRace", StringComparison.Ordinal);
 
     private static Type? Expected(Outcome outcome) => outcome switch
@@ -378,6 +403,9 @@ public sealed class ManifestCleanupTests : IDisposable
 
         public bool FailDeletes { get; set; }
 
+        /// <summary>Fails every create of a table version (a commit) with an I/O error, the version not written.</summary>
+        public bool FailVersionWrites { get; set; }
+
         public PathNameConstraints PathConstraints => inner.PathConstraints;
 
         public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken ct = default) => inner.ListAsync(prefix, ct);
@@ -395,7 +423,9 @@ public sealed class ManifestCleanupTests : IDisposable
         public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken ct = default) => inner.ReadAllBytesAsync(path, ct);
 
         public ValueTask<bool> TryWriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken ct = default) =>
-            inner.TryWriteAllBytesAsync(path, data, ct);
+            FailVersionWrites && path.EndsWith(".metadata.json", StringComparison.Ordinal)
+                ? throw new IOException($"Injected: the connection dropped writing '{path}'.")
+                : inner.TryWriteAllBytesAsync(path, data, ct);
 
         public ValueTask WriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken ct = default) =>
             inner.WriteAllBytesAsync(path, data, ct);
