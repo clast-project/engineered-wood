@@ -264,6 +264,55 @@ public class RestCatalogTests
         Assert.DoesNotContain(handler.Requests, r => r.Method == "POST");
     }
 
+    /// <summary>
+    /// With idempotency keys a commit is retried after a <c>5xx</c> or a dropped connection, and the attempt that failed
+    /// may have been written. Whatever refuses the retry (a 409, 400, 401, 403 or 404) then says nothing about the commit:
+    /// the outcome is unknown, not a refusal that would let the caller delete the files the commit references (#1123).
+    /// </summary>
+    [Theory]
+    [InlineData(400, "BadRequestException")]
+    [InlineData(401, "NotAuthorizedException")]
+    [InlineData(403, "ForbiddenException")]
+    [InlineData(404, "NoSuchTableException")]
+    [InlineData(409, "CommitFailedException")]
+    public Task ARetryRefusedAfterAFailedAttempt_IsOfUnknownOutcome(int status, string type)
+    {
+        string refusal = "{\"error\":{\"message\":\"no\",\"type\":\"" + type + "\",\"code\":" + status + "}}";
+        return CheckAsync(status, refusal);
+    }
+
+    /// <summary>A 400 of type <c>IllegalArgumentException</c> is an <see cref="ArgumentException"/>, as Java's is, and
+    /// after a failed attempt says no more about the commit than any other refusal (#1123).</summary>
+    [Fact]
+    public Task ARetryRefusedAsAnIllegalArgument_IsOfUnknownOutcome() =>
+        CheckAsync(400, """{"error":{"message":"no","type":"IllegalArgumentException","code":400}}""", typeof(ArgumentException));
+
+    private static async Task CheckAsync(int status, string refusal, Type? alsoA = null)
+    {
+        int posts = 0;
+        var handler = new Handler(
+            (r, _) => r.Method == HttpMethod.Post && IsTable(r) ? (++posts == 1 ? Respond(503, "{}") : Respond(status, refusal)) : null,
+            config: """{"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT30M"}""");
+        using var catalog = await Connect(handler);
+        var table = await catalog.LoadTableAsync(Id);
+
+        var e = await Assert.ThrowsAsync<CommitStateUnknownException>(
+            () => catalog.CommitTableAsync(table, WithProperty(table.Metadata)));
+
+        Assert.Contains($"its retry was answered {status}", e.Message);
+        Assert.Equal(2, handler.Requests.Count(r => r.Method == "POST" && r.Path.EndsWith("/tables/t", StringComparison.Ordinal)));
+
+        // Without a failed attempt before it, the same answer is a refusal.
+        var once = new Handler((r, _) => r.Method == HttpMethod.Post && IsTable(r) ? Respond(status, refusal) : null,
+            config: """{"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT30M"}""");
+        using var refused = await Connect(once);
+        var again = await refused.LoadTableAsync(Id);
+        var thrown = await Record.ExceptionAsync(() => refused.CommitTableAsync(again, WithProperty(again.Metadata)));
+        Assert.IsAssignableFrom<ICleanableFailure>(thrown);
+        if (alsoA is not null)
+            Assert.IsAssignableFrom(alsoA, thrown);
+    }
+
     /// <summary>Java reconciles only a commit that adds one snapshot and sets <c>main</c> to it; anything else after a
     /// <c>5xx</c> stays unknown, even when the server did write it.</summary>
     [Fact]

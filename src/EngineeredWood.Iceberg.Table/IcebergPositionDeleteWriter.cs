@@ -126,7 +126,8 @@ public sealed class IcebergPositionDeleteWriter
 
     /// <summary>
     /// Writes a position-delete file for each data file rows were deleted from, and returns them and the delete files
-    /// they supersede. Writes nothing when no row was deleted.
+    /// they supersede. Writes nothing when no row was deleted. If it throws, the files it had written are deleted
+    /// again (best effort), as a failed Spark task's delete writer deletes them; the files it supersedes are never touched.
     /// </summary>
     /// <exception cref="InvalidDataException">A data file's delete files are not valid, or it has a deletion vector
     /// (which a v2 table cannot have).</exception>
@@ -140,26 +141,38 @@ public sealed class IcebergPositionDeleteWriter
 
         var written = new List<DataFile>(deleting.Count);
         var rewritten = new List<DataFile>();
+        // Each file's location, taken before its first byte: a failure deletes the files written so far, which the
+        // caller never sees. (One whose write failed was never published; deleting it does nothing.)
+        var created = new List<string>(deleting.Count);
         int fileNumber = 0;
-        foreach (var pending in deleting)
+        try
         {
-            string path = pending.Task.File.FilePath;
-            if (pending.Deletes.FirstOrDefault(DeletionVectors.IsDeletionVector) is { } dv)
-                throw new InvalidDataException(
-                    $"'{path}' has deletion vector '{dv.FilePath}'; a v{_metadata.FormatVersion} table cannot have one.");
+            foreach (var pending in deleting)
+            {
+                string path = pending.Task.File.FilePath;
+                if (pending.Deletes.FirstOrDefault(DeletionVectors.IsDeletionVector) is { } dv)
+                    throw new InvalidDataException(
+                        $"'{path}' has deletion vector '{dv.FilePath}'; a v{_metadata.FormatVersion} table cannot have one.");
 
-            // Only the file-scoped files are merged and superseded, as Spark's PreviousDeleteLoader merges only
-            // rewritable (file-scoped) deletes; a partition-scoped file keeps deleting its rows.
-            var scoped = pending.Deletes.Where(d => DeleteIndex.ReferencedDataFile(d) == path).ToList();
-            var existing = scoped.Count == 0
-                ? null
-                : await PositionDeletes.ReadAsync(scoped, path, _resolver, cancellationToken).ConfigureAwait(false);
-            var positions = (existing ?? RoaringPositionBitmap.Empty).Union(pending.Positions);
+                // Only the file-scoped files are merged and superseded, as Spark's PreviousDeleteLoader merges only
+                // rewritable (file-scoped) deletes; a partition-scoped file keeps deleting its rows.
+                var scoped = pending.Deletes.Where(d => DeleteIndex.ReferencedDataFile(d) == path).ToList();
+                var existing = scoped.Count == 0
+                    ? null
+                    : await PositionDeletes.ReadAsync(scoped, path, _resolver, cancellationToken).ConfigureAwait(false);
+                var positions = (existing ?? RoaringPositionBitmap.Empty).Union(pending.Positions);
 
-            string name = $"00000-0-{_operationId}-{(++fileNumber).ToString("D5", CultureInfo.InvariantCulture)}-deletes.parquet";
-            written.Add(await WriteAsync(pending.Task, Directory(pending.Task) + "/" + name, positions, cancellationToken)
-                .ConfigureAwait(false));
-            rewritten.AddRange(scoped);
+                string name = $"00000-0-{_operationId}-{(++fileNumber).ToString("D5", CultureInfo.InvariantCulture)}-deletes.parquet";
+                string location = Directory(pending.Task) + "/" + name;
+                created.Add(location);
+                written.Add(await WriteAsync(pending.Task, location, positions, cancellationToken).ConfigureAwait(false));
+                rewritten.AddRange(scoped);
+            }
+        }
+        catch
+        {
+            await UncommittedFiles.DeleteAsync(_fs, created).ConfigureAwait(false);
+            throw;
         }
 
         return new DeleteWriteResult(written, rewritten, deleting.Select(p => p.Task.File.FilePath).ToArray());

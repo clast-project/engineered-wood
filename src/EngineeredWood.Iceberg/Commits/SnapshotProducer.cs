@@ -604,8 +604,14 @@ public abstract partial class SnapshotProducer
         ICatalog catalog, TableIdentifier identifier, CommitRetryOptions? options = null, CancellationToken ct = default)
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
-        return catalog.CommitWithRetryAsync(identifier, ApplyAsync, options, ct);
+        return CatalogCommitExtensions.CommitWithRetryCoreAsync(
+            identifier, token => catalog.LoadTableAsync(identifier, token), catalog.CommitTableAsync, ApplyAsync, options,
+            ct, Progress);
     }
+
+    /// <summary>Where <see cref="CommitAsync(ICatalog, TableIdentifier, CommitRetryOptions?, CancellationToken)"/> has
+    /// got to: whether a failure it threw can have left the change written.</summary>
+    internal CommitProgress Progress { get; } = new();
 
     /// <summary>
     /// Commits this change to the table at <paramref name="location"/> in <paramref name="tables"/>, retrying after a

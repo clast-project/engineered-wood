@@ -57,8 +57,10 @@ namespace EngineeredWood.Iceberg.Data;
 /// more, smaller files rather than holding a file per partition; rows clustered by partition make one file each. What
 /// the open row groups hold together is capped at one row group's worth (<c>write.parquet.row-group-size-bytes</c>):
 /// past it, the largest is written out early.</para>
-/// <para>A failed write leaves the writer unusable: dispose it. Disposing without <see cref="CompleteAsync"/> leaves the
-/// files already closed where they are, uncommitted; the caller deletes them or leaves them for orphan-file removal.
+/// <para>A failed write leaves the writer unusable: dispose it. Disposing without a successful <see cref="CompleteAsync"/>
+/// abandons the open files unpublished and deletes the files already closed, as a failed Spark task's writer does, so
+/// a write that fails or is cancelled leaves nothing behind (a delete that fails is ignored, and leaves the file for
+/// orphan-file removal). After <see cref="CompleteAsync"/> the files are the caller's: disposing deletes none of them.
 /// Not thread-safe.</para>
 /// </remarks>
 public sealed class IcebergDataFileWriter : IAsyncDisposable
@@ -81,6 +83,10 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     private readonly string _operationId = Guid.NewGuid().ToString();
     private readonly Dictionary<PartitionData, PartitionFiles> _open = new();
     private readonly List<DataFile> _files = new();
+    // Every file's path, recorded when the file is created, before its first byte: what disposal deletes if the writer
+    // did not complete. A file can be published and then fail (in its disposal, or as it is described) before it is
+    // listed in _files; one never published is not there to delete.
+    private readonly List<string> _created = new();
     private readonly int _maxOpenFiles;
     private readonly int? _sortOrderId;
     private int _fileCount;
@@ -156,9 +162,6 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         _targetFileSize = targetFileSize ?? PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
         _options = ParquetOptions(properties);
     }
-
-    /// <summary>The files closed so far, for a caller that abandons the write to delete.</summary>
-    internal IReadOnlyList<DataFile> WrittenFiles => _files;
 
     /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
     /// <exception cref="ArgumentException">The batch's columns do not fit the table's schema.</exception>
@@ -239,15 +242,31 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         }
     }
 
-    /// <summary>Abandons every open file, unpublished. Files already closed are left where they are.</summary>
+    /// <summary>
+    /// Abandons every open file, unpublished, and unless <see cref="CompleteAsync"/> succeeded, deletes the files already
+    /// closed: they were never handed to the caller, so nothing can commit them. Best effort, with no cancellation: a
+    /// delete that fails is ignored, and so is a failure to abandon an open file.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (_disposed)
             return;
         _disposed = true;
         foreach (var files in _open.Values)
-            await files.Writer.DisposeAsync().ConfigureAwait(false);
+        {
+            try
+            {
+                await files.Writer.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e) when (!_completed && e is not OutOfMemoryException)
+            {
+                // Abandoning an open file failed: it was never published, and the files closed before it still have
+                // to go. Not thrown, since disposal here runs while the failure that abandoned the write is thrown.
+            }
+        }
         _open.Clear();
+        if (!_completed)
+            await UncommittedFiles.DeleteAsync(_fs, _created).ConfigureAwait(false);
     }
 
     private async ValueTask WriteAsync(PartitionData partition, RecordBatch rows, CancellationToken cancellationToken)
@@ -301,8 +320,14 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         }
     }
 
-    private string NextFileName() =>
-        $"00000-0-{_operationId}-{(++_fileCount).ToString("D5", CultureInfo.InvariantCulture)}.parquet";
+    /// <summary>The path of the next file in <paramref name="directory"/>, recorded for disposal to delete.</summary>
+    private string NextFilePath(string directory)
+    {
+        string path = directory + "/" +
+            $"00000-0-{_operationId}-{(++_fileCount).ToString("D5", CultureInfo.InvariantCulture)}.parquet";
+        _created.Add(path);
+        return path;
+    }
 
     private DataFile Describe(PartitionData partition, RolledParquetFile file, ValueBounds bounds)
     {
@@ -421,7 +446,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             Bounds = new ValueBounds(owner._metrics.BoundedValueColumns);
             Writer = new RollingParquetWriter(
                 owner._fs,
-                () => directory + "/" + owner.NextFileName(),
+                () => owner.NextFilePath(directory),
                 owner._options,
                 owner._targetFileSize,
                 (file, _) =>

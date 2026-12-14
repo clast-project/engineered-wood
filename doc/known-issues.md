@@ -1442,6 +1442,30 @@ manifest EW rewrote. Remaining gaps:
       only not-matched-by-source clauses (measured on #1108); EW keeps it once.
   - **Limits:** schema evolution (`MergeOptions.MergeSchema`) is not supported yet and throws
     `NotSupportedException` (#1121); only key-equality ON conditions; the source is read into memory.
+- **A failed write deletes its files, under Spark's rule, with Spark's job-level gap closed (#1123).**
+  `IcebergTable`'s writes (append, overwrite, row-level DELETE and UPDATE, MERGE) and `RewriteDataFiles`
+  delete the data files, deletion vectors and position-delete files they wrote when they fail before the
+  commit, or when the commit is known not to have been written.
+  - **Known not written:** a failure thrown before the catalog commit call starts, of any type. This covers
+    writing, a cancellation, the reload and wait between attempts, and the producer's checks. Inside the call,
+    only an `ICleanableFailure` (Java's `CleanableFailure`) counts: `CommitFailedException`,
+    `CommitValidationException`, `NoSuchTableException`, `NoSuchNamespaceException`, and the REST 400, 401
+    and 403 errors, plus a 503 outside a commit.
+  - **Kept:** files are kept whenever the outcome is unknown. That covers `CommitStateUnknownException`, and a
+    cancellation, an I/O error or any other exception while the commit request was out. The table may
+    reference the files. The table's own files are never deleted, including the delete files a new deletion
+    vector or position-delete file replaces.
+  - **Writers clean up after themselves:**
+    - `IcebergDataFileWriter` deletes the files it closed when disposed without a successful `CompleteAsync`.
+    - The deletion-vector and position-delete writers delete what they wrote when their `CompleteAsync`
+      throws.
+  - **Differs from Spark, on purpose:** Spark deletes at job level only after a `CleanableFailure` from the
+    commit. A job that fails between its tasks and the commit keeps its files. Its task writers delete their
+    own files, as EW's writers do.
+  - **Best effort:** cleanup takes no cancellation token, ignores a delete that fails, and never replaces the
+    exception being thrown. There is no opt-out, as in Java. What is left is for `DeleteOrphanFiles`.
+  - **Not covered:** the manifests and manifest lists a failed commit wrote, which Java's `SnapshotProducer`
+    deletes (#1176).
 - **Deleting by filter removes whole files only.** `OverwriteFiles.OverwriteByRowFilter`,
   `DeleteFiles.DeleteFromRowFilter` and `IcebergTable.OverwriteAsync` remove a data
   file only when its partition, or its column metrics, prove that every row matches.

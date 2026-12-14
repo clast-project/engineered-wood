@@ -755,13 +755,9 @@ public sealed class RewriteDataFiles
                 }
                 return await writer.CompleteAsync(ct).ConfigureAwait(false);
             }
-            catch
-            {
-                await DeleteAsync(writer.WrittenFiles.ToList()).ConfigureAwait(false);
-                throw;
-            }
             finally
             {
+                // Deletes the files it closed unless it completed.
                 await writer.DisposeAsync().ConfigureAwait(false);
             }
         }
@@ -880,7 +876,8 @@ public sealed class RewriteDataFiles
             }
             catch
             {
-                await DeleteAsync(files.Concat(writer?.WrittenFiles ?? []).ToList()).ConfigureAwait(false);
+                // The files of the writers completed so far; the open writer deletes its own when disposed.
+                await DeleteAsync(files).ConfigureAwait(false);
                 throw;
             }
             finally
@@ -912,8 +909,9 @@ public sealed class RewriteDataFiles
 
         /// <summary>
         /// Java's <c>RewriteDataFilesCommitManager.commitOrClean</c>: one <c>replace</c> snapshot for the groups,
-        /// validated from the planned snapshot. A clean refusal (a validation failure, or a conflict that outlasted the
-        /// retries) deletes the files written; an unknown outcome or any other failure leaves them.
+        /// validated from the planned snapshot. A failure known to leave the commit unwritten deletes the files written:
+        /// one before the catalog call (a cancellation included), or an <see cref="ICleanableFailure"/> such as a
+        /// validation failure or a conflict that outlasted the retries (#1123). An unknown outcome leaves them.
         /// </summary>
         private async Task<(Table Table, long SnapshotId)> CommitOrCleanAsync(
             IReadOnlyList<(RewriteFileGroup Group, IReadOnlyList<DataFile> Files)> groups, CancellationToken ct)
@@ -943,9 +941,10 @@ public sealed class RewriteDataFiles
                 var table = await rewrite.CommitAsync(_catalog, _identifier, _retry, ct).ConfigureAwait(false);
                 return (table, rewrite.SnapshotId);
             }
-            catch (Exception e) when (e is CommitValidationException or CommitFailedException)
+            catch (Exception e)
             {
-                await DeleteAsync(groups.SelectMany(g => g.Files)).ConfigureAwait(false);
+                if (rewrite.Progress.LeavesNothingCommitted(e))
+                    await DeleteAsync(groups.SelectMany(g => g.Files)).ConfigureAwait(false);
                 throw;
             }
         }
@@ -955,18 +954,7 @@ public sealed class RewriteDataFiles
 
         /// <summary>Deletes files never committed, as Java's <c>abortFileGroup</c>: failures are ignored, and the files
         /// left for orphan-file removal.</summary>
-        private async Task DeleteAsync(IEnumerable<DataFile> files)
-        {
-            foreach (var file in files.ToList())
-            {
-                try
-                {
-                    await _fs.DeleteAsync(file.FilePath, CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is not OutOfMemoryException)
-                {
-                }
-            }
-        }
+        private ValueTask DeleteAsync(IEnumerable<DataFile> files) =>
+            UncommittedFiles.DeleteAsync(_fs, files.Select(f => f.FilePath).ToList());
     }
 }

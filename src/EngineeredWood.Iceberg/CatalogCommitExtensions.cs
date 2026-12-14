@@ -58,7 +58,8 @@ public static class CatalogCommitExtensions
     /// <see cref="SnapshotProducer.ApplyAsync"/> does: parent snapshot, sequence number, row ids and carried-forward
     /// manifests all come from it), and may run more than once. It should throw
     /// <see cref="CommitValidationException"/> when the change no longer applies, which is not retried.
-    /// Files an abandoned attempt wrote are left in place, for orphan-file cleanup.</para>
+    /// Files an abandoned attempt wrote (manifests and manifest lists) are left in place, for orphan-file cleanup
+    /// (#1176).</para>
     /// </summary>
     /// <param name="catalog">The catalog holding the table.</param>
     /// <param name="identifier">The table.</param>
@@ -118,12 +119,13 @@ public static class CatalogCommitExtensions
         Func<Table, TableMetadata, CancellationToken, Task<Table>> commit,
         Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>> update,
         CommitRetryOptions? options,
-        CancellationToken ct) =>
+        CancellationToken ct,
+        CommitProgress? progress = null) =>
         CommitWithRetryCoreAsync(
             identifier, load,
             (table, pending, token) => commit(table, pending.Metadata, token),
             async (metadata, token) => new PendingCommit(await update(metadata, token).ConfigureAwait(false), []),
-            options, ct);
+            options, ct, progress);
 
     /// <summary>The retry loop, for changes that carry requirements.</summary>
     internal static async Task<Table> CommitWithRetryCoreAsync(
@@ -132,7 +134,8 @@ public static class CatalogCommitExtensions
         Func<Table, PendingCommit, CancellationToken, Task<Table>> commit,
         Func<TableMetadata, CancellationToken, ValueTask<PendingCommit>> update,
         CommitRetryOptions? options,
-        CancellationToken ct)
+        CancellationToken ct,
+        CommitProgress? progress = null)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var random = new Random();
@@ -154,10 +157,16 @@ public static class CatalogCommitExtensions
             var pending = await update(table.Metadata, ct).ConfigureAwait(false);
             try
             {
+                if (progress is not null)
+                    progress.InCatalogCall = true;
                 return await commit(table, pending, ct).ConfigureAwait(false);
             }
             catch (CommitFailedException)
             {
+                // The catalog refused the attempt: nothing of it was written, so what follows (a wait, a reload, the
+                // next attempt's own preparation) is again outside a catalog call.
+                if (progress is not null)
+                    progress.InCatalogCall = false;
                 var remaining = options.TotalTimeout - clock.Elapsed;
                 if (attempt >= options.NumRetries || remaining <= TimeSpan.Zero)
                     throw;
@@ -180,6 +189,28 @@ public static class CatalogCommitExtensions
             }
         }
     }
+}
+
+/// <summary>
+/// Where a commit with retry has got to, for an operation that deletes the files it wrote when the commit fails: whether
+/// a catalog commit call is running, or threw something other than a refusal (<see cref="CommitFailedException"/>).
+/// </summary>
+internal sealed class CommitProgress
+{
+    /// <summary>
+    /// Whether the last catalog commit call is running or failed without a refusal. False before the first call, and
+    /// again once the catalog refuses an attempt: every earlier attempt was then refused, so an exception thrown while
+    /// it is false (from preparing an attempt, reloading the table or waiting to retry) leaves nothing written.
+    /// </summary>
+    public bool InCatalogCall { get; set; }
+
+    /// <summary>
+    /// Whether <paramref name="failure"/>, which ended the commit, leaves the table without anything the commit
+    /// wrote, so that the operation may delete its files: it was thrown outside a catalog call, or it is an
+    /// <see cref="ICleanableFailure"/>. Anything else from inside a catalog call (<see cref="CommitStateUnknownException"/>,
+    /// a cancellation or an I/O error while the request was out) may have been written.
+    /// </summary>
+    public bool LeavesNothingCommitted(Exception failure) => !InCatalogCall || failure is ICleanableFailure;
 }
 
 /// <summary>One attempt's change: the metadata to commit, and what must still hold of the table for it to be written.</summary>
