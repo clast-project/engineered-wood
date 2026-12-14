@@ -26,6 +26,8 @@
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Tests" />
     <!-- The read package converts partition values and defaults through the value helpers. -->
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
+    <!-- The Delta UniForm converter keeps write.metadata.path from moving the Hadoop-layout metadata it writes (#1172). -->
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.UniForm.Iceberg" />
   </ItemGroup>
 
   <ItemGroup>

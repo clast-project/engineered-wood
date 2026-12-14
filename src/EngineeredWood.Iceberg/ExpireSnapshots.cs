@@ -43,7 +43,8 @@ public enum ExpireCleanupLevel
 /// <para>Every other snapshot expires, and so does each one <see cref="ExpireSnapshotId"/> names, whatever the rules
 /// above say, unless a kept ref points at it. With no calls at all the table's defaults still apply.</para>
 /// <para>A table whose <c>gc.enabled</c> is set but not <c>true</c> is refused: its files may be another table's.</para>
-/// <para>Deliberately stricter than Java: files outside the table's location are never deleted, file references are
+/// <para>Deliberately stricter than Java: files outside the table's location, and outside the directory the table's
+/// <c>write.metadata.path</c> names, are never deleted, file references are
 /// compared as locations (not strings), a statistics file a kept snapshot still reaches as a deletion vector's Puffin
 /// file is kept, and a kept snapshot's manifest list that cannot be read, or a kept manifest that cannot be read when
 /// the cleanup needs its entries, fails the expiration before anything is committed. An expired snapshot's manifest
@@ -146,10 +147,11 @@ public sealed class ExpireSnapshots
     /// <summary>
     /// <para>Plans the expiration and deletes nothing: the caller commits <see cref="ExpirePlan.Metadata"/>, and only
     /// once that commit has landed deletes <see cref="ExpirePlan.Files"/>. <c>CommitAsync</c> does both.</para>
-    /// <para>The files are those no kept snapshot reaches, under the table's location, at the cleanup level: the
+    /// <para>The files are those no kept snapshot reaches, under the table's location or its <c>write.metadata.path</c>,
+    /// at the cleanup level: the
     /// expired snapshots' manifest lists, manifests and statistics files, and (at <see cref="ExpireCleanupLevel.All"/>)
     /// the data and delete files only their manifests list as live, as Iceberg Java's <c>ReachableFileCleanup</c>
-    /// finds them. A file outside the table's location is listed in <see cref="ExpirePlan.FilesOutsideTable"/>
+    /// finds them. A file outside both is listed in <see cref="ExpirePlan.FilesOutsideTable"/>
     /// instead: it may be another table's.</para>
     /// <para>Without a resolver no manifest is read: the plan lists only the expired manifest lists, and
     /// <see cref="CleanExpiredMetadata"/> keeps every partition spec.</para>
@@ -494,12 +496,15 @@ public sealed class ExpireSnapshots
         var (files, usedSpecs, unread) = await UnreachableFilesAsync(metadata, fs, expired, keptSnapshots, keptIds, ct)
             .ConfigureAwait(false);
 
-        // Deletions, under the table's location only: one elsewhere may be another table's.
+        // Deletions, under the table's location or the directory write.metadata.path names (where the table's own
+        // manifests and manifest lists go, #1172) only: a file elsewhere may be another table's.
         var outside = new List<string>();
         if (files.Count > 0 && StorageLocation.TryParse(metadata.Location, out var tableLocation))
         {
+            var metadataPath = MetadataFileLocations.TryConfiguredDirectory(metadata);
             outside.AddRange(files.Where(file =>
-                StorageLocation.TryParse(file, out var location) && !location!.IsUnder(tableLocation!)));
+                StorageLocation.TryParse(file, out var location) && !location!.IsUnder(tableLocation!)
+                && (metadataPath is null || !location.IsUnder(metadataPath))));
             var outsideSet = new HashSet<string>(outside, StringComparer.Ordinal);
             files.RemoveAll(outsideSet.Contains);
         }
@@ -746,7 +751,8 @@ public sealed class ExpireSnapshots
 /// </summary>
 /// <param name="Metadata">The table's metadata without the expired snapshots; unchanged when nothing expires.</param>
 /// <param name="Files">The files no kept snapshot reaches, under the table's location.</param>
-/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location, which may be
+/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location and its
+/// <c>write.metadata.path</c>, which may be
 /// another table's, and so are not to be deleted.</param>
 public sealed record ExpirePlan(
     TableMetadata Metadata, IReadOnlyList<string> Files, IReadOnlyList<string> FilesOutsideTable)
@@ -770,7 +776,8 @@ public sealed record ExpirePlan(
 /// <param name="DeletedFiles">The files deleted after the commit.</param>
 /// <param name="FailedDeletes">The files no kept snapshot reaches that could not be deleted. The expiration is committed
 /// regardless; orphan-file removal can collect them later.</param>
-/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location, left in place
+/// <param name="FilesOutsideTable">The files no kept snapshot reaches outside the table's location and its
+/// <c>write.metadata.path</c>, left in place
 /// because they may be another table's.</param>
 public sealed record ExpireResult(
     Table Table,

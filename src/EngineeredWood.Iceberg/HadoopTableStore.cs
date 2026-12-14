@@ -29,6 +29,7 @@ internal sealed class HadoopTableStore
 
     private readonly ITableFileSystem _fs;
     private readonly string _metadataDir;
+    private readonly bool _allowsWriteMetadataPath;
 
     /// <param name="fs">The file system the table's directory is in.</param>
     /// <param name="tableDir">The table's directory in <paramref name="fs"/>, or empty when <paramref name="fs"/> is
@@ -36,9 +37,14 @@ internal sealed class HadoopTableStore
     /// <param name="location">The table's absolute location: where <paramref name="tableDir"/> is.</param>
     /// <param name="identifier">The table, as errors name it.</param>
     /// <param name="resolver">Reaches the files the table names, for the <see cref="Table"/>s returned.</param>
+    /// <param name="allowsWriteMetadataPath">Whether metadata may set <c>write.metadata.path</c>, which Java's Hadoop
+    /// catalog refuses (see <see cref="MetadataFileLocations.ThrowIfRelocated"/>). Only the Delta UniForm converter
+    /// allows it: it writes the Hadoop layout for a table whose Iceberg properties Delta sets.</param>
     public HadoopTableStore(
-        ITableFileSystem fs, string tableDir, StorageLocation location, TableIdentifier identifier, StorageResolver resolver)
+        ITableFileSystem fs, string tableDir, StorageLocation location, TableIdentifier identifier, StorageResolver resolver,
+        bool allowsWriteMetadataPath = false)
     {
+        _allowsWriteMetadataPath = allowsWriteMetadataPath;
         _fs = fs;
         _metadataDir = tableDir.Length == 0 ? "metadata" : $"{tableDir}/metadata";
         Location = location;
@@ -88,10 +94,13 @@ internal sealed class HadoopTableStore
     /// Creates the table as <paramref name="metadata"/>, its version 1.
     /// </summary>
     /// <exception cref="TableAlreadyExistsException">The table already has a version.</exception>
+    /// <exception cref="ArgumentException"><paramref name="metadata"/> sets <c>write.metadata.path</c>.</exception>
     public async ValueTask<Table> CreateAsync(TableMetadata metadata, CancellationToken ct)
     {
         if (await ExistsAsync(ct).ConfigureAwait(false))
             throw new TableAlreadyExistsException(Identifier);
+        if (!_allowsWriteMetadataPath)
+            MetadataFileLocations.ThrowIfRelocated(metadata, Identifier.ToString(), nameof(metadata));
 
         // Two concurrent creators both reach here; v1 is created by exactly one of them.
         var json = IcebergJsonSerializer.Serialize(metadata);
@@ -148,8 +157,8 @@ internal sealed class HadoopTableStore
     /// <exception cref="CommitFailedException">Another writer committed first, or the table was dropped and
     /// re-created after <paramref name="baseTable"/> was loaded.</exception>
     /// <exception cref="ArgumentException"><paramref name="baseTable"/> was not loaded from this table, or
-    /// <paramref name="newMetadata"/> is another table's, moves the table, or names a file by a location that is not
-    /// absolute.</exception>
+    /// <paramref name="newMetadata"/> is another table's, moves the table, sets <c>write.metadata.path</c> (as Java's
+    /// <c>HadoopTableOperations</c> refuses it), or names a file by a location that is not absolute.</exception>
     public async ValueTask<Table> CommitAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct)
     {
         var baseVersion = ParseBaseVersion(baseTable);
@@ -177,6 +186,8 @@ internal sealed class HadoopTableStore
                 $"The new metadata's location '{newMetadata.Location}' is not {Identifier}'s location, '{Location}'; " +
                 "a table in the Hadoop layout lives where its metadata is, so a commit cannot move it.",
                 nameof(newMetadata));
+        if (!_allowsWriteMetadataPath)
+            MetadataFileLocations.ThrowIfRelocated(newMetadata, Identifier.ToString(), nameof(newMetadata));
         ThrowIfLocationsNotAbsolute(newMetadata);
 
         if (FirstUnloggableEntry(newMetadata, Location) is { } unlogged)

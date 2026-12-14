@@ -14,6 +14,9 @@ namespace EngineeredWood.Iceberg;
 /// exactly one wins, and the other gets <see cref="CommitFailedException"/>. Storage must offer that create (local
 /// files, Azure, GCS, and S3 with conditional writes do), as for <see cref="FileSystemCatalog"/>.</para>
 /// <para>A table's <see cref="Table.Identifier"/> is its location, in the empty namespace, as in <c>HadoopTables</c>.</para>
+/// <para>Its metadata files stay under <c>&lt;location&gt;/metadata</c>: a create or commit whose metadata sets
+/// <c>write.metadata.path</c> is refused with <see cref="ArgumentException"/>, as Java's <c>HadoopTableOperations</c>
+/// refuses it.</para>
 /// </summary>
 /// <example>
 /// <code>
@@ -26,9 +29,21 @@ public sealed class FileSystemTables
 {
     /// <summary>Creates tables that reach their files, metadata included, through <paramref name="resolver"/>.</summary>
     public FileSystemTables(StorageResolver resolver)
+        : this(resolver, allowsWriteMetadataPath: false)
+    {
+    }
+
+    /// <summary>Creates tables as the public constructor does, but whose metadata may set <c>write.metadata.path</c>
+    /// when <paramref name="allowsWriteMetadataPath"/>. For the Delta UniForm converter only: it writes the Hadoop
+    /// layout for tables whose Iceberg properties Delta sets, and keeps their metadata files under
+    /// <c>&lt;location&gt;/metadata</c> whatever the property says.</summary>
+    internal FileSystemTables(StorageResolver resolver, bool allowsWriteMetadataPath)
     {
         Resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
+        _allowsWriteMetadataPath = allowsWriteMetadataPath;
     }
+
+    private readonly bool _allowsWriteMetadataPath;
 
     /// <summary>Reaches every table's files.</summary>
     public StorageResolver Resolver { get; }
@@ -140,7 +155,7 @@ public sealed class FileSystemTables
         var resolved = Resolver.Resolve(location);
         return new HadoopTableStore(
             SubtreeFileSystem.Create(resolved.FileSystem, resolved.Path), "", location,
-            new TableIdentifier(Namespace.Empty, location.ToString()), Resolver);
+            new TableIdentifier(Namespace.Empty, location.ToString()), Resolver, _allowsWriteMetadataPath);
     }
 
     private static StorageLocation Parse(string location, string parameterName = "location")

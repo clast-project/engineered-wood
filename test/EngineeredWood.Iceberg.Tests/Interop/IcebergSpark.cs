@@ -122,11 +122,13 @@ internal static class IcebergSpark
     public static JsonElement TimeTravel(string warehouse, string table, IEnumerable<long> snapshotIds) =>
         Driver.Invoke("time_travel", new { warehouse, table, snapshot_ids = snapshotIds.ToArray() });
 
-    /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, and
-    /// inserts a row per id, authenticating with <paramref name="credential"/> (OAuth2 client credentials) when
-    /// given.</summary>
-    public static void RestWrite(Uri uri, string ns, string name, IEnumerable<long> ids, string? credential = null) =>
-        Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray(), credential });
+    /// <summary>Creates a table (id long, name string) through the REST catalog at <paramref name="uri"/> if needed, with
+    /// <paramref name="properties"/> when given, and inserts a row per id, authenticating with
+    /// <paramref name="credential"/> (OAuth2 client credentials) when given.</summary>
+    public static void RestWrite(
+        Uri uri, string ns, string name, IEnumerable<long> ids, string? credential = null,
+        IReadOnlyDictionary<string, string>? properties = null) =>
+        Driver.Invoke("rest_write", new { uri = uri.AbsoluteUri, @namespace = ns, name, ids = ids.ToArray(), credential, properties });
 
     /// <summary>
     /// Every row of a table read by path (<c>spark.read.format("iceberg").load(&lt;table&gt;)</c>), as a table no

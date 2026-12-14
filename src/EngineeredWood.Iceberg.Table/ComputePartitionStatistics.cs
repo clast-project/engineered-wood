@@ -20,9 +20,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// two can differ).</item>
 /// <item>The file is written in the format <c>write.format.default</c> names: Parquet (the default) or Avro; any other is
 /// refused, once a file is to be written. It is named <c>partition-stats-&lt;snapshot id&gt;-&lt;uuid&gt;</c>, in
-/// <c>write.metadata.path</c> when the table sets it (as Java's metastore catalogs place it; its Hadoop catalog does
-/// not; EW honours it under every catalog, and its manifests do not yet: #1172), else in the table's <c>metadata</c>
-/// directory.</item>
+/// <c>write.metadata.path</c> when the table sets it, else in the table's <c>metadata</c> directory, as manifests are
+/// placed (Java's metastore rule; <see cref="FileSystemCatalog"/> and <see cref="FileSystemTables"/> refuse the
+/// property, as Java's Hadoop catalog does).</item>
 /// <item>An unpartitioned table is refused. A table with no snapshot, or whose snapshot has no file to count, gets no
 /// file and no commit.</item>
 /// </list>
@@ -155,7 +155,7 @@ public sealed class ComputePartitionStatistics
 
         // As Java, the format is read only once a file is to be written: a snapshot's own file, or no rows, needs none.
         var format = WriteFormat(metadata);
-        string path = MetadataDirectory(metadata) + "/" + string.Format(
+        string path = MetadataFileLocations.Directory(metadata) + "/" + string.Format(
             CultureInfo.InvariantCulture, "partition-stats-{0}-{1}.{2}",
             snapshotId, Guid.NewGuid(), format == FileFormat.Avro ? "avro" : "parquet");
         long size = await PartitionStatisticsFiles.WriteFileAsync(fs, path, format, schema, rows, cancellationToken)
@@ -191,13 +191,6 @@ public sealed class ComputePartitionStatistics
         return new ComputePartitionStatisticsResult(committed, file, how);
     }
 
-    /// <summary>Where the file goes, as Java's metastore catalogs place metadata files
-    /// (<c>BaseMetastoreTableOperations.metadataFileLocation</c>): <c>write.metadata.path</c> when set, else
-    /// <c>&lt;location&gt;/metadata</c>.</summary>
-    private static string MetadataDirectory(TableMetadata metadata) =>
-        metadata.Properties.TryGetValue("write.metadata.path", out var path) && !string.IsNullOrEmpty(path)
-            ? StorageLocation.Parse(path.TrimEnd('/')).ToString()
-            : StorageLocation.Parse(metadata.Location).Combine("metadata").ToString();
 
     /// <summary>The format of <c>write.format.default</c>, as Java's <c>FileFormat.fromString</c> reads it and its
     /// <c>InternalData</c> writes it: Parquet or Avro.</summary>

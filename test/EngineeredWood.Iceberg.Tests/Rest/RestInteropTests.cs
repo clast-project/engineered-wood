@@ -6,6 +6,7 @@ using Apache.Arrow;
 using Apache.Arrow.Types;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Interop;
 using EngineeredWood.Iceberg.Tests.Lineage;
 using EngineeredWood.IO;
@@ -52,6 +53,52 @@ public sealed class RestInteropTests(RestFixture fixture) : IClassFixture<RestFi
         expected.AddRange(Rows(engine, 6));
         var reloaded = await catalog.LoadTableAsync(id);
         Assert.Equal(expected, await RowsAsync(reloaded, reloaded.Resolver!));
+    }
+
+    /// <summary>
+    /// <c>write.metadata.path</c> (#1172) set by Spark when it creates the table: Spark (through Java's
+    /// <c>RESTTableOperations</c>) and EW both put their manifests and manifest lists under it, next to the metadata the
+    /// server writes there, and each reads the other's commits.
+    /// </summary>
+    [SkippableFact]
+    public async Task UnderWriteMetadataPath_SparkAndEwPutManifestsInOnePlace_AndReadEachOthersRows()
+    {
+        await fixture.StartAsync();
+        IcebergSpark.Require();
+        var ns = "m_" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        var id = new TableIdentifier(new Namespace([ns]), "t");
+        string meta = fixture.WarehouseUri + "/meta_" + ns;
+        IcebergSpark.RestWrite(fixture.Uri, ns, "t", [1, 2], SparkCredential,
+            new Dictionary<string, string> { ["write.metadata.path"] = meta + "/", ["format-version"] = "2" });
+
+        var resolver = TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));
+        using var catalog = await fixture.CatalogAsync(resolver, new Dictionary<string, string> { ["credential"] = "ew:test-secret" });
+        var table = await catalog.LoadTableAsync(id);
+        // The value as Spark stored it, in its own spelling of the same location (file:/C:/... for file:///C:/...).
+        var metaLocation = StorageLocation.Parse(meta);
+        Assert.Equal(metaLocation, StorageLocation.Parse(table.Metadata.Properties["write.metadata.path"].TrimEnd('/')));
+        StorageLocation DirectoryOf(string file) => StorageLocation.Parse(file.Substring(0, file.LastIndexOf('/')));
+        var append = new AppendFiles(table.Resolver!);
+        foreach (var file in await WriteAsync(table, table.Resolver!, 3, 4))
+            append.AppendFile(file);
+        await append.CommitAsync(catalog, id);
+        Assert.Equal(Rows("spark", 1, 2).Concat(Rows("ew", 3, 4)).ToList(), Scan("spark", ns));
+
+        IcebergSpark.RestWrite(fixture.Uri, ns, "t", [5], SparkCredential);
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.Equal(Rows("spark", 1, 2).Concat(Rows("ew", 3, 4)).Concat(Rows("spark", 5)).ToList(),
+            await RowsAsync(loaded, loaded.Resolver!));
+
+        // Three snapshots (Spark, EW, Spark), each with its manifest list and manifests where Java places them.
+        Assert.Equal(3, loaded.Metadata.Snapshots.Count);
+        Assert.Equal(metaLocation, DirectoryOf(loaded.MetadataLocation!));
+        var fs = new LocationFileSystem(loaded.Resolver!);
+        foreach (var snapshot in loaded.Metadata.Snapshots)
+        {
+            Assert.Equal(metaLocation, DirectoryOf(snapshot.ManifestList));
+            foreach (var manifest in await ManifestIO.ReadManifestListAsync(fs, snapshot.ManifestList))
+                Assert.Equal(metaLocation, DirectoryOf(manifest.ManifestPath));
+        }
     }
 
     private void Write(string engine, string ns, long[] ids)

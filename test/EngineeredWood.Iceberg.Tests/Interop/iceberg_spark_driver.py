@@ -775,6 +775,11 @@ def _rest_catalog(uri, credential):
     return name
 
 
+def _sql_string(value):
+    """`value` as a Spark SQL string literal."""
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 def _rest_table(args):
     if not re.fullmatch(r"[A-Za-z0-9_]+", args["namespace"]) or not re.fullmatch(r"[A-Za-z0-9_]+", args["name"]):
         raise ValueError("namespace and name must be plain identifiers")
@@ -783,10 +788,17 @@ def _rest_table(args):
 
 def cmd_rest_write(args):
     """Through the REST catalog at `uri`: create namespace `namespace` and table `name` (id BIGINT NOT NULL, name
-    STRING) if they do not exist, then insert a row per `ids` (name "spark<id>")."""
+    STRING) if they do not exist, with table `properties` when given, then insert a row per `ids` (name
+    "spark<id>")."""
     catalog, ns, name = _rest_table(args)
     _sql(f"CREATE NAMESPACE IF NOT EXISTS {catalog}.{ns}")
-    _sql(f"CREATE TABLE IF NOT EXISTS {catalog}.{ns}.{name} (id BIGINT NOT NULL, name STRING) USING iceberg")
+    properties = args.get("properties") or {}
+    tblproperties = ""
+    if properties:
+        quoted = ", ".join(f"{_sql_string(k)} = {_sql_string(v)}" for k, v in properties.items())
+        tblproperties = f" TBLPROPERTIES ({quoted})"
+    _sql(f"CREATE TABLE IF NOT EXISTS {catalog}.{ns}.{name} (id BIGINT NOT NULL, name STRING) USING iceberg"
+         + tblproperties)
     values = ", ".join(f"({int(i)}, 'spark{int(i)}')" for i in args["ids"])
     _sql(f"INSERT INTO {catalog}.{ns}.{name} VALUES {values}")
     return {}

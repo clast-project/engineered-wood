@@ -242,6 +242,48 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
         Assert.Equal(Enumerable.Range(0, 20).Select(i => (long)i), await IdsAsync(loaded, resolver));
     }
 
+    /// <summary>With <c>write.metadata.path</c> set (#1172), the server writes the metadata JSON under it
+    /// (<c>BaseMetastoreTableOperations</c>), and EW's manifests and manifest lists go with it, as Java's
+    /// <c>RESTTableOperations</c> places them; an expiration deletes the expired ones there.</summary>
+    [SkippableFact]
+    public async Task WriteMetadataPath_PutsEwsManifestsWithTheServersMetadata_AndExpiryCleansThem()
+    {
+        var (catalog, resolver, ns) = await StartAsync();
+        using var _ = catalog;
+        string meta = fixture.WarehouseUri + "/meta_" + ns.Levels[0];
+        var properties = TestCatalogs.FormatVersion(2).ToDictionary(p => p.Key, p => p.Value);
+        properties["write.metadata.path"] = meta + "/";
+        var id = new TableIdentifier(ns, "t");
+        var table = await catalog.CreateTableAsync(id, WriterRows.Schema(), properties: properties);
+        Assert.StartsWith(meta + "/", table.MetadataLocation, StringComparison.Ordinal);
+
+        foreach (var (start, count) in new[] { (0, 10), (10, 10), (20, 5) })
+        {
+            var append = new AppendFiles(resolver);
+            foreach (var file in await WriteAsync(table, resolver, start, count))
+                append.AppendFile(file);
+            table = await append.CommitAsync(catalog, id);
+        }
+
+        var loaded = await catalog.LoadTableAsync(id);
+        Assert.StartsWith(meta + "/", loaded.MetadataLocation, StringComparison.Ordinal);
+        var fs = new LocationFileSystem(resolver);
+        foreach (var snapshot in loaded.Metadata.Snapshots)
+        {
+            Assert.StartsWith(meta + "/snap-", snapshot.ManifestList, StringComparison.Ordinal);
+            foreach (var manifest in await ManifestIO.ReadManifestListAsync(fs, snapshot.ManifestList))
+                Assert.StartsWith(meta + "/", manifest.ManifestPath, StringComparison.Ordinal);
+        }
+        Assert.False(Directory.Exists(Path.Combine(new Uri(loaded.Location).LocalPath, "metadata")));
+        Assert.Equal(Enumerable.Range(0, 25).Select(i => (long)i), await IdsAsync(loaded, resolver));
+
+        var first = loaded.Metadata.Snapshots.OrderBy(s => s.SequenceNumber).First();
+        var expired = await new ExpireSnapshots(resolver).ExpireSnapshotId(first.SnapshotId).CommitAsync(catalog, id);
+        Assert.Contains(first.ManifestList, expired.DeletedFiles);
+        Assert.Empty(expired.FilesOutsideTable);
+        Assert.False(File.Exists(new Uri(first.ManifestList).LocalPath));
+    }
+
     private static async Task<Table> AppendAsync(ICatalog catalog, StorageResolver resolver, Table table, int start, int count) =>
         await catalog.CommitTableAsync(table,
             await new TestTableOps(resolver).AppendFilesAsync(table.Metadata, await WriteAsync(table, resolver, start, count)));

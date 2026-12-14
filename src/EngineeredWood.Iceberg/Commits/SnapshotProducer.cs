@@ -1113,11 +1113,22 @@ public abstract partial class SnapshotProducer
     private static string Format(long value) => value.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Where a commit writes its manifests and manifest list: <c>&lt;location&gt;/metadata</c>, as an absolute location
-    /// in the table location's own spelling (a bare local path becomes a <c>file:</c> URI), so other engines can read it.
+    /// Where a commit writes its manifests and manifest list (see <see cref="MetadataFileLocations"/>):
+    /// <c>write.metadata.path</c> when the table sets it, else <c>&lt;location&gt;/metadata</c>, as an absolute
+    /// location so other engines can read it. Each attempt reads it from the metadata it is based on, as Java reads
+    /// it from the refreshed table; a manifest keeps the path its first attempt gave it.
     /// </summary>
-    private static string MetadataDirectory(TableMetadata metadata) =>
-        StorageLocation.Parse(metadata.Location).Combine("metadata").ToString();
+    private string MetadataDirectory(TableMetadata metadata) =>
+        IgnoresWriteMetadataPath
+            ? MetadataFileLocations.DefaultDirectory(metadata).ToString()
+            : MetadataFileLocations.Directory(metadata);
+
+    /// <summary>
+    /// When set, manifests and manifest lists go under <c>&lt;location&gt;/metadata</c> even when the table sets
+    /// <c>write.metadata.path</c>. For the Delta UniForm converter, which writes Iceberg metadata in the Hadoop layout
+    /// and has always kept it there.
+    /// </summary>
+    internal bool IgnoresWriteMetadataPath { get; set; }
 
     private const string DvKeySeparator = "\u0000";
 

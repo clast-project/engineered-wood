@@ -1,6 +1,8 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.IO;
+
 namespace EngineeredWood.Iceberg;
 
 /// <summary>
@@ -20,8 +22,17 @@ public sealed class InMemoryCatalog : ICatalog
     // Unique to this instance, so a table loaded from another InMemoryCatalog never matches a token here.
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
 
-    private string NextLocation(TableIdentifier identifier) =>
-        $"{_warehouseLocation}/{identifier.Namespace}/{identifier.Name}/metadata/{_instanceId}-{++_nextVersion}";
+    // A version's metadata location names no file (nothing is written), but is placed as Java's metastore catalogs
+    // place the metadata file: under write.metadata.path, else <location>/metadata (#1172). An empty or relative value
+    // is refused, as there.
+    private string NextLocation(TableIdentifier identifier, TableMetadata metadata)
+    {
+        string directory = metadata.Properties.ContainsKey(MetadataFileLocations.WriteMetadataPathProperty)
+            || StorageLocation.TryParse(metadata.Location, out _)
+            ? MetadataFileLocations.Directory(metadata)
+            : $"{_warehouseLocation}/{identifier.Namespace}/{identifier.Name}/metadata";
+        return $"{directory}/{_instanceId}-{++_nextVersion}";
+    }
 
     /// <summary>Initializes a new <see cref="InMemoryCatalog"/> with the given warehouse location URI.</summary>
     /// <param name="warehouseLocation">The base URI used to construct table locations.</param>
@@ -175,7 +186,7 @@ public sealed class InMemoryCatalog : ICatalog
             var metadata = TableMetadata.Create(
                 schema, spec, sortOrder, tableLocation, properties);
 
-            var stored = (Metadata: metadata, Location: NextLocation(identifier));
+            var stored = (Metadata: metadata, Location: NextLocation(identifier, metadata));
             _tables[identifier] = stored;
 
             return Task.FromResult(new Table(identifier, stored.Metadata, stored.Location));
@@ -221,10 +232,10 @@ public sealed class InMemoryCatalog : ICatalog
                 throw new TableAlreadyExistsException(to);
 
             // The renamed table reports, and builds new files under, its new location, as FileSystemCatalog's does.
+            var renamed = stored.Metadata with { Location = $"{_warehouseLocation}/{to.Namespace}/{to.Name}" };
+            string metadataLocation = NextLocation(to, renamed);
             _tables.Remove(from);
-            _tables[to] = (
-                stored.Metadata with { Location = $"{_warehouseLocation}/{to.Namespace}/{to.Name}" },
-                NextLocation(to));
+            _tables[to] = (renamed, metadataLocation);
         }
 
         return Task.CompletedTask;
@@ -251,7 +262,7 @@ public sealed class InMemoryCatalog : ICatalog
         // A base this catalog never issued (constructed by hand, or loaded from another catalog) is a misuse,
         // not a lost race, as in FileSystemCatalog.
         if (baseTable.MetadataLocation is not { } location ||
-            location.IndexOf($"/metadata/{_instanceId}-", StringComparison.Ordinal) < 0)
+            location.IndexOf($"/{_instanceId}-", StringComparison.Ordinal) < 0)
             throw new ArgumentException(
                 $"The base table's metadata location '{baseTable.MetadataLocation}' was not issued by this catalog; " +
                 "load the table from this catalog before committing to it.",
@@ -270,7 +281,7 @@ public sealed class InMemoryCatalog : ICatalog
                 throw new CommitFailedException(identifier,
                     $"the commit is based on version '{baseTable.MetadataLocation}', but the table is at '{current.Location}'.");
 
-            var stored = (Metadata: newMetadata, Location: NextLocation(identifier));
+            var stored = (Metadata: newMetadata, Location: NextLocation(identifier, newMetadata));
             _tables[identifier] = stored;
             return Task.FromResult(new Table(identifier, stored.Metadata, stored.Location));
         }
