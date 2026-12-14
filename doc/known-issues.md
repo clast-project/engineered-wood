@@ -1663,6 +1663,14 @@ unreadable. Gaps:
 - A commit is checked against the base's metadata version and table UUID.
   A drop and re-create that lands between that check and the
   create-if-absent is not detected.
+- A Hadoop-layout commit whose create of `v<N+1>.metadata.json` doesn't say
+  whether it landed reads the version back (#1181). It can throw after the
+  request was sent, or report "already exists" when an S3 or Azure SDK
+  re-sent a PUT whose reply was lost. This commit's bytes are a commit;
+  another writer's are `CommitFailedException`. An absent version after a
+  throw, or one that can't be read, is `CommitStateUnknownException`, and
+  the files the commit wrote are kept. A create of version 1 that reports
+  "already exists" is likewise the table it created when v1 holds its bytes.
 - A drop can't be made conditional on concurrent commits in the Hadoop
   layout; only a tombstone version, which other Hadoop-catalog readers would
   see as a broken table, could do that. So `FileSystemCatalog` narrows the
