@@ -28,6 +28,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
     public async Task AReplyLostAfterTheCommitLanded_IsReconciled_AndTheFilesStay()
     {
         var (table, hook) = await StartAsync();
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
         hook.OnCommit = async (send, _) =>
         {
             using var response = await send();
@@ -39,6 +40,38 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         hook.OnCommit = null;
         Assert.All(result.AddedFiles, f => Assert.True(File.Exists(LocalPath(f.FilePath))));
         Assert.Equal(["1:a", "2:b"], await RowsAsync(table));
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
+    }
+
+    /// <summary>
+    /// The first attempt loses a race (a real 409), and the retry's reply is lost after the server wrote it: the client
+    /// reconciles, and the commit succeeds. Only the committed snapshot's manifest list is left of the two attempts.
+    /// </summary>
+    [SkippableFact]
+    public async Task ALostRaceThenAReconciledReply_LeavesOnlyTheCommittedMetadata()
+    {
+        var (table, hook) = await StartAsync();
+        var rival = new IcebergTable(await fixture.CatalogAsync(Resolver), table.Identifier, Resolver);
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
+        int calls = 0;
+        hook.OnCommit = async (send, _) =>
+        {
+            if (++calls == 1)
+            {
+                await rival.AppendAsync([RowLevelRows.Batch([(9, "z", null)])]);
+                return await send();
+            }
+            using var response = await send();
+            throw new HttpRequestException("The connection was reset.", new IOException("reset"));
+        };
+
+        await table.AppendAsync([RowLevelRows.Batch([(2, "b", null)])],
+            retry: new CommitRetryOptions(3, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+
+        hook.OnCommit = null;
+        Assert.Equal(2, calls);
+        Assert.Equal(["1:a", "2:b", "9:z"], await RowsAsync(table));
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
     }
 
     /// <summary>The commit request never gets an answer and the server has no trace of it: the outcome is unknown, so
@@ -48,6 +81,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
     {
         var (table, hook) = await StartAsync();
         var before = DataFiles(await table.LoadAsync());
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
         hook.OnCommit = (_, _) => throw new HttpRequestException("The connection was reset.", new IOException("reset"));
 
         await Assert.ThrowsAsync<CommitStateUnknownException>(
@@ -57,6 +91,10 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         var after = DataFiles(await table.LoadAsync());
         Assert.NotEmpty(after.Except(before));
         Assert.Equal(["1:a"], await RowsAsync(table));
+        // The attempt's manifest list and manifest are kept: it may yet land.
+        var left = await UnreferencedMetadataAsync(table, metadataBefore);
+        Assert.Equal(2, left.Count);
+        Assert.Single(left, f => Path.GetFileName(f).StartsWith("snap-", StringComparison.Ordinal));
     }
 
     /// <summary>The caller times out while the commit request is out, after the server wrote it: nothing is deleted,
@@ -65,6 +103,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
     public async Task ACommitThatTimesOutAfterLanding_LeavesTheTableReadable()
     {
         var (table, hook) = await StartAsync();
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
         using var timeout = new CancellationTokenSource();
         hook.OnCommit = async (send, ct) =>
         {
@@ -79,6 +118,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
 
         hook.OnCommit = null;
         Assert.Equal(["1:a", "2:b"], await RowsAsync(table));
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
     }
 
     /// <summary>Another writer commits first and the server refuses this commit (409): it is known not to have been
@@ -89,6 +129,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         var (table, hook) = await StartAsync();
         var rival = new IcebergTable(await fixture.CatalogAsync(Resolver), table.Identifier, Resolver);
         var before = DataFiles(await table.LoadAsync());
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
         bool raced = false;
         hook.OnCommit = async (send, _) =>
         {
@@ -108,6 +149,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         // Only the rival's file is new, and the table references it.
         Assert.Single(rivals);
         Assert.Equal(["1:a", "9:z"], await RowsAsync(table));
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
     }
 
     /// <summary>The server refuses the commit as an illegal argument (a 400 that Java's client, and EW's, throw as
@@ -117,6 +159,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
     {
         var (table, hook) = await StartAsync();
         var before = DataFiles(await table.LoadAsync());
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
         hook.OnCommit = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
         {
             Content = new StringContent(
@@ -130,6 +173,7 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         hook.OnCommit = null;
         Assert.Equal(before, DataFiles(await table.LoadAsync()));
         Assert.Equal(["1:a"], await RowsAsync(table));
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
     }
 
     private StorageResolver Resolver => TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));
@@ -159,6 +203,32 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         return Directory.Exists(data)
             ? Directory.EnumerateFiles(data, "*.parquet", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToList()
             : [];
+    }
+
+    /// <summary>The manifests and manifest lists under the table's metadata directory.</summary>
+    private static List<string> MetadataFiles(Table table)
+    {
+        string metadata = Path.Combine(LocalPath(table.Metadata.Location), "metadata");
+        return Directory.Exists(metadata)
+            ? Directory.EnumerateFiles(metadata, "*.avro").Select(Path.GetFullPath).OrderBy(f => f, StringComparer.Ordinal).ToList()
+            : [];
+    }
+
+    /// <summary>The manifests and manifest lists written since <paramref name="before"/> that no snapshot names; every
+    /// one a snapshot names must exist.</summary>
+    private async Task<List<string>> UnreferencedMetadataAsync(IcebergTable table, List<string> before)
+    {
+        var loaded = await table.LoadAsync();
+        var io = new LocationFileSystem(Resolver);
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var snapshot in loaded.Metadata.Snapshots)
+        {
+            referenced.Add(LocalPath(snapshot.ManifestList));
+            foreach (var manifest in await Iceberg.Manifest.ManifestIO.ReadManifestListAsync(io, snapshot.ManifestList))
+                referenced.Add(LocalPath(manifest.ManifestPath));
+        }
+        Assert.All(referenced, path => Assert.True(File.Exists(path), $"'{path}' is named by the table and was deleted."));
+        return MetadataFiles(loaded).Except(before).Where(f => !referenced.Contains(f)).ToList();
     }
 
     private static string LocalPath(string location) => Path.GetFullPath(TestResolvers.LocalPath(location));

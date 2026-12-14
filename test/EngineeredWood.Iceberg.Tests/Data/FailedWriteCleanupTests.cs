@@ -121,6 +121,7 @@ public sealed class FailedWriteCleanupTests : IDisposable
     {
         var table = await CreateAsync(formatVersion);
         var before = Files();
+        var metadataBefore = MetadataFiles();
         var expected = await RowsAsync();
         using var cts = new CancellationTokenSource();
         var retry = NoRetry;
@@ -153,6 +154,7 @@ public sealed class FailedWriteCleanupTests : IDisposable
                 Assert.NotEqual(expected, await RowsAsync());
             }
         }
+        await AssertMetadataLeftAsync(metadataBefore, Deletes(failure));
     }
 
     /// <summary>A conflict check that fails for real: a rival removes the file a copy-on-write UPDATE rewrites.</summary>
@@ -415,6 +417,7 @@ public sealed class FailedWriteCleanupTests : IDisposable
     public async Task ACompactionWhoseCommitFails_DeletesItsFiles_OnlyWhenNothingWasCommitted(Failure failure, bool deletes)
     {
         await CreateAsync(3, withDelete: false);
+        var metadataBefore = MetadataFiles();
         using var cts = new CancellationTokenSource();
         _catalog.OnCommit = commit => Fail(failure, commit, cts);
         var retry = failure == Failure.CancelledBetweenAttempts
@@ -428,6 +431,8 @@ public sealed class FailedWriteCleanupTests : IDisposable
         Assert.True(ExpectedException(failure) == thrown?.GetType(), thrown?.ToString());
         Assert.NotEmpty(_fs.Published);
         Assert.All(_fs.Published, path => Assert.Equal(!deletes, _fs.Exists(path)));
+        _catalog.OnCommit = null;
+        await AssertMetadataLeftAsync(metadataBefore, deletes);
     }
 
     // ── Helpers ──
@@ -555,6 +560,35 @@ public sealed class FailedWriteCleanupTests : IDisposable
             .Where(f => !f.Split(Path.DirectorySeparatorChar).Contains("metadata"))
             .OrderBy(f => f, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>The manifests and manifest lists under the table, as local paths.</summary>
+    private List<string> MetadataFiles() =>
+        Directory.EnumerateFiles(Path.Combine(_warehouse, "db", "t", "metadata"), "*.avro")
+            .Select(Path.GetFullPath).OrderBy(f => f, StringComparer.Ordinal).ToList();
+
+    /// <summary>
+    /// What the commit left of its manifests and manifest lists (#1176): nothing the table names is gone; after a known
+    /// failure nothing new is left; otherwise at most the one attempt whose outcome is unknown, its list and manifests.
+    /// </summary>
+    private async Task AssertMetadataLeftAsync(List<string> before, bool knownFailure)
+    {
+        var metadata = (await _inner.LoadTableAsync(_id)).Metadata;
+        var io = new LocationFileSystem(Resolver);
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var snapshot in metadata.Snapshots)
+        {
+            referenced.Add(LocalPath(snapshot.ManifestList));
+            foreach (var manifest in await Iceberg.Manifest.ManifestIO.ReadManifestListAsync(io, snapshot.ManifestList))
+                referenced.Add(LocalPath(manifest.ManifestPath));
+        }
+        Assert.All(referenced, path => Assert.True(File.Exists(path), $"'{path}' is named by the table and was deleted."));
+        var left = MetadataFiles().Except(before).Where(f => !referenced.Contains(f)).ToList();
+        if (knownFailure)
+            Assert.Empty(left);
+        else
+            Assert.True(left.Count(f => Path.GetFileName(f).StartsWith("snap-", StringComparison.Ordinal)) <= 1,
+                string.Join(", ", left));
+    }
 
     private void AssertNothingLeft(List<string> before)
     {

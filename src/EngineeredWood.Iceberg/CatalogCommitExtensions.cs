@@ -58,7 +58,8 @@ public static class CatalogCommitExtensions
     /// <see cref="SnapshotProducer.ApplyAsync"/> does: parent snapshot, sequence number, row ids and carried-forward
     /// manifests all come from it), and may run more than once. It should throw
     /// <see cref="CommitValidationException"/> when the change no longer applies, which is not retried.
-    /// Files an abandoned attempt wrote (manifests and manifest lists) are left in place, for orphan-file cleanup
+    /// This loop does not know what <paramref name="update"/> wrote, so the manifests and manifest lists of attempts that
+    /// lost or failed are left in place, for orphan-file removal. A producer's own <c>CommitAsync</c> deletes them
     /// (#1176).</para>
     /// </summary>
     /// <param name="catalog">The catalog holding the table.</param>
