@@ -133,6 +133,30 @@ public sealed class RestFixtureTests(RestFixture fixture) : IClassFixture<RestFi
     }
 
     /// <summary>
+    /// A table's identifier fields go through the server with each schema change: a rename and an added column keep
+    /// them, and the server stores the schema EW sent (#1086).
+    /// </summary>
+    [SkippableFact]
+    public async Task IdentifierFields_AreKeptThroughSchemaChanges()
+    {
+        var (catalog, _, ns) = await StartAsync();
+        using var _ = catalog;
+        var table = await catalog.CreateTableAsync(
+            new TableIdentifier(ns, "t"), WriterRows.Schema() with { IdentifierFieldIds = [1] },
+            properties: TestCatalogs.FormatVersion(2));
+
+        table = await catalog.CommitTableAsync(table, new SchemaUpdate(table.Metadata).RenameColumn("id", "key").Apply());
+        table = await catalog.CommitTableAsync(table, new SchemaUpdate(table.Metadata).AddColumn("note", IcebergType.String).Apply());
+        Assert.Throws<ArgumentException>(() => new SchemaUpdate(table.Metadata).DropColumn("key").Apply());
+
+        var loaded = await catalog.LoadTableAsync(table.Identifier);
+        var schema = loaded.Metadata.Schemas.Single(s => s.SchemaId == loaded.Metadata.CurrentSchemaId);
+        Assert.Equal([1], schema.IdentifierFieldIds!);
+        Assert.Equal("key", schema.Fields.Single(f => f.Id == 1).Name);
+        Assert.Contains(schema.Fields, f => f.Name == "note");
+    }
+
+    /// <summary>
     /// A rollback of <c>main</c> onto the snapshot an expiration is removing lands between its plan and its commit. The
     /// expiration asserts the refs it planned from, so the server refuses its commit; it replans from the rolled-back
     /// table and expires the snapshot <c>main</c> left instead. <c>main</c> and its snapshot survive (#1161).
