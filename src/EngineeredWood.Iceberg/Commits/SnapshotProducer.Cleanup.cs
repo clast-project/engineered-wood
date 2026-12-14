@@ -18,8 +18,10 @@ namespace EngineeredWood.Iceberg;
 /// <para>Only what this change wrote is recorded: never a base manifest it carries, nor a manifest a caller gave
 /// <see cref="RewriteManifests.AddManifest"/>, which is copied. Deleting is best effort, and never changes the commit's
 /// result or exception. Once a commit ends the record is forgotten, so a later commit of the same change cannot delete
-/// what an earlier one may have committed. A caller that commits <see cref="ApplyAsync"/> through its own loop gets no
-/// cleanup: the producer never learns the outcome, and orphan-file removal finds the files.</para>
+/// what an earlier one may have committed. For the same reason a commit deletes only what its own attempts wrote: what
+/// <see cref="ApplyAsync"/> wrote before it, called directly, is forgotten when the commit starts, since the caller may
+/// have committed it. A caller that commits <see cref="ApplyAsync"/> through its own loop gets no cleanup: the producer
+/// never learns the outcome, and orphan-file removal finds the files.</para>
 /// </summary>
 public abstract partial class SnapshotProducer
 {
@@ -63,6 +65,8 @@ public abstract partial class SnapshotProducer
     /// </summary>
     private async Task<Table> CommitAndCleanUpAsync(Func<Task<Table>> commit)
     {
+        // What ApplyAsync wrote when called directly is not this commit's to delete: the caller may have committed it.
+        Forget();
         Table committed;
         try
         {

@@ -141,6 +141,9 @@ public static class CatalogCommitExtensions
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var random = new Random();
         string? tableUuid = null;
+        // A progress reused from an earlier commit (the same change committed again) may still say it was in a call.
+        if (progress is not null)
+            progress.InCatalogCall = false;
         for (var attempt = 0; ; attempt++)
         {
             var table = await load(ct).ConfigureAwait(false);

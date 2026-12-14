@@ -1641,6 +1641,9 @@ unreadable. Gaps:
   - A manifest handed to `RewriteManifests.AddManifest` is copied, and never
     deleted. Java's merging producers also delete a caller's appended
     manifest once a merge folds it away; EW has no `appendManifest`.
+  - Only the commit's own attempts count: what `ApplyAsync` wrote when the
+    caller called it before `CommitAsync` is never deleted, since the caller
+    may have committed it.
   - Not covered, and left to `DeleteOrphanFiles`: a caller's own retry loop
     over `ApplyAsync` (`CatalogCommitExtensions.CommitWithRetryAsync`), and
     the Delta UniForm converter, which builds new producers each attempt.

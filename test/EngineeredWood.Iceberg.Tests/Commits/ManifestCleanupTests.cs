@@ -160,6 +160,48 @@ public sealed class ManifestCleanupTests : IDisposable
     }
 
     /// <summary>
+    /// A caller commits what <see cref="SnapshotProducer.ApplyAsync"/> made through the catalog itself, then commits the
+    /// same change: that commit fails (its snapshot is already in the table) before its catalog call, and must not
+    /// delete the published snapshot's manifest list or manifests (review of #1183).
+    /// </summary>
+    [Fact]
+    public async Task ACommitAfterTheCallerPublishedApplyAsync_KeepsWhatWasPublished()
+    {
+        await CreateAsync(3, merging: false);
+        var change = new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1);
+        var loaded = await _catalog.LoadTableAsync(_id);
+        await _catalog.CommitTableAsync(loaded, await change.ApplyAsync(loaded.Metadata));
+
+        await Record.ExceptionAsync(() => change.CommitAsync(_catalog, _id, NoRetry));
+
+        var metadata = (await _catalog.LoadTableAsync(_id)).Metadata;
+        Assert.All(await ReferencedAsync(metadata),
+            path => Assert.True(File.Exists(path), $"'{Path.GetFileName(path)}' is named by the table and is missing."));
+    }
+
+    /// <summary>
+    /// A commit the catalog refuses with a cleanable failure other than a conflict, then the same change committed again
+    /// failing to write its manifest list, before any catalog call: that failure is known too, and leaves nothing
+    /// (review of #1183: the first commit's catalog-call state must not carry over).
+    /// </summary>
+    [Fact]
+    public async Task ACommitAgainAfterACleanableCatalogFailure_StartsOutsideTheCall()
+    {
+        await CreateAsync(3, merging: false);
+        var change = new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1);
+        var before = MetadataFiles();
+        var hooked = new HookedCatalog(_catalog);
+        hooked.OnCommit = _ => throw new CommitValidationException("Injected: refused by the catalog's own check.");
+        await Assert.ThrowsAsync<CommitValidationException>(() => change.CommitAsync(hooked, _id, NoRetry));
+        hooked.OnCommit = null;
+        _fs.FailListWrites = true;
+
+        await Assert.ThrowsAsync<IOException>(() => change.CommitAsync(hooked, _id, NoRetry));
+
+        Assert.Empty(MetadataFiles().Except(before).Select(Path.GetFileName));
+    }
+
+    /// <summary>
     /// A change committed again after a known failure deleted its manifests writes them again, rather than naming the
     /// deleted ones.
     /// </summary>
@@ -235,13 +277,13 @@ public sealed class ManifestCleanupTests : IDisposable
         string location = new Uri(Path.Combine(_warehouse, "loose")).AbsoluteUri;
         await tables.CreateTableAsync(location, TableSchema, Spec, properties: TestCatalogs.FormatVersion(3));
         await new AppendFiles(_resolver).AppendFile(F1).AppendFile(F2).AppendFile(F3).CommitAsync(tables, location);
-        var before = Directory.EnumerateFiles(Path.Combine(_warehouse, "loose", "metadata")).ToList();
         var change = new OverwriteFiles(_resolver).DeleteFile(F1).AddFile(R1);
-        // An attempt the change made before this commit, its list and rewritten manifest recorded; with a rival, that
-        // rewrite's source is replaced, so the commit writes another.
+        // The change applied before this commit, its rewritten manifest cached; with a rival, that rewrite's source is
+        // replaced, so the commit writes another. What that ApplyAsync wrote is the caller's: it is not counted.
         await change.ApplyAsync((await tables.LoadTableAsync(location)).Metadata);
         if (raced)
             await new DeleteFiles(_resolver).DeleteFile(F3).CommitAsync(tables, location);
+        var before = Directory.EnumerateFiles(Path.Combine(_warehouse, "loose", "metadata")).ToList();
 
         var thrown = await Record.ExceptionAsync(() => change.CommitAsync(tables, location, Retry));
 
@@ -434,6 +476,9 @@ public sealed class ManifestCleanupTests : IDisposable
         /// <summary>Fails every create of a table version (a commit) with an I/O error, the version not written.</summary>
         public bool FailVersionWrites { get; set; }
 
+        /// <summary>Fails every write of a manifest list.</summary>
+        public bool FailListWrites { get; set; }
+
         public PathNameConstraints PathConstraints => inner.PathConstraints;
 
         public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken ct = default) => inner.ListAsync(prefix, ct);
@@ -456,6 +501,8 @@ public sealed class ManifestCleanupTests : IDisposable
                 : inner.TryWriteAllBytesAsync(path, data, ct);
 
         public ValueTask WriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken ct = default) =>
-            inner.WriteAllBytesAsync(path, data, ct);
+            FailListWrites && IsList(path)
+                ? throw new IOException($"Injected: the write of '{path}' failed.")
+                : inner.WriteAllBytesAsync(path, data, ct);
     }
 }
