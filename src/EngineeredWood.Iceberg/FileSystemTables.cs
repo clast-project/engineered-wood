@@ -97,6 +97,8 @@ public sealed class FileSystemTables
     /// loaded (or created, or committed) here.
     /// </summary>
     /// <exception cref="CommitFailedException">Another writer committed first.</exception>
+    /// <exception cref="CommitStateUnknownException">Writing the new version failed without saying whether it landed,
+    /// and reading it back did not settle it (#1181): the table may hold the change.</exception>
     public async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
     {
         if (baseTable is null) throw new ArgumentNullException(nameof(baseTable));

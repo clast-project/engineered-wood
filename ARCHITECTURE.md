@@ -173,7 +173,9 @@ publishes a file only if the path does not exist. Object stores do this in one c
 and `File.Move`s it without overwrite. A lost race returns `false`, which `TransactionLog.WriteCommitAsync` turns
 into `DeltaConflictException`, once it has read the version back. A reply that is lost (a throw, or an SDK's
 retried PUT reporting "already exists") is settled by comparing the version's bytes with the commit's own, and is
-`DeltaCommitStateUnknownException` when that can't settle it (#1178).
+`DeltaCommitStateUnknownException` when that can't settle it (#1178). An Iceberg commit in the Hadoop layout
+(`HadoopTableStore`, behind `FileSystemCatalog` and `FileSystemTables`) settles its `v<N+1>.metadata.json` the same
+way: another writer's bytes are `CommitFailedException`, and an unsettled answer `CommitStateUnknownException` (#1181).
 
 Every path an `ITableFileSystem` is handed is relative to its root and must name something under it (#962),
 because table formats build those paths from what they read. `RootRelativePath` holds the shared checks: the

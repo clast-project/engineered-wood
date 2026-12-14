@@ -104,7 +104,11 @@ internal sealed class HadoopTableStore
 
         // Two concurrent creators both reach here; v1 is created by exactly one of them.
         var json = IcebergJsonSerializer.Serialize(metadata);
-        if (!await _fs.TryWriteAllBytesAsync(MetadataFilePath(1), Encoding.UTF8.GetBytes(json), ct).ConfigureAwait(false))
+        var data = Encoding.UTF8.GetBytes(json);
+        // "Already exists" can be this create's own write, retried by the file system's client after its reply was lost
+        // (#1181): v1 holding these bytes is this table.
+        if (!await _fs.TryWriteAllBytesAsync(MetadataFilePath(1), data, ct).ConfigureAwait(false)
+            && !await HoldsAsync(1, data, ct).ConfigureAwait(false))
             throw new TableAlreadyExistsException(Identifier);
 
         await TryWriteVersionHintAsync(1).ConfigureAwait(false);
@@ -156,6 +160,8 @@ internal sealed class HadoopTableStore
     /// </summary>
     /// <exception cref="CommitFailedException">Another writer committed first, or the table was dropped and
     /// re-created after <paramref name="baseTable"/> was loaded.</exception>
+    /// <exception cref="CommitStateUnknownException">Writing the version failed without saying whether it landed, and
+    /// reading it back did not settle it (see <see cref="CreateVersionAsync"/>).</exception>
     /// <exception cref="ArgumentException"><paramref name="baseTable"/> was not loaded from this table, or
     /// <paramref name="newMetadata"/> is another table's, moves the table, sets <c>write.metadata.path</c> (as Java's
     /// <c>HadoopTableOperations</c> refuses it), or names a file by a location that is not absolute.</exception>
@@ -200,12 +206,112 @@ internal sealed class HadoopTableStore
         var json = IcebergJsonSerializer.Serialize(committed);
 
         // The commit point: whoever creates v<N+1> first has committed version N+1.
-        if (!await _fs.TryWriteAllBytesAsync(MetadataFilePath(baseVersion + 1), Encoding.UTF8.GetBytes(json), ct)
-                .ConfigureAwait(false))
-            throw new CommitFailedException(Identifier, $"another writer committed version {baseVersion + 1} first.");
+        await CreateVersionAsync(baseVersion + 1, Encoding.UTF8.GetBytes(json), ct).ConfigureAwait(false);
 
         await TryWriteVersionHintAsync(baseVersion + 1).ConfigureAwait(false);
         return new Table(Identifier, committed, AbsoluteMetadataFile(baseVersion + 1), Resolver);
+    }
+
+    /// <summary>
+    /// <para>Creates <paramref name="version"/>'s file holding <paramref name="data"/>, if no file has it yet: the commit
+    /// point. Returns when this commit's bytes are the version's.</para>
+    /// <para><b>A reply that does not say what happened is settled by reading the version back (#1181).</b> The
+    /// create-if-absent write can land and still report a failure. It can throw, as a dropped connection or a client
+    /// timeout does once the request was sent. It can also report "already exists", as S3's and Azure's SDKs do when
+    /// they retry a PUT whose first reply was lost and the retry finds the object there (measured for Delta, #1178).
+    /// So after either, the version is read back and compared byte for byte with what was sent. The same bytes mean
+    /// this commit landed: they hold its new metadata, down to the time it was made. Other bytes mean another writer
+    /// holds the version, and since the write creates only if absent, this one can never land there. Nothing is
+    /// written again: the file system's own client has already retried by then.</para>
+    /// </summary>
+    /// <exception cref="CommitFailedException">Another writer created the version: this commit was not written.</exception>
+    /// <exception cref="CommitStateUnknownException">The write failed without saying whether it landed, and the
+    /// version was then absent (a request already sent can still land) or could not be read; or it reported "already
+    /// exists" and the version could not be read.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled. Thrown out of the write
+    /// itself, the commit's outcome is unknown.</exception>
+    private async ValueTask CreateVersionAsync(int version, byte[] data, CancellationToken ct)
+    {
+        string path = MetadataFilePath(version);
+        bool written;
+        try
+        {
+            written = await _fs.TryWriteAllBytesAsync(path, data, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The caller asked to stop, so nothing more is sent, and there is no read-back to settle it with.
+            throw;
+        }
+        catch (Exception writeFailure)
+        {
+            await SettleAsync(writeFailure, "the write failed").ConfigureAwait(false);
+            return;
+        }
+
+        if (!written)
+            await SettleAsync(null, "the write reported the version already exists").ConfigureAwait(false);
+
+        // Returns when the version holds this commit's bytes; throws otherwise.
+        async ValueTask SettleAsync(Exception? writeFailure, string what)
+        {
+            byte[] landed;
+            try
+            {
+                landed = await _fs.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception readFailure)
+            {
+                // After "already exists", a version that is now gone was another writer's, removed since by a drop:
+                // the object was there when this write was refused. After a throw, a missing version settles nothing:
+                // the request may still land.
+                if (writeFailure is null && await IsAbsentAsync().ConfigureAwait(false))
+                    throw new CommitFailedException(Identifier, $"another writer committed version {version} first.");
+
+                throw new CommitStateUnknownException(
+                    Identifier, $"{what}, and reading version {version} back failed ({readFailure.Message})",
+                    writeFailure ?? readFailure);
+            }
+
+            if (landed.AsSpan().SequenceEqual(data))
+                return; // this commit's own bytes: it landed
+
+            throw new CommitFailedException(Identifier, $"another writer committed version {version} first.");
+        }
+
+        async ValueTask<bool> IsAbsentAsync()
+        {
+            try
+            {
+                return !await _fs.ExistsAsync(path, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return false; // unsettled
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="version"/>'s file holds exactly <paramref name="data"/>; false when it cannot be
+    /// read.</summary>
+    private async ValueTask<bool> HoldsAsync(int version, byte[] data, CancellationToken ct)
+    {
+        try
+        {
+            return (await _fs.ReadAllBytesAsync(MetadataFilePath(version), ct).ConfigureAwait(false)).AsSpan().SequenceEqual(data);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
