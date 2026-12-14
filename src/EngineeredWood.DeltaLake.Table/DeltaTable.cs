@@ -3912,10 +3912,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>
     /// <see cref="TransactionLog.WriteCommitAsync"/> for the commit paths outside <see cref="LogCommitter"/>, which
     /// forgets <paramref name="written"/> when the outcome is unknown, as <see cref="LogCommitRequest.OnCommitOutcomeUnknown"/>
-    /// does for the committer's: anything but a conflict out of the write may have landed, and the version would then
-    /// name those files (#1178).
+    /// does for the committer's: such a commit may have landed, and the version would then name those files (#1178).
     /// </summary>
-    private static async ValueTask WriteCommitForgettingOnUnknownAsync(
+    internal static async ValueTask WriteCommitForgettingOnUnknownAsync(
         TransactionLog log, long version, IReadOnlyList<DeltaAction> actions, WrittenFileLedger? written,
         CancellationToken cancellationToken)
     {
@@ -3923,7 +3922,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             await log.WriteCommitAsync(version, actions, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not DeltaConflictException)
+        catch (Exception ex) when (TransactionLog.LeavesOutcomeUnknown(ex))
         {
             written?.Clear();
             throw;

@@ -40,6 +40,15 @@ public sealed class TransactionLog
     }
 
     /// <summary>
+    /// Whether <paramref name="failure"/>, thrown by <see cref="WriteCommitAsync"/>, leaves the commit's outcome
+    /// unknown: a <see cref="DeltaCommitStateUnknownException"/>, or a cancellation, which can only come from the write
+    /// or its read-back. Anything else (a conflict, or a failure to serialize the actions before anything was sent)
+    /// leaves nothing written.
+    /// </summary>
+    internal static bool LeavesOutcomeUnknown(Exception failure) =>
+        failure is DeltaCommitStateUnknownException or OperationCanceledException;
+
+    /// <summary>
     /// Atomically creates a commit file with its complete contents.
     /// </summary>
     /// <remarks>

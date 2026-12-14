@@ -137,11 +137,11 @@ public sealed class LogCommitter
                     await _log.WriteCommitAsync(attemptVersion, finalActions, cancellationToken)
                         .ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not DeltaConflictException)
+                catch (Exception ex) when (TransactionLog.LeavesOutcomeUnknown(ex))
                 {
-                    // The write itself settles a lost reply by reading the version back, so a conflict out of it
-                    // always means another writer's commit, and anything else means this one may have landed
-                    // (#1178): the files it names are no longer the caller's to delete.
+                    // The write itself settles a lost reply by reading the version back, so what is left unsettled
+                    // may have landed (#1178): the files it names are no longer the caller's to delete. A conflict,
+                    // or a failure to serialize before anything was sent, leaves them the caller's.
                     request.OnCommitOutcomeUnknown?.Invoke();
                     throw;
                 }

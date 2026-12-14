@@ -410,6 +410,50 @@ public class LostCommitReplyTests : IDisposable
         Assert.Equal((0, 0), (unknownCount, durableCount));
     }
 
+    /// <summary>
+    /// A failure to serialize the actions comes before anything is sent, so it is a known failure: the written files
+    /// stay the caller's to delete (#1179 review). Only an unknown outcome (or a cancellation) forgets them.
+    /// </summary>
+    [Fact]
+    public async Task AFailureBeforeAnythingIsSent_LeavesTheFilesToCollect()
+    {
+        var fs = new LostCommitReplyFileSystem(new LocalTableFileSystem(_tempDir));
+        await using (var created = await DeltaTable.CreateAsync(fs, IdSchema)) { }
+        var log = new TransactionLog(fs);
+        // An undefined JSON value cannot be written: serialization throws before the commit write is attempted.
+        IReadOnlyList<DeltaAction> unserializable =
+            [new CommitInfo { Values = new Dictionary<string, System.Text.Json.JsonElement> { ["bad"] = default } }];
+
+        // The committer: no callback.
+        int unknown = 0;
+        var thrown = await Record.ExceptionAsync(async () => await new LogCommitter(log).CommitAsync(new LogCommitRequest
+        {
+            BaseSnapshot = await SnapshotBuilder.BuildAsync(log),
+            Actions = unserializable,
+            Operation = "TEST",
+            OnCommitOutcomeUnknown = () => unknown++,
+        }));
+        Assert.NotNull(thrown);
+        Assert.False(TransactionLog.LeavesOutcomeUnknown(thrown!), thrown!.ToString());
+        Assert.Null(fs.CommitPath);
+        Assert.Equal(0, unknown);
+
+        // The commit sites outside the committer: the ledger is kept...
+        var ledger = new WrittenFileLedger();
+        ledger.Record("part-0.parquet");
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            await DeltaTable.WriteCommitForgettingOnUnknownAsync(log, 1, unserializable, ledger, default));
+        Assert.Equal(["part-0.parquet"], ledger.Paths);
+
+        // ...and forgotten only when the outcome is unknown.
+        fs.Mode = Fault.ThrowWithoutLanding;
+        fs.Armed = true;
+        await Assert.ThrowsAsync<DeltaCommitStateUnknownException>(async () =>
+            await DeltaTable.WriteCommitForgettingOnUnknownAsync(
+                log, 1, InCommitTimestamp.EnsureCommitInfo([], null, 1, nowMs: 1, "TEST"), ledger, default));
+        Assert.Empty(ledger.Paths);
+    }
+
     // ---- helpers ----
 
     private async Task AssertEveryNamedFileExists(long version)
