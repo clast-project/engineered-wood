@@ -120,6 +120,40 @@ concurrent `dataChange` add matches (still behind the blind-append gate) while r
 files read. Consequently two delegate UPDATEs on different files conflict, as Spark's do on an unpartitioned
 table.
 
+## A lost commit reply
+
+The commit write (`TryWriteAllBytesAsync`, create-if-absent) can land and still report a failure (#1178):
+
+- it throws: a dropped connection, a client timeout, or a cancellation after the request was sent;
+- it reports "already exists": S3's and Azure's SDKs re-send a PUT whose reply was lost, and the retry finds
+  the object there. That was measured against both SDKs' default retry policies. GCS's resumable upload asks
+  the session for its status instead, and reports the write.
+
+`TransactionLog.WriteCommitAsync` settles both cases by reading the version back and comparing it byte for
+byte with what it sent. The commit id inside every commit makes the bytes unique.
+
+| Version N holds | Outcome |
+|---|---|
+| this commit's bytes | committed; post-commit work runs as usual |
+| another writer's bytes | `DeltaConflictException`, so the loop rebases as for any collision |
+| nothing, or it can't be read, after a throw | `DeltaCommitStateUnknownException` (`DELTA_COMMIT_STATE_UNKNOWN`) |
+
+An absent version settles nothing, because a request already sent can still land. A cancellation out of the
+write is rethrown as it is, with no read-back. Nothing is written again: the SDK has already retried.
+
+**Cleanup follows Iceberg's rule (#1123).** A failure before the first commit write is a *known* failure, and so
+is a `DeltaConflictException` or anything thrown between attempts: every earlier attempt was refused. An
+auto-committing operation then deletes what it wrote, and so does a transaction's abort. After an unknown
+outcome nothing is deleted:
+
+- `LogCommitRequest.OnCommitOutcomeUnknown` forgets the written-file ledger, as `OnCommitDurable` does;
+- the commit paths outside `LogCommitter` (the overwrite family and CTAS/RTAS) do the same themselves.
+
+If the commit did not land, VACUUM collects the files.
+
+delta-spark (4.0.0 and 4.4.1) rethrows a storage error without a read-back. Its 4.4.1 txnId self-commit check
+is internal and off by default, and it never deletes a failed write's data files. delta-rs does neither.
+
 ## Entry points
 
 The OCC core lives in **`EngineeredWood.DeltaLake`** and is public, so a host with its own data plane can
