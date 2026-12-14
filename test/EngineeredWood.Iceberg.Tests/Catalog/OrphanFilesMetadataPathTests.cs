@@ -124,6 +124,25 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
         Assert.Equal([orphan], plan.OrphanFiles);
     }
 
+    [Theory]
+    [InlineData("meta")]
+    [InlineData("meta", "sub")]
+    public async Task OutsideTheTable_TheStoreIsListedOnce(params string[] location)
+    {
+        var catalog = await CatalogAsync(Uri("meta"));
+        Write("meta", "stray-m0.avro");
+        string nested = Write("meta", "sub", "stray-m1.avro");
+        var counting = new CountingFileSystem(_fs);
+
+        OrphanFilesPlan plan;
+        using (Later())
+            plan = await new DeleteOrphanFiles(TestResolvers.For(counting, _root)).Location(Uri(location))
+                .PlanAsync(catalog, _id);
+
+        Assert.Contains(nested, plan.OrphanFiles);
+        Assert.Equal(1, counting.Listings);
+    }
+
     [Fact]
     public async Task ASubdirectoryOfTheConfiguredDirectory_IsAccepted_AndListsOnlyThere()
     {
@@ -269,7 +288,7 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
     /// The property moved from <c>meta1</c> to <c>meta2</c> after the first append. The current metadata's log names the
     /// version written before the move, which sets <c>meta1</c>, so <c>meta1</c> may be swept.
     /// </summary>
-    private async Task<(ValidatingCatalog Catalog, Snapshot First)> MovedAsync(bool gzip = false)
+    private async Task<(ValidatingCatalog Catalog, Snapshot First)> MovedAsync(bool gzip = false, string[]? to = null)
     {
         var catalog = await CatalogAsync(Uri("meta1"));
         var before = await catalog.LoadTableAsync(_id);
@@ -277,7 +296,7 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
         string logged = gzip ? Uri("meta1", $"00000-{Guid.NewGuid()}.gz.metadata.json") : before.MetadataLocation!;
         WriteMetadataFile(LocalOf(logged), before.Metadata, gzip);
         await catalog.CommitWithRetryAsync(_id, (md, _) => new ValueTask<TableMetadata>(
-            new PropertiesUpdate(md).Set("write.metadata.path", Uri("meta2")).Apply() with
+            new PropertiesUpdate(md).Set("write.metadata.path", Uri(to ?? ["meta2"])).Apply() with
             {
                 MetadataLog = [new MetadataLogEntry(before.Metadata.LastUpdatedMs, logged)],
             }));
@@ -357,6 +376,43 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
         using (Later())
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 new DeleteOrphanFiles(_resolver).Location(Uri("meta1")).PlanAsync(catalog, _id));
+    }
+
+    [Fact]
+    public async Task NestedDirectories_AFileIsJudgedHiddenFromTheInnermostItLiesIn()
+    {
+        // meta1 then meta1/_cur: a file in _cur is hidden from meta1 but not from _cur, which owns it too.
+        var (catalog, _) = await MovedAsync(to: ["meta1", "_cur"]);
+        await catalog.CreateTableAsync(_other, TableSchema, Spec, properties: MetadataPath(Uri("meta1", "_cur")));
+        WriteMetadataFile(Local("meta1", "_cur", "00000-u.metadata.json"), (await catalog.LoadTableAsync(_other)).Metadata);
+        Write("meta1", "_cur", "sub", "stray-m0.avro");
+
+        using (Later())
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new DeleteOrphanFiles(_resolver).Location(Uri("meta1", "_cur", "sub")).PlanAsync(catalog, _id));
+    }
+
+    /// <summary>Counts the listings it is asked for.</summary>
+    private sealed class CountingFileSystem(LocalTableFileSystem fs) : ITableFileSystem
+    {
+        private int _listings;
+
+        public int Listings => _listings;
+
+        public IAsyncEnumerable<TableFileInfo> ListAsync(string prefix, CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _listings);
+            return fs.ListAsync(prefix, cancellationToken);
+        }
+
+        public PathNameConstraints PathConstraints => fs.PathConstraints;
+        public ValueTask DeleteAsync(string path, CancellationToken cancellationToken = default) => fs.DeleteAsync(path, cancellationToken);
+        public ValueTask<IRandomAccessFile> OpenReadAsync(string path, CancellationToken cancellationToken = default) => fs.OpenReadAsync(path, cancellationToken);
+        public ValueTask<ISequentialFile> CreateAsync(string path, bool overwrite = false, CancellationToken cancellationToken = default) => fs.CreateAsync(path, overwrite, cancellationToken);
+        public ValueTask<bool> ExistsAsync(string path, CancellationToken cancellationToken = default) => fs.ExistsAsync(path, cancellationToken);
+        public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default) => fs.ReadAllBytesAsync(path, cancellationToken);
+        public ValueTask<bool> TryWriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) => fs.TryWriteAllBytesAsync(path, data, cancellationToken);
+        public ValueTask WriteAllBytesAsync(string path, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) => fs.WriteAllBytesAsync(path, data, cancellationToken);
     }
 
     [Theory]

@@ -239,46 +239,41 @@ public sealed class DeleteOrphanFiles
             .ConfigureAwait(false);
         var hiddenPartitionDirs = HiddenPartitionDirectories(before.Metadata);
 
-        List<TableFileInfo>? listed = null;
+        // Outside the table, the location must lie in a directory write.metadata.path names or has named (its
+        // owners), and every owner is checked for another table's metadata files. The owners all contain the
+        // location, so of any two, one lies in the other: listing the outermost lists them all, and the location
+        // with them, once.
+        var listing = root;
+        List<StorageLocation> owners = [];
         if (!root.IsUnder(tableLocation))
         {
-            var owners = metadataDirectories.Where(d => !d.IsUnder(tableLocation) && root.IsUnder(d)).ToList();
+            owners = metadataDirectories.Where(d => !d.IsUnder(tableLocation) && root.IsUnder(d)).ToList();
             if (owners.Count == 0)
                 throw new ArgumentException(
                     $"Cannot delete orphan files under '{root}': it is not under the table's location, " +
                     $"'{tableLocation}', nor under a directory its {MetadataFileLocations.WriteMetadataPathProperty} " +
                     "names or has named, and the files there may be another table's.");
-            listed = await ListAsync(fs, root, ct).ConfigureAwait(false);
-            foreach (var directory in owners)
-            {
-                var files = directory.Equals(root) ? listed : await ListAsync(fs, directory, ct).ConfigureAwait(false);
-                await ThrowIfSharedAsync(
-                    fs, before.Metadata.TableUuid, directory, root, files, seenMetadataFiles, hiddenPartitionDirs, ct)
-                    .ConfigureAwait(false);
-            }
+            // Innermost first: the more owners one lies in, the deeper it is.
+            var depth = owners.ToDictionary(d => d, d => owners.Count(o => d.IsUnder(o)));
+            owners.Sort((a, b) => depth[b].CompareTo(depth[a]));
+            listing = owners[owners.Count - 1];
         }
 
         // The candidates: old enough and not hidden. Listed before the table is loaded again, so whatever commits
-        // while this lists is in the second load.
+        // while this lists is in the second load. The listing streams: only the candidates are kept.
         var candidates = new List<StorageLocation>();
-        if (listed is not null)
+        bool listingIsRoot = listing.Equals(root);
+        await foreach (var file in fs.ListAsync(listing.ToString(), ct).ConfigureAwait(false))
         {
-            foreach (var file in listed)
-                Consider(file);
-        }
-        else
-        {
-            await foreach (var file in fs.ListAsync(root.ToString(), ct).ConfigureAwait(false))
-                Consider(file);
-        }
-
-        void Consider(TableFileInfo file)
-        {
-            if (file.LastModified == default || file.LastModified.ToUnixTimeMilliseconds() >= cutoff)
-                return;
             if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
-                return;
-            if (!IsHidden(location.RelativeTo(root), hiddenPartitionDirs))
+                continue;
+            bool underRoot = listingIsRoot || location.IsUnder(root);
+            if (owners.Count > 0)
+                await ThrowIfSharedAsync(
+                    fs, before.Metadata.TableUuid, file.Path, location, underRoot ? root : null, owners,
+                    seenMetadataFiles, hiddenPartitionDirs, ct).ConfigureAwait(false);
+            if (underRoot && file.LastModified != default && file.LastModified.ToUnixTimeMilliseconds() < cutoff
+                && !IsHidden(location.RelativeTo(root), hiddenPartitionDirs))
                 candidates.Add(location);
         }
 
@@ -325,55 +320,43 @@ public sealed class DeleteOrphanFiles
         return new OrphanFilesPlan(after, orphans);
     }
 
-    private static async Task<List<TableFileInfo>> ListAsync(
-        ITableFileSystem fs, StorageLocation directory, CancellationToken ct)
-    {
-        var files = new List<TableFileInfo>();
-        await foreach (var file in fs.ListAsync(directory.ToString(), ct).ConfigureAwait(false))
-            files.Add(file);
-        return files;
-    }
-
     /// <summary>
     /// Refuses a <c>write.metadata.path</c> directory outside the table that another table's metadata files are in too.
     /// Only a metadata file says which table it belongs to (its <c>table-uuid</c>); manifests, manifest lists and
-    /// statistics files do not, so another table's would all look orphaned here. Every metadata file under
-    /// <paramref name="directory"/> is read, whatever its age, except this table's own (which its log reaches) and ones
-    /// hidden as the listing of <paramref name="root"/> sees them (which this run never deletes).
+    /// statistics files do not, so another table's would all look orphaned here. Every metadata file in an owner is
+    /// read, whatever its age, except this table's own (which its log reaches) and hidden ones. Hidden is judged from
+    /// the location when the file lies in it (<paramref name="root"/> is then given), as a candidate is, so a hidden
+    /// directory given as the location is still checked; else from the innermost owner the file lies in.
     /// </summary>
+    /// <param name="owners">The directories <c>write.metadata.path</c> names or has named that contain the location,
+    /// innermost first.</param>
     private static async Task ThrowIfSharedAsync(
-        ITableFileSystem fs, string tableUuid, StorageLocation directory, StorageLocation root,
-        IEnumerable<TableFileInfo> files,
-        HashSet<string> ownMetadataFiles, HashSet<string> hiddenPartitionDirs, CancellationToken ct)
+        ITableFileSystem fs, string tableUuid, string path, StorageLocation location, StorageLocation? root,
+        List<StorageLocation> owners, HashSet<string> ownMetadataFiles, HashSet<string> hiddenPartitionDirs,
+        CancellationToken ct)
     {
-        foreach (var file in files)
+        string name = location.ToString();
+        if (!IsMetadataFileName(name.Substring(name.LastIndexOf('/') + 1)) || ownMetadataFiles.Contains(path))
+            return;
+        var directory = owners.First(o => location.IsUnder(o));
+        if (IsHidden(location.RelativeTo(root ?? directory), hiddenPartitionDirs))
+            return;
+        string? uuid;
+        try
         {
-            if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
-                continue;
-            string relative = location.RelativeTo(directory);
-            // Hidden as the listing sees it: a file under the location is judged from there, as a candidate is,
-            // so a hidden directory given as the location is still checked.
-            string listed = location.IsUnder(root) ? location.RelativeTo(root) : relative;
-            if (!IsMetadataFileName(relative.Substring(relative.LastIndexOf('/') + 1))
-                || ownMetadataFiles.Contains(file.Path) || IsHidden(listed, hiddenPartitionDirs))
-                continue;
-            string? uuid;
-            try
-            {
-                uuid = ReadTableUuid(await fs.ReadAllBytesAsync(file.Path, ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot delete orphan files under '{directory}': metadata file '{file.Path}' cannot be read, so " +
-                    "whether another table shares the directory is unknown.", ex);
-            }
-            if (!SameUuid(uuid, tableUuid))
-                throw new InvalidOperationException(
-                    $"Cannot delete orphan files under '{directory}': metadata file '{file.Path}' belongs to table " +
-                    $"{uuid ?? "(no table-uuid)"}, not {tableUuid}, so the directory is shared and the other table's " +
-                    $"files would look orphaned. Give each table its own {MetadataFileLocations.WriteMetadataPathProperty}.");
+            uuid = ReadTableUuid(await fs.ReadAllBytesAsync(path, ct).ConfigureAwait(false));
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException(
+                $"Cannot delete orphan files under '{directory}': metadata file '{path}' cannot be read, so " +
+                "whether another table shares the directory is unknown.", ex);
+        }
+        if (!SameUuid(uuid, tableUuid))
+            throw new InvalidOperationException(
+                $"Cannot delete orphan files under '{directory}': metadata file '{path}' belongs to table " +
+                $"{uuid ?? "(no table-uuid)"}, not {tableUuid}, so the directory is shared and the other table's " +
+                $"files would look orphaned. Give each table its own {MetadataFileLocations.WriteMetadataPathProperty}.");
     }
 
     /// <summary>A table metadata file's name: <c>*.metadata.json</c> (with <c>*.gz.metadata.json</c>, Java's gzip
