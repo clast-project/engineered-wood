@@ -67,6 +67,9 @@ public sealed class LogCommitter
     /// attempt budget ran out.</exception>
     /// <exception cref="DeltaFormatException">The table declares writer features this library does not
     /// implement, and <see cref="LogCommitOptions.ValidateWriteProtocol"/> is on.</exception>
+    /// <exception cref="DeltaCommitStateUnknownException">The commit's write failed without saying whether it
+    /// landed, and reading the version back did not settle it (#1178). Re-read the table before retrying.
+    /// <see cref="LogCommitRequest.OnCommitOutcomeUnknown"/> has run.</exception>
     public async ValueTask<LogCommitResult> CommitAsync(
         LogCommitRequest request, CancellationToken cancellationToken = default)
     {
@@ -111,8 +114,8 @@ public sealed class LogCommitter
         var pruner = request.Pruner;
 
         long attemptVersion = baseSnapshot.Version + 1;
-        // One per TRANSACTION, not per attempt, as delta-spark's: every attempt is the same transaction, and a stable
-        // id is what lets a committer recognise its own commit after a lost reply.
+        // One per TRANSACTION, not per attempt, as delta-spark's: every attempt is the same transaction. It also makes
+        // each commit's bytes unique, which is what lets WriteCommitAsync recognise its own commit after a lost reply.
         string txnId = InCommitTimestamp.NewTxnId();
         // The timestamp of the commit just below `attemptVersion`, which an in-commit timestamp must come after.
         // Moves with each rebase past the concurrent commits, as Spark's resolveTimestampOrderingConflicts does.
@@ -129,8 +132,19 @@ public sealed class LogCommitter
                 previousTimestamp, txnId);
             try
             {
-                await _log.WriteCommitAsync(attemptVersion, finalActions, cancellationToken)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await _log.WriteCommitAsync(attemptVersion, finalActions, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not DeltaConflictException)
+                {
+                    // The write itself settles a lost reply by reading the version back, so a conflict out of it
+                    // always means another writer's commit, and anything else means this one may have landed
+                    // (#1178): the files it names are no longer the caller's to delete.
+                    request.OnCommitOutcomeUnknown?.Invoke();
+                    throw;
+                }
 
                 // Durable. Everything the commit names is the table's data now, readable by everyone —
                 // signalled HERE rather than after the refresh below, because the refresh reads the log and

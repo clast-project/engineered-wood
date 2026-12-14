@@ -1297,7 +1297,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     .ConfigureAwait(false);
             }
 
-            await log.WriteCommitAsync(version, commitActions, cancellationToken).ConfigureAwait(false);
+            await WriteCommitForgettingOnUnknownAsync(log, version, commitActions, written, cancellationToken)
+                .ConfigureAwait(false);
             written.Clear();
 
             var committedBuilder = previousSnapshot is null
@@ -3908,6 +3909,27 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         }
     }
 
+    /// <summary>
+    /// <see cref="TransactionLog.WriteCommitAsync"/> for the commit paths outside <see cref="LogCommitter"/>, which
+    /// forgets <paramref name="written"/> when the outcome is unknown, as <see cref="LogCommitRequest.OnCommitOutcomeUnknown"/>
+    /// does for the committer's: anything but a conflict out of the write may have landed, and the version would then
+    /// name those files (#1178).
+    /// </summary>
+    private static async ValueTask WriteCommitForgettingOnUnknownAsync(
+        TransactionLog log, long version, IReadOnlyList<DeltaAction> actions, WrittenFileLedger? written,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await log.WriteCommitAsync(version, actions, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not DeltaConflictException)
+        {
+            written?.Clear();
+            throw;
+        }
+    }
+
     internal async ValueTask DeleteWrittenFilesAsync(
         WrittenFileLedger written, CancellationToken cancellationToken)
     {
@@ -4098,6 +4120,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                         ValidateAppTransactions(appTransactions, snapshot, concurrent)
                     : null,
                 OnCommitDurable = written is null ? null : written.Clear,
+                // Kept for VACUUM rather than deleted: the version may name them (#1178).
+                OnCommitOutcomeUnknown = written is null ? null : written.Clear,
                 IsBlindAppend = isBlindAppend,
                 CommitProperties = commitProperties,
                 OperationMetrics = operationMetrics,
@@ -8581,7 +8605,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 commitProperties: commitProperties,
                 previousCommitTimestamp: await Log.InCommitTimestamp.ResolvePreviousTimestampAsync(
                     _log, snapshot, actions, cancellationToken).ConfigureAwait(false));
-            await _log.WriteCommitAsync(newVersion, finalActions, cancellationToken)
+            await WriteCommitForgettingOnUnknownAsync(_log, newVersion, finalActions, written, cancellationToken)
                 .ConfigureAwait(false);
             // Durable: these files are the table's now, whatever the refresh below does. Same reasoning as
             // the OCC loop's own clear — see CommitOccAsync.
@@ -9765,6 +9789,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     // The vectors above are table data from this instant: a throw from post-commit work must
                     // not collect them.
                     OnCommitDurable = written.Clear,
+                    // Nor may a commit that may have landed (#1178).
+                    OnCommitOutcomeUnknown = written.Clear,
                 },
                 cancellationToken).ConfigureAwait(false);
 
