@@ -1059,7 +1059,15 @@ manifest EW rewrote. Remaining gaps:
 
     Beyond Java:
     - A cutoff less than a day ago is refused unless `AllowCutoffUnderOneDay()` is called.
-    - The location must be under the table's. So a `write.metadata.path` outside the table is never swept (#1173).
+    - The location must be under the table's, or under a directory the table's `write.metadata.path` names or once
+      named (#1173). Java accepts any location. A former directory is one that a metadata file the log reaches
+      names. As in Java, the table's location is the default, so a directory outside the table is swept only when it
+      is passed as the location.
+    - Under such a directory outside the table, every metadata file (`*.metadata.json`, gzip-compressed or not) is
+      read first, whatever its age. One that belongs to another table, by its `table-uuid`, or that cannot be read
+      refuses the removal. Manifests, manifest lists and statistics files do not say which table wrote them, so
+      another table's would all look orphaned; Java has no such check. The check cannot see a table whose metadata
+      files are written elsewhere or are already gone, so give each table its own `write.metadata.path`.
     - The table is loaded again after the listing, so a commit that lands meanwhile keeps its files.
     - A file whose modification time the store does not report is kept.
     - A reference that is not an absolute location fails the removal, and so does a load that does not say where
@@ -1095,8 +1103,8 @@ manifest EW rewrote. Remaining gaps:
     - A value that is not an absolute location is refused. Java writes `relative/meta/snap-...`, `/snap-...` or
       `s3:///snap-...` for the values `relative/meta`, `/` and `s3://`.
     - Expiry deletes the expired files under the configured directory, as under the table's location, but not one
-      under a directory the property named before it changed (`FilesOutsideTable`). Orphan removal does not sweep it
-      yet (#1173).
+      under a directory the property named before it changed (`FilesOutsideTable`). Orphan removal collects those
+      once nothing references them, when that directory is passed as its location (#1173).
   - **Compaction follows Java 1.12's `RewriteDataFiles` action with the bin-pack, sort and z-order strategies (#1163).**
     `RewriteDataFiles` (in `EngineeredWood.Iceberg.Table`) has `PlanAsync` (a dry run) and `ExecuteAsync`. The
     oracle in `TestData/rewrite-data-files` replays Java's `BinPackRewriteFilePlanner` and its commit, the sort
