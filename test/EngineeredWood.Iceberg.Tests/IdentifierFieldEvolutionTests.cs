@@ -77,7 +77,7 @@ public class IdentifierFieldEvolutionTests
     {
         var (catalog, table) = await CreateAsync(1, 4);
         var schema = await CommitAsync(catalog, table, u => u.UpdateColumnType("i", IcebergType.Long));
-        Assert.Equal([1, 4], schema.IdentifierFieldIds!.Order());
+        Assert.Equal([1, 4], schema.IdentifierFieldIds!.OrderBy(id => id));
         Assert.Equal(IcebergType.Long, schema.Fields.Single(f => f.Id == 4).Type);
     }
 

@@ -458,9 +458,14 @@ public sealed class SchemaUpdate
         private void Add(NestedField field, string? prefix, int? parent)
         {
             var name = prefix is null ? field.Name : prefix + "." + field.Name;
-            ByName.TryAdd(name, field);
-            if (ById.TryAdd(field.Id, field) && parent is { } p)
-                Parents.Add(field.Id, p);
+            if (!ByName.ContainsKey(name))
+                ByName.Add(name, field);
+            if (!ById.ContainsKey(field.Id))
+            {
+                ById.Add(field.Id, field);
+                if (parent is { } p)
+                    Parents.Add(field.Id, p);
+            }
             switch (field.Type)
             {
                 case StructType st:
