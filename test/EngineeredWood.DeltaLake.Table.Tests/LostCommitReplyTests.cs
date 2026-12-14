@@ -129,6 +129,21 @@ public class LostCommitReplyTests : IDisposable
         ["merge-cow-cdc"] = new(false, true,
             async (t, _, ct) => await t.MergeAsync([Range(1, 800), Batch(2001)], DeleteMatchedInsertRest, ct),
             rows => rows.Where(r => r > 800).Concat([2001L])),
+        // A host's own data files, committed with rows born deleted: the vector for them is this commit's.
+        ["commit-data-files"] = new(true, false,
+            async (t, fs, ct) =>
+            {
+                fs.Armed = false; // the host's parquet is the host's, not the commit's
+                var files = await t.WriteDataFilesAsync([Range(2001, 2100)]);
+                fs.Armed = true;
+                await t.CommitDataFilesAsync(
+                    files, cancellationToken: ct,
+                    deletedPositionsByFileIndex: new Dictionary<int, IReadOnlyCollection<long>>
+                    {
+                        [0] = Enumerable.Range(0, 50).Select(i => 2L * i).ToArray(),
+                    });
+            },
+            rows => rows.Concat(Enumerable.Range(0, 50).Select(i => 2002L + 2 * i))),
         // A host's transaction that aborts when the commit throws.
         ["transaction-abort"] = new(true, false,
             async (t, _, ct) =>
