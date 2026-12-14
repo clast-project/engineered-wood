@@ -100,6 +100,20 @@ public interface ITableFileSystem
     /// destination-does-not-exist precondition) rather than approximate it.
     /// </para>
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>A Delta commit reads the file back when the answer is unclear (#1178).</b> The write can land and still
+    /// report <see langword="false"/>: a client that re-sends a request whose reply was lost finds its own file
+    /// there, as S3's and Azure's SDKs do by default. Or it can land and then throw, for example on a timeout after
+    /// the request was sent. Either result is fine to report. After either one, the Delta log reads the path with
+    /// <see cref="ReadAllBytesAsync"/> and compares the bytes with what it sent, so it can tell its own commit from
+    /// another writer's. If that read fails, it calls <see cref="ExistsAsync"/>.
+    /// </para>
+    /// <para>
+    /// So both must see a file as soon as this method has created it. When they cannot settle the answer, the commit
+    /// fails with <c>DeltaCommitStateUnknownException</c> rather than a conflict, and its files are kept for VACUUM.
+    /// </para>
+    /// </remarks>
     ValueTask<bool> TryWriteAllBytesAsync(
         string path, ReadOnlyMemory<byte> data,
         CancellationToken cancellationToken = default);
