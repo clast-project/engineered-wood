@@ -1,7 +1,9 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Serialization;
 using EngineeredWood.IO;
@@ -40,7 +42,9 @@ public enum PrefixMismatchMode
 /// <list type="bullet">
 /// <item>A cutoff less than a day ago is refused unless <see cref="AllowCutoffUnderOneDay"/> is called: a write that
 /// has not committed yet has files no metadata references.</item>
-/// <item>The location to list (<see cref="Location"/>) must be the table's location or under it.</item>
+/// <item>The location to list (<see cref="Location"/>) must be the table's location or under it, or under a directory
+/// the table's <c>write.metadata.path</c> names or once named. Under such a directory outside the table, every
+/// metadata file must be this table's (by its <c>table-uuid</c>): another table's files would look orphaned there.</item>
 /// <item>The table is loaded again once the listing is done, and whatever either load reaches is kept, so a commit
 /// that lands while the files are listed keeps its files.</item>
 /// <item>A file whose modification time the store does not report is kept.</item>
@@ -105,8 +109,16 @@ public sealed class DeleteOrphanFiles
     }
 
     /// <summary>
-    /// Lists only the files under <paramref name="location"/>, which must be the table's location or lie under it; the
-    /// table's location by default.
+    /// <para>Lists only the files under <paramref name="location"/>; the table's location by default.</para>
+    /// <para>The location must be the table's location or lie under it, or lie under a directory the table's
+    /// <c>write.metadata.path</c> names: in its current metadata, or in any earlier metadata file its log reaches, for
+    /// the files left where the property pointed before it changed. Java lists a directory outside the table only when it
+    /// is passed here too, but accepts any location.</para>
+    /// <para>Under such a directory outside the table, the removal first reads every metadata file
+    /// (<c>*.metadata.json</c>) in that directory, whatever its age, and refuses to go on if one belongs to another table
+    /// or cannot be read. Manifests, manifest lists and statistics files do not say which table wrote them, so another
+    /// table's would all look orphaned. A table whose metadata files are written elsewhere, or are gone, cannot be seen
+    /// this way: give each table its own <c>write.metadata.path</c>.</para>
     /// </summary>
     public DeleteOrphanFiles Location(string location)
     {
@@ -149,9 +161,11 @@ public sealed class DeleteOrphanFiles
 
     /// <summary>Finds the table's orphan files and deletes nothing.</summary>
     /// <exception cref="InvalidOperationException">The table's <c>gc.enabled</c> is set but not <c>true</c>; a prefix mismatch under
-    /// <see cref="PrefixMismatchMode.Error"/>; or a file the table references is not an absolute location.</exception>
-    /// <exception cref="ArgumentException">The cutoff is less than a day ago, or the location is not under the
-    /// table's.</exception>
+    /// <see cref="PrefixMismatchMode.Error"/>; a file the table references is not an absolute location; or the location
+    /// is under a <c>write.metadata.path</c> directory outside the table that holds another table's metadata file, or
+    /// one that cannot be read.</exception>
+    /// <exception cref="ArgumentException">The cutoff is less than a day ago, or the location is under neither the
+    /// table's nor a directory its <c>write.metadata.path</c> names or has named.</exception>
     public Task<OrphanFilesPlan> PlanAsync(ICatalog catalog, TableIdentifier identifier, CancellationToken ct = default)
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
@@ -214,16 +228,40 @@ public sealed class DeleteOrphanFiles
 
         var tableLocation = StorageLocation.Parse(before.Metadata.Location);
         var root = _location is null ? tableLocation : StorageLocation.Parse(_location);
+        var reachable = new ReachableIndex(root.PathIgnoresCase, this);
+        var seenManifests = new HashSet<string>(LocationComparer.Instance);
+        var seenMetadataFiles = new HashSet<string>(LocationComparer.Instance);
+
+        // The metadata files first: the directories write.metadata.path has named, in this one or any its log reaches,
+        // are the places outside the table that may be listed (#1173).
+        var metadataDirectories = new List<StorageLocation>();
+        await AddMetadataFilesAsync(fs, before, reachable, seenMetadataFiles, metadataDirectories, ct)
+            .ConfigureAwait(false);
+        var hiddenPartitionDirs = HiddenPartitionDirectories(before.Metadata);
+
+        List<TableFileInfo>? listed = null;
         if (!root.IsUnder(tableLocation))
-            throw new ArgumentException(
-                $"Cannot delete orphan files under '{root}': it is not under the table's location, '{tableLocation}', " +
-                "and the files there may be another table's.");
+        {
+            var owners = metadataDirectories.Where(d => !d.IsUnder(tableLocation) && root.IsUnder(d)).ToList();
+            if (owners.Count == 0)
+                throw new ArgumentException(
+                    $"Cannot delete orphan files under '{root}': it is not under the table's location, " +
+                    $"'{tableLocation}', nor under a directory its {MetadataFileLocations.WriteMetadataPathProperty} " +
+                    "names or has named, and the files there may be another table's.");
+            listed = await ListAsync(fs, root, ct).ConfigureAwait(false);
+            foreach (var directory in owners)
+            {
+                var files = directory.Equals(root) ? listed : await ListAsync(fs, directory, ct).ConfigureAwait(false);
+                await ThrowIfSharedAsync(
+                    fs, before.Metadata.TableUuid, directory, files, seenMetadataFiles, hiddenPartitionDirs, ct)
+                    .ConfigureAwait(false);
+            }
+        }
 
         // The candidates: old enough and not hidden. Listed before the table is loaded again, so whatever commits
         // while this lists is in the second load.
-        var hiddenPartitionDirs = HiddenPartitionDirectories(before.Metadata);
         var candidates = new List<StorageLocation>();
-        await foreach (var file in fs.ListAsync(root.ToString(), ct).ConfigureAwait(false))
+        foreach (var file in listed ?? await ListAsync(fs, root, ct).ConfigureAwait(false))
         {
             if (file.LastModified == default || file.LastModified.ToUnixTimeMilliseconds() >= cutoff)
                 continue;
@@ -241,11 +279,9 @@ public sealed class DeleteOrphanFiles
         hiddenPartitionDirs.UnionWith(HiddenPartitionDirectories(after.Metadata));
         candidates.RemoveAll(c => IsHidden(c.RelativeTo(root), hiddenPartitionDirs));
 
-        var reachable = new ReachableIndex(root.PathIgnoresCase, this);
-        var seenManifests = new HashSet<string>(LocationComparer.Instance);
-        var seenMetadataFiles = new HashSet<string>(LocationComparer.Instance);
+        await AddMetadataFilesAsync(fs, after, reachable, seenMetadataFiles, directories: null, ct).ConfigureAwait(false);
         foreach (var table in new[] { before, after })
-            await AddReachableAsync(fs, table, reachable, seenManifests, seenMetadataFiles, ct).ConfigureAwait(false);
+            await AddSnapshotFilesAsync(fs, table, reachable, seenManifests, ct).ConfigureAwait(false);
 
         var orphans = new List<string>();
         var conflicts = new SortedSet<string>(StringComparer.Ordinal);
@@ -279,14 +315,92 @@ public sealed class DeleteOrphanFiles
         return new OrphanFilesPlan(after, orphans);
     }
 
-    /// <summary>Adds every file <paramref name="table"/>'s current metadata reaches.</summary>
-    private static async Task AddReachableAsync(
-        ITableFileSystem fs, Table table, ReachableIndex reachable, HashSet<string> seenManifests,
-        HashSet<string> seenMetadataFiles, CancellationToken ct)
+    private static async Task<List<TableFileInfo>> ListAsync(
+        ITableFileSystem fs, StorageLocation directory, CancellationToken ct)
+    {
+        var files = new List<TableFileInfo>();
+        await foreach (var file in fs.ListAsync(directory.ToString(), ct).ConfigureAwait(false))
+            files.Add(file);
+        return files;
+    }
+
+    /// <summary>
+    /// Refuses a <c>write.metadata.path</c> directory outside the table that another table's metadata files are in too.
+    /// Only a metadata file says which table it belongs to (its <c>table-uuid</c>); manifests, manifest lists and
+    /// statistics files do not, so another table's would all look orphaned here. Every metadata file under
+    /// <paramref name="directory"/> is read, whatever its age, except this table's own (which its log reaches) and hidden
+    /// ones (which are never deleted).
+    /// </summary>
+    private static async Task ThrowIfSharedAsync(
+        ITableFileSystem fs, string tableUuid, StorageLocation directory, IEnumerable<TableFileInfo> files,
+        HashSet<string> ownMetadataFiles, HashSet<string> hiddenPartitionDirs, CancellationToken ct)
+    {
+        foreach (var file in files)
+        {
+            if (!StorageLocation.TryParse(file.Path, out var location) || location!.EndsWithSeparator)
+                continue;
+            string relative = location.RelativeTo(directory);
+            if (!IsMetadataFileName(relative.Substring(relative.LastIndexOf('/') + 1))
+                || ownMetadataFiles.Contains(file.Path) || IsHidden(relative, hiddenPartitionDirs))
+                continue;
+            string? uuid;
+            try
+            {
+                uuid = ReadTableUuid(await fs.ReadAllBytesAsync(file.Path, ct).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot delete orphan files under '{directory}': metadata file '{file.Path}' cannot be read, so " +
+                    "whether another table shares the directory is unknown.", ex);
+            }
+            if (!SameUuid(uuid, tableUuid))
+                throw new InvalidOperationException(
+                    $"Cannot delete orphan files under '{directory}': metadata file '{file.Path}' belongs to table " +
+                    $"{uuid ?? "(no table-uuid)"}, not {tableUuid}, so the directory is shared and the other table's " +
+                    $"files would look orphaned. Give each table its own {MetadataFileLocations.WriteMetadataPathProperty}.");
+        }
+    }
+
+    /// <summary>A table metadata file's name: <c>*.metadata.json</c> (with <c>*.gz.metadata.json</c>, Java's gzip
+    /// spelling) or <c>*.metadata.json.gz</c>, an older one.</summary>
+    internal static bool IsMetadataFileName(string name) =>
+        name.EndsWith(".metadata.json", StringComparison.OrdinalIgnoreCase)
+        || name.EndsWith(".metadata.json.gz", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The <c>table-uuid</c> of a metadata file, gzip-compressed or not; null when it has none.</summary>
+    internal static string? ReadTableUuid(byte[] bytes)
+    {
+        if (bytes.Length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+        {
+            using var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+            using var plain = new MemoryStream();
+            gzip.CopyTo(plain);
+            bytes = plain.ToArray();
+        }
+        using var document = JsonDocument.Parse(bytes);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("A table metadata file is a JSON object.");
+        return document.RootElement.TryGetProperty("table-uuid", out var uuid) && uuid.ValueKind == JsonValueKind.String
+            ? uuid.GetString()
+            : null;
+    }
+
+    private static bool SameUuid(string? a, string b) =>
+        a is not null && (Guid.TryParse(a, out var x) && Guid.TryParse(b, out var y)
+            ? x == y
+            : string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Adds the metadata files <paramref name="table"/>'s current metadata reaches. When
+    /// <paramref name="directories"/> is given, adds to it every directory <c>write.metadata.path</c> names in them.</summary>
+    private static async Task AddMetadataFilesAsync(
+        ITableFileSystem fs, Table table, ReachableIndex reachable, HashSet<string> seenMetadataFiles,
+        List<StorageLocation>? directories, CancellationToken ct)
     {
         var metadata = table.Metadata;
         var tableLocation = StorageLocation.Parse(metadata.Location);
         reachable.Add(tableLocation.Combine("metadata/" + VersionHintFile).ToString());
+        AddDirectory(metadata);
 
         // Metadata files: this one, and every one its log names, following each earlier file's own log (Java's
         // ReachableFileUtil.metadataFileLocations, recursive).
@@ -324,10 +438,25 @@ public sealed class DeleteOrphanFiles
                     $"Cannot delete orphan files: metadata file '{file}', which the table's metadata log names, cannot be " +
                     "read, so the earlier metadata files it names are unknown.", ex);
             }
+            AddDirectory(earlier);
             foreach (var entry in earlier.MetadataLog)
                 pending.Enqueue(entry.MetadataFile);
         }
 
+        void AddDirectory(TableMetadata named)
+        {
+            if (directories is not null && MetadataFileLocations.TryConfiguredDirectory(named) is { } directory
+                && !directories.Contains(directory))
+                directories.Add(directory);
+        }
+    }
+
+    /// <summary>Adds the statistics files and every snapshot's manifest list, manifests and live content files that
+    /// <paramref name="table"/>'s current metadata reaches.</summary>
+    private static async Task AddSnapshotFilesAsync(
+        ITableFileSystem fs, Table table, ReachableIndex reachable, HashSet<string> seenManifests, CancellationToken ct)
+    {
+        var metadata = table.Metadata;
         foreach (var s in metadata.Statistics ?? [])
             reachable.Add(s.StatisticsPath);
         foreach (var s in metadata.PartitionStatistics ?? [])
