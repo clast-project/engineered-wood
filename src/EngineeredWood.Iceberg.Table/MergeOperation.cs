@@ -158,6 +158,10 @@ internal static class MergeOperation
         // rows beside rewritten ones, with both columns null.
         IcebergDataFileWriter Writer() =>
             writer ??= new IcebergDataFileWriter(metadata, resolver, rowLineage: lineage && !insertOnly);
+        // What the writers returned, deleted if the MERGE fails before its commit or its commit is known to have failed
+        // (see RowLevelOperation). A writer that fails deletes its own.
+        var uncommitted = new UncommittedFiles(resolver);
+        SnapshotProducer? producer = null;
         try
         {
             var deletes = chosenMode == RowDeleteMode.DeletionVector && !insertOnly
@@ -292,15 +296,17 @@ internal static class MergeOperation
             IReadOnlyList<DataFile> added = writer is null
                 ? []
                 : await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            uncommitted.Add(added);
             DeleteWriteResult? deleted = deletes is null
                 ? null
                 : await deletes.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            if (deleted is not null)
+                uncommitted.Add(deleted);
 
             // The rows a concurrent commit must not have changed: those the source's keys can match. A row outside every
             // key's range matches no source row, so the range is a sound conflict filter (decided on #1108; Spark uses
             // only the target-only conjuncts of ON, which a key-based MERGE has none of). With no scan nothing was read.
             Predicate conflicts = keyRange ?? (scanned ? X.True : X.False);
-            SnapshotProducer producer;
             if (insertOnly)
             {
                 // Spark rewrites an insert-only MERGE into an anti-join append, with no conflict checks (measured).
@@ -344,12 +350,18 @@ internal static class MergeOperation
             // append for an insert-only MERGE.
             producer.CommitsEmptyChange = true;
             var committed = await producer.CommitAsync(catalog, identifier, retry, cancellationToken).ConfigureAwait(false);
+            uncommitted.Committed();
             var metrics = new MergeMetrics(
                 counts.SourceRows, counts.Inserted, counts.MatchedUpdated, counts.NotMatchedBySourceUpdated,
                 counts.MatchedDeleted, counts.NotMatchedBySourceDeleted, counts.Copied, added.Count, removed.Count);
             return new IcebergMergeResult(
                 committed, producer.SnapshotId, chosenMode, metrics, added, deleted?.DeleteFiles ?? [],
                 scanPlan?.Metrics ?? new ScanMetrics());
+        }
+        catch (Exception e)
+        {
+            await uncommitted.AbandonAsync(e, producer).ConfigureAwait(false);
+            throw;
         }
         finally
         {

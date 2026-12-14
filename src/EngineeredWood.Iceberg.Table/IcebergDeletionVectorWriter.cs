@@ -105,7 +105,8 @@ public sealed class IcebergDeletionVectorWriter
 
     /// <summary>
     /// Writes the Puffin file holding every data file's new DV, and returns the DVs and the delete files they
-    /// supersede. Writes nothing when no row was deleted.
+    /// supersede. Writes nothing when no row was deleted. If it throws, the Puffin file is not left behind; the delete
+    /// files it supersedes are never touched.
     /// </summary>
     /// <exception cref="InvalidDataException">A data file's delete files are not valid, or it has more than one DV,
     /// or a DV and position-delete files.</exception>
@@ -121,10 +122,11 @@ public sealed class IcebergDeletionVectorWriter
         var written = new List<(PendingFile Pending, PuffinBlob Blob, long Cardinality)>(deleting.Count);
         var rewritten = new List<DataFile>();
 
-        var file = await _fs.CreateAsync(location, overwrite: false, cancellationToken).ConfigureAwait(false);
         long size;
-        await using (var puffin = new PuffinWriter(file))
+        try
         {
+            var file = await _fs.CreateAsync(location, overwrite: false, cancellationToken).ConfigureAwait(false);
+            await using var puffin = new PuffinWriter(file);
             foreach (var pending in deleting)
             {
                 string path = pending.Task.File.FilePath;
@@ -152,6 +154,13 @@ public sealed class IcebergDeletionVectorWriter
                     cancellationToken)
                 .ConfigureAwait(false);
             size = file.Position;
+        }
+        catch
+        {
+            // A Puffin file is published only once complete, so this usually deletes nothing; it is here for a failure
+            // after publishing (disposal), whose file the caller would never see.
+            await UncommittedFiles.DeleteAsync(_fs, [location]).ConfigureAwait(false);
+            throw;
         }
 
         var dvs = written.Select(w => new DataFile

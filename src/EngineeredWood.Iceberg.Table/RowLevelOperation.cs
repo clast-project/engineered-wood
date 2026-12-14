@@ -100,9 +100,12 @@ internal static class RowLevelOperation
 
         IReadOnlyList<DataFile> added = [];
         IcebergDataFileWriter? writer = null;
+        // What the operation's writers returned, deleted if it fails before its commit or its commit is known to have
+        // failed. A writer that fails deletes its own (IcebergDataFileWriter.DisposeAsync, the delete writers).
+        var uncommitted = new UncommittedFiles(resolver);
+        SnapshotProducer? producer = null;
         try
         {
-            SnapshotProducer producer;
             DeleteWriteResult? deletes = null;
             if (chosenMode == RowDeleteMode.CopyOnWrite)
             {
@@ -118,6 +121,7 @@ internal static class RowLevelOperation
                 }
                 if (writer is not null)
                     added = await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                uncommitted.Add(added);
                 foreach (var file in added)
                     overwrite.AddFile(file);
                 if (start is { } read)
@@ -140,7 +144,9 @@ internal static class RowLevelOperation
                 }
                 if (writer is not null)
                     added = await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                uncommitted.Add(added);
                 deletes = await positions.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                uncommitted.Add(deletes);
 
                 var delta = new RowDelta(resolver).BasedOn(metadata);
                 foreach (var file in added)
@@ -158,7 +164,13 @@ internal static class RowLevelOperation
             // the metadata-only path's empty delete above).
             producer.CommitsEmptyChange = true;
             var committed = await producer.CommitAsync(catalog, identifier, retry, cancellationToken).ConfigureAwait(false);
+            uncommitted.Committed();
             return new IcebergRowLevelResult(committed, producer.SnapshotId, chosenMode, affected, added, deletes?.DeleteFiles ?? []);
+        }
+        catch (Exception e)
+        {
+            await uncommitted.AbandonAsync(e, producer).ConfigureAwait(false);
+            throw;
         }
         finally
         {

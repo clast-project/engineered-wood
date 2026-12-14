@@ -3,8 +3,18 @@
 
 namespace EngineeredWood.Iceberg;
 
+/// <summary>
+/// Marks an exception after which a commit is known not to have been written, so the files the operation wrote for it
+/// are referenced by nothing and may be deleted: Iceberg Java's <c>CleanableFailure</c>. A commit failure that does not
+/// carry it (such as <see cref="CommitStateUnknownException"/>, or a cancellation or I/O error while the commit request
+/// was out) may have been written, and its files are kept.
+/// </summary>
+public interface ICleanableFailure
+{
+}
+
 /// <summary>Thrown when an operation references a namespace that does not exist in the catalog.</summary>
-public class NoSuchNamespaceException : Exception
+public class NoSuchNamespaceException : Exception, ICleanableFailure
 {
     public Namespace Namespace { get; }
 
@@ -40,7 +50,7 @@ public class NamespaceNotEmptyException : Exception
 }
 
 /// <summary>Thrown when an operation references a table that does not exist in the catalog.</summary>
-public class NoSuchTableException : Exception
+public class NoSuchTableException : Exception, ICleanableFailure
 {
     public TableIdentifier Identifier { get; }
 
@@ -69,7 +79,7 @@ public class TableAlreadyExistsException : Exception
 /// reloading the table and applying the change again, which
 /// <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> does.
 /// </summary>
-public class CommitFailedException : Exception
+public class CommitFailedException : Exception, ICleanableFailure
 {
     /// <summary>The table whose commit failed, or <see langword="null"/> when the failure was found without naming one
     /// (a <see cref="TableRequirement"/> that does not hold).</summary>
@@ -116,7 +126,7 @@ public class CommitStateUnknownException : Exception
 /// deletes a file the table no longer contains. Unlike <see cref="CommitFailedException"/>, retrying against
 /// newer metadata does not help: the change itself conflicts with the table.
 /// </summary>
-public class CommitValidationException : Exception
+public class CommitValidationException : Exception, ICleanableFailure
 {
     /// <summary>Creates the exception with the given message.</summary>
     public CommitValidationException(string message)

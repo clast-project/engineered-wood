@@ -17,8 +17,15 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>The rows are written for the table as it is loaded when the append starts: its current schema and default
 /// partition spec. A retry commits the same files to the newer table. In a v3 table the new rows take row ids from the
 /// table's <c>next-row-id</c> as of the attempt that commits.</para>
-/// <para>If the commit fails, the files written are left in place, uncommitted, for orphan-file removal (as Iceberg Java
-/// leaves them).</para>
+/// <para><b>Failed writes.</b> Every write here deletes the data and delete files it wrote when it fails before its commit
+/// (an error writing, a refused batch, a cancellation) or when its commit is known not to have been written: a conflict
+/// that outlasted the retries, a failed conflict check (<see cref="CommitValidationException"/>), a table that no longer
+/// exists, or another <see cref="ICleanableFailure"/>, as Spark's Iceberg writes delete theirs. When the commit's outcome
+/// is unknown (<see cref="CommitStateUnknownException"/>, or a cancellation or I/O error while the commit request was
+/// out) nothing is deleted, since the table may now reference the files: reload the table to find out. The table's
+/// existing files, including the delete files a new deletion vector replaces, are never deleted. Deleting is best effort:
+/// a delete that fails is ignored, never replacing the exception being thrown, and leaves the file for orphan-file
+/// removal (<see cref="DeleteOrphanFiles"/>), as do the manifests and manifest lists a failed commit wrote (#1176).</para>
 /// </summary>
 public sealed class IcebergTable
 {
@@ -90,26 +97,32 @@ public sealed class IcebergTable
         if (batches is null) throw new ArgumentNullException(nameof(batches));
 
         var table = await LoadAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<DataFile> files;
-        await using (var writer = new IcebergDataFileWriter(table.Metadata, _resolver))
+        var uncommitted = new UncommittedFiles(_resolver);
+        AppendFiles? append = null;
+        try
         {
-            await foreach (var batch in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
-                await writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
-            files = await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            var files = await WriteAsync(table.Metadata, batches, cancellationToken).ConfigureAwait(false);
+            uncommitted.Add(files);
+            if (files.Count == 0)
+                throw new ArgumentException("The batches hold no rows: there is nothing to append.", nameof(batches));
+
+            // Bound to the table the files were written for: their spec, even if another writer has changed the default
+            // since, and no commit if the table was dropped and re-created while the rows were written.
+            append = new AppendFiles(_resolver).BasedOn(table.Metadata);
+            foreach (var file in files)
+                append.AppendFile(file);
+            if (branch is not null)
+                append.ToBranch(branch);
+
+            var committed = await append.CommitAsync(Catalog, Identifier, retry, cancellationToken).ConfigureAwait(false);
+            uncommitted.Committed();
+            return new IcebergCommitResult(committed, append.SnapshotId, files);
         }
-        if (files.Count == 0)
-            throw new ArgumentException("The batches hold no rows: there is nothing to append.", nameof(batches));
-
-        // Bound to the table the files were written for: their spec, even if another writer has changed the default
-        // since, and no commit if the table was dropped and re-created while the rows were written.
-        var append = new AppendFiles(_resolver).BasedOn(table.Metadata);
-        foreach (var file in files)
-            append.AppendFile(file);
-        if (branch is not null)
-            append.ToBranch(branch);
-
-        var committed = await append.CommitAsync(Catalog, Identifier, retry, cancellationToken).ConfigureAwait(false);
-        return new IcebergCommitResult(committed, append.SnapshotId, files);
+        catch (Exception e)
+        {
+            await uncommitted.AbandonAsync(e, append).ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Appends <paramref name="batches"/>' rows as one new <c>append</c> snapshot.</summary>
@@ -149,28 +162,34 @@ public sealed class IcebergTable
         if (batches is null) throw new ArgumentNullException(nameof(batches));
 
         var table = await LoadAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<DataFile> files;
-        await using (var writer = new IcebergDataFileWriter(table.Metadata, _resolver))
+        var uncommitted = new UncommittedFiles(_resolver);
+        OverwriteFiles? overwrite = null;
+        try
         {
-            await foreach (var batch in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
-                await writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
-            files = await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
-        }
+            var files = await WriteAsync(table.Metadata, batches, cancellationToken).ConfigureAwait(false);
+            uncommitted.Add(files);
 
-        var overwrite = new OverwriteFiles(_resolver).BasedOn(table.Metadata).OverwriteByRowFilter(filter);
-        foreach (var file in files)
-            overwrite.AddFile(file);
-        if (branch is not null)
-            overwrite.ToBranch(branch);
-        if (isolation is { } level)
+            overwrite = new OverwriteFiles(_resolver).BasedOn(table.Metadata).OverwriteByRowFilter(filter);
+            foreach (var file in files)
+                overwrite.AddFile(file);
+            if (branch is not null)
+                overwrite.ToBranch(branch);
+            if (isolation is { } level)
+            {
+                if (Head(table.Metadata, branch) is { } read)
+                    overwrite.ValidateFromSnapshot(read);
+                overwrite.WithIsolation(level);
+            }
+
+            var committed = await overwrite.CommitAsync(Catalog, Identifier, retry, cancellationToken).ConfigureAwait(false);
+            uncommitted.Committed();
+            return new IcebergCommitResult(committed, overwrite.SnapshotId, files);
+        }
+        catch (Exception e)
         {
-            if (Head(table.Metadata, branch) is { } read)
-                overwrite.ValidateFromSnapshot(read);
-            overwrite.WithIsolation(level);
+            await uncommitted.AbandonAsync(e, overwrite).ConfigureAwait(false);
+            throw;
         }
-
-        var committed = await overwrite.CommitAsync(Catalog, Identifier, retry, cancellationToken).ConfigureAwait(false);
-        return new IcebergCommitResult(committed, overwrite.SnapshotId, files);
     }
 
     /// <inheritdoc cref="OverwriteAsync(Predicate, IAsyncEnumerable{RecordBatch}, IsolationLevel?, string?, CommitRetryOptions?, CancellationToken)"/>
@@ -204,8 +223,8 @@ public sealed class IcebergTable
     /// <para>The commit is checked against every snapshot committed since the one the rows were read from, at
     /// <paramref name="isolation"/>, as Spark checks a row-level DELETE (<see cref="OverwriteFiles.WithIsolation"/>,
     /// <see cref="RowDelta.WithIsolation"/>), with the filter as the rows read. A failed check throws
-    /// <see cref="CommitValidationException"/>; another commit that does not conflict is retried over. If the commit
-    /// fails, the files written are left in place, uncommitted, for orphan-file removal.</para>
+    /// <see cref="CommitValidationException"/>; another commit that does not conflict is retried over. A failed DELETE
+    /// deletes the files it wrote unless its commit's outcome is unknown (see <see cref="IcebergTable"/>).</para>
     /// </summary>
     /// <param name="filter">The rows to delete, naming columns of the table's current schema, case-sensitively, by path
     /// or by field id (<see cref="Expressions.Expressions.Ref(int, string)"/>, whose name must be the field's).</param>
@@ -334,6 +353,17 @@ public sealed class IcebergTable
         if (options is null) throw new ArgumentNullException(nameof(options));
         return MergeOperation.RunAsync(
             Catalog, Identifier, _resolver, source, options, isolation, branch, retry, cancellationToken);
+    }
+
+    /// <summary>Writes <paramref name="batches"/>' rows as data files of the table. A failure deletes the files written
+    /// (<see cref="IcebergDataFileWriter.DisposeAsync"/>).</summary>
+    private async Task<IReadOnlyList<DataFile>> WriteAsync(
+        TableMetadata metadata, IAsyncEnumerable<RecordBatch> batches, CancellationToken cancellationToken)
+    {
+        await using var writer = new IcebergDataFileWriter(metadata, _resolver);
+        await foreach (var batch in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
+            await writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
+        return await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The snapshot a change to <paramref name="branch"/> reads: its head, or the current snapshot for
