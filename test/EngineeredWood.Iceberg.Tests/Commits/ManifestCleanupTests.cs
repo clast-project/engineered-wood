@@ -181,6 +181,34 @@ public sealed class ManifestCleanupTests : IDisposable
     }
 
     /// <summary>
+    /// A merging append whose merge holds only base manifests: the new manifest packs alone, and the two base manifests
+    /// share a bin, which merges whatever the min count. A known failure deletes the merged manifest, and the change
+    /// committed again must merge again rather than name it.
+    /// </summary>
+    [Fact]
+    public async Task AMergeOfBaseManifestsOnly_IsWrittenAgainAfterAKnownFailure()
+    {
+        await CreateAsync(3, merging: true);
+        var loaded = await _catalog.LoadTableAsync(_id);
+        var current = loaded.Metadata.Snapshots.Single(s => s.SnapshotId == loaded.Metadata.CurrentSnapshotId);
+        var bases = await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs.Inner), current.ManifestList);
+        Assert.Equal(2, bases.Count);
+        await _catalog.CommitTableAsync(loaded, new PropertiesUpdate(loaded.Metadata)
+            .Set(RewriteManifests.TargetSizeProperty, bases.Sum(m => m.ManifestLength).ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Apply());
+        var change = new AppendFiles(_resolver).AppendFile(DataFile("f4", 1, 3, 31, 33)).MergeManifests();
+        await Assert.ThrowsAsync<CommitFailedException>(() => change.CommitAsync(Hook(Outcome.Refused), _id, NoRetry));
+
+        var table = await change.CommitAsync(_catalog, _id, NoRetry);
+
+        var snapshot = table.Metadata.Snapshots.Single(s => s.SnapshotId == table.Metadata.CurrentSnapshotId);
+        // The new manifest, and the base manifests merged into one.
+        Assert.Equal(2, (await ManifestIO.ReadManifestListAsync(TestResolvers.Io(_fs.Inner), snapshot.ManifestList)).Count);
+        var referenced = await ReferencedAsync(table.Metadata);
+        Assert.All(referenced, path => Assert.True(File.Exists(path), $"'{Path.GetFileName(path)}' is named by the table and is missing."));
+    }
+
+    /// <summary>
     /// A change committed again after an unknown outcome that had landed is refused (its snapshot is there), and that
     /// refusal deletes nothing of the landed commit.
     /// </summary>
