@@ -127,6 +127,18 @@ public sealed record LogCommitRequest
     public Action? OnCommitDurable { get; init; }
 
     /// <summary>
+    /// Invoked when the commit's write fails without saying whether it landed, just before the failure propagates: a
+    /// <see cref="DeltaCommitStateUnknownException"/>, or an <see cref="OperationCanceledException"/> out of the
+    /// write (#1178). A caller holding a list of files to clean up on failure must forget them here, as on
+    /// <see cref="OnCommitDurable"/>: the version may name them, so they are left for VACUUM rather than deleted.
+    ///
+    /// <para>Anything else the commit throws leaves nothing committed. A <see cref="DeltaConflictException"/> means
+    /// every attempt was refused, and a failure before the first write, or between attempts, follows a refusal.
+    /// Runs at most once. Must not throw.</para>
+    /// </summary>
+    public Action? OnCommitOutcomeUnknown { get; init; }
+
+    /// <summary>
     /// This transaction's own claim about whether it READ anything, written to
     /// <c>commitInfo.isBlindAppend</c>. A LATER writer consults it: under
     /// <see cref="IsolationLevel.WriteSerializable"/> a declared-blind commit's added files are excluded

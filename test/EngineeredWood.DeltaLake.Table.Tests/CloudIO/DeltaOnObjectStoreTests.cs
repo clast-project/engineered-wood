@@ -100,6 +100,33 @@ public abstract class DeltaOnObjectStoreTests : IAsyncLifetime
         return ids;
     }
 
+    /// <summary>
+    /// The read-back that settles a lost commit reply (#1178), against each backend's own "already exists" (S3's and
+    /// Azure's SDKs report their own retried PUT as one): writing a version's exact bytes again is this commit,
+    /// landed, and writing other bytes there is a conflict.
+    /// </summary>
+    [SkippableFact]
+    public async Task ACommitAlreadyThere_IsClaimedOnlyByItsOwnBytes()
+    {
+        CloudEmulator.Require(Emulator, Available, UnavailableReason);
+        var fs = NewFileSystem();
+        await CreateTableAsync(fs);
+        var log = new TransactionLog(fs);
+        long version = Appends + 1;
+        IReadOnlyList<DeltaAction> Commit(string txnId) =>
+            InCommitTimestamp.EnsureCommitInfo([], null, version, nowMs: 1, "TEST", txnId: txnId);
+
+        await log.WriteCommitAsync(version, Commit("ours"));
+        await log.WriteCommitAsync(version, Commit("ours")); // "already exists", and the bytes are ours
+
+        var conflict = await Assert.ThrowsAsync<DeltaConflictException>(
+            async () => await log.WriteCommitAsync(version, Commit("theirs")));
+        Assert.Equal(version, conflict.AttemptedVersion);
+
+        await using var table = await DeltaTable.OpenAsync(fs);
+        Assert.Equal(version, table.CurrentSnapshot.Version);
+    }
+
     [SkippableTheory]
     [InlineData(1)]
     [InlineData(4)]

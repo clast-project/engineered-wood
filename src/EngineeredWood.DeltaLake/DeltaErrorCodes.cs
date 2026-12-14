@@ -195,6 +195,15 @@ public static class DeltaErrorCodes
     public const string ConcurrentWrite = "DELTA_CONCURRENT_WRITE";
 
     /// <summary>
+    /// A commit's write may or may not have landed: the create-if-absent request failed in a way that does not say,
+    /// and reading the version back could not settle it (#1178). Carried by
+    /// <see cref="DeltaCommitStateUnknownException"/>, which is NOT a conflict: re-read the table before retrying.
+    /// </summary>
+    /// <remarks>Our own name. delta-spark has no error class for it (it rethrows the storage error), so none is
+    /// claimed; the name follows Iceberg's <c>CommitStateUnknownException</c>.</remarks>
+    public const string CommitStateUnknown = "DELTA_COMMIT_STATE_UNKNOWN";
+
+    /// <summary>
     /// A concurrent commit changed the table metadata — schema, partitioning, or configuration.
     /// Raised for ANY concurrent <c>metaData</c> action, including a benign one, so it does not mean
     /// the table is now unusable; it means the plan was built against a description that has moved.

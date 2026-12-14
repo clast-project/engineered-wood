@@ -171,7 +171,9 @@ write-all / try-write-all over a root, for the table formats. `LocalTableFileSys
 publishes a file only if the path does not exist. Object stores do this in one conditional request
 (`IfGenerationMatch = 0` on GCS, `If-None-Match: *` on Azure and S3); the local filesystem writes a temp file
 and `File.Move`s it without overwrite. A lost race returns `false`, which `TransactionLog.WriteCommitAsync` turns
-into `DeltaConflictException`.
+into `DeltaConflictException`, once it has read the version back. A reply that is lost (a throw, or an SDK's
+retried PUT reporting "already exists") is settled by comparing the version's bytes with the commit's own, and is
+`DeltaCommitStateUnknownException` when that can't settle it (#1178).
 
 Every path an `ITableFileSystem` is handed is relative to its root and must name something under it (#962),
 because table formats build those paths from what they read. `RootRelativePath` holds the shared checks: the
@@ -663,7 +665,7 @@ records a read version, a `ReadSet` and staged actions; `ConflictChecker` is a p
 landed in between, precise to the isolation level. The table layer's `ICommitRebaseHandler` resolves conflicts at
 row granularity: disjoint deletes in one file union their deletion vectors, a delete whose file was compacted is
 remapped by stable row id, and `baseRowId`s are re-derived. `WrittenFileLedger` records the files a transaction
-wrote so `AbortAsync` deletes only those. Details: [`doc/delta-concurrency.md`](doc/delta-concurrency.md).
+wrote so `AbortAsync` deletes only those, and is forgotten once the commit is durable or its outcome unknown. Details: [`doc/delta-concurrency.md`](doc/delta-concurrency.md).
 
 ### Embedding seam
 

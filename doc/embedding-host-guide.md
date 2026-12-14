@@ -360,6 +360,8 @@ An abort does **not** delete:
 
 - the data file a deletion-vector DELETE re-adds (it is live table data; only the `.bin` was written here);
 - files you passed to `StageDataFiles` / `StageDataFilesAsync` (you wrote them, and may stage them again).
+- anything, after a commit whose outcome is unknown (`DeltaCommitStateUnknownException`, or a cancellation
+  thrown while the commit write was out): the version may name those files, so they are left for VACUUM.
 
 Without an abort or dispose, abandoned files stay until VACUUM's retention horizon passes.
 
@@ -540,6 +542,15 @@ catch (DeltaConflictException e)
 `Replay` is rare: `LogCommitter` replays internally, so it escapes only when `MaxAttempts` runs out or when
 you call `TransactionLog.WriteCommitAsync` yourself. Everything else is `Replan`; never replay work whose
 premise is gone.
+
+### When the commit's outcome is unknown
+
+A commit write that fails without saying whether it landed is settled by reading the version back (see
+[`delta-concurrency.md`](delta-concurrency.md#a-lost-commit-reply)). When that read can't settle it, the commit
+throws `DeltaCommitStateUnknownException` (`DELTA_COMMIT_STATE_UNKNOWN`, with `Version`). It is not a conflict.
+Re-read the table and check whether `Version` holds your change before retrying, or the change may be written
+twice. A `LogCommitter` caller with its own files to clean up forgets them in
+`LogCommitRequest.OnCommitOutcomeUnknown`.
 
 `ErrorCode` is a `DELTA_*` constant from `DeltaErrorCodes` or `DeltaTableErrorCodes`, one flat namespace
 shared with format errors, so one `switch` covers both. Codes with a delta-spark counterpart
