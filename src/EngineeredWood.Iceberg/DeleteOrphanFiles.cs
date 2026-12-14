@@ -385,19 +385,25 @@ public sealed class DeleteOrphanFiles
     /// <summary>The <c>table-uuid</c> of a metadata file, gzip-compressed or not; null when it has none.</summary>
     internal static string? ReadTableUuid(byte[] bytes)
     {
-        if (bytes.Length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
-        {
-            using var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
-            using var plain = new MemoryStream();
-            gzip.CopyTo(plain);
-            bytes = plain.ToArray();
-        }
-        using var document = JsonDocument.Parse(bytes);
+        using var document = JsonDocument.Parse(Decompress(bytes));
         if (document.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("A table metadata file is a JSON object.");
         return document.RootElement.TryGetProperty("table-uuid", out var uuid) && uuid.ValueKind == JsonValueKind.String
             ? uuid.GetString()
             : null;
+    }
+
+    /// <summary>A metadata file's JSON bytes: gunzipped when the file is gzip-compressed. Java picks the codec from
+    /// the name (<c>*.gz.metadata.json</c>, <c>*.metadata.json.gz</c>); the gzip magic says the same and spares
+    /// trusting the name.</summary>
+    internal static byte[] Decompress(byte[] bytes)
+    {
+        if (bytes.Length < 2 || bytes[0] != 0x1f || bytes[1] != 0x8b)
+            return bytes;
+        using var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        gzip.CopyTo(plain);
+        return plain.ToArray();
     }
 
     private static bool SameUuid(string? a, string b) =>
@@ -444,7 +450,7 @@ public sealed class DeleteOrphanFiles
             try
             {
                 var bytes = await fs.ReadAllBytesAsync(file, ct).ConfigureAwait(false);
-                earlier = IcebergJsonSerializer.Deserialize<TableMetadata>(Encoding.UTF8.GetString(bytes));
+                earlier = IcebergJsonSerializer.Deserialize<TableMetadata>(Encoding.UTF8.GetString(Decompress(bytes)));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

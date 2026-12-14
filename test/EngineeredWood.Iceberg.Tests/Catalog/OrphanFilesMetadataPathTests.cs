@@ -269,15 +269,17 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
     /// The property moved from <c>meta1</c> to <c>meta2</c> after the first append. The current metadata's log names the
     /// version written before the move, which sets <c>meta1</c>, so <c>meta1</c> may be swept.
     /// </summary>
-    private async Task<(ValidatingCatalog Catalog, Snapshot First)> MovedAsync()
+    private async Task<(ValidatingCatalog Catalog, Snapshot First)> MovedAsync(bool gzip = false)
     {
         var catalog = await CatalogAsync(Uri("meta1"));
         var before = await catalog.LoadTableAsync(_id);
-        WriteMetadataFile(LocalOf(before.MetadataLocation!), before.Metadata);
+        // Java's spelling of a gzip-compressed metadata file.
+        string logged = gzip ? Uri("meta1", $"00000-{Guid.NewGuid()}.gz.metadata.json") : before.MetadataLocation!;
+        WriteMetadataFile(LocalOf(logged), before.Metadata, gzip);
         await catalog.CommitWithRetryAsync(_id, (md, _) => new ValueTask<TableMetadata>(
             new PropertiesUpdate(md).Set("write.metadata.path", Uri("meta2")).Apply() with
             {
-                MetadataLog = [new MetadataLogEntry(before.Metadata.LastUpdatedMs, before.MetadataLocation!)],
+                MetadataLog = [new MetadataLogEntry(before.Metadata.LastUpdatedMs, logged)],
             }));
         await new AppendFiles(_resolver).AppendFile(F3).CommitAsync(catalog, _id);
         return (catalog, before.Metadata.Snapshots.Single());
@@ -287,6 +289,20 @@ public sealed class OrphanFilesMetadataPathTests : IDisposable
     public async Task ADirectoryThePropertyNamedBefore_IsSwept_AndItsReferencedFilesKept()
     {
         var (catalog, first) = await MovedAsync();
+        string stray = Write("meta1", "stray-m0.avro");
+
+        OrphanFilesPlan plan;
+        using (Later())
+            plan = await new DeleteOrphanFiles(_resolver).Location(Uri("meta1")).PlanAsync(catalog, _id);
+
+        Assert.Equal([stray], plan.OrphanFiles);
+        Assert.True(File.Exists(LocalOf(first.ManifestList)));
+    }
+
+    [Fact]
+    public async Task AGzippedLoggedMetadataFile_IsFollowed_AndTheDirectoryItNamesSwept()
+    {
+        var (catalog, first) = await MovedAsync(gzip: true);
         string stray = Write("meta1", "stray-m0.avro");
 
         OrphanFilesPlan plan;
