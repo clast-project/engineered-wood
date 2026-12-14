@@ -79,9 +79,11 @@ public sealed class TransactionLogWriteTests
             string path, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        // "Already exists" means someone holds the version: another writer's bytes, read back to tell them from this
+        // write's own (#1178).
         public ValueTask<byte[]> ReadAllBytesAsync(
             string path, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            new(System.Text.Encoding.UTF8.GetBytes("{\"commitInfo\":{\"txnId\":\"another writer\"}}\n"));
 
         public ValueTask WriteAllBytesAsync(
             string path, ReadOnlyMemory<byte> data,

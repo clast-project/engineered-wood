@@ -101,7 +101,13 @@ public sealed class TransactionLog
             }
             catch (Exception readFailure)
             {
-                // A missing version settles nothing when the write threw: the request may still land.
+                // After "already exists", a version that is now gone was another writer's: the object was there when
+                // this write was refused, and only log cleanup removes a commit, once a checkpoint covers it. So it is
+                // the conflict it always was, and the commit loop's guards deal with the cleaned log. After a throw, a
+                // missing version settles nothing: the request may still land.
+                if (writeFailure is null && await IsAbsentAsync().ConfigureAwait(false))
+                    throw new DeltaConflictException(version);
+
                 throw new DeltaCommitStateUnknownException(
                     version, $"{what}, and reading the version back failed ({readFailure.Message})",
                     writeFailure ?? readFailure);
@@ -111,6 +117,22 @@ public sealed class TransactionLog
                 return; // this commit's own bytes: it landed
 
             throw new DeltaConflictException(version);
+        }
+
+        async ValueTask<bool> IsAbsentAsync()
+        {
+            try
+            {
+                return !await _fs.ExistsAsync(targetPath, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return false; // unsettled
+            }
         }
     }
 

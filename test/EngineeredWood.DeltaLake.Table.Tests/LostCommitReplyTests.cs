@@ -204,11 +204,16 @@ public class LostCommitReplyTests : IDisposable
 
     private static void Configure(LostCommitReplyFileSystem fs, Failure failure)
     {
-        (fs.Mode, fs.Failure) = failure switch
+        // Typed, so the lambdas have a target on every language version (net472's has no natural lambda type).
+        (Fault Mode, Func<Exception> Failure) chosen = failure switch
         {
             Failure.LandThenIOException => (Fault.LandThenThrow, () => new IOException("connection reset")),
             Failure.LandThenHttpRequestException => (Fault.LandThenThrow,
+#if NETFRAMEWORK
+                () => new System.Net.WebException("reset", new IOException("connection reset"))),
+#else
                 () => new HttpRequestException("reset", new IOException("connection reset"))),
+#endif
             // HttpClient's own timeout: a TaskCanceledException for a token the caller did not cancel.
             Failure.LandThenClientTimeout => (Fault.LandThenThrow,
                 () => new TaskCanceledException("timed out", new TimeoutException())),
@@ -221,6 +226,7 @@ public class LostCommitReplyTests : IDisposable
                 () => new IOException("connection reset")),
             _ => (Fault.FailBeforeCommit, fs.Failure),
         };
+        (fs.Mode, fs.Failure) = (chosen.Mode, chosen.Failure);
     }
 
     [Theory]
@@ -349,6 +355,19 @@ public class LostCommitReplyTests : IDisposable
         Assert.Equal(2, unknown.Version);
         Assert.Equal(DeltaErrorCodes.CommitStateUnknown, unknown.ErrorCode);
         Assert.IsType<IOException>(unknown.InnerException);
+
+        // "Already exists" for a version that is gone: log cleanup removed another writer's commit. A conflict.
+        fs.Mode = Fault.AlreadyExistsButGone;
+        fs.Armed = true;
+        await Assert.ThrowsAsync<DeltaConflictException>(async () => await ours.WriteCommitAsync(3, Actions("e")));
+
+        // "Already exists" for a version that is there and cannot be read: it may be ours. Unknown.
+        await log.WriteCommitAsync(4, Actions("f"));
+        fs.FailCommitReads = true;
+        var unreadable = await Assert.ThrowsAsync<DeltaCommitStateUnknownException>(
+            async () => await ours.WriteCommitAsync(4, Actions("f")));
+        Assert.Equal(4, unreadable.Version);
+        Assert.IsType<IOException>(unreadable.InnerException);
     }
 
     /// <summary>The committer's callback runs on an unknown outcome and on nothing else.</summary>

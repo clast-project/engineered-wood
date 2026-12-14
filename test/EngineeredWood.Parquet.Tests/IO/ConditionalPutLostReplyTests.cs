@@ -1,6 +1,9 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+// Modern .NET only: on .NET Framework the AWS SDK sends through HttpWebRequest and takes no HttpClient to fake.
+#if !NETFRAMEWORK
+
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
@@ -280,3 +283,4 @@ public class ConditionalPutLostReplyTests
         }
     }
 }
+#endif

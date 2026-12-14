@@ -41,6 +41,10 @@ internal sealed class LostCommitReplyFileSystem(ITableFileSystem inner) : ITable
 
         /// <summary>The commit is never attempted: listing the log fails first.</summary>
         FailBeforeCommit,
+
+        /// <summary>The write reports "already exists" for a version that is not there (one log cleanup removed).
+        /// </summary>
+        AlreadyExistsButGone,
     }
 
     /// <summary>Set once the table is set up; disarms itself at the first commit write.</summary>
@@ -105,8 +109,13 @@ internal sealed class LostCommitReplyFileSystem(ITableFileSystem inner) : ITable
         return _inner.ExistsAsync(path, cancellationToken);
     }
 
+    /// <summary>Reads of commit files fail while set.</summary>
+    public bool FailCommitReads { get; set; }
+
     public ValueTask<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken = default)
     {
+        if (FailCommitReads && IsCommitJson(path))
+            throw new IOException("read failed (injected)");
         FailIfBeforeCommit(path);
         return _inner.ReadAllBytesAsync(path, cancellationToken);
     }
@@ -143,6 +152,8 @@ internal sealed class LostCommitReplyFileSystem(ITableFileSystem inner) : ITable
             case Fault.OtherWriterFirst:
                 await OtherWriterAsync();
                 return await _inner.TryWriteAllBytesAsync(path, data, cancellationToken).ConfigureAwait(false);
+            case Fault.AlreadyExistsButGone:
+                return false;
             case Fault.OtherWriterFirstThenThrow:
                 await OtherWriterAsync();
                 throw Failure();
