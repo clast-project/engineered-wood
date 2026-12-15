@@ -208,7 +208,6 @@ internal static class Lz4FrameDecoder
                 continue;
             }
 
-            Lz4BlockValidator.ThrowIfZeroMatchOffset(block);
             Span<byte> target = destination.Slice(dstOffset, Math.Min(room, blockMaxSize));
             int decoded;
             if (independent || dstOffset == frameStart)
