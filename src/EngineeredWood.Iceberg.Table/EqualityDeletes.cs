@@ -39,6 +39,35 @@ internal sealed class EqualityDeletes
     /// <summary>The fields the delete rows are matched on, in all groups together, each once.</summary>
     public IReadOnlyList<NestedField> Fields { get; }
 
+    /// <summary>How many groups of delete files there are: one per distinct set of <c>equality_ids</c>.</summary>
+    public int GroupCount => _groups.Count;
+
+    /// <summary>The fields group <paramref name="group"/> matches rows on, by ascending field id.</summary>
+    public IReadOnlyList<NestedField> GroupFields(int group) =>
+        _groups[group].FieldIds.Select(id => Fields.First(f => f.Id == id)).ToList();
+
+    /// <summary>
+    /// For each of the <paramref name="length"/> rows of <paramref name="columns"/>, the values of group
+    /// <paramref name="group"/>'s fields in <see cref="GroupFields"/>' order: true when no delete row of the group
+    /// matches the row, false when one does. Never null. Safe to call concurrently.
+    /// </summary>
+    public BooleanArray Keeps(int group, IReadOnlyList<IArrowArray> columns, int length)
+    {
+        var rows = _groups[group].Rows;
+        var bits = new byte[(length + 7) / 8];
+        var probe = new KeyWriter();
+        for (int row = 0; row < length; row++)
+        {
+            probe.Reset();
+            // By index: a foreach over the list would allocate an enumerator for every row.
+            for (int i = 0; i < columns.Count; i++)
+                probe.Append(columns[i], row);
+            if (!rows.Contains(probe.View))
+                BitUtility.SetBit(bits, row);
+        }
+        return new BooleanArray(new ArrowBuffer(bits), ArrowBuffer.Empty, length, 0, 0);
+    }
+
     /// <summary>
     /// Reads <paramref name="deleteFiles"/>, the equality-delete files of <paramref name="dataFile"/>, or returns null when
     /// there are none or they hold no rows.

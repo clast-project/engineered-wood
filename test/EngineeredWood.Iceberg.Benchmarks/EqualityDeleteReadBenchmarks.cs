@@ -29,6 +29,10 @@ public class EqualityDeleteReadBenchmarks
     [Params(true, false)]
     public bool KeyReturned { get; set; }
 
+    /// <summary>True: the equality deletes go into the Parquet row filter (#1057 part 1); false: applied to the batches read, as before.</summary>
+    [Params(false, true)]
+    public bool PushDown { get; set; }
+
     [ParamsSource(nameof(Stores))]
     public Store Store { get; set; }
 
@@ -41,7 +45,7 @@ public class EqualityDeleteReadBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        (_reader, _task, _schema) = EqualityDeleteSetup.Prepare(Store, Key, Layout, DeleteKeys, KeyReturned);
+        (_reader, _task, _schema) = EqualityDeleteSetup.Prepare(Store, Key, Layout, DeleteKeys, KeyReturned, PushDown);
     }
 
     [GlobalCleanup]
@@ -68,6 +72,10 @@ public class EqualityDeleteStoreBenchmarks
     [Params(0, 10_000)]
     public int DeleteKeys { get; set; }
 
+    /// <summary>True: the equality deletes go into the Parquet row filter (#1057 part 1); false: applied to the batches read, as before.</summary>
+    [Params(false, true)]
+    public bool PushDown { get; set; }
+
     [ParamsSource(nameof(Stores))]
     public Store Store { get; set; }
 
@@ -80,7 +88,7 @@ public class EqualityDeleteStoreBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        (_reader, _task, _schema) = EqualityDeleteSetup.Prepare(Store, Key, Layout, DeleteKeys, keyReturned: true);
+        (_reader, _task, _schema) = EqualityDeleteSetup.Prepare(Store, Key, Layout, DeleteKeys, keyReturned: true, PushDown);
     }
 
     [GlobalCleanup]
@@ -93,7 +101,7 @@ public class EqualityDeleteStoreBenchmarks
 internal static class EqualityDeleteSetup
 {
     public static (IcebergTableReader Reader, FileScanTask Task, Schema Schema) Prepare(
-        Store store, KeyType key, KeyLayout layout, int deleteKeys, bool keyReturned)
+        Store store, KeyType key, KeyLayout layout, int deleteKeys, bool keyReturned, bool pushDown)
     {
         EqualityDeleteData.EnsureDataFileAsync(key, layout).GetAwaiter().GetResult();
         string dataName = EqualityDeleteData.DataFileName(key, layout);
@@ -108,7 +116,10 @@ internal static class EqualityDeleteSetup
         }
 
         var schema = EqualityDeleteData.Schema(key);
-        var reader = new IcebergTableReader(TableMetadata.Create(schema), BenchmarkStores.Resolver(store, files));
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), BenchmarkStores.Resolver(store, files))
+        {
+            PushesEqualityDeletes = pushDown,
+        };
         var task = EqualityDeleteData.Task(EqualityDeleteData.DataFileEntry(dataName, EqualityDeleteData.Rows), deletes);
         var read = keyReturned ? schema : EqualityDeleteData.PayloadOnly(key);
 
@@ -117,7 +128,7 @@ internal static class EqualityDeleteSetup
         if (rows != expected)
             throw new InvalidOperationException($"Read {rows} rows; expected {expected}.");
         Console.WriteLine(
-            $"// #1057 {key}/{layout}/{deleteKeys} keys: {rows} rows kept ({100.0 * rows / EqualityDeleteData.Rows:F1}%); " +
+            $"// #1057 {key}/{layout}/{deleteKeys} keys, push down {pushDown}: {rows} rows kept ({100.0 * rows / EqualityDeleteData.Rows:F1}%); " +
             $"key encodings {EqualityDeleteData.KeyEncodingsAsync(dataName).GetAwaiter().GetResult()}");
         return (reader, task, read);
     }

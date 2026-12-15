@@ -827,6 +827,269 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Equal(["a", "c"], Enumerable.Range(0, batch.Length).Select(i => ((StringArray)batch.Column(0)).GetString(i)));
     }
 
+    /// <summary>
+    /// Equality deletes pushed into the Parquet row filter (#1057 part 1) keep exactly the rows that applying them to
+    /// the batches read keeps: single-field groups (answered from the dictionary when the key column has one) and a
+    /// multi-field group, over nulls, NaN and <c>-0.0</c>, across row groups, with or without the equality fields
+    /// returned, with <c>_pos</c>, and together with a deletion vector.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PushedDownEqualityDeletesKeepTheRowsAppliedOnesKeep(bool dictionary)
+    {
+        const int rows = 3000;
+        var ids = Enumerable.Range(0, rows).Select(i => (long)i).ToArray();
+        var cats = Enumerable.Range(0, rows).Select(i => i % 23 == 0 ? null : "c" + (i * 7 % 20)).ToArray();
+        var qtys = Enumerable.Range(0, rows).Select(i => i % 31 == 0 ? (int?)null : i * 13 % 50).ToArray();
+        var scores = Enumerable.Range(0, rows)
+            .Select(i => (i % 5) switch { 0 => double.NaN, 1 => -0.0, 2 => 0.0, _ => i % 9 }).ToArray();
+        string file = await WriteAsync($"push-{dictionary}.parquet", Batch(
+                (Int64Field("id", 1), Longs(ids)),
+                (Field("cat", A.StringType.Default, 2), Strings(cats)),
+                (Field("qty", A.Int32Type.Default, 3), NullableInts(qtys)),
+                (Field("score", A.DoubleType.Default, 4), Doubles(scores))),
+            rowGroupMaxRows: 1000, dictionary: dictionary);
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "cat", IcebergType.String, false),
+            new NestedField(3, "qty", IcebergType.Int, false),
+            new NestedField(4, "score", IcebergType.Double, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
+
+        var byCat = await WriteEqualityDeletesAsync($"pcat-{dictionary}.parquet", [2],
+            (Field("cat", A.StringType.Default, 2), Strings("c3", null, "c17", "zz")));
+        var byQtyScore = await WriteEqualityDeletesAsync($"pqs-{dictionary}.parquet", [3, 4],
+            (Field("qty", A.Int32Type.Default, 3), NullableInts(null, 4, 9, 11)),
+            (Field("score", A.DoubleType.Default, 4), Doubles(double.NaN, 0.0, -0.0, 7)));
+        var byId = await WriteEqualityDeletesAsync($"pid-{dictionary}.parquet", [1], (Int64Field("id", 1), Longs(5, 999, 1000, 2999, 7777)));
+        var dv = await WriteDeletionVectorAsync($"push-{dictionary}.bin", file, [0L, 1, 2, 1500, 2998], prefix: [1]);
+
+        var reads = new[]
+        {
+            schema,
+            new Schema(0, [schema.Fields[0]]), // the equality fields read only for the deletes
+            new Schema(0, [schema.Fields[1], MetadataColumns.RowPosition]),
+            new Schema(0, []),
+        };
+        var deleteSets = new ScanDeleteFile[][]
+        {
+            [new(byCat, 0, 2)],
+            [new(byQtyScore, 0, 2)],
+            [new(byCat, 0, 2), new(byQtyScore, 0, 2), new(byId, 0, 2)],
+            [new(byCat, 0, 2), new(byQtyScore, 0, 2), new(dv, 0, 1)],
+        };
+        foreach (var deletes in deleteSets)
+        {
+            foreach (var read in reads)
+            {
+                var task = Task(file) with { Deletes = deletes };
+                var pushed = await ReadBothWaysAsync(reader, task, read);
+                Assert.InRange(pushed.Count, 1, rows - 1);
+            }
+        }
+
+        // The kept rows, checked by hand for the multi-field group: (null, NaN), (4, 0.0), (9, -0.0), (11, 7).
+        var kept = await ReadBothWaysAsync(reader, Task(file) with { Deletes = [new(byQtyScore, 0, 2)] }, new Schema(0, [schema.Fields[0]]));
+        var expected = Enumerable.Range(0, rows).Where(i => !(
+            (qtys[i] is null && double.IsNaN(scores[i]))
+            || (qtys[i] == 4 && BitConverter.DoubleToInt64Bits(scores[i]) == 0)
+            || (qtys[i] == 9 && BitConverter.DoubleToInt64Bits(scores[i]) == BitConverter.DoubleToInt64Bits(-0.0))
+            || (qtys[i] == 11 && scores[i] == 7))).Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(expected, kept);
+    }
+
+    /// <summary>
+    /// A pushed-down equality delete is asked about the file's own values, so it promotes them before probing: an int
+    /// column of a field since promoted to long matches long delete keys (one past int's range matches nothing), a float
+    /// column of a double field matches a delete key only at the float's exact double value, and a date column of a
+    /// timestamp field matches midnight. With and without the key's dictionary.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PushedDownEqualityDeletesPromoteTheFilesTypes(bool dictionary)
+    {
+        // 100 repeats of 8 rows: few enough distinct values for the writer to keep a dictionary when it may.
+        const int repeats = 100;
+        int[] k = [1, 2, 3, 1, 2, 3, int.MaxValue, -1];
+        float[] f = [0.1f, 0.5f, 1.5f, 0.1f, 0.5f, 1.5f, 2f, 3f];
+        int[] d = [0, 1, 2, 3, 0, 1, 2, 3];
+        string file = await WriteAsync($"prom-{dictionary}.parquet", Batch(
+                (Field("k", A.Int32Type.Default, 1), Ints(Repeat(k))),
+                (Field("f", A.FloatType.Default, 2), Floats(Repeat(f))),
+                (Field("d", A.Date32Type.Default, 3), Dates(Repeat(d)))),
+            dictionary: dictionary);
+        var schema = new Schema(0, [
+            new NestedField(1, "k", IcebergType.Long, false),
+            new NestedField(2, "f", IcebergType.Double, false),
+            new NestedField(3, "d", IcebergType.Timestamp, false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, formatVersion: 3), _resolver);
+
+        async Task<int[]> KeptAsync(DataFile deletes)
+        {
+            var rows = await ReadBothWaysAsync(reader, Task(file) with { Deletes = [new ScanDeleteFile(deletes, 0, 2)] },
+                new Schema(0, [schema.Fields[0], MetadataColumns.RowPosition]));
+            return rows.Select(r => int.Parse(r.Split('|')[1], System.Globalization.CultureInfo.InvariantCulture) % k.Length).ToArray();
+        }
+
+        // Longs 2, 2^31 (past int's range: no row holds it) and int.MaxValue.
+        var longs = await WriteEqualityDeletesAsync($"prom-k-{dictionary}.parquet", [1],
+            (Int64Field("k", 1), Longs(2, 1L << 31, int.MaxValue)));
+        Assert.Equal(Repeat([0, 2, 3, 5, 7]), await KeptAsync(longs));
+
+        // 0.1 as a double is not 0.1f widened; 0.5 is.
+        var doubles = await WriteEqualityDeletesAsync($"prom-f-{dictionary}.parquet", [2],
+            (Field("f", A.DoubleType.Default, 2), Doubles(0.1, 0.5)));
+        Assert.Equal(Repeat([0, 2, 3, 5, 6, 7]), await KeptAsync(doubles));
+
+        // Midnight of day 1 matches the date 1; a microsecond past day 2 matches nothing.
+        var timestamps = await WriteEqualityDeletesAsync($"prom-d-{dictionary}.parquet", [3],
+            (Field("d", new A.TimestampType(A.TimeUnit.Microsecond, (string?)null), 3), Timestamps(86_400_000_000L, 2 * 86_400_000_000L + 1)));
+        Assert.Equal(Repeat([0, 2, 3, 4, 6, 7]), await KeptAsync(timestamps));
+
+        static T[] Repeat<T>(T[] values) => Enumerable.Range(0, repeats).SelectMany(_ => values).ToArray();
+    }
+
+    /// <summary>
+    /// An equality field every row of the file holds the same value of (an identity-partition value, or a field the file
+    /// lacks, which reads as its <c>initial-default</c> or null) is answered once for the file: a group of only such
+    /// fields deletes every row or none. In a group with a column of the file, it narrows the delete rows that column
+    /// is asked about.
+    /// </summary>
+    [Fact]
+    public async Task FileConstantEqualityFieldsAreAnsweredOncePerFile()
+    {
+        string file = await WriteAsync("const.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2, 3)),
+            (Int64Field("p", 2), Longs(99, 99, 99, 99)))); // the partition value wins over the file's column
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "p", IcebergType.Long, false),
+            new NestedField(3, "added", IcebergType.Int, false, InitialDefault: Json("34")),
+            new NestedField(4, "absent", IcebergType.String, false),
+        ]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "p", Transform.Identity)]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, spec, formatVersion: 3), _resolver);
+        var task = Task(file) with
+        {
+            File = DataFile(file) with { Partition = new PartitionData([new PartitionValue(1000, "p", IcebergType.Long, 7L)]) },
+        };
+
+        async Task<string[]> KeptAsync(params DataFile[] deletes) =>
+            (await ReadBothWaysAsync(reader, task with { Deletes = deletes.Select(d => new ScanDeleteFile(d, 0, 2)).ToList() },
+                new Schema(0, [schema.Fields[0]]))).ToArray();
+
+        var p7 = await WriteEqualityDeletesAsync("c-p7.parquet", [2], (Int64Field("p", 2), Longs(7)));
+        var p99 = await WriteEqualityDeletesAsync("c-p99.parquet", [2], (Int64Field("p", 2), Longs(99, 8)));
+        Assert.Empty(await KeptAsync(p7));
+        Assert.Equal(["0", "1", "2", "3"], await KeptAsync(p99));
+
+        var added34 = await WriteEqualityDeletesAsync("c-a34.parquet", [3], (Field("added", A.Int32Type.Default, 3), Ints(34)));
+        var addedNull = await WriteEqualityDeletesAsync("c-anull.parquet", [3], (Field("added", A.Int32Type.Default, 3), NullableInts(null, 35)));
+        Assert.Empty(await KeptAsync(added34));
+        Assert.Equal(4, (await KeptAsync(addedNull)).Length);
+
+        var absentNull = await WriteEqualityDeletesAsync("c-bnull.parquet", [4], (Field("absent", A.StringType.Default, 4), Strings([null])));
+        var absentX = await WriteEqualityDeletesAsync("c-bx.parquet", [4], (Field("absent", A.StringType.Default, 4), Strings("x")));
+        Assert.Empty(await KeptAsync(absentNull));
+        Assert.Equal(4, (await KeptAsync(absentX)).Length);
+
+        // (p, id): only the delete rows whose p is 7 apply, to the rows with their id.
+        var pAndId = await WriteEqualityDeletesAsync("c-pid.parquet", [1, 2],
+            (Int64Field("id", 1), Longs(1, 2, 3)),
+            (Int64Field("p", 2), Longs(7, 99, 7)));
+        Assert.Equal(["0", "2"], await KeptAsync(pAndId));
+        // A constant group that deletes nothing leaves the other groups to delete.
+        Assert.Equal(["0", "2"], await KeptAsync(pAndId, p99, absentX));
+    }
+
+    /// <summary>
+    /// Pushed-down equality deletes apply together with a task's position-delete files, and with the rows of a file
+    /// whose ids come from the name mapping.
+    /// </summary>
+    [Fact]
+    public async Task PushedDownEqualityDeletesApplyWithPositionDeletesAndNameMapping()
+    {
+        string file = await WriteAsync(
+            "pm.parquet", Batch((new Field("old", A.Int64Type.Default, true), Longs(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))), rowGroupMaxRows: 4);
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var mapping = new Dictionary<string, string> { ["schema.name-mapping.default"] = """[{"field-id": 1, "names": ["old"]}]""" };
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, properties: mapping), _resolver);
+        var positions = await WritePositionDeletesAsync("pm-pos.parquet", [(file, 0), (file, 4), (file, 5)]);
+        var equality = await WriteEqualityDeletesAsync("pm-eq.parquet", [1], (Int64Field("id", 1), Longs(2, 6, 9)));
+        var task = Task(file) with { Deletes = [new ScanDeleteFile(positions, 0, 2), new ScanDeleteFile(equality, 0, 2)] };
+
+        var withPositions = new Schema(0, [schema.Fields[0], MetadataColumns.RowPosition]);
+        Assert.Equal(["1|1", "3|3", "7|7", "8|8"], await ReadBothWaysAsync(reader, task, withPositions));
+    }
+
+    /// <summary>
+    /// The rows of <paramref name="task"/>, one string per row, read with the equality deletes pushed down; asserted to
+    /// be the rows read with them applied to the batches afterwards.
+    /// </summary>
+    private static async Task<List<string>> ReadBothWaysAsync(IcebergTableReader reader, FileScanTask task, Schema schema)
+    {
+        reader.PushesEqualityDeletes = false;
+        var applied = Rows(await DrainAsync(reader.ReadAsync(task, schema)));
+        reader.PushesEqualityDeletes = true;
+        var pushed = Rows(await DrainAsync(reader.ReadAsync(task, schema)));
+        Assert.Equal(applied, pushed);
+        return pushed;
+
+        List<string> Rows(List<RecordBatch> batches)
+        {
+            var rows = new List<string>();
+            foreach (var batch in batches)
+            {
+                Assert.Equal(schema.Fields.Count, batch.ColumnCount);
+                for (int i = 0; i < batch.Length; i++)
+                    rows.Add(string.Join("|", Enumerable.Range(0, batch.ColumnCount).Select(c => Format(batch.Column(c), i))));
+                batch.Dispose();
+            }
+            return rows;
+        }
+
+        static string Format(IArrowArray array, int row) => array.IsNull(row) ? "null" : array switch
+        {
+            Int64Array a => a.GetValue(row)!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Int32Array a => a.GetValue(row)!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            DoubleArray a => a.GetValue(row)!.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            StringArray a => a.GetString(row),
+            TimestampArray a => a.GetValue(row)!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            _ => throw new NotSupportedException(array.Data.DataType.Name),
+        };
+    }
+
+    private static Int32Array NullableInts(params int?[] values)
+    {
+        var builder = new Int32Array.Builder();
+        foreach (var value in values)
+        {
+            if (value is { } v) builder.Append(v); else builder.AppendNull();
+        }
+        return builder.Build();
+    }
+
+    private static FloatArray Floats(params float[] values) => new FloatArray.Builder().AppendRange(values).Build();
+
+    private static Date32Array Dates(params int[] days)
+    {
+        var data = new byte[days.Length * 4];
+        System.Buffer.BlockCopy(days, 0, data, 0, data.Length);
+        return new Date32Array(new ArrowBuffer(data), ArrowBuffer.Empty, days.Length, 0, 0);
+    }
+
+    private static TimestampArray Timestamps(params long[] micros)
+    {
+        var data = new byte[micros.Length * 8];
+        System.Buffer.BlockCopy(micros, 0, data, 0, data.Length);
+        return new TimestampArray(
+            new A.TimestampType(A.TimeUnit.Microsecond, (string?)null), new ArrowBuffer(data), ArrowBuffer.Empty, micros.Length, 0, 0);
+    }
+
     [Fact]
     public async Task AnUnsupportedOrInvalidEqualityDeleteFileIsRefused()
     {
@@ -1587,9 +1850,13 @@ public sealed class IcebergTableReaderTests : IDisposable
 
     private static Int32Array Ints(params int[] values) => new Int32Array.Builder().AppendRange(values).Build();
 
-    private async Task<string> WriteAsync(string name, RecordBatch batch, int? rowGroupMaxRows = null)
+    private async Task<string> WriteAsync(string name, RecordBatch batch, int? rowGroupMaxRows = null, bool? dictionary = null)
     {
-        var options = rowGroupMaxRows is { } rows ? new ParquetWriteOptions { RowGroupMaxRows = rows } : null;
+        var options = rowGroupMaxRows is null && dictionary is null ? null : new ParquetWriteOptions
+        {
+            RowGroupMaxRows = rowGroupMaxRows ?? new ParquetWriteOptions().RowGroupMaxRows,
+            DictionaryEnabled = dictionary ?? true,
+        };
         await using (var writer = new ParquetFileWriter(await _fs.CreateAsync(name), options: options))
         {
             await writer.WriteBatchAsync(batch);

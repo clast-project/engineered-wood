@@ -81,15 +81,22 @@ internal sealed class FileProjection
     public RecordBatch Project(RecordBatch batch)
     {
         using (batch)
-        {
-            var fileFields = batch.Schema.FieldsList;
-            var data = new ArrayData[fileFields.Count];
-            for (int i = 0; i < data.Length; i++)
-                data[i] = batch.Column(i).Data;
+            return ProjectBorrowed(batch);
+    }
 
-            var columns = ProjectFields(_fields, fileFields, data, batch.Length, _mapping, "");
-            return new RecordBatch(ArrowSchema, columns.Select(ArrowArrayFactory.BuildArray), batch.Length);
-        }
+    /// <summary>
+    /// As <see cref="Project"/>, but <paramref name="batch"/> stays its owner's (a batch a <c>RowPredicate</c> is asked
+    /// about): the rows returned hold their own references to the buffers they share with it.
+    /// </summary>
+    public RecordBatch ProjectBorrowed(RecordBatch batch)
+    {
+        var fileFields = batch.Schema.FieldsList;
+        var data = new ArrayData[fileFields.Count];
+        for (int i = 0; i < data.Length; i++)
+            data[i] = batch.Column(i).Data;
+
+        var columns = ProjectFields(_fields, fileFields, data, batch.Length, _mapping, "");
+        return new RecordBatch(ArrowSchema, columns.Select(ArrowArrayFactory.BuildArray), batch.Length);
     }
 
     private IReadOnlyList<string> SelectColumns(SchemaDescriptor fileSchema)

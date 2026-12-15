@@ -21,6 +21,10 @@ public class SharedDeleteFileBenchmarks
     [Params(0, 10_000, 1_000_000)]
     public int DeleteKeys { get; set; }
 
+    /// <summary>True: the equality deletes go into the Parquet row filter (#1057 part 1); false: applied to the batches read, as before.</summary>
+    [Params(false, true)]
+    public bool PushDown { get; set; }
+
     [ParamsSource(nameof(Stores))]
     public Store Store { get; set; }
 
@@ -45,7 +49,10 @@ public class SharedDeleteFileBenchmarks
         }
 
         _schema = EqualityDeleteData.Schema(KeyType.Long);
-        _reader = new IcebergTableReader(TableMetadata.Create(_schema), BenchmarkStores.Resolver(Store, files));
+        _reader = new IcebergTableReader(TableMetadata.Create(_schema), BenchmarkStores.Resolver(Store, files))
+        {
+            PushesEqualityDeletes = PushDown,
+        };
         int rows = EqualityDeleteData.Rows / EqualityDeleteData.PartitionFiles;
         _tasks = Enumerable.Range(0, EqualityDeleteData.PartitionFiles)
             .Select(f => EqualityDeleteData.Task(EqualityDeleteData.DataFileEntry(EqualityDeleteData.PartitionFileName(f), rows), deletes))

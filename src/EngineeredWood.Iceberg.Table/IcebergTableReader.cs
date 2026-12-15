@@ -179,30 +179,39 @@ public sealed class IcebergTableReader
         if (deleted is { Count: 0 })
             deleted = null;
 
-        // The equality fields the schema to read lacks are read too, and dropped once the deleted rows are.
         EqualityDeletes? equality = null;
-        var readFields = schema.Fields;
         if (equalityDeletes.Count > 0)
         {
             equality = await EqualityDeletes.ReadAsync(
                     equalityDeletes, task.File.FilePath, id => EqualityField(id, schema), _resolver, cancellationToken)
                 .ConfigureAwait(false);
-            if (equality is not null)
-                readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
         }
-        var filter = new TaskRowFilter(equality, readFields, schema.Fields.Count, residual);
+        bool pushDown = equality is not null && PushesEqualityDeletes;
+
+        // Applied after the read, the equality deletes need their fields the schema to read lacks: those are read too,
+        // and dropped once the deleted rows are. Pushed down, the row filter reads them itself.
+        var readFields = schema.Fields;
+        if (equality is not null && !pushDown)
+            readFields = [.. schema.Fields, .. equality.Fields.Where(f => !schema.Fields.Any(s => s.Id == f.Id))];
+        var filter = new TaskRowFilter(pushDown ? null : equality, readFields, schema.Fields.Count, residual);
         var metadataColumns = TaskMetadataColumns.Create(task, readFields, PartitionType);
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
         using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
-        var projection = new FileProjection(
-            metadataColumns?.FileFields ?? readFields,
-            IdentityConstants(task),
-            await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false),
-            _nameMapping);
+        var fileSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
+        var constants = IdentityConstants(task);
+        var projection = new FileProjection(metadataColumns?.FileFields ?? readFields, constants, fileSchema, _nameMapping);
 
-        if (projection.ReadColumns.Count == 0)
+        EngineeredWood.Parquet.RowFilter? rowFilter = null;
+        if (pushDown)
+        {
+            rowFilter = EqualityRowFilter(equality!, constants, fileSchema, _nameMapping, out bool deletesEveryRow);
+            if (deletesEveryRow)
+                yield break;
+        }
+
+        if (projection.ReadColumns.Count == 0 && rowFilter is null)
         {
             // Nothing to decode: every row is constants, defaults and nulls. The footer still says how many rows.
             var metadata = await reader.ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
@@ -227,7 +236,7 @@ public sealed class IcebergTableReader
         }
 
         var columns = ColumnSelection.ByNames(projection.ReadColumns);
-        if (deleted is null)
+        if (deleted is null && rowFilter is null)
         {
             long firstRow = 0;
             await foreach (var batch in reader.ReadAllAsync(columns, cancellationToken).ConfigureAwait(false))
@@ -240,8 +249,9 @@ public sealed class IcebergTableReader
             yield break;
         }
 
-        // Deleted rows are dropped as the file is decoded; row groups and runs of rows deleted whole are not read.
-        var scan = new ParquetScan { Selection = columns, ExcludedRows = deleted };
+        // Deleted rows are dropped as the file is decoded; row groups and runs of rows deleted whole are not read. The
+        // equality deletes, pushed down, are asked about the rows left, inside each row group's read.
+        var scan = new ParquetScan { Selection = columns, ExcludedRows = deleted, RowFilter = rowFilter };
         await foreach (var selected in reader.ReadSelectedAsync(scan, cancellationToken).ConfigureAwait(false))
         {
             RecordBatch? kept;
@@ -302,6 +312,66 @@ public sealed class IcebergTableReader
         for (long position = firstRow; deleted.TryGetNext(position, out long next) && next < end; position = next + 1)
             live--;
         return live;
+    }
+
+    /// <summary>
+    /// Whether a task's equality deletes go into the Parquet read's row filter (#1057 part 1), rather than being applied
+    /// to the batches it returns. On by default; off for the A/B benchmark and as the tests' oracle.
+    /// </summary>
+    internal bool PushesEqualityDeletes { get; set; } = true;
+
+    /// <summary>
+    /// The row filter that keeps the rows of a data file no equality-delete group matches: one predicate per group,
+    /// over the file's columns holding the group's fields. A predicate is asked about the file's own values (its own
+    /// column names and types), and projects them as <see cref="FileProjection"/> does, matching by field id or name
+    /// mapping and promoting types, before probing, so it matches as the rows read do. A field the file does not
+    /// hold, or an identity-partition field, has one value for every row of the file: a group of only such fields is
+    /// answered here, once, and either deletes every row (<paramref name="deletesEveryRow"/>) or none. Null when no
+    /// group is left to ask about the rows.
+    /// </summary>
+    /// <remarks>
+    /// Membership cannot raise, so pushing it down cannot surface an error a later filter would have spared, as
+    /// Delta's residual could (doc/row-level-filtering.md §30). A group of one column is value-wise: its answer depends on
+    /// the row's value alone, so the reader may answer it from the column's dictionary.
+    /// </remarks>
+    private static EngineeredWood.Parquet.RowFilter? EqualityRowFilter(
+        EqualityDeletes equality, IReadOnlyDictionary<int, PartitionValue> constants,
+        EngineeredWood.Parquet.Schema.SchemaDescriptor fileSchema, NameMapping? mapping, out bool deletesEveryRow)
+    {
+        deletesEveryRow = false;
+        var predicates = new List<RowPredicate>();
+        for (int group = 0; group < equality.GroupCount; group++)
+        {
+            var groupFields = equality.GroupFields(group);
+            var projection = new FileProjection(groupFields, constants, fileSchema, mapping);
+            if (projection.ReadColumns.Count == 0)
+            {
+                // Every row holds the same values of this group's fields: answer one row for the file.
+                using var constantRow = projection.Project(new RecordBatch(new Apache.Arrow.Schema([], metadata: null), [], 1));
+                using var keeps = equality.Keeps(group, Columns(constantRow), 1);
+                if (keeps.GetValue(0) != true)
+                {
+                    deletesEveryRow = true;
+                    return null;
+                }
+                continue;
+            }
+
+            int g = group;
+            var columns = projection.ReadColumns;
+            predicates.Add(new RowPredicate(columns, batch =>
+            {
+                // The batch's fields carry the file's field ids, as every read's do (ArrowSchemaConverter).
+                using var projected = projection.ProjectBorrowed(batch);
+                return equality.Keeps(g, Columns(projected), projected.Length);
+            })
+            {
+                ValueWise = columns.Count == 1,
+            });
+        }
+        return predicates.Count == 0 ? null : new EngineeredWood.Parquet.RowFilter(predicates);
+
+        static IArrowArray[] Columns(RecordBatch batch) => Enumerable.Range(0, batch.ColumnCount).Select(batch.Column).ToArray();
     }
 
     /// <summary>
