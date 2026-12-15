@@ -39,7 +39,10 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>A task's equality-delete files remove the rows whose values of a delete file's <c>equality_ids</c> fields
 /// equal one of its rows, as Iceberg Java compares them: a null equals a null, a NaN equals a NaN, and <c>-0.0</c> is
 /// not <c>0.0</c>. The equality fields are read even when the schema to read leaves them out. Only Parquet
-/// equality-delete files with field ids, on top-level primitive fields, are read.</para>
+/// equality-delete files with field ids, on top-level primitive fields, are read. A reader keeps the equality-delete
+/// rows it has read, so that a delete file shared by many data files (a partition-scoped one) is read once rather than
+/// once per task, however many tasks read at once: up to 256 MiB of them, the least recently used let go first, for as
+/// long as the reader is kept.</para>
 /// <para>The schema to read may add <see cref="MetadataColumns"/> (<c>_file</c>, <c>_pos</c>, <c>_spec_id</c>,
 /// <c>_partition</c>, and v3's row lineage <c>_row_id</c> and <c>_last_updated_sequence_number</c>), which are filled
 /// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. <c>_partition</c>'s type must

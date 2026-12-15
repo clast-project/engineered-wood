@@ -41,7 +41,7 @@ if (args.Length > 0 && args[0] == "profile-shared")
 // caching it would retain), measured after a full collection with the set alive.
 if (args.Length > 0 && args[0] == "set-size")
 {
-    var key = Enum.Parse<KeyType>(args[1], ignoreCase: true);
+    var key = (KeyType)Enum.Parse(typeof(KeyType), args[1], ignoreCase: true);
     int keys = int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture);
     await EqualityDeleteData.EnsureDeleteFileAsync(key, KeyLayout.Unique, keys);
     string name = EqualityDeleteData.DeleteFileName(key, KeyLayout.Unique, keys);
