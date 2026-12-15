@@ -12,8 +12,8 @@ namespace EngineeredWood.Core.Tests.Compression;
 /// <summary>
 /// K4os.Compression.LZ4 #118: a match with the reserved offset 0 copies whatever already sits at the output
 /// position, so decoding into a reused pool buffer leaks a previous renter's bytes at the right length.
-/// net472 loads Core's netstandard2.0 build, which uses K4os 1.3.8 and so refuses such blocks itself
-/// (<see cref="Lz4BlockValidator"/>); net10.0 and later load K4os 1.3.9, which refuses them.
+/// Fixed in 1.3.9 for every target but netstandard2.0, which 1.3.9 dropped; 1.3.10 ships netstandard2.0
+/// again with the fix, so every build of Core now relies on K4os to refuse such blocks.
 /// </summary>
 public class Lz4ZeroOffsetTests
 {
@@ -22,9 +22,8 @@ public class Lz4ZeroOffsetTests
     private static readonly byte[] Literals = "ABCDEFGH"u8.ToArray();
 
     /// <summary>8 literals, a 15-byte match at offset 0, then 5 final literals: 28 bytes. K4os 1.3.8
-    /// replicates the 4 bytes already at the output position across the match, so the destination's old
-    /// bytes come back at the right length. (1.3.8's literal copy runs in 8-byte steps: with literal runs
-    /// that aren't a multiple of 8, it overwrites some or all of those bytes with input bytes first.)</summary>
+    /// replicated the 4 bytes already at the output position across the match, so the destination's old
+    /// bytes came back at the right length.</summary>
     private static readonly byte[] ZeroOffsetBlock =
     [
         0x8B, .. Literals, 0x00, 0x00,
@@ -33,7 +32,7 @@ public class Lz4ZeroOffsetTests
 
     private const int ZeroOffsetBlockLength = 28;
 
-    // --- the validator itself, on every target ---------------------------------------------------------
+    // --- K4os itself refuses the block, on every target ------------------------------------------------
 
     public static TheoryData<string, byte[]> ZeroOffsetBlocks() => new()
     {
@@ -41,7 +40,7 @@ public class Lz4ZeroOffsetTests
         { "no literals first", [0x0B, 0x00, 0x00, 0x50, 1, 2, 3, 4, 5] },
         {
             // 20 literals (15 + 5) and a match length of 15 + 255 + 3 before the zero offset is reached
-            // in the second sequence: both length extensions are walked.
+            // in the second sequence.
             "after extended lengths",
             [
                 0xFF, 5, .. Bytes(20, 0x10), 0x01, 0x00, 0xFF, 3,
@@ -49,42 +48,16 @@ public class Lz4ZeroOffsetTests
                 0x50, 1, 2, 3, 4, 5,
             ]
         },
-        { "zero offset is the last thing in the block", [0x10, (byte)'q', 0x00, 0x00] },
     };
 
     [Theory]
     [MemberData(nameof(ZeroOffsetBlocks))]
-    public void Validator_FindsZeroOffset(string name, byte[] block)
+    public void K4os_RefusesZeroOffset(string name, byte[] block)
     {
         _ = name;
-        Assert.True(Lz4BlockValidator.HasZeroMatchOffset(block));
-    }
-
-    public static TheoryData<string, byte[]> CleanBlocks() => new()
-    {
-        { "empty span", [] },
-        { "empty block", [0x00] },
-        { "literal-only block", [0x50, 1, 2, 3, 4, 5] },
-        { "literal-only block, extended length", [0xF0, 0x00, .. Bytes(15, 0x20)] },
-        { "literal-only block, length extension of 255", [0xF0, 0xFF, 0x00, .. Bytes(270, 0x30)] },
-        { "a match, then final literals", [0x40, 1, 2, 3, 4, 0x04, 0x00, 0x50, 1, 2, 3, 4, 5] },
-        // Ends right after a match, with no final literals. Not a valid block, but not this check's
-        // business: the decoder refuses it.
-        { "ends after a match", [0x40, 1, 2, 3, 4, 0x04, 0x00] },
-        { "ends after a match's length extension", [0x4F, 1, 2, 3, 4, 0x04, 0x00, 0xFF, 0x01] },
-        // Truncated mid-sequence: the walk stops, and the decoder refuses it.
-        { "truncated literal length", [0xF0, 0xFF] },
-        { "truncated literals", [0x50, 1, 2] },
-        { "truncated offset", [0x10, 1, 0x00] },
-        { "truncated match length", [0x1F, 1, 0x01, 0x00, 0xFF] },
-    };
-
-    [Theory]
-    [MemberData(nameof(CleanBlocks))]
-    public void Validator_PassesBlockWithoutZeroOffset(string name, byte[] block)
-    {
-        _ = name;
-        Assert.False(Lz4BlockValidator.HasZeroMatchOffset(block));
+        Assert.True(LZ4Codec.Decode(block, new byte[512]) < 0);
+        Assert.True(LZ4Codec.Decode(block, new byte[512], Bytes(16, 0x40)) < 0);
+        Assert.Throws<InvalidDataException>(() => Decompressor.Decompress(CompressionCodec.Lz4, block, new byte[512]));
     }
 
     [Theory]
@@ -95,27 +68,13 @@ public class Lz4ZeroOffsetTests
     [InlineData("runs", true)]
     [InlineData("mixed", false)]
     [InlineData("mixed", true)]
-    public void Validator_PassesK4osEncodedBlocks(string input, bool highCompression)
+    public void K4osEncodedBlocks_RoundTrip(string input, bool highCompression)
     {
         byte[] data = Input(input);
         byte[] block = Encode(data, highCompression);
-        Assert.False(Lz4BlockValidator.HasZeroMatchOffset(block));
-
-        // And every path decodes them as before.
         byte[] output = new byte[data.Length];
         Assert.Equal(data.Length, Decompressor.Decompress(CompressionCodec.Lz4, block, output));
         Assert.Equal(data, output);
-    }
-
-    [Fact]
-    public void IsEnabled_OnlyWhereK4osAcceptsZeroOffset()
-    {
-        // The check runs in exactly the builds whose K4os decodes the #118 block.
-        byte[] output = new byte[ZeroOffsetBlockLength];
-        int decoded = LZ4Codec.Decode(ZeroOffsetBlock, output);
-        Assert.Equal(Lz4BlockValidator.IsEnabled, decoded == ZeroOffsetBlockLength);
-        if (!Lz4BlockValidator.IsEnabled)
-            Assert.True(decoded < 0);
     }
 
     // --- each decode path refuses the block ------------------------------------------------------------
@@ -123,9 +82,8 @@ public class Lz4ZeroOffsetTests
     [Fact]
     public void RawLz4_RefusesZeroOffset()
     {
-        var ex = Assert.Throws<InvalidDataException>(
+        Assert.Throws<InvalidDataException>(
             () => Decompressor.Decompress(CompressionCodec.Lz4, ZeroOffsetBlock, new byte[ZeroOffsetBlockLength]));
-        AssertOurMessageWhereEnabled(ex);
     }
 
     [Fact]
@@ -134,9 +92,8 @@ public class Lz4ZeroOffsetTests
         // Hadoop framing passes its header checks, the block fails, and the fallbacks fail too: the frame
         // decoder sees no magic, and the raw block decoder's first sequence reads the header's size bytes.
         byte[] framed = HadoopFramed(ZeroOffsetBlock, ZeroOffsetBlockLength);
-        var ex = Assert.Throws<InvalidDataException>(
+        Assert.Throws<InvalidDataException>(
             () => Decompressor.Decompress(CompressionCodec.Lz4Hadoop, framed, new byte[ZeroOffsetBlockLength]));
-        AssertOurMessageWhereEnabled(ex);
     }
 
     [Fact]
@@ -153,9 +110,8 @@ public class Lz4ZeroOffsetTests
     public void Frame_RefusesZeroOffset_IndependentBlock()
     {
         byte[] frame = Frame(linked: false, ZeroOffsetBlock);
-        var ex = Assert.Throws<InvalidDataException>(
+        Assert.Throws<InvalidDataException>(
             () => Decompressor.DecompressLz4Frame(frame, new byte[ZeroOffsetBlockLength]));
-        AssertOurMessageWhereEnabled(ex);
         Assert.False(Lz4FrameDecoder.TryDecode(frame, new byte[ZeroOffsetBlockLength], out _));
     }
 
@@ -166,9 +122,8 @@ public class Lz4ZeroOffsetTests
         // (the LZ4Codec.Decode overload with a window), and must be refused too.
         byte[] first = [0xF0, 0x01, .. Bytes(16, 0x40)]; // 16 literals
         byte[] frame = Frame(linked: true, first, ZeroOffsetBlock);
-        var ex = Assert.Throws<InvalidDataException>(
+        Assert.Throws<InvalidDataException>(
             () => Decompressor.DecompressLz4Frame(frame, new byte[16 + ZeroOffsetBlockLength]));
-        AssertOurMessageWhereEnabled(ex);
 
         // The first block alone is fine, so it's the second that's refused.
         byte[] output = new byte[16];
@@ -187,7 +142,7 @@ public class Lz4ZeroOffsetTests
     [Fact]
     public void EveryLiteralRunLength_IsRefused()
     {
-        // 1.3.8 leaks a different number of old bytes for each literal run length before the match, and
+        // 1.3.8 leaked a different number of old bytes for each literal run length before the match, and
         // none for some: whichever it is, the block is refused.
         for (int literals = 0; literals <= 40; literals++)
         {
@@ -199,7 +154,7 @@ public class Lz4ZeroOffsetTests
             byte[] bytes = [.. block];
             int length = literals + 15 + 5;
 
-            Assert.True(Lz4BlockValidator.HasZeroMatchOffset(bytes));
+            Assert.True(LZ4Codec.Decode(bytes, Seeded(length)) < 0);
             Assert.Throws<InvalidDataException>(
                 () => Decompressor.Decompress(CompressionCodec.Lz4, bytes, Seeded(length)));
             Assert.Throws<InvalidDataException>(
@@ -254,10 +209,10 @@ public class Lz4ZeroOffsetTests
     }
 
     [Fact]
-    public void SeededPool_WouldLeakThroughUnguardedK4os()
+    public void SeededPool_K4osRefusesZeroOffset()
     {
-        // The hazard the guard closes, shown against whichever K4os this target loads: 1.3.8 decodes the
-        // block at full length with marker bytes in it; 1.3.9 refuses it.
+        // The hazard, against whichever K4os build this target loads: 1.3.8 decoded the block at full
+        // length with marker bytes in it; 1.3.9 and later refuse it.
         var pool = ArrayPool<byte>.Create();
         byte[] seeded = pool.Rent(64);
         seeded.AsSpan().Fill(Marker);
@@ -265,17 +220,7 @@ public class Lz4ZeroOffsetTests
         byte[] destination = pool.Rent(64);
 
         int decoded = LZ4Codec.Decode(ZeroOffsetBlock, destination.AsSpan(0, ZeroOffsetBlockLength));
-        if (Lz4BlockValidator.IsEnabled)
-        {
-            Assert.Equal(ZeroOffsetBlockLength, decoded);
-            Assert.Equal(
-                [.. Literals, .. Enumerable.Repeat(Marker, 15), (byte)'v', (byte)'w', (byte)'x', (byte)'y', (byte)'z'],
-                destination.AsSpan(0, decoded).ToArray());
-        }
-        else
-        {
-            Assert.True(decoded < 0);
-        }
+        Assert.True(decoded < 0);
     }
 
     // --- edge cases decode exactly as K4os decodes them -------------------------------------------------
@@ -283,7 +228,7 @@ public class Lz4ZeroOffsetTests
     public static TheoryData<string, byte[], int> EdgeBlocks() => new()
     {
         // (name, block, expected length; -1 = refused)
-        { "empty block", [0x00], -1 }, // K4os 1.3.8 and 1.3.9 both refuse it
+        { "empty block", [0x00], -1 }, // every K4os release refuses it
         { "literal-only block", [0x50, 1, 2, 3, 4, 5], 5 },
         { "literal-only block, extended length", [0xF0, 0x00, .. Bytes(15, 0x20)], 15 },
         { "ends at a sequence boundary", [0x40, 1, 2, 3, 4, 0x04, 0x00, 0x50, 1, 2, 3, 4, 5], 13 },
@@ -327,12 +272,6 @@ public class Lz4ZeroOffsetTests
     }
 
     // --- helpers ----------------------------------------------------------------------------------------
-
-    private static void AssertOurMessageWhereEnabled(InvalidDataException ex)
-    {
-        if (Lz4BlockValidator.IsEnabled)
-            Assert.Equal(Lz4BlockValidator.ZeroOffsetMessage, ex.Message);
-    }
 
     private static byte[] HadoopFramed(byte[] block, int decompressedLength)
     {
