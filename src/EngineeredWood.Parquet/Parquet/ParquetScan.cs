@@ -45,4 +45,12 @@ public sealed record ParquetScan
 
     /// <summary>Rows never to return, by file position; removed before any predicate sees them.</summary>
     public IExcludedRows? ExcludedRows { get; init; }
+
+    /// <summary>
+    /// Whether a batch whose rows are not contiguous in the file lists every row's position
+    /// (<see cref="RowPositions.Explicit"/>). True by default. False when the caller does not use the positions: the
+    /// list, one <c>long</c> per returned row, is then not built, and such a batch's positions are
+    /// <see cref="RowPositions.Omitted"/>, with only <see cref="RowPositions.FirstRow"/> known.
+    /// </summary>
+    public bool ExplicitPositions { get; init; } = true;
 }

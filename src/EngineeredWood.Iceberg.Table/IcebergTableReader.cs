@@ -251,7 +251,13 @@ public sealed class IcebergTableReader
 
         // Deleted rows are dropped as the file is decoded; row groups and runs of rows deleted whole are not read. The
         // equality deletes, pushed down, are asked about the rows left, inside each row group's read.
-        var scan = new ParquetScan { Selection = columns, ExcludedRows = deleted, RowFilter = rowFilter };
+        // The positions of rows left with gaps between them are listed only for a metadata column that needs them: the
+        // list costs a long per row, built for every batch (#1187).
+        var scan = new ParquetScan
+        {
+            Selection = columns, ExcludedRows = deleted, RowFilter = rowFilter,
+            ExplicitPositions = metadataColumns is { NeedsPositions: true },
+        };
         await foreach (var selected in reader.ReadSelectedAsync(scan, cancellationToken).ConfigureAwait(false))
         {
             RecordBatch? kept;
@@ -288,7 +294,7 @@ public sealed class IcebergTableReader
     /// <summary>The positions of the <paramref name="live"/> rows of <paramref name="rowCount"/> from <paramref name="firstRow"/> on that are not deleted.</summary>
     private static Int64Array LivePositions(RoaringPositionBitmap deleted, long firstRow, int rowCount, int live)
     {
-        var builder = new Int64Array.Builder().Reserve(live);
+        var builder = new Int64ArrayWriter(live);
         for (long position = firstRow; position < firstRow + rowCount; position++)
         {
             if (!deleted.Contains(position))

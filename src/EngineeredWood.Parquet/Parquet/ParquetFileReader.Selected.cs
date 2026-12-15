@@ -122,7 +122,8 @@ public sealed partial class ParquetFileReader
             scan.RowFilter, scan.ExcludedRows, dropped,
             new HashSet<string>(schema.Root.Children.Select(c => c.Name), StringComparer.Ordinal),
             WholeBatchLiveShare,
-            FusesAnswers);
+            FusesAnswers,
+            scan.ExplicitPositions);
         var twoPass = TwoPassColumnsFor(schema, readColumns, dropped, scan.RowFilter, _options);
         RowSkipPredicate? skipRows = scan.ExcludedRows is { } excluded ? excluded.ExcludesAll : null;
         return new SelectedPlanReader(this, metadata, schema, scan, readColumns, selector, twoPass, skipRows);
@@ -154,7 +155,8 @@ public sealed partial class ParquetFileReader
             filter, scan.ExcludedRows, dropped,
             new HashSet<string>(schema.Root.Children.Select(c => c.Name), StringComparer.Ordinal),
             WholeBatchLiveShare,
-            FusesAnswers);
+            FusesAnswers,
+            scan.ExplicitPositions);
         return new GroupRead(readColumns, selector, TwoPassColumnsFor(schema, readColumns, dropped, filter, _options));
     }
 

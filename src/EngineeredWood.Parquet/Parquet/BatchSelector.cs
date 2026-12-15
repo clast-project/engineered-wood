@@ -19,10 +19,12 @@ namespace EngineeredWood.Parquet;
 /// <param name="wholeBatchLiveShare">See <see cref="DefaultWholeBatchLiveShare"/>.</param>
 /// <param name="fusesAnswers">Whether adjacent value-wise predicates over one column are answered from its dictionary
 /// together (#502 phase 5b); see <see cref="AnswerPlan"/>.</param>
+/// <param name="explicitPositions">Whether a batch whose rows are not contiguous lists their positions
+/// (<see cref="ParquetScan.ExplicitPositions"/>).</param>
 internal sealed class BatchSelector(
     RowFilter? filter, IExcludedRows? excluded, IReadOnlyCollection<string> dropped,
     IReadOnlyCollection<string>? fileColumns = null, double wholeBatchLiveShare = BatchSelector.DefaultWholeBatchLiveShare,
-    bool fusesAnswers = true)
+    bool fusesAnswers = true, bool explicitPositions = true)
 {
     /// <summary>
     /// The predicates the reader may answer from a column chunk's dictionary (#502 phases 4b, 4d and 5b), by the column
@@ -155,7 +157,7 @@ internal sealed class BatchSelector(
             var output = Gather(batch, keptIndices, name => !_dropped.Contains(name));
             owned = false;
             ReleaseAfterGather(batch, output);
-            return new SelectedRecordBatch(output, PositionsOf(positioned.FirstRow, keptIndices));
+            return new SelectedRecordBatch(output, Positions(positioned.FirstRow, keptIndices));
         }
         finally
         {
@@ -250,18 +252,28 @@ internal sealed class BatchSelector(
         }
     }
 
-    /// <summary>The positions of the rows at <paramref name="keptIndices"/> (ascending) of a batch whose first row
-    /// is at <paramref name="firstRow"/>: no explicit list when they are contiguous.</summary>
+    /// <summary>
+    /// The positions of the rows at <paramref name="keptIndices"/> (ascending, at least one) of a batch whose first
+    /// row is at <paramref name="firstRow"/>, as this read returns them: no list when they are contiguous, and none
+    /// either when the scan asked for none (<see cref="RowPositions.Omitted"/>).
+    /// </summary>
+    internal RowPositions Positions(long firstRow, ReadOnlySpan<int> keptIndices) =>
+        explicitPositions ? PositionsOf(firstRow, keptIndices) : RowPositions.Without(firstRow, keptIndices);
+
+    /// <summary>The positions of the rows at <paramref name="keptIndices"/> (ascending, at least one) of a batch whose
+    /// first row is at <paramref name="firstRow"/>: no explicit list when they are contiguous.</summary>
     internal static RowPositions PositionsOf(long firstRow, ReadOnlySpan<int> keptIndices)
     {
         int kept = keptIndices.Length;
         if (keptIndices[kept - 1] - keptIndices[0] + 1 == kept)
             return new RowPositions(firstRow + keptIndices[0], null);
 
-        var builder = new Int64Array.Builder().Reserve(kept);
+        // Not Int64Array.Builder: its appends cost 0.75 ms for a batch of 130k rows, a seventh of a whole
+        // one-row-group file's read (#1187).
+        var positions = new Int64ArrayWriter(kept);
         foreach (int i in keptIndices)
-            builder.Append(firstRow + i);
-        return new RowPositions(firstRow + keptIndices[0], builder.Build());
+            positions.Append(firstRow + i);
+        return new RowPositions(firstRow + keptIndices[0], positions.Build());
     }
 
     // Evaluates one predicate over the live rows and folds its answers into the two selections.

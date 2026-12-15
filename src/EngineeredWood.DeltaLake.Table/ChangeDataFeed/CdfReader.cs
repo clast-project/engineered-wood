@@ -928,7 +928,7 @@ internal static class CdfReader
     {
         if (src is null)
             return null;
-        var b = new Int64Array.Builder().Reserve(indices.Count);
+        var b = new Int64ArrayWriter(indices.Count);
         foreach (int i in indices)
         {
             if (i < src.Length && !src.IsNull(i))
@@ -963,8 +963,8 @@ internal static class CdfReader
         string emittedRowIdName,
         string emittedRowVersionName)
     {
-        var idb = new Int64Array.Builder().Reserve(batch.Length);
-        var vrb = new Int64Array.Builder().Reserve(batch.Length);
+        var idb = new Int64ArrayWriter(batch.Length);
+        var vrb = new Int64ArrayWriter(batch.Length);
 
         for (int i = 0; i < batch.Length; i++)
         {
