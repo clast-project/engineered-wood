@@ -41,6 +41,7 @@
     <Project Path="test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.csproj" />
     <Project Path="test/EngineeredWood.DeltaLake.Benchmarks/EngineeredWood.DeltaLake.Benchmarks.csproj" />
     <Project Path="test/EngineeredWood.Iceberg.Tests/EngineeredWood.Iceberg.Tests.csproj" />
+    <Project Path="test/EngineeredWood.Iceberg.Benchmarks/EngineeredWood.Iceberg.Benchmarks.csproj" />
     <Project Path="test/EngineeredWood.Expressions.Tests/EngineeredWood.Expressions.Tests.csproj" />
     <Project Path="test/EngineeredWood.Expressions.Arrow.Tests/EngineeredWood.Expressions.Arrow.Tests.csproj" />
   </Folder>
