@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Apache.Arrow;
+using EngineeredWood.Arrow;
 using EngineeredWood.Encodings;
 using EngineeredWood.Iceberg.Data.Writing;
 using EngineeredWood.Iceberg.Expressions;
@@ -230,15 +231,13 @@ public sealed class IcebergPositionDeleteWriter
 
         async ValueTask FlushAsync()
         {
-            var paths = new StringArray.Builder();
-            var pos = new Int64Array.Builder();
+            // One path for every row, and the positions written straight into their buffer (#1187).
+            var paths = ArrowCompute.Repeat(Apache.Arrow.Types.StringType.Default, System.Text.Encoding.UTF8.GetBytes(dataPath), batchPositions.Count);
+            var pos = new Int64ArrayWriter(batchPositions.Count);
             foreach (long position in batchPositions)
-            {
-                paths.Append(dataPath);
                 pos.Append(position);
-            }
 
-            using var batch = new RecordBatch(ArrowSchema, [paths.Build(), pos.Build()], batchPositions.Count);
+            using var batch = new RecordBatch(ArrowSchema, [paths, pos.Build()], batchPositions.Count);
             await writer.WriteAsync(batch, (offset, count) => bounds.Add(batch, offset, count), cancellationToken)
                 .ConfigureAwait(false);
             batchPositions.Clear();

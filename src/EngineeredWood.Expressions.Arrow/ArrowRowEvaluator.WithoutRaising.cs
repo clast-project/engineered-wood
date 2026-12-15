@@ -179,15 +179,27 @@ public sealed partial class ArrowRowEvaluator
 
     private static BooleanArray ToArray((byte[] Values, byte[] Known) answer, int rows)
     {
-        var builder = new BooleanArray.Builder().Reserve(rows);
+        // The bitmaps are written directly, as ToBooleanArray writes them: a builder append per row costs about 4 ns,
+        // several times this (#1187).
+        int bytes = (rows + 7) / 8;
+        var valueBits = new byte[bytes];
+        var validityBits = new byte[bytes];
+        int nullCount = 0;
         for (int i = 0; i < rows; i++)
         {
+            byte bit = (byte)(1 << (i & 7));
             if (answer.Known[i] == 0)
-                builder.AppendNull();
-            else
-                builder.Append(answer.Values[i] == 1);
+            {
+                nullCount++;
+                continue;
+            }
+
+            validityBits[i >> 3] |= bit;
+            if (answer.Values[i] == 1)
+                valueBits[i >> 3] |= bit;
         }
 
-        return builder.Build();
+        return new BooleanArray(
+            new ArrowBuffer(valueBits), nullCount == 0 ? ArrowBuffer.Empty : new ArrowBuffer(validityBits), rows, nullCount, 0);
     }
 }

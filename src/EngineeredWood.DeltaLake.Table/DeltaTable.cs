@@ -5524,7 +5524,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     for (int start = firstNew; start < newDeletedIndices.Count; start += chunk)
                     {
                         int rows = Math.Min(chunk, newDeletedIndices.Count - start);
-                        var positions = new Int64Array.Builder().Reserve(rows);
+                        var positions = new Int64ArrayWriter(rows);
                         for (int i = 0; i < rows; i++)
                             positions.Append(newDeletedIndices[start + i]);
                         var where = new RowPositions(newDeletedIndices[start], positions.Build());
@@ -5612,8 +5612,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 unhanded.Add(raw);
                 if (!rowTrackingEnabled)
                     return;
-                var ids = new Int64Array.Builder().Reserve(batch.Length);
-                var versions = new Int64Array.Builder().Reserve(batch.Length);
+                var ids = new Int64ArrayWriter(batch.Length);
+                var versions = new Int64ArrayWriter(batch.Length);
                 for (int i = 0; i < batch.Length; i++)
                 {
                     long? mid = rawMatIds is not null && !rawMatIds.IsNull(i) ? rawMatIds.GetValue(i) : null;
@@ -6419,12 +6419,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     // first, first + 1, ..., first + n - 1: the stable ids of n rows written in order from first.
     internal static Int64Array SequentialInt64(long first, int n)
     {
-        var values = new long[n];
+        var values = new Int64ArrayWriter(n);
         for (int i = 0; i < n; i++)
-            values[i] = first + i;
-        return new Int64Array(
-            new ArrowBuffer(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values.AsSpan()).ToArray()),
-            ArrowBuffer.Empty, n, nullCount: 0, offset: 0);
+            values.Append(first + i);
+        return values.Build();
     }
 
     private static Int64Array ConstInt64(long value, int n) =>
@@ -7165,7 +7163,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await foreach (var unit in PlanScanUnitsAsync(
-                           snapshot, options, includedFiles, lookahead: 1, cancellationToken, limit: limit)
+                           snapshot, options, includedFiles, lookahead: 1, cancellationToken, limit: limit,
+                           explicitPositions: scan.NeedsPositions)
                            .ConfigureAwait(false))
         {
             try
@@ -7193,7 +7192,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         LastScanBudget = budget;
         var growth = new ParquetFileReader.DecodedGrowth();
         await foreach (var batch in OrderedScan.RunAsync(
-                           PlanScanUnitsAsync(snapshot, options, includedFiles, lookahead: window, cancellationToken, limit: limit),
+                           PlanScanUnitsAsync(
+                               snapshot, options, includedFiles, lookahead: window, cancellationToken, limit: limit,
+                               explicitPositions: scan.NeedsPositions),
                            (unit, reservation, ct) => limit is null
                                ? ReadScanUnitAsync(unit, scan, included[unit.File].Ordinal, reservation, growth, ct)
                                : LimitedUnit(
@@ -7270,7 +7271,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         int lookahead,
         [EnumeratorCancellation] CancellationToken cancellationToken,
         Func<int, RowSkipPredicate?>? skipRows = null,
-        ScanLimit? limit = null)
+        ScanLimit? limit = null,
+        bool explicitPositions = true)
     {
         var opening = new Queue<Task<OpenedFile>>();
         int next = 0;
@@ -7297,7 +7299,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     // never pass one.
                     int file = next++;
                     opening.Enqueue(OpenScanFileAsync(
-                        snapshot, options, files[file], skipRows, file, planAhead: file > f, openingCts.Token));
+                        snapshot, options, files[file], skipRows, file, planAhead: file > f, explicitPositions,
+                        openingCts.Token));
                 }
 
                 var opened = await opening.Dequeue().ConfigureAwait(false);
@@ -7423,11 +7426,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         Func<int, RowSkipPredicate?>? skipRows,
         int file,
         bool planAhead,
+        bool explicitPositions,
         CancellationToken cancellationToken)
     {
         var read = await OpenDataFileAsync(
                 addFile, options.Columns, snapshot, options.Filter, cancellationToken,
-                conditions: RowConditions(options, snapshot))
+                conditions: RowConditions(options, snapshot), explicitPositions: explicitPositions)
             .ConfigureAwait(false);
         if (!planAhead || read.Reader is null || read.NoRowsMatch)
             return new OpenedFile(read, plannedAhead: false);
@@ -7578,7 +7582,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         IReadOnlyList<Field> MetadataFields,
         bool WantAddress,
         bool WantLocator,
-        bool WantTracking);
+        bool WantTracking)
+    {
+        /// <summary>Whether a column the scan returns is derived from its rows' file positions: the row address
+        /// and locator, and a row id with no materialized value (base row id + position).</summary>
+        public bool NeedsPositions => WantAddress || WantLocator || WantTracking;
+    }
 
     /// <summary>
     /// A scanned batch with the metadata columns the scan asked for appended, built from the
@@ -7596,7 +7605,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
         if (scan.WantAddress)
         {
-            var b = new Int64Array.Builder().Reserve(batch.Length);
+            var b = new Int64ArrayWriter(batch.Length);
             for (int i = 0; i < batch.Length; i++)
                 b.Append(TransientRowAddress.Pack(ordinal, AbsoluteAt(absPos, i)));
             columns.Add(b.Build());
@@ -7604,7 +7613,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         if (scan.WantLocator)
         {
             columns.Add(ArrowCompute.Repeat(Apache.Arrow.Types.StringType.Default, pathBytes!, batch.Length));
-            var b = new Int64Array.Builder().Reserve(batch.Length);
+            var b = new Int64ArrayWriter(batch.Length);
             for (int i = 0; i < batch.Length; i++)
                 b.Append(AbsoluteAt(absPos, i));
             columns.Add(b.Build());
@@ -7752,13 +7761,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>An all-null Int64 array of <paramref name="length"/> rows — the row-tracking value for a batch
     /// whose file carries no derivable identity at all (no materialized column and no
     /// <c>add.baseRowId</c>).</summary>
-    private static Int64Array AllNullInt64(int length)
-    {
-        var b = new Int64Array.Builder().Reserve(length);
-        for (int i = 0; i < length; i++)
-            b.AppendNull();
-        return b.Build();
-    }
+    private static Int64Array AllNullInt64(int length) => Int64ArrayWriter.AllNull(length);
 
     /// <summary>
     /// Writes RecordBatch data as a new commit.
@@ -9406,7 +9409,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             var splitInput = batch;
             if (materializedRowIds is not null)
             {
-                var rideAlong = new Int64Array.Builder();
+                var rideAlong = new Int64ArrayWriter(batch.Length);
                 for (int i = 0; i < batch.Length; i++)
                 {
                     long? id = materializedRowIds[rowIdOffset + i];
@@ -11330,7 +11333,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     private static Int64Array MoveInsertRowIds(
         Int64Array ids, StringArray changeTypes, (long OldBase, long Rows, long NewBase)[] sortedMoves)
     {
-        var builder = new Int64Array.Builder().Reserve(ids.Length);
+        var builder = new Int64ArrayWriter(ids.Length);
         for (int i = 0; i < ids.Length; i++)
         {
             if (ids.GetValue(i) is not { } id)
@@ -12187,7 +12190,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             for (int bi = 0; bi < userBatches.Count; bi++)
             {
                 var absPos = bi < absOut.Count ? absOut[bi] : null;
-                var pb = new Int64Array.Builder().Reserve(userBatches[bi].Length);
+                var pb = new Int64ArrayWriter(userBatches[bi].Length);
                 for (int i = 0; i < userBatches[bi].Length; i++)
                 {
                     long abs = absPos is not null && i < absPos.Length && !absPos.IsNull(i)
@@ -12244,8 +12247,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 var absPos = bi < absOut.Count ? absOut[bi] : null;
                 var batchIds = srcIds is not null && bi < srcIds.Count ? srcIds[bi] : null;
                 var batchVers = srcVers is not null && bi < srcVers.Count ? srcVers[bi] : null;
-                Int64Array.Builder? idb = materializeIds ? new Int64Array.Builder().Reserve(src.Length) : null;
-                Int64Array.Builder? vdb = materializeIds ? new Int64Array.Builder().Reserve(src.Length) : null;
+                Int64ArrayWriter? idb = materializeIds ? new Int64ArrayWriter(src.Length) : null;
+                Int64ArrayWriter? vdb = materializeIds ? new Int64ArrayWriter(src.Length) : null;
                 var matchedRows = new List<int>();
                 for (int i = 0; i < src.Length; i++)
                 {
@@ -12582,7 +12585,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 var columns = new List<IArrowArray>(metadataFields.Count);
                 if (wantAddress)
                 {
-                    var b = new Int64Array.Builder().Reserve(rows.Count);
+                    var b = new Int64ArrayWriter(rows.Count);
                     foreach (int i in rows)
                         b.Append(TransientRowAddress.Pack(fileOrdinal, AbsoluteAt(absPos, i)));
                     columns.Add(b.Build());
@@ -12591,7 +12594,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 {
                     columns.Add(ArrowCompute.Repeat(
                         Apache.Arrow.Types.StringType.Default, pathBytes!, rows.Count));
-                    var b = new Int64Array.Builder().Reserve(rows.Count);
+                    var b = new Int64ArrayWriter(rows.Count);
                     foreach (int i in rows)
                         b.Append(AbsoluteAt(absPos, i));
                     columns.Add(b.Build());
@@ -12600,8 +12603,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 {
                     var matI = fb.RowIds;
                     var matV = fb.Versions;
-                    var ib = new Int64Array.Builder().Reserve(rows.Count);
-                    var vb = new Int64Array.Builder().Reserve(rows.Count);
+                    var ib = new Int64ArrayWriter(rows.Count);
+                    var vb = new Int64ArrayWriter(rows.Count);
                     foreach (int i in rows)
                     {
                         if (matI is not null && i < matI.Length && !matI.IsNull(i))
@@ -13814,13 +13817,17 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <param name="conditions">The row conditions the read applies to rows exactly, in order (#502: the
     /// <see cref="DeltaReadOptions.FilterRows"/> filter, then <see cref="DeltaReadOptions.RowMasks"/>); null for
     /// none.</param>
+    /// <param name="explicitPositions">Whether the read's batches must list their rows' positions where the row
+    /// conditions or the deletion vector leave gaps (<see cref="ParquetScan.ExplicitPositions"/>): false for a scan that
+    /// returns no position-derived column, which then never builds the list (#1187).</param>
     private async ValueTask<DataFileRead> OpenDataFileAsync(
         AddFile addFile,
         IReadOnlyList<string>? columns,
         Snapshot.Snapshot snapshot,
         Expressions.Predicate? rowGroupFilter,
         CancellationToken cancellationToken,
-        IReadOnlyList<RowCondition>? conditions = null)
+        IReadOnlyList<RowCondition>? conditions = null,
+        bool explicitPositions = true)
     {
         // An empty map still goes through the partition step: a missing key is a NULL value, and in a
         // non-nullable column one the read refuses. This engine's own NULL partition is such a map.
@@ -14099,6 +14106,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                 Columns = fileColumns,
                                 RowFilter = Observed(new RowFilter(predicates)),
                                 ExcludedRows = deletedRows is { IsEmpty: false } ? deletedRows : null,
+                                ExplicitPositions = explicitPositions,
                             },
                             cancellationToken)
                         .ConfigureAwait(false);
@@ -14495,13 +14503,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     internal bool? TwoPassReads { get; set; }
 
     /// <summary>One answer for every row of a batch.</summary>
-    private static BooleanArray Repeat(bool answer, int length)
-    {
-        var mask = new BooleanArray.Builder().Reserve(length);
-        for (int i = 0; i < length; i++)
-            mask.Append(answer);
-        return mask.Build();
-    }
+    private static BooleanArray Repeat(bool answer, int length) => BooleanArrayWriter.Repeat(answer, length);
 
     /// <summary>
     /// A finished condition's answer, with NULL as FALSE. The Parquet <see cref="RowFilter"/> keeps a row its
@@ -14513,7 +14515,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     {
         if (answer.NullCount == 0)
             return answer;
-        var keep = new BooleanArray.Builder().Reserve(answer.Length);
+        var keep = new BooleanArrayWriter(answer.Length);
         for (int i = 0; i < answer.Length; i++)
             keep.Append(answer.GetValue(i) == true);
         var result = keep.Build();
@@ -14726,8 +14728,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             Int64Array? positions = null, rowIds = null, versions = null;
             if (wantTracking)
             {
-                var idb = new Int64Array.Builder().Reserve(rows);
-                var vrb = new Int64Array.Builder().Reserve(rows);
+                var idb = new Int64ArrayWriter(rows);
+                var vrb = new Int64ArrayWriter(rows);
                 for (int i = 0; i < rows; i++)
                 {
                     long? mid = rawMatIds is not null && !rawMatIds.IsNull(i) ? rawMatIds.GetValue(i) : null;
@@ -14751,10 +14753,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 }
                 else
                 {
-                    var pb = new Int64Array.Builder().Reserve(rows);
-                    for (int i = 0; i < rows; i++)
-                        pb.Append(where.FirstRow + i);
-                    positions = pb.Build();
+                    positions = SequentialInt64(where.FirstRow, rows);
                 }
             }
             else
@@ -14986,8 +14985,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // rewrite path preserves ids.
                 if (wantTracking)
                 {
-                    var idb = new Int64Array.Builder().Reserve(survivors);
-                    var vrb = new Int64Array.Builder().Reserve(survivors);
+                    var idb = new Int64ArrayWriter(survivors);
+                    var vrb = new Int64ArrayWriter(survivors);
                     for (int n = 0; n < survivors; n++)
                     {
                         int i = deletedRows is null ? n : kept[n];
@@ -15004,7 +15003,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 }
                 if (wantPositions)
                 {
-                    var pb = new Int64Array.Builder().Reserve(survivors);
+                    var pb = new Int64ArrayWriter(survivors);
                     for (int n = 0; n < survivors; n++)
                         pb.Append(thisBatchStart + (deletedRows is null ? n : kept[n])); // absolute in-file position (DV-inclusive), for the remap
                     positions = pb.Build();

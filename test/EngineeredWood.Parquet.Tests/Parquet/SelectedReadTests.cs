@@ -484,6 +484,66 @@ public class SelectedReadTests : IDisposable
     }
 
     /// <summary>
+    /// <see cref="ParquetScan.ExplicitPositions"/> off (#1187): the same rows come back, a batch whose rows are
+    /// contiguous still knows their positions, and one with gaps lists none (<see cref="RowPositions.Omitted"/>) and
+    /// refuses to answer one, in one pass and in two, serially and in parallel.
+    /// </summary>
+    [Theory]
+    [InlineData("k 1%", false, 1)]
+    [InlineData("k 1%", true, 1)]
+    [InlineData("k 1%", true, 4)]
+    [InlineData("k 90%", false, 4)]
+    [InlineData("k 90%", true, 1)]
+    [InlineData("id 10% (two conjuncts)", false, 1)]
+    [InlineData("id 10% (two conjuncts)", true, 4)]
+    public async Task WithoutExplicitPositionsTheRowsAreTheSameAndGapsAreOmitted(string filterName, bool twoPass, int concurrency)
+    {
+        string path = await WriteFileAsync();
+        var options = new ParquetReadOptions { MaxConcurrentRowGroups = concurrency, BatchSize = concurrency > 1 ? 3_000 : null };
+        var scan = new ParquetScan { Columns = ["id", "note"], RowFilter = ToRowFilter(Filters[filterName]) };
+
+        var expected = await ReadAsync(path, options, scan, twoPass);
+
+        await using var file = new LocalRandomAccessFile(path);
+        using var reader = new ParquetFileReader(file, ownsFile: false, options) { TwoPassReads = twoPass };
+        var actual = new List<string>();
+        int omitted = 0;
+        await foreach (var selected in reader.ReadSelectedAsync(scan with { ExplicitPositions = false }))
+        {
+            using (selected)
+            {
+                var positions = selected.Positions;
+                Assert.Null(positions.Explicit);
+                var ids = (Int64Array)selected.Batch.Column(0); // id is the row's position
+                Assert.Equal(ids.GetValue(0)!.Value, positions.FirstRow);
+                if (positions.Omitted)
+                {
+                    omitted++;
+                    Assert.False(positions.IsContiguous);
+                    Assert.NotEqual(ids.GetValue(ids.Length - 1)!.Value - ids.GetValue(0)!.Value + 1, ids.Length);
+                    Assert.Throws<InvalidOperationException>(() => positions[0]);
+                }
+                else
+                {
+                    Assert.True(positions.IsContiguous);
+                    for (int i = 0; i < ids.Length; i++)
+                        Assert.Equal(ids.GetValue(i)!.Value, positions[i]);
+                }
+
+                for (int i = 0; i < selected.Batch.Length; i++)
+                    actual.Add($"{ids.GetValue(i)}:{ArrowValues.RenderRow(selected.Batch, i)}");
+            }
+        }
+
+        Assert.Equal(expected, actual);
+        // The scattered filters leave gaps in every batch; the range keeps its rows contiguous.
+        if (filterName.StartsWith("k", StringComparison.Ordinal))
+            Assert.True(omitted > 0);
+        else
+            Assert.Equal(0, omitted);
+    }
+
+    /// <summary>
     /// A positions-only read (no columns), as a DELETE needs: the batches have no columns, but their lengths and
     /// positions are exactly the selected rows.
     /// </summary>

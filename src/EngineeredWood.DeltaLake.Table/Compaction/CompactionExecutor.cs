@@ -453,8 +453,8 @@ internal static class CompactionExecutor
                 Int64Array? survivorIds = null, survivorVers = null;
                 if (materialize)
                 {
-                    var idb = new Int64Array.Builder().Reserve(survivors);
-                    var vrb = new Int64Array.Builder().Reserve(survivors);
+                    var idb = new Int64ArrayWriter(survivors);
+                    var vrb = new Int64ArrayWriter(survivors);
                     for (int n = 0; n < survivors; n++)
                     {
                         int i = deletedRows is null ? n : kept[n];

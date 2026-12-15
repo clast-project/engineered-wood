@@ -456,8 +456,8 @@ public sealed partial class ParquetFileReader
                     // Settled at the selected rows' size; the raw batch exists until then.
                     reservation?.Cover(size);
                     var selected = keepRows is null
-                        ? SecondPass(batch, start, selection, first, plan.GroupStart, columns, moved)
-                        : SecondPass(batch, start: 0, selection, first, plan.GroupStart, columns, moved, groupRows);
+                        ? SecondPass(batch, start, selection, first, plan.GroupStart, columns, moved, selector)
+                        : SecondPass(batch, start: 0, selection, first, plan.GroupStart, columns, moved, selector, groupRows);
                     if (selected is { } result)
                         yield return result;
                 }
@@ -582,7 +582,7 @@ public sealed partial class ParquetFileReader
     /// and the batch holds every row of its range.</param>
     private static SelectedRecordBatch? SecondPass(
         RecordBatch batch, int start, ulong[] selection, RecordBatch? first, long groupStart,
-        TwoPassColumns columns, bool[] moved, int? compactedFrom = null)
+        TwoPassColumns columns, bool[] moved, BatchSelector selector, int? compactedFrom = null)
     {
         int rows = compactedFrom ?? batch.Length;
         int[] indices = ArrayPool<int>.Shared.Rent(Math.Max(1, rows));
@@ -652,7 +652,7 @@ public sealed partial class ParquetFileReader
             }
 
             var joined = new RecordBatch(new Apache.Arrow.Schema(fields, output.Schema.Metadata), arrays, kept);
-            var result = new SelectedRecordBatch(joined, BatchSelector.PositionsOf(groupStart + start, local));
+            var result = new SelectedRecordBatch(joined, selector.Positions(groupStart + start, local));
             done = true;
             return result;
         }
