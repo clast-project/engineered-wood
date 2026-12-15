@@ -46,6 +46,9 @@ internal sealed class EqualityDeletes
     public IReadOnlyList<NestedField> GroupFields(int group) =>
         _groups[group].FieldIds.Select(id => Fields.First(f => f.Id == id)).ToList();
 
+    /// <summary>Group <paramref name="group"/>'s set of delete rows, for tests to see which are shared.</summary>
+    internal object GroupRows(int group) => _groups[group].Rows;
+
     /// <summary>
     /// For each of the <paramref name="length"/> rows of <paramref name="columns"/>, the values of group
     /// <paramref name="group"/>'s fields in <see cref="GroupFields"/>' order: true when no delete row of the group
@@ -79,6 +82,11 @@ internal sealed class EqualityDeletes
     /// <see cref="NotSupportedException"/> for a field nested in a struct.
     /// </param>
     /// <param name="resolver">Resolves the delete files' locations.</param>
+    /// <param name="cache">
+    /// Where the rows of delete files already read are kept, to be shared with other data files' reads; null to read
+    /// every file. A group's rows read from one file are that file's entry; from several, an entry of their own made from
+    /// theirs, so a probe looks in one set either way.
+    /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <exception cref="NotSupportedException">A delete file is not Parquet or lacks field ids, or a field is not supported.</exception>
     /// <exception cref="UnsupportedTableFeatureException">A delete file is encrypted.</exception>
@@ -88,12 +96,15 @@ internal sealed class EqualityDeletes
         string dataFile,
         Func<int, NestedField?> findField,
         StorageResolver resolver,
+        EqualityDeleteCache? cache,
         CancellationToken cancellationToken)
     {
         var fields = new Dictionary<int, NestedField>();
-        var groups = new Dictionary<string, (int[] FieldIds, HashSet<Key> Rows)>();
+        var groups = new Dictionary<string, (int[] FieldIds, NestedField[] Fields, List<DataFile> Files)>();
         foreach (var deleteFile in deleteFiles)
         {
+            // Checked for every data file, before any cache is consulted: an entry kept for a file's location must not
+            // stand in for an entry that would be refused.
             string what = $"Equality-delete file {deleteFile.FilePath} (for {dataFile})";
             if (deleteFile.EqualityIds is not { Count: > 0 } equalityIds)
                 throw new InvalidDataException($"{what} has no equality_ids.");
@@ -105,18 +116,86 @@ internal sealed class EqualityDeletes
                     fields[ids[i]] = field = Field(ids[i], findField, what);
                 groupFields[i] = field;
             }
+            if (deleteFile.KeyMetadata is not null)
+                throw new UnsupportedTableFeatureException(
+                    $"{what} is encrypted (it has key metadata); table encryption is not supported.");
+            if (deleteFile.FileFormat != FileFormat.Parquet)
+                throw new NotSupportedException(
+                    $"{what} is {deleteFile.FileFormat}; only Parquet equality-delete files are read.");
 
             string groupKey = string.Join(",", ids);
             if (!groups.TryGetValue(groupKey, out var group))
-                groups[groupKey] = group = (ids, new HashSet<Key>());
-            await ReadAsync(deleteFile, what, groupFields, resolver, group.Rows, cancellationToken).ConfigureAwait(false);
+                groups[groupKey] = group = (ids, groupFields, new List<DataFile>());
+            group.Files.Add(deleteFile);
         }
 
-        var nonEmpty = groups.Values.Where(g => g.Rows.Count > 0).ToList();
+        var nonEmpty = new List<(int[] FieldIds, HashSet<Key> Rows)>();
+        foreach (var group in groups.Values)
+        {
+            var rows = await GroupRowsAsync(group.Fields, group.Files, dataFile, resolver, cache, cancellationToken)
+                .ConfigureAwait(false);
+            if (rows.Count > 0)
+                nonEmpty.Add((group.FieldIds, rows));
+        }
         if (nonEmpty.Count == 0)
             return null;
         var used = new HashSet<int>(nonEmpty.SelectMany(g => g.FieldIds));
         return new EqualityDeletes(fields.Values.Where(f => used.Contains(f.Id)).ToList(), nonEmpty);
+    }
+
+    /// <summary>
+    /// The estimated bytes a set holds per row besides its key's bytes: an entry (hash, next, key: 24 bytes) and a
+    /// bucket (4), over the three-quarters a grown table is full on average.
+    /// </summary>
+    private const int BytesPerRow = 28 * 4 / 3;
+
+    /// <summary>The estimated bytes of a key's own array: an array's 24-byte header and its bytes, rounded up to 8.</summary>
+    private static long KeyBytes(int length) => 24 + ((length + 7) & ~7);
+
+    /// <summary>The rows of one group's delete files, read through <paramref name="cache"/> when there is one.</summary>
+    private static async Task<HashSet<Key>> GroupRowsAsync(
+        NestedField[] fields, List<DataFile> files, string dataFile, StorageResolver resolver, EqualityDeleteCache? cache,
+        CancellationToken cancellationToken)
+    {
+        if (cache is null)
+        {
+            var rows = new HashSet<Key>();
+            foreach (var file in files)
+                await ReadAsync(file, fields, dataFile, resolver, rows, cancellationToken).ConfigureAwait(false);
+            return rows;
+        }
+
+        // Rows are read at the fields' types (and defaults): the same file read for another schema's fields, an int
+        // field promoted to long say, is another entry. The data file does not matter: its rows are promoted to the
+        // fields' types before they are probed.
+        string signature = string.Join(";", fields.Select(f => $"{f.Id}:{f.Type}:{f.InitialDefault?.GetRawText()}"));
+        var locations = files.Select(f => f.FilePath).Distinct(StringComparer.Ordinal).OrderBy(l => l, StringComparer.Ordinal).ToList();
+        if (locations.Count == 1)
+            return await FileRowsAsync(files[0]).ConfigureAwait(false);
+
+        // Several files: their union, kept as an entry of its own, so a probe looks in one set. Its keys are the files'
+        // own, shared, so it costs only its table.
+        return await cache.GetOrLoadAsync(
+            "group\n" + signature + "\n" + string.Join("\n", locations),
+            async ct =>
+            {
+                var union = new HashSet<Key>();
+                foreach (string location in locations)
+                    union.UnionWith(await FileRowsAsync(files.First(f => f.FilePath == location)).ConfigureAwait(false));
+                return (union, (long)union.Count * BytesPerRow);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        Task<HashSet<Key>> FileRowsAsync(DataFile file) =>
+            cache.GetOrLoadAsync(
+                "file\n" + signature + "\n" + file.FilePath,
+                async ct =>
+                {
+                    var rows = new HashSet<Key>();
+                    long keyBytes = await ReadAsync(file, fields, dataFile, resolver, rows, ct).ConfigureAwait(false);
+                    return (rows, (long)rows.Count * BytesPerRow + keyBytes);
+                },
+                cancellationToken);
     }
 
     /// <summary>
@@ -160,17 +239,16 @@ internal sealed class EqualityDeletes
         return field;
     }
 
-    private static async ValueTask ReadAsync(
-        DataFile deleteFile, string what, NestedField[] fields, StorageResolver resolver, HashSet<Key> rows,
+    /// <summary>
+    /// Adds the rows of <paramref name="deleteFile"/>, as <paramref name="fields"/>, to <paramref name="rows"/>, and returns
+    /// the estimated bytes of the keys it added.
+    /// </summary>
+    private static async ValueTask<long> ReadAsync(
+        DataFile deleteFile, NestedField[] fields, string dataFile, StorageResolver resolver, HashSet<Key> rows,
         CancellationToken cancellationToken)
     {
-        if (deleteFile.KeyMetadata is not null)
-            throw new UnsupportedTableFeatureException(
-                $"{what} is encrypted (it has key metadata); table encryption is not supported.");
-        if (deleteFile.FileFormat != FileFormat.Parquet)
-            throw new NotSupportedException(
-                $"{what} is {deleteFile.FileFormat}; only Parquet equality-delete files are read.");
-
+        // The file may be shared by many data files' reads: a message names the one that read it.
+        string what = $"Equality-delete file {deleteFile.FilePath} (read for {dataFile})";
         var resolved = resolver.Resolve(deleteFile.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
         using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
@@ -181,6 +259,7 @@ internal sealed class EqualityDeletes
         var projection = new FileProjection(fields, new Dictionary<int, PartitionValue>(), fileSchema, mapping: null);
 
         var writer = new KeyWriter();
+        long keyBytes = 0;
         void Add(RecordBatch batch)
         {
             using (batch)
@@ -190,7 +269,9 @@ internal sealed class EqualityDeletes
                     writer.Reset();
                     for (int i = 0; i < fields.Length; i++)
                         writer.Append(batch.Column(i), row);
-                    rows.Add(writer.ToKey());
+                    var key = writer.ToKey();
+                    if (rows.Add(key))
+                        keyBytes += KeyBytes(key.Length);
                 }
             }
         }
@@ -201,12 +282,13 @@ internal sealed class EqualityDeletes
             var metadata = await reader.ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
             if (metadata.RowGroups.Any(g => g.NumRows > 0))
                 Add(projection.Project(new RecordBatch(new Apache.Arrow.Schema([], metadata: null), [], 1)));
-            return;
+            return keyBytes;
         }
 
         await foreach (var batch in reader.ReadAllAsync(
                            ColumnSelection.ByNames(projection.ReadColumns), cancellationToken).ConfigureAwait(false))
             Add(projection.Project(batch));
+        return keyBytes;
     }
 
     /// <summary>A row's values of a group's fields, encoded so that equal values (as Java compares them) are equal bytes.</summary>
@@ -228,6 +310,8 @@ internal sealed class EqualityDeletes
                 _hash = hash;
             }
         }
+
+        public int Length => _length;
 
         public bool Equals(Key other) =>
             _hash == other._hash && _bytes.AsSpan(0, _length).SequenceEqual(other._bytes.AsSpan(0, other._length));

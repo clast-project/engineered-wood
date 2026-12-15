@@ -183,7 +183,8 @@ public sealed class IcebergTableReader
         if (equalityDeletes.Count > 0)
         {
             equality = await EqualityDeletes.ReadAsync(
-                    equalityDeletes, task.File.FilePath, id => EqualityField(id, schema), _resolver, cancellationToken)
+                    equalityDeletes, task.File.FilePath, id => EqualityField(id, schema), _resolver, EqualityDeleteCache,
+                    cancellationToken)
                 .ConfigureAwait(false);
         }
         bool pushDown = equality is not null && PushesEqualityDeletes;
@@ -325,6 +326,14 @@ public sealed class IcebergTableReader
     /// to the batches it returns. On by default; off for the A/B benchmark and as the tests' oracle.
     /// </summary>
     internal bool PushesEqualityDeletes { get; set; } = true;
+
+    /// <summary>
+    /// The equality-delete rows this reader has read, kept for the other tasks whose data files share a delete file
+    /// (#1057 part 4): a partition-scoped delete file is read and hashed once per reader, not once per data file. At most
+    /// <see cref="Data.EqualityDeleteCache.DefaultMaxBytes"/> are kept; null reads every task's delete files afresh (the
+    /// benchmark's baseline).
+    /// </summary>
+    internal EqualityDeleteCache? EqualityDeleteCache { get; set; } = new();
 
     /// <summary>
     /// The row filter that keeps the rows of a data file no equality-delete group matches: one predicate per group,

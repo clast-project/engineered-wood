@@ -37,6 +37,37 @@ if (args.Length > 0 && args[0] == "profile-shared")
     return 0;
 }
 
+// set-size <long|string> <delete keys>: the managed memory one loaded delete set holds on to (#1057 part 4: what
+// caching it would retain), measured after a full collection with the set alive.
+if (args.Length > 0 && args[0] == "set-size")
+{
+    var key = Enum.Parse<KeyType>(args[1], ignoreCase: true);
+    int keys = int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture);
+    await EqualityDeleteData.EnsureDeleteFileAsync(key, KeyLayout.Unique, keys);
+    string name = EqualityDeleteData.DeleteFileName(key, KeyLayout.Unique, keys);
+    var files = new List<EngineeredWood.Iceberg.Manifest.DataFile> { EqualityDeleteData.DeleteFileEntry(name, keys) };
+    var resolver = BenchmarkStores.Resolver(Store.Local, [name]);
+    var field = EqualityDeleteData.Schema(key).Fields[0];
+    async Task<object?> Load() =>
+        await EngineeredWood.Iceberg.Data.EqualityDeletes.ReadAsync(files, "data.parquet", id => id == 1 ? field : null, resolver, cache: null, CancellationToken.None);
+    // Each set is held in a list, so the difference between consecutive totals is one set, whatever else the
+    // first load leaves behind (pools, JIT, statics).
+    var held = new List<object?>();
+    var totals = new List<long>();
+    for (int i = 0; i < 3; i++)
+    {
+        held.Add(await Load());
+        totals.Add(GC.GetTotalMemory(forceFullCollection: true));
+    }
+    long one = totals[2] - totals[1];
+    Console.WriteLine($"{key} x {keys:N0}: {one / 1e6:F1} MB retained, {(double)one / keys:F0} B per key (first load: {(totals[1] - totals[0]) / 1e6:F1} MB)");
+    GC.KeepAlive(held);
+    var cache = new EngineeredWood.Iceberg.Data.EqualityDeleteCache();
+    await EngineeredWood.Iceberg.Data.EqualityDeletes.ReadAsync(files, "data.parquet", id => id == 1 ? field : null, resolver, cache, CancellationToken.None);
+    Console.WriteLine($"  the cache's estimate: {cache.Bytes / 1e6:F1} MB");
+    return 0;
+}
+
 // BenchmarkDotNet finds this project from the current directory: run it from this project's directory.
 BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
 return 0;
