@@ -37,6 +37,29 @@ if (args.Length > 0 && args[0] == "profile-shared")
     return 0;
 }
 
+// profile-read <long|string> <unique|groupeddictionary|groupedplain> <delete keys> <push down: true|false> <seconds>:
+// EqualityDeleteReadBenchmarks' read (key returned, local) in a loop, for a profiler to attach to; prints the mean of
+// the last half of the runs. The reader keeps the delete set, so after the first run only the probes and the read remain.
+if (args.Length > 0 && args[0] == "profile-read")
+{
+    var key = (KeyType)Enum.Parse(typeof(KeyType), args[1], ignoreCase: true);
+    var layout = (KeyLayout)Enum.Parse(typeof(KeyLayout), args[2], ignoreCase: true);
+    int keys = int.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture);
+    bool push = bool.Parse(args[4]);
+    var (reader, task, schema) = EqualityDeleteSetup.Prepare(Store.Local, key, layout, keys, keyReturned: true, push);
+    var times = new List<double>();
+    var until = Stopwatch.StartNew();
+    while (until.Elapsed.TotalSeconds < double.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture))
+    {
+        var one = Stopwatch.StartNew();
+        EqualityDeleteData.CountAsync(reader, task, schema).GetAwaiter().GetResult();
+        times.Add(one.Elapsed.TotalMilliseconds);
+    }
+    var tail = times.Skip(times.Count / 2).ToList();
+    Console.WriteLine($"{key}/{layout}/{keys} keys, push down {push}: {tail.Average():F1} ms over {tail.Count} runs");
+    return 0;
+}
+
 // set-size <long|string> <delete keys>: the managed memory one loaded delete set holds on to (#1057 part 4: what
 // caching it would retain), measured after a full collection with the set alive.
 if (args.Length > 0 && args[0] == "set-size")

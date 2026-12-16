@@ -187,7 +187,7 @@ public sealed class IcebergTableReader
         {
             equality = await EqualityDeletes.ReadAsync(
                     equalityDeletes, task.File.FilePath, id => EqualityField(id, schema), _resolver, EqualityDeleteCache,
-                    cancellationToken)
+                    cancellationToken, TypedEqualityDeletes)
                 .ConfigureAwait(false);
         }
         bool pushDown = equality is not null && PushesEqualityDeletes;
@@ -337,6 +337,12 @@ public sealed class IcebergTableReader
     /// benchmark's baseline).
     /// </summary>
     internal EqualityDeleteCache? EqualityDeleteCache { get; set; } = new();
+
+    /// <summary>
+    /// Whether an equality-delete group of one field is held as a typed set, probed off the column's buffers (#1057 part
+    /// 3), rather than as byte keys. On by default; off as the tests' oracle.
+    /// </summary>
+    internal bool TypedEqualityDeletes { get; set; } = true;
 
     /// <summary>
     /// The row filter that keeps the rows of a data file no equality-delete group matches: one predicate per group,

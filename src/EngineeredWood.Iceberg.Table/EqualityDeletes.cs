@@ -1,12 +1,10 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
-using System.Buffers.Binary;
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.IO;
 using EngineeredWood.Parquet;
-using A = Apache.Arrow.Types;
 
 namespace EngineeredWood.Iceberg.Data;
 
@@ -23,14 +21,16 @@ namespace EngineeredWood.Iceberg.Data;
 /// written without ids, which the spec does not; such a file is refused here.</para>
 /// <para>Equality fields must be top-level primitive fields; a field nested in a struct, and geometry, geography,
 /// variant and unknown fields, are refused.</para>
+/// <para>A group's rows are an <see cref="EqualityDeleteSet"/>: typed for a group of one field, probed straight off the
+/// column's buffers (#1057 part 3).</para>
 /// </remarks>
 internal sealed class EqualityDeletes
 {
     private static readonly ParquetReadOptions ReadOptions = new() { DecimalOutput = DecimalOutputKind.Decimal128 };
 
-    private readonly List<(int[] FieldIds, HashSet<Key> Rows)> _groups;
+    private readonly List<(int[] FieldIds, EqualityDeleteSet Rows)> _groups;
 
-    private EqualityDeletes(IReadOnlyList<NestedField> fields, List<(int[] FieldIds, HashSet<Key> Rows)> groups)
+    private EqualityDeletes(IReadOnlyList<NestedField> fields, List<(int[] FieldIds, EqualityDeleteSet Rows)> groups)
     {
         Fields = fields;
         _groups = groups;
@@ -47,7 +47,7 @@ internal sealed class EqualityDeletes
         _groups[group].FieldIds.Select(id => Fields.First(f => f.Id == id)).ToList();
 
     /// <summary>Group <paramref name="group"/>'s set of delete rows, for tests to see which are shared.</summary>
-    internal object GroupRows(int group) => _groups[group].Rows;
+    internal EqualityDeleteSet GroupRows(int group) => _groups[group].Rows;
 
     /// <summary>
     /// For each of the <paramref name="length"/> rows of <paramref name="columns"/>, the values of group
@@ -56,18 +56,8 @@ internal sealed class EqualityDeletes
     /// </summary>
     public BooleanArray Keeps(int group, IReadOnlyList<IArrowArray> columns, int length)
     {
-        var rows = _groups[group].Rows;
-        var bits = new byte[(length + 7) / 8];
-        var probe = new KeyWriter();
-        for (int row = 0; row < length; row++)
-        {
-            probe.Reset();
-            // By index: a foreach over the list would allocate an enumerator for every row.
-            for (int i = 0; i < columns.Count; i++)
-                probe.Append(columns[i], row);
-            if (!rows.Contains(probe.View))
-                BitUtility.SetBit(bits, row);
-        }
+        var bits = AllSet(length);
+        _groups[group].Rows.ClearDeleted(columns, length, bits);
         return new BooleanArray(new ArrowBuffer(bits), ArrowBuffer.Empty, length, 0, 0);
     }
 
@@ -88,6 +78,10 @@ internal sealed class EqualityDeletes
     /// theirs, so a probe looks in one set either way.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="typed">
+    /// Whether a group of one field gets a typed set (#1057 part 3); false keeps every group's rows as byte keys, for the
+    /// tests to compare the two.
+    /// </param>
     /// <exception cref="NotSupportedException">A delete file is not Parquet or lacks field ids, or a field is not supported.</exception>
     /// <exception cref="UnsupportedTableFeatureException">A delete file is encrypted.</exception>
     /// <exception cref="InvalidDataException">A delete file is not a valid equality-delete file.</exception>
@@ -97,7 +91,8 @@ internal sealed class EqualityDeletes
         Func<int, NestedField?> findField,
         StorageResolver resolver,
         EqualityDeleteCache? cache,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool typed = true)
     {
         var fields = new Dictionary<int, NestedField>();
         var groups = new Dictionary<string, (int[] FieldIds, NestedField[] Fields, List<DataFile> Files)>();
@@ -129,10 +124,10 @@ internal sealed class EqualityDeletes
             group.Files.Add(deleteFile);
         }
 
-        var nonEmpty = new List<(int[] FieldIds, HashSet<Key> Rows)>();
+        var nonEmpty = new List<(int[] FieldIds, EqualityDeleteSet Rows)>();
         foreach (var group in groups.Values)
         {
-            var rows = await GroupRowsAsync(group.Fields, group.Files, dataFile, resolver, cache, cancellationToken)
+            var rows = await GroupRowsAsync(group.Fields, group.Files, dataFile, resolver, cache, typed, cancellationToken)
                 .ConfigureAwait(false);
             if (rows.Count > 0)
                 nonEmpty.Add((group.FieldIds, rows));
@@ -143,25 +138,17 @@ internal sealed class EqualityDeletes
         return new EqualityDeletes(fields.Values.Where(f => used.Contains(f.Id)).ToList(), nonEmpty);
     }
 
-    /// <summary>
-    /// The estimated bytes a set holds per row besides its key's bytes: an entry (hash, next, key: 24 bytes) and a
-    /// bucket (4), over the three-quarters a grown table is full on average.
-    /// </summary>
-    private const int BytesPerRow = 28 * 4 / 3;
-
-    /// <summary>The estimated bytes of a key's own array: an array's 24-byte header and its bytes, rounded up to 8.</summary>
-    private static long KeyBytes(int length) => 24 + ((length + 7) & ~7);
-
     /// <summary>The rows of one group's delete files, read through <paramref name="cache"/> when there is one.</summary>
-    private static async Task<HashSet<Key>> GroupRowsAsync(
+    private static async Task<EqualityDeleteSet> GroupRowsAsync(
         NestedField[] fields, List<DataFile> files, string dataFile, StorageResolver resolver, EqualityDeleteCache? cache,
-        CancellationToken cancellationToken)
+        bool typed, CancellationToken cancellationToken)
     {
         if (cache is null)
         {
-            var rows = new HashSet<Key>();
+            var rows = EqualityDeleteSet.Create(fields, typed);
             foreach (var file in files)
                 await ReadAsync(file, fields, dataFile, resolver, rows, cancellationToken).ConfigureAwait(false);
+            rows.Seal();
             return rows;
         }
 
@@ -170,35 +157,34 @@ internal sealed class EqualityDeletes
         // entry. The data file does not matter: its rows are promoted to the fields' types before they are probed.
         string signature = string.Join(
             ";", fields.Select(f => $"{f.Id}:{f.Type}:{(f.IsRequired ? "required" : "optional")}:{f.InitialDefault?.GetRawText()}"));
+        if (!typed)
+            signature += ";bytes";
         var locations = files.Select(f => f.FilePath).Distinct(StringComparer.Ordinal).OrderBy(l => l, StringComparer.Ordinal).ToList();
         if (locations.Count == 1)
             return await FileRowsAsync(files[0]).ConfigureAwait(false);
 
-        // Several files: their union, kept as an entry of its own, so a probe looks in one set. Its keys are the files'
-        // own, shared while their entries are kept, but it is charged for them too: it keeps them alive once those
-        // entries are dropped, or when a file's own was too large to keep.
+        // Several files: their union, kept as an entry of its own, so a probe looks in one set.
         return await cache.GetOrLoadAsync(
             "group\n" + signature + "\n" + string.Join("\n", locations),
             async ct =>
             {
-                var union = new HashSet<Key>();
+                var union = EqualityDeleteSet.Create(fields, typed);
                 foreach (string location in locations)
                     union.UnionWith(await FileRowsAsync(files.First(f => f.FilePath == location)).ConfigureAwait(false));
-                long keyBytes = 0;
-                foreach (var key in union)
-                    keyBytes += KeyBytes(key.Length);
-                return (union, (long)union.Count * BytesPerRow + keyBytes);
+                union.Seal();
+                return (union, union.EstimatedBytes);
             },
             cancellationToken).ConfigureAwait(false);
 
-        Task<HashSet<Key>> FileRowsAsync(DataFile file) =>
+        Task<EqualityDeleteSet> FileRowsAsync(DataFile file) =>
             cache.GetOrLoadAsync(
                 "file\n" + signature + "\n" + file.FilePath,
                 async ct =>
                 {
-                    var rows = new HashSet<Key>();
-                    long keyBytes = await ReadAsync(file, fields, dataFile, resolver, rows, ct).ConfigureAwait(false);
-                    return (rows, (long)rows.Count * BytesPerRow + keyBytes);
+                    var rows = EqualityDeleteSet.Create(fields, typed);
+                    await ReadAsync(file, fields, dataFile, resolver, rows, ct).ConfigureAwait(false);
+                    rows.Seal();
+                    return (rows, rows.EstimatedBytes);
                 },
                 cancellationToken);
     }
@@ -209,28 +195,28 @@ internal sealed class EqualityDeletes
     /// </summary>
     public int[] Kept(RecordBatch batch, Func<int, int> columnOf)
     {
-        var groups = _groups.Select(g => (Columns: g.FieldIds.Select(id => batch.Column(columnOf(id))).ToArray(), g.Rows))
-            .ToList();
-        var kept = new List<int>(batch.Length);
-        var probe = new KeyWriter();
-        for (int row = 0; row < batch.Length; row++)
+        int length = batch.Length;
+        var bits = AllSet(length);
+        foreach (var (fieldIds, rows) in _groups)
+            rows.ClearDeleted(fieldIds.Select(id => batch.Column(columnOf(id))).ToArray(), length, bits);
+        int count = BitUtility.CountBits(bits, 0, length);
+        var kept = new int[count];
+        for (int row = 0, next = 0; next < count; row++)
         {
-            bool deleted = false;
-            foreach (var (columns, rows) in groups)
-            {
-                probe.Reset();
-                foreach (var column in columns)
-                    probe.Append(column, row);
-                if (rows.Contains(probe.View))
-                {
-                    deleted = true;
-                    break;
-                }
-            }
-            if (!deleted)
-                kept.Add(row);
+            if (BitUtility.GetBit(bits, row))
+                kept[next++] = row;
         }
-        return kept.ToArray();
+        return kept;
+    }
+
+    /// <summary>A bitmap of <paramref name="length"/> rows, every one set.</summary>
+    private static byte[] AllSet(int length)
+    {
+        var bits = new byte[(length + 7) / 8];
+        bits.AsSpan().Fill(0xFF);
+        if (length % 8 != 0)
+            bits[bits.Length - 1] = (byte)((1 << (length % 8)) - 1);
+        return bits;
     }
 
     private static NestedField Field(int id, Func<int, NestedField?> findField, string what)
@@ -244,12 +230,9 @@ internal sealed class EqualityDeletes
         return field;
     }
 
-    /// <summary>
-    /// Adds the rows of <paramref name="deleteFile"/>, as <paramref name="fields"/>, to <paramref name="rows"/>, and returns
-    /// the estimated bytes of the keys it added.
-    /// </summary>
-    private static async ValueTask<long> ReadAsync(
-        DataFile deleteFile, NestedField[] fields, string dataFile, StorageResolver resolver, HashSet<Key> rows,
+    /// <summary>Adds the rows of <paramref name="deleteFile"/>, as <paramref name="fields"/>, to <paramref name="rows"/>.</summary>
+    private static async ValueTask ReadAsync(
+        DataFile deleteFile, NestedField[] fields, string dataFile, StorageResolver resolver, EqualityDeleteSet rows,
         CancellationToken cancellationToken)
     {
         // The file may be shared by many data files' reads: a message names the one that read it.
@@ -263,22 +246,10 @@ internal sealed class EqualityDeletes
                 $"{what} was written without field ids; its columns cannot be matched to the equality fields.");
         var projection = new FileProjection(fields, new Dictionary<int, PartitionValue>(), fileSchema, mapping: null);
 
-        var writer = new KeyWriter();
-        long keyBytes = 0;
         void Add(RecordBatch batch)
         {
             using (batch)
-            {
-                for (int row = 0; row < batch.Length; row++)
-                {
-                    writer.Reset();
-                    for (int i = 0; i < fields.Length; i++)
-                        writer.Append(batch.Column(i), row);
-                    var key = writer.ToKey();
-                    if (rows.Add(key))
-                        keyBytes += KeyBytes(key.Length);
-                }
-            }
+                rows.Add(Enumerable.Range(0, fields.Length).Select(batch.Column).ToArray(), batch.Length);
         }
 
         if (projection.ReadColumns.Count == 0)
@@ -287,118 +258,11 @@ internal sealed class EqualityDeletes
             var metadata = await reader.ReadMetadataAsync(cancellationToken).ConfigureAwait(false);
             if (metadata.RowGroups.Any(g => g.NumRows > 0))
                 Add(projection.Project(new RecordBatch(new Apache.Arrow.Schema([], metadata: null), [], 1)));
-            return keyBytes;
+            return;
         }
 
         await foreach (var batch in reader.ReadAllAsync(
                            ColumnSelection.ByNames(projection.ReadColumns), cancellationToken).ConfigureAwait(false))
             Add(projection.Project(batch));
-        return keyBytes;
-    }
-
-    /// <summary>A row's values of a group's fields, encoded so that equal values (as Java compares them) are equal bytes.</summary>
-    private readonly struct Key : IEquatable<Key>
-    {
-        private readonly byte[] _bytes;
-        private readonly int _length;
-        private readonly int _hash;
-
-        public Key(byte[] bytes, int length)
-        {
-            _bytes = bytes;
-            _length = length;
-            unchecked
-            {
-                int hash = (int)2166136261;
-                for (int i = 0; i < length; i++)
-                    hash = (hash ^ bytes[i]) * 16777619;
-                _hash = hash;
-            }
-        }
-
-        public int Length => _length;
-
-        public bool Equals(Key other) =>
-            _hash == other._hash && _bytes.AsSpan(0, _length).SequenceEqual(other._bytes.AsSpan(0, other._length));
-
-        public override bool Equals(object? obj) => obj is Key other && Equals(other);
-
-        public override int GetHashCode() => _hash;
-    }
-
-    private sealed class KeyWriter
-    {
-        private byte[] _buffer = new byte[64];
-        private int _length;
-
-        /// <summary>The key written so far, over the writer's buffer: valid until the next write.</summary>
-        public Key View => new(_buffer, _length);
-
-        public Key ToKey() => new(_buffer.AsSpan(0, _length).ToArray(), _length);
-
-        public void Reset() => _length = 0;
-
-        public void Append(IArrowArray array, int row)
-        {
-            if (array.IsNull(row))
-            {
-                Write(0);
-                return;
-            }
-            Write(1);
-            switch (array)
-            {
-                case BooleanArray booleans:
-                    Write(booleans.GetValue(row) == true ? (byte)1 : (byte)0);
-                    break;
-                case FloatArray floats:
-                    // Widening to double is exact, so a float's key is its double's.
-                    WriteDouble(floats.GetValue(row)!.Value);
-                    break;
-                case DoubleArray doubles:
-                    WriteDouble(doubles.GetValue(row)!.Value);
-                    break;
-                case BinaryArray binary: // string too
-                {
-                    var bytes = binary.GetBytes(row);
-                    BinaryPrimitives.WriteInt32LittleEndian(Reserve(4), bytes.Length);
-                    bytes.CopyTo(Reserve(bytes.Length));
-                    break;
-                }
-                case Apache.Arrow.Arrays.FixedSizeBinaryArray fixedBytes: // decimal, uuid, fixed
-                {
-                    var bytes = fixedBytes.GetBytes(row);
-                    bytes.CopyTo(Reserve(bytes.Length));
-                    break;
-                }
-                case { Data.DataType: A.FixedWidthType { BitWidth: var bits } } when bits % 8 == 0:
-                {
-                    // int, long, date, time, timestamp: the value's bytes.
-                    int width = bits / 8;
-                    var data = array.Data;
-                    data.Buffers[1].Span.Slice((data.Offset + row) * width, width).CopyTo(Reserve(width));
-                    break;
-                }
-                default:
-                    throw new NotSupportedException(
-                        $"Equality deletes cannot compare values of Arrow type {array.Data.DataType.Name}.");
-            }
-        }
-
-        private void Write(byte value) => Reserve(1)[0] = value;
-
-        // Java's Double.compareTo: every NaN equals every NaN, and -0.0 is not 0.0, as their bits differ.
-        private void WriteDouble(double value) =>
-            BinaryPrimitives.WriteInt64LittleEndian(
-                Reserve(8), BitConverter.DoubleToInt64Bits(double.IsNaN(value) ? double.NaN : value));
-
-        private Span<byte> Reserve(int count)
-        {
-            if (_length + count > _buffer.Length)
-                System.Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + count));
-            var span = _buffer.AsSpan(_length, count);
-            _length += count;
-            return span;
-        }
     }
 }
