@@ -66,10 +66,10 @@ public class EqualityDeleteStoreBenchmarks
     [Params(KeyType.Long, KeyType.String)]
     public KeyType Key { get; set; }
 
-    [Params(KeyLayout.Unique, KeyLayout.GroupedDictionary)]
+    [Params(KeyLayout.Unique, KeyLayout.GroupedDictionary, KeyLayout.GroupedPlain)]
     public KeyLayout Layout { get; set; }
 
-    [Params(0, 10_000)]
+    [Params(0, 10, 10_000, 1_000_000)]
     public int DeleteKeys { get; set; }
 
     /// <summary>True: the equality deletes go into the Parquet row filter (#1057 part 1); false: applied to the batches read, as before.</summary>
