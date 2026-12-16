@@ -209,6 +209,18 @@ public class EqualityDeleteSetTests
         Assert.Equal([true, true, true, true, true, false, false], Deleted(set, Strings("ab", "abcdefghij", "cd", "klmnopqrstuvwxyz", "e", "abcd", "")));
     }
 
+    /// <summary>A segment is filled to its bytes exactly, and no further.</summary>
+    [Fact]
+    public void ASegmentIsFilledToItsBytes()
+    {
+        var full = new BytesDeleteSet(BytesDeleteSet.Variable, collideAll: false, 4, 100);
+        full.Add([Strings("ab", "cd")], 2);
+        Assert.Equal(1, full.SegmentCount);
+        var over = new BytesDeleteSet(BytesDeleteSet.Variable, collideAll: false, 4, 100);
+        over.Add([Strings("ab", "cd", "efgh")], 3);
+        Assert.Equal(2, over.SegmentCount);
+    }
+
     /// <summary>
     /// A probed column that starts at an offset into its buffers (a slice) is read from that offset, its validity too.
     /// (<see cref="AUnionHoldsBothSets"/> adds a slice.)
