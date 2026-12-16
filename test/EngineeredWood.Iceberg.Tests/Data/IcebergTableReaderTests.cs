@@ -1152,15 +1152,20 @@ public sealed class IcebergTableReaderTests : IDisposable
 
     /// <summary>
     /// The rows of <paramref name="task"/>, one string per row, read with the equality deletes pushed down; asserted to
-    /// be the rows read with them applied to the batches afterwards.
+    /// be the rows read with them applied to the batches afterwards, with typed sets (#1057 part 3) and with every group
+    /// held as byte keys (the oracle).
     /// </summary>
     private static async Task<List<string>> ReadBothWaysAsync(IcebergTableReader reader, FileScanTask task, Schema schema)
     {
         reader.PushesEqualityDeletes = false;
+        reader.TypedEqualityDeletes = false;
+        var oracle = Rows(await DrainAsync(reader.ReadAsync(task, schema)));
+        reader.TypedEqualityDeletes = true;
         var applied = Rows(await DrainAsync(reader.ReadAsync(task, schema)));
         reader.PushesEqualityDeletes = true;
         var pushed = Rows(await DrainAsync(reader.ReadAsync(task, schema)));
-        Assert.Equal(applied, pushed);
+        Assert.Equal(oracle, applied);
+        Assert.Equal(oracle, pushed);
         return pushed;
 
         List<string> Rows(List<RecordBatch> batches)
