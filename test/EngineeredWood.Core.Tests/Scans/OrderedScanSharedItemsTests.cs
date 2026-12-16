@@ -1,0 +1,152 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using System.Runtime.CompilerServices;
+using EngineeredWood.Memory;
+using EngineeredWood.Scans;
+
+namespace EngineeredWood.Core.Tests.Scans;
+
+/// <summary>
+/// <see cref="OrderedScan"/>'s items that share memory with the next (#1193: the row slices of one decoded batch): the
+/// first of them is measured and charged for all, and the charge stays until the consumer takes the last.
+/// </summary>
+public class OrderedScanSharedItemsTests
+{
+    private sealed class Slice(int file, int group, int index, bool sharesNext)
+    {
+        public int File { get; } = file;
+        public int Group { get; } = group;
+        public int Index { get; } = index;
+        public bool SharesNext { get; } = sharesNext;
+        public int Measured;
+        public int Disposals;
+        public bool Delivered;
+    }
+
+    // A file of `groups` decoded batches of `bytes` each, every one returned as `slices` slices: one reservation per
+    // decoded batch, as a selected read reserves before each decode.
+    private static async IAsyncEnumerable<Slice> ReadAsync(
+        int file, ScanReservation reservation, int groups, int slices, long bytes, List<Slice> produced,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        reservation.SetInitialEstimate(bytes);
+        for (int g = 0; g < groups; g++)
+        {
+            await reservation.ReserveNextAsync(ct);
+            await Task.Yield();
+            for (int s = 0; s < slices; s++)
+            {
+                var slice = new Slice(file, g, s, sharesNext: s < slices - 1);
+                lock (produced)
+                    produced.Add(slice);
+                yield return slice;
+            }
+        }
+    }
+
+    private static IAsyncEnumerable<Slice> Scan(
+        ScanMemoryBudget memory, int files, int groups, int slices, long bytes, List<Slice> produced,
+        CancellationToken ct = default) =>
+        OrderedScan.RunAsync(
+            OrderedScan.Range(files),
+            (f, r, t) => ReadAsync(f, r, groups, slices, bytes, produced, t),
+            s =>
+            {
+                Interlocked.Increment(ref s.Measured);
+                return bytes;
+            },
+            s => Interlocked.Increment(ref s.Disposals),
+            maxConcurrent: 3,
+            memory,
+            sharesWithNext: s => s.SharesNext,
+            cancellationToken: ct);
+
+    [Fact]
+    public async Task ADecodedBatchIsChargedOnce_UntilItsLastSliceIsTaken()
+    {
+        const long bytes = 1000;
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        int taken = 0;
+        await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 4, bytes, produced).WithCancellation(default))
+        {
+            slice.Delivered = true;
+            taken++;
+
+            // The slices still to come of this batch are charged for: its whole decoded size, at least.
+            if (slice.SharesNext)
+                Assert.True(memory.Used >= bytes, $"{memory.Used} bytes charged while a batch's slices are out");
+        }
+
+        Assert.Equal(4 * 5 * 4, taken);
+        Assert.Equal(0, memory.Used);
+
+        // Each batch's first slice measured, and nothing else: the batch was charged once, not once a slice.
+        Assert.All(produced, s => Assert.Equal(s.Index == 0 ? 1 : 0, s.Measured));
+
+        // Never more than the three files in flight, each with a batch decoded and the next reserved.
+        Assert.InRange(memory.Peak, bytes, 3 * 2 * bytes);
+    }
+
+    [Theory]
+    [InlineData("break mid-batch")]
+    [InlineData("cancel mid-batch")]
+    public async Task HoweverAScanEnds_TheChargeOfABatchPartlyTakenIsReturned(string ending)
+    {
+        var parent = new MemoryBudget(1 << 20);
+        var memory = new ScanMemoryBudget(1 << 20, parent);
+        var produced = new List<Slice>();
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            int n = 0;
+            await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 4, 1000, produced, cts.Token)
+                               .WithCancellation(default))
+            {
+                slice.Delivered = true;
+                if (++n == 6) // the second slice of the second batch
+                {
+                    if (ending == "break mid-batch")
+                        break;
+                    cts.Cancel();
+                }
+            }
+
+            Assert.Equal("break mid-batch", ending);
+        }
+        catch (OperationCanceledException) when (ending == "cancel mid-batch")
+        {
+        }
+
+        Assert.True(parent.PeakBytes > 0);
+        Assert.Equal(0, parent.UsedBytes);
+        Assert.Equal(0, memory.Used);
+        Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"file {s.File} batch {s.Group} slice {s.Index}"));
+    }
+
+    [Fact]
+    public async Task WithoutSharing_EveryItemIsMeasured()
+    {
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        var items = OrderedScan.RunAsync(
+            OrderedScan.Range(2),
+            (f, r, t) => ReadAsync(f, r, groups: 2, slices: 3, bytes: 10, produced, t),
+            s =>
+            {
+                Interlocked.Increment(ref s.Measured);
+                return 10L;
+            },
+            s => s.Disposals++,
+            maxConcurrent: 2,
+            memory);
+        int count = 0;
+        await foreach (var _ in items.WithCancellation(default))
+            count++;
+
+        Assert.Equal(12, count);
+        Assert.All(produced, s => Assert.Equal(1, s.Measured));
+        Assert.Equal(0, memory.Used);
+    }
+}
