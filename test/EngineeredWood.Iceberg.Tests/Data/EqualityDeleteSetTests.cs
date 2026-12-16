@@ -232,7 +232,7 @@ public class EqualityDeleteSetTests
     }
 
     /// <summary>
-    /// The sealed sets' estimates, which the cache charges, are near what they hold: a long about 20 bytes, a short
+    /// The sealed sets' estimates, which the cache charges, are near what they hold: a long about 20-24 bytes, a short
     /// string its bytes and about 16 more; both well under the byte keys' (about 80).
     /// </summary>
     [Fact]
@@ -240,7 +240,7 @@ public class EqualityDeleteSetTests
     {
         const int count = 100_000;
         var longs = Build(IcebergType.Long, typed: true, Longs(Enumerable.Range(0, count).Select(i => (long?)i).ToArray()));
-        Assert.InRange(longs.EstimatedBytes / (double)count, 19, 22);
+        Assert.InRange(longs.EstimatedBytes / (double)count, 20, 25);
         var strings = Build(IcebergType.String, typed: true,
             Strings(Enumerable.Range(0, count).Select(i => "k" + i.ToString("D10", System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
         Assert.InRange(strings.EstimatedBytes / (double)count, 11 + 8, 11 + 24);

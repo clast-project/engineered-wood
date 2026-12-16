@@ -116,8 +116,11 @@ internal sealed class LongDeleteSet : EqualityDeleteSet
 
     public override int Count => _values.Count + (_containsNull ? 1 : 0);
 
-    /// <summary>A sealed set's entries (hash, next and value: 16 bytes) and buckets (4), plus its arrays' headers.</summary>
-    public override long EstimatedBytes => 20L * _values.Count + 128;
+    /// <summary>
+    /// A sealed set's entries (hash, next and value: 16 bytes) and buckets (4), with room to spare: 23 bytes a key were
+    /// measured retained at a million keys (.NET 10), against 20 counted.
+    /// </summary>
+    public override long EstimatedBytes => 24L * _values.Count + 128;
 
     /// <summary>A double's key: its bits, every NaN as one.</summary>
     internal static long DoubleKey(double value) => double.IsNaN(value) ? NaNBits : BitConverter.DoubleToInt64Bits(value);
