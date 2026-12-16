@@ -150,4 +150,5 @@ BenchmarkSwitcher.FromTypes([
     typeof(FixedListDetectorBenchmarks),
     typeof(BatchedRunsReadBenchmarks),
     typeof(DecimalLayoutBenchmarks),
+    typeof(SparseSelectBenchmarks),
 ]).Run(args);
