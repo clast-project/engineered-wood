@@ -140,6 +140,76 @@ public class EqualityDeleteSetTests
     }
 
     /// <summary>
+    /// A set of byte values fills one segment after another (so that it may hold more than one array can): with segments
+    /// of two values or three bytes, a set holds and finds each value once, whichever segment it is in, and so does a
+    /// union of such sets.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void ASegmentedSetDeletesWhatTheOracleDeletes(string name)
+    {
+        var (type, deletes, probes, expected) = CaseList[name];
+        if (BytesDeleteSet.WidthOf(type) is not { } width)
+            return;
+        int oracleCount = Build(type, typed: false, deletes()).Count;
+        foreach (var (bytes, values) in new[] { (int.MaxValue, 2), (3, int.MaxValue), (1, 1) })
+        {
+            var column = deletes();
+            var set = new BytesDeleteSet(width, collideAll: false, bytes, values);
+            set.Add([column], column.Length);
+            set.Add([column], column.Length); // every value again: each is found in its segment and not added
+            set.Seal();
+            Assert.Equal(expected, Deleted(set, probes()));
+            Assert.Equal(oracleCount, set.Count);
+            int distinct = oracleCount - (column.NullCount > 0 ? 1 : 0);
+            if (values == 2)
+                Assert.Equal(Math.Max(1, (distinct + 1) / 2), set.SegmentCount);
+            else if (values == 1)
+                Assert.Equal(Math.Max(1, distinct), set.SegmentCount);
+
+            var union = new BytesDeleteSet(width, collideAll: false, bytes, values);
+            union.UnionWith(set);
+            union.UnionWith(set);
+            union.Seal();
+            Assert.Equal(expected, Deleted(union, probes()));
+            Assert.Equal(oracleCount, union.Count);
+            Assert.Equal(set.SegmentCount, union.SegmentCount);
+            Assert.Equal(set.EstimatedBytes, union.EstimatedBytes);
+        }
+    }
+
+    /// <summary>Many string values in many segments agree with the oracle row for row; each segment is charged for.</summary>
+    [Fact]
+    public void ManySegmentsAgreeWithTheOracle()
+    {
+        const int count = 1 << 14;
+        var members = Strings(Enumerable.Range(0, count).Select(i => "m" + i.ToString("x", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        var others = Strings(Enumerable.Range(0, 2 * count).Select(i => (i % 2 == 0 ? "m" : "o") + (i / 2).ToString("x", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        var whole = new BytesDeleteSet(BytesDeleteSet.Variable);
+        whole.Add([members], count);
+        whole.Seal();
+        var set = new BytesDeleteSet(BytesDeleteSet.Variable, collideAll: false, 1 << 10, 1 << 9);
+        set.Add([members], count);
+        set.Seal();
+        Assert.Equal(count, set.Count);
+        Assert.True(set.SegmentCount >= count / (1 << 9));
+        Assert.Equal(Enumerable.Range(0, 2 * count).Select(i => i % 2 == 0).ToArray(), Deleted(set, others));
+        Assert.InRange(set.EstimatedBytes, whole.EstimatedBytes * 3 / 4, whole.EstimatedBytes * 2);
+    }
+
+    /// <summary>A value larger than a segment has a segment of its own.</summary>
+    [Fact]
+    public void AValueLargerThanASegmentHasOneOfItsOwn()
+    {
+        var set = new BytesDeleteSet(BytesDeleteSet.Variable, collideAll: false, 4, 100);
+        var column = Strings("ab", "abcdefghij", "cd", "klmnopqrstuvwxyz", "e");
+        set.Add([column], column.Length);
+        set.Seal();
+        Assert.Equal(5, set.SegmentCount); // ab | abcdefghij | cd | klm...z | e
+        Assert.Equal([true, true, true, true, true, false, false], Deleted(set, Strings("ab", "abcdefghij", "cd", "klmnopqrstuvwxyz", "e", "abcd", "")));
+    }
+
+    /// <summary>
     /// A probed column that starts at an offset into its buffers (a slice) is read from that offset, its validity too.
     /// (<see cref="AUnionHoldsBothSets"/> adds a slice.)
     /// </summary>

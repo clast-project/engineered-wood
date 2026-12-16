@@ -314,32 +314,50 @@ internal sealed class LongDeleteSet : EqualityDeleteSet
 }
 
 /// <summary>
-/// The values of one byte-valued field (string, binary, fixed, uuid, decimal), in an open-addressing table over one
-/// buffer of all their bytes: a probe hashes a value where it lies in the column's buffer, with no copy.
+/// The values of one byte-valued field (string, binary, fixed, uuid, decimal), in open-addressing tables over buffers of
+/// their bytes: a probe hashes a value where it lies in the column's buffer, with no copy. The values fill one segment (a
+/// table and its buffer) after another, so a set may hold more bytes or values than one array can.
 /// </summary>
 internal sealed class BytesDeleteSet : EqualityDeleteSet
 {
     /// <summary>The width of the values of a variable-width (string, binary) field.</summary>
     internal const int Variable = -1;
 
+    /// <summary>
+    /// The most bytes a segment's buffer holds (unless one value is larger): 1 GiB, under every runtime's limit on an
+    /// array, .NET Framework's 2 GB object included.
+    /// </summary>
+    private const int SegmentBytes = 1 << 30;
+
+    /// <summary>The most values a segment holds: its table of at most 2^28 slots is 1 GiB.</summary>
+    private const int SegmentValues = 1 << 27;
+
     private readonly int _width;
-    private byte[] _bytes = new byte[256];
-    private int _byteCount;
-    private int[] _starts = new int[17]; // entry i's bytes are [_starts[i], _starts[i + 1])
-    private int[] _hashes = new int[16];
-    private int[] _slots = new int[32]; // entry + 1, or 0 for an empty slot; at most half full
-    private int _count;
-    private bool _containsNull;
     private readonly bool _collideAll;
+    private readonly int _segmentBytes;
+    private readonly int _segmentValues;
+    private Segment[] _segments = [new Segment()]; // only the last one is added to
+    private bool _containsNull;
 
     /// <summary>An empty set of values <paramref name="width"/> bytes wide, or of any width (<see cref="Variable"/>).</summary>
-    public BytesDeleteSet(int width) => _width = width;
+    public BytesDeleteSet(int width)
+        : this(width, collideAll: false)
+    {
+    }
 
     /// <summary>For tests: a set that hashes every value alike, so that every probe compares bytes.</summary>
     internal BytesDeleteSet(int width, bool collideAll)
-        : this(width)
+        : this(width, collideAll, SegmentBytes, SegmentValues)
     {
+    }
+
+    /// <summary>For tests: a set whose segments hold at most <paramref name="segmentBytes"/> bytes (unless one value is larger) and <paramref name="segmentValues"/> values.</summary>
+    internal BytesDeleteSet(int width, bool collideAll, int segmentBytes, int segmentValues)
+    {
+        _width = width;
         _collideAll = collideAll;
+        _segmentBytes = segmentBytes;
+        _segmentValues = segmentValues;
     }
 
     /// <summary>The width of <paramref name="type"/>'s values as read (decimal as Arrow's decimal128), <see cref="Variable"/>, or null when they are not bytes.</summary>
@@ -352,13 +370,33 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
         _ => null,
     };
 
-    public override int Count => _count + (_containsNull ? 1 : 0);
+    /// <summary>For tests: how many segments the values fill.</summary>
+    internal int SegmentCount => _segments.Length;
 
-    public override long EstimatedBytes =>
-        _bytes.LongLength + 4L * (_starts.Length + _hashes.Length + _slots.Length) + 4 * 24 + 64;
+    public override int Count
+    {
+        get
+        {
+            int count = _containsNull ? 1 : 0;
+            foreach (var segment in _segments)
+                count += segment.Count;
+            return count;
+        }
+    }
+
+    public override long EstimatedBytes
+    {
+        get
+        {
+            long bytes = 64 + 8L * _segments.Length;
+            foreach (var segment in _segments)
+                bytes += segment.EstimatedBytes;
+            return bytes;
+        }
+    }
 
     /// <summary>For tests: whether the set holds <paramref name="value"/>.</summary>
-    internal bool Contains(ReadOnlySpan<byte> value) => Find(value, Hash(value)) >= 0;
+    internal bool Contains(ReadOnlySpan<byte> value) => Contains(value, Hash(value));
 
     public override void Add(IReadOnlyList<IArrowArray> columns, int length)
     {
@@ -380,16 +418,18 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
         var set = (BytesDeleteSet)other;
         if (set._width != _width)
             throw new InvalidOperationException($"Cannot add a set of {set._width}-byte values to one of {_width}-byte values.");
-        for (int i = 0; i < set._count; i++)
-            Add(set._bytes.AsSpan(set._starts[i], set._starts[i + 1] - set._starts[i]));
+        foreach (var segment in set._segments)
+        {
+            for (int i = 0; i < segment.Count; i++)
+                Add(segment.Value(i));
+        }
         _containsNull |= set._containsNull;
     }
 
     public override void Seal()
     {
-        System.Array.Resize(ref _bytes, _byteCount);
-        System.Array.Resize(ref _starts, _count + 1);
-        System.Array.Resize(ref _hashes, _count);
+        foreach (var segment in _segments)
+            segment.Seal();
     }
 
     public override void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
@@ -413,7 +453,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
                     continue;
                 }
                 var value = bytes.Slice(starts[i], starts[i + 1] - starts[i]);
-                if (Find(value, Hash(value)) >= 0)
+                if (Contains(value, Hash(value)))
                     Clear(keep, i);
             }
             return;
@@ -434,7 +474,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
                 continue;
             }
             var value = data.Slice(i * _width, _width);
-            if (Find(value, Hash(value)) >= 0)
+            if (Contains(value, Hash(value)))
                 Clear(keep, i);
         }
     }
@@ -456,62 +496,113 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
 
     private int Hash(ReadOnlySpan<byte> value) => _collideAll ? 0 : unchecked((int)XxHash3.HashToUInt64(value));
 
-    // The entry holding value, or -1.
-    private int Find(ReadOnlySpan<byte> value, int hash)
+    private bool Contains(ReadOnlySpan<byte> value, int hash)
     {
-        var slots = _slots;
-        int mask = slots.Length - 1;
-        for (int slot = hash & mask; ; slot = (slot + 1) & mask)
+        foreach (var segment in _segments)
         {
-            int entry = slots[slot] - 1;
-            if (entry < 0)
-                return -1;
-            if (_hashes[entry] == hash
-                && value.SequenceEqual(_bytes.AsSpan(_starts[entry], _starts[entry + 1] - _starts[entry])))
-            {
-                return entry;
-            }
+            if (segment.Find(value, hash) >= 0)
+                return true;
         }
+        return false;
     }
 
     private void Add(ReadOnlySpan<byte> value)
     {
         int hash = Hash(value);
-        if (Find(value, hash) >= 0)
+        if (Contains(value, hash))
             return;
-        if (2 * (_count + 1) > _slots.Length)
-            Grow();
-
-        int end = checked(_byteCount + value.Length);
-        if (end > _bytes.Length)
-            System.Array.Resize(ref _bytes, (int)Math.Min(Math.Max(2L * _bytes.Length, end), int.MaxValue));
-        value.CopyTo(_bytes.AsSpan(_byteCount));
-        _byteCount = end;
-        if (_count + 2 > _starts.Length)
-            System.Array.Resize(ref _starts, Math.Max(16, 2 * _starts.Length));
-        if (_count + 1 > _hashes.Length)
-            System.Array.Resize(ref _hashes, Math.Max(16, 2 * _hashes.Length));
-        _starts[_count + 1] = end;
-        _hashes[_count] = hash;
-        Place(_slots, _count, hash);
-        _count++;
+        var last = _segments[_segments.Length - 1];
+        if (last.Count > 0 && (last.Count >= _segmentValues || (long)last.ByteCount + value.Length > _segmentBytes))
+        {
+            last.Seal();
+            last = new Segment();
+            System.Array.Resize(ref _segments, _segments.Length + 1);
+            _segments[_segments.Length - 1] = last;
+        }
+        last.Add(value, hash, _segmentBytes);
     }
 
-    private void Grow()
+    /// <summary>An open-addressing table of values over one buffer of all their bytes.</summary>
+    private sealed class Segment
     {
-        var slots = new int[checked(_slots.Length * 2)];
-        for (int entry = 0; entry < _count; entry++)
-            Place(slots, entry, _hashes[entry]);
-        _slots = slots;
-    }
+        private byte[] _bytes = new byte[256];
+        private int _byteCount;
+        private int[] _starts = new int[17]; // entry i's bytes are [_starts[i], _starts[i + 1])
+        private int[] _hashes = new int[16];
+        private int[] _slots = new int[32]; // entry + 1, or 0 for an empty slot; at most half full
+        private int _count;
 
-    private static void Place(int[] slots, int entry, int hash)
-    {
-        int mask = slots.Length - 1;
-        int slot = hash & mask;
-        while (slots[slot] != 0)
-            slot = (slot + 1) & mask;
-        slots[slot] = entry + 1;
+        public int Count => _count;
+
+        public int ByteCount => _byteCount;
+
+        public long EstimatedBytes =>
+            _bytes.LongLength + 4L * (_starts.Length + _hashes.Length + _slots.Length) + 4 * 24 + 32;
+
+        public ReadOnlySpan<byte> Value(int entry) => _bytes.AsSpan(_starts[entry], _starts[entry + 1] - _starts[entry]);
+
+        // The entry holding value, or -1.
+        public int Find(ReadOnlySpan<byte> value, int hash)
+        {
+            var slots = _slots;
+            int mask = slots.Length - 1;
+            for (int slot = hash & mask; ; slot = (slot + 1) & mask)
+            {
+                int entry = slots[slot] - 1;
+                if (entry < 0)
+                    return -1;
+                if (_hashes[entry] == hash
+                    && value.SequenceEqual(_bytes.AsSpan(_starts[entry], _starts[entry + 1] - _starts[entry])))
+                {
+                    return entry;
+                }
+            }
+        }
+
+        // Adds a value not in the segment; its buffer grows to at most limit bytes, or to the one value's bytes.
+        public void Add(ReadOnlySpan<byte> value, int hash, int limit)
+        {
+            if (2 * (_count + 1) > _slots.Length)
+                Grow();
+
+            int end = checked(_byteCount + value.Length);
+            if (end > _bytes.Length)
+                System.Array.Resize(ref _bytes, (int)Math.Max(Math.Min(2L * _bytes.Length, limit), end));
+            value.CopyTo(_bytes.AsSpan(_byteCount));
+            _byteCount = end;
+            if (_count + 2 > _starts.Length)
+                System.Array.Resize(ref _starts, Math.Max(16, 2 * _starts.Length));
+            if (_count + 1 > _hashes.Length)
+                System.Array.Resize(ref _hashes, Math.Max(16, 2 * _hashes.Length));
+            _starts[_count + 1] = end;
+            _hashes[_count] = hash;
+            Place(_slots, _count, hash);
+            _count++;
+        }
+
+        public void Seal()
+        {
+            System.Array.Resize(ref _bytes, _byteCount);
+            System.Array.Resize(ref _starts, _count + 1);
+            System.Array.Resize(ref _hashes, _count);
+        }
+
+        private void Grow()
+        {
+            var slots = new int[checked(_slots.Length * 2)];
+            for (int entry = 0; entry < _count; entry++)
+                Place(slots, entry, _hashes[entry]);
+            _slots = slots;
+        }
+
+        private static void Place(int[] slots, int entry, int hash)
+        {
+            int mask = slots.Length - 1;
+            int slot = hash & mask;
+            while (slots[slot] != 0)
+                slot = (slot + 1) & mask;
+            slots[slot] = entry + 1;
+        }
     }
 }
 
