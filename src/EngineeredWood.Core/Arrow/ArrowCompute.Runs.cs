@@ -425,7 +425,7 @@ public static partial class ArrowCompute
         else
         {
             low = 0;
-            for (int i = 0; i < sizeof(ulong) && at + i < bitmap.Length; i++)
+            for (int i = 0; at + i < bitmap.Length; i++) // fewer than 8 bytes are left
                 low |= (ulong)bitmap[at + i] << (8 * i);
         }
 

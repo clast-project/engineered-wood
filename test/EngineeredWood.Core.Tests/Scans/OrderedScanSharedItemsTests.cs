@@ -81,6 +81,7 @@ public class OrderedScanSharedItemsTests
 
         Assert.Equal(4 * 5 * 4, taken);
         Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose);
 
         // Each batch's first slice measured, and nothing else: the batch was charged once, not once a slice.
         Assert.All(produced, s => Assert.Equal(s.Index == 0 ? 1 : 0, s.Measured));
@@ -101,11 +102,13 @@ public class OrderedScanSharedItemsTests
         try
         {
             int n = 0;
-            await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 4, 1000, produced, cts.Token)
+            // Batches of more slices than a unit's channel holds, so the read is held up part-way through one, with
+            // its charge carried, when the scan ends.
+            await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 3 * OrderedScan.ChannelCapacity, 1000, produced, cts.Token)
                                .WithCancellation(default))
             {
                 slice.Delivered = true;
-                if (++n == 6) // the second slice of the second batch
+                if (++n == 2) // the second slice of the first batch
                 {
                     if (ending == "break mid-batch")
                         break;
@@ -122,6 +125,7 @@ public class OrderedScanSharedItemsTests
         Assert.True(parent.PeakBytes > 0);
         Assert.Equal(0, parent.UsedBytes);
         Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose); // returned by the read, not swept up when the scan closed
         Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"file {s.File} batch {s.Group} slice {s.Index}"));
     }
 

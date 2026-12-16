@@ -509,6 +509,7 @@ public class SelectedReadTests : IDisposable
         Assert.NotNull(reader.LastScanBudget);
         Assert.True(reader.LastScanBudget!.Peak > 0);
         Assert.Equal(0, reader.LastScanBudget.Used);
+        Assert.Equal(0, reader.LastScanBudget.LeftAtClose);
     }
 
     // ---- Positions -----------------------------------------------------------------------------------------
