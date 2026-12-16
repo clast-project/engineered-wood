@@ -11,14 +11,15 @@ namespace EngineeredWood.Iceberg.Benchmarks;
 /// #1057 parts 4 and 5: a partition of <see cref="EqualityDeleteData.PartitionFiles"/> data files (131,072 rows each,
 /// unique long keys, 2M rows in all) that share one partition-scoped equality-delete file of <see cref="DeleteKeys"/>
 /// keys, read task by task as <see cref="IcebergTableReader.ReadAsync(ScanPlan, CancellationToken)"/> reads a plan.
-/// Today every task loads the delete file again; compare with <see cref="EqualityDeleteReadBenchmarks"/>'s one file of
+/// Each <see cref="Read"/> is one scan by a new reader, which loads the delete file once (#1057 part 4); before, every
+/// task loaded it again. Compare with <see cref="EqualityDeleteReadBenchmarks"/>'s one file of
 /// the same rows, which loads it once.
 /// <para>Run from this project's directory with <c>--filter *SharedDeleteFileBenchmarks*</c>.</para>
 /// </summary>
 [Config(typeof(WarmConfig))]
 public class SharedDeleteFileBenchmarks
 {
-    [Params(0, 10_000, 1_000_000)]
+    [Params(0, 10, 10_000, 1_000_000)]
     public int DeleteKeys { get; set; }
 
     /// <summary>True: the equality deletes go into the Parquet row filter (#1057 part 1); false: applied to the batches read, as before.</summary>
@@ -30,7 +31,8 @@ public class SharedDeleteFileBenchmarks
 
     public static IEnumerable<Store> Stores => BenchmarkStores.Available;
 
-    private IcebergTableReader _reader = null!;
+    private TableMetadata _metadata = null!;
+    private EngineeredWood.IO.StorageResolver _resolver = null!;
     private List<FileScanTask> _tasks = null!;
     private Schema _schema = null!;
 
@@ -49,10 +51,8 @@ public class SharedDeleteFileBenchmarks
         }
 
         _schema = EqualityDeleteData.Schema(KeyType.Long);
-        _reader = new IcebergTableReader(TableMetadata.Create(_schema), BenchmarkStores.Resolver(Store, files))
-        {
-            PushesEqualityDeletes = PushDown,
-        };
+        _metadata = TableMetadata.Create(_schema);
+        _resolver = BenchmarkStores.Resolver(Store, files);
         int rows = EqualityDeleteData.Rows / EqualityDeleteData.PartitionFiles;
         _tasks = Enumerable.Range(0, EqualityDeleteData.PartitionFiles)
             .Select(f => EqualityDeleteData.Task(EqualityDeleteData.DataFileEntry(EqualityDeleteData.PartitionFileName(f), rows), deletes))
@@ -71,9 +71,11 @@ public class SharedDeleteFileBenchmarks
     [Benchmark]
     public long Read()
     {
+        // A reader per scan: what it keeps from one scan must not make the next one's work.
+        var reader = new IcebergTableReader(_metadata, _resolver) { PushesEqualityDeletes = PushDown };
         long rows = 0;
         foreach (var task in _tasks)
-            rows += EqualityDeleteData.CountAsync(_reader, task, _schema).GetAwaiter().GetResult();
+            rows += EqualityDeleteData.CountAsync(reader, task, _schema).GetAwaiter().GetResult();
         return rows;
     }
 }

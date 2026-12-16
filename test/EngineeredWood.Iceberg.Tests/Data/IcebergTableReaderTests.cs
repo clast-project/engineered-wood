@@ -1027,6 +1027,130 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     /// <summary>
+    /// A reader reads an equality-delete file shared by several data files once (#1057 part 4), whether its tasks are
+    /// read one after another or at the same time, and whether the deletes are pushed down or applied afterwards. Files
+    /// with the same <c>equality_ids</c> are read once each, and their union once per list of files; the rows are those
+    /// read without the cache.
+    /// </summary>
+    [Fact]
+    public async Task ASharedEqualityDeleteFileIsReadOncePerReader()
+    {
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var files = new List<string>();
+        for (int f = 0; f < 4; f++)
+            files.Add(await WriteAsync($"shared-{f}.parquet", Batch((Int64Field("id", 1), Longs(Enumerable.Range(10 * f, 10).Select(i => (long)i).ToArray())))));
+        var partition = await WriteEqualityDeletesAsync("shared-eq.parquet", [1], (Int64Field("id", 1), Longs(1, 12, 23, 34)));
+        var later = await WriteEqualityDeletesAsync("shared-eq-2.parquet", [1], (Int64Field("id", 1), Longs(25, 35)));
+        // The last two files are older than the second delete file as well: their lists are the same two files.
+        var tasks = files.Select((file, f) => Task(file) with
+        {
+            Deletes = f < 2
+                ? [new ScanDeleteFile(partition, 0, 2)]
+                : [new ScanDeleteFile(partition, 0, 2), new ScanDeleteFile(later, 0, 3)],
+        }).ToList();
+
+        async Task<List<long>> ReadAllAsync(IcebergTableReader reader, bool together)
+        {
+            var reads = new List<Task<List<RecordBatch>>>();
+            foreach (var task in tasks)
+            {
+                var read = DrainAsync(reader.ReadAsync(task, schema));
+                if (!together)
+                    await read;
+                reads.Add(read);
+            }
+            return (await System.Threading.Tasks.Task.WhenAll(reads)).SelectMany(b => b).SelectMany(b => Values((Int64Array)b.Column(0))).OrderBy(v => v).ToList();
+        }
+
+        var uncached = new IcebergTableReader(TableMetadata.Create(schema), _resolver) { EqualityDeleteCache = null };
+        var expected = await ReadAllAsync(uncached, together: false);
+        Assert.Equal(40 - 6, expected.Count);
+        Assert.DoesNotContain(25L, expected);
+
+        foreach (bool together in new[] { false, true })
+        {
+            foreach (bool pushDown in new[] { true, false })
+            {
+                var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver) { PushesEqualityDeletes = pushDown };
+                Assert.Equal(expected, await ReadAllAsync(reader, together));
+                Assert.Equal(expected, await ReadAllAsync(reader, together));
+                // The first file, the second, and their union.
+                Assert.Equal(3, reader.EqualityDeleteCache!.Loads);
+                Assert.Equal(3, reader.EqualityDeleteCache.Count);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A delete file's rows are kept at the types they were read as: read for a field of another type (an int field the
+    /// table has since promoted to long), they are another entry, and each matches the rows of its own type.
+    /// </summary>
+    [Fact]
+    public async Task EqualityDeleteRowsReadAtAnotherTypeAreAnotherEntry()
+    {
+        var delete = await WriteEqualityDeletesAsync("typed-eq.parquet", [1], (Field("id", A.Int32Type.Default, 1), Ints(5)));
+        var cache = new EqualityDeleteCache();
+        async Task<EqualityDeletes> ReadAsync(IcebergType type) =>
+            (await EqualityDeletes.ReadAsync(
+                [delete], "data.parquet", id => new NestedField(id, "id", type, false), _resolver, cache, CancellationToken.None))!;
+
+        var asInt = await ReadAsync(IcebergType.Int);
+        var asLong = await ReadAsync(IcebergType.Long);
+        Assert.Same(asInt.GroupRows(0), (await ReadAsync(IcebergType.Int)).GroupRows(0));
+
+        Assert.Equal(2, cache.Loads);
+        Assert.NotSame(asInt.GroupRows(0), asLong.GroupRows(0));
+        Assert.False(asInt.Keeps(0, [Ints(5)], 1).GetValue(0));
+        Assert.True(asInt.Keeps(0, [Ints(6)], 1).GetValue(0));
+        Assert.False(asLong.Keeps(0, [Longs(5)], 1).GetValue(0));
+        Assert.True(asLong.Keeps(0, [Longs(6)], 1).GetValue(0));
+    }
+
+    /// <summary>
+    /// A delete file lacking an equality field is read as that field's nulls only while the field is optional: read for
+    /// a schema where it is required (with no default), it is refused even after its rows were kept as optional.
+    /// </summary>
+    [Fact]
+    public async Task EqualityDeleteRowsReadForAnOptionalFieldDoNotPassForARequiredOne()
+    {
+        // The file's only column is field 9: it lacks field 1, the one it deletes by.
+        var delete = await WriteEqualityDeletesAsync("lacking-eq.parquet", [1], (Int64Field("other", 9), Longs(5)));
+        var cache = new EqualityDeleteCache();
+        Task<EqualityDeletes?> ReadAsync(bool required) =>
+            EqualityDeletes.ReadAsync(
+                [delete], "data.parquet", id => new NestedField(id, "id", IcebergType.Long, required), _resolver, cache,
+                CancellationToken.None).AsTask();
+
+        var optional = (await ReadAsync(required: false))!;
+        Assert.False(optional.Keeps(0, [new Int64Array.Builder().AppendNull().Build()], 1).GetValue(0));
+        Assert.Contains("Required field 1", (await Assert.ThrowsAsync<InvalidDataException>(() => ReadAsync(required: true))).Message);
+        Assert.Equal(2, cache.Loads);
+    }
+
+    /// <summary>
+    /// The union of several delete files is charged for its keys, not only its table: it keeps them alive once the
+    /// files' own entries are dropped. Long string keys make the keys most of what it holds.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityDeleteUnionIsChargedForItsKeys()
+    {
+        string Long(char c, int i) => new string(c, 1000) + i;
+        var first = await WriteEqualityDeletesAsync("union-eq-1.parquet", [1], (Field("s", A.StringType.Default, 1), Strings(Enumerable.Range(0, 50).Select(i => Long('a', i)).ToArray())));
+        var second = await WriteEqualityDeletesAsync("union-eq-2.parquet", [1], (Field("s", A.StringType.Default, 1), Strings(Enumerable.Range(0, 50).Select(i => Long('b', i)).ToArray())));
+        var cache = new EqualityDeleteCache();
+        Task<EqualityDeletes?> ReadAsync(params DataFile[] files) =>
+            EqualityDeletes.ReadAsync(files, "data.parquet", id => new NestedField(id, "s", IcebergType.String, false), _resolver, cache, CancellationToken.None).AsTask();
+
+        await ReadAsync(first);
+        await ReadAsync(second);
+        long files = cache.Bytes;
+        await ReadAsync(first, second);
+        Assert.Equal(3, cache.Count);
+        // The union's 100 keys hold over 100 kB between them; its table alone is a few kB.
+        Assert.True(cache.Bytes - files > 100 * 1000, $"the union was charged {cache.Bytes - files} bytes");
+    }
+
+    /// <summary>
     /// The rows of <paramref name="task"/>, one string per row, read with the equality deletes pushed down; asserted to
     /// be the rows read with them applied to the batches afterwards.
     /// </summary>
@@ -1109,6 +1233,8 @@ public sealed class IcebergTableReaderTests : IDisposable
         }
 
         var valid = await WriteEqualityDeletesAsync("eqvalid.parquet", [1], (Int64Field("id", 1), Longs(1)));
+        // Read and kept first: a kept entry must not let a refused file through.
+        Assert.Equal(2, (await DrainAsync(reader.ReadAsync(Task(file) with { Deletes = [new ScanDeleteFile(valid, 0, 2)] }, schema))).Sum(b => b.Length));
         Assert.Contains("no equality_ids", await RefusedAsync<InvalidDataException>(valid with { EqualityIds = null }));
         Assert.Contains("does not have", await RefusedAsync<InvalidDataException>(valid with { EqualityIds = [77] }));
         Assert.Contains("nested", await RefusedAsync<NotSupportedException>(valid with { EqualityIds = [5] }));
