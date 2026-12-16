@@ -62,8 +62,14 @@ public class SparseSelectBenchmarks
     [Params(SparseColumns.Flat, SparseColumns.Nested)]
     public SparseColumns Columns { get; set; }
 
-    [Params(DeleteSource.Predicate, DeleteSource.Excluded)]
+    [ParamsSource(nameof(Sources))]
     public DeleteSource Source { get; set; }
+
+    /// <summary>Both, or the one <c>EW_SPARSE_SOURCE</c> names.</summary>
+    public static IEnumerable<DeleteSource> Sources =>
+        Environment.GetEnvironmentVariable("EW_SPARSE_SOURCE") is { Length: > 0 } one
+            ? [(DeleteSource)Enum.Parse(typeof(DeleteSource), one, ignoreCase: true)]
+            : [DeleteSource.Predicate, DeleteSource.Excluded];
 
     [Params(DeletePattern.Spread, DeletePattern.Clustered)]
     public DeletePattern Pattern { get; set; }
@@ -73,8 +79,12 @@ public class SparseSelectBenchmarks
     public int Deleted { get; set; }
 
     /// <summary>Whether the reader may read a row group in two passes (as over an object store); local reads use one.</summary>
-    [Params(false)]
+    [ParamsSource(nameof(TwoPasses))]
     public bool TwoPass { get; set; }
+
+    /// <summary>False, or what <c>EW_SPARSE_TWOPASS</c> lists (<c>false,true</c>).</summary>
+    public static IEnumerable<bool> TwoPasses =>
+        (Environment.GetEnvironmentVariable("EW_SPARSE_TWOPASS") ?? "false").Split(',').Select(bool.Parse);
 
     private string _path = null!;
     private ulong[] _deleted = null!;
