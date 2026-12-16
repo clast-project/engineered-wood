@@ -1301,8 +1301,11 @@ public static partial class ArrowCompute
 
         // Both passes below write every element: the offsets get one per row plus the terminator, and the
         // kept rows' slices tile the value buffer end to end (a null contributes a zero-length slice, so it
-        // leaves no gap between its neighbours). Neither needs a zero-fill first.
-        var newOffsets = Uninitialized<int>(count + 1);
+        // leaves no gap between its neighbours). Neither needs a zero-fill first. The offsets are written
+        // straight into the bytes the array keeps, not into an int[] copied there: a second allocation of
+        // the offsets was 11% of what a sparse delete's gather allocated (#1193).
+        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(int));
+        var newOffsets = MemoryMarshal.Cast<byte, int>(offsetBytes.AsSpan());
         var validity = new ValidityWriter(count, source.NullCount);
         bool probeNulls = validity.SourceHasNulls;
 
@@ -1338,9 +1341,6 @@ public static partial class ArrowCompute
             srcValues.Slice(start, len).CopyTo(values.AsSpan(newOffsets[i], len));
         }
 
-        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(int));
-        MemoryMarshal.AsBytes(newOffsets.AsSpan()).CopyTo(offsetBytes);
-
         return ArrowArrayFactory.BuildArray(new ArrayData(
             source.Data.DataType, count, validity.NullCount, offset: 0,
             new[] { validity.Build(), new ArrowBuffer(offsetBytes), new ArrowBuffer(values) }));
@@ -1358,7 +1358,9 @@ public static partial class ArrowCompute
         ReadOnlySpan<byte> srcValues = source.Data.Buffers[2].Span;
         int arrOffset = source.Data.Offset;
 
-        var newOffsets = Uninitialized<long>(count + 1);
+        // Written in place, as TakeVarBinary32's.
+        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(long));
+        var newOffsets = MemoryMarshal.Cast<byte, long>(offsetBytes.AsSpan());
         var validity = new ValidityWriter(count, source.NullCount);
         bool probeNulls = validity.SourceHasNulls;
 
@@ -1392,9 +1394,6 @@ public static partial class ArrowCompute
             srcValues.Slice(checked((int)start), len)
                      .CopyTo(values.AsSpan(checked((int)newOffsets[i]), len));
         }
-
-        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(long));
-        MemoryMarshal.AsBytes(newOffsets.AsSpan()).CopyTo(offsetBytes);
 
         return ArrowArrayFactory.BuildArray(new ArrayData(
             source.Data.DataType, count, validity.NullCount, offset: 0,
@@ -1542,7 +1541,9 @@ public static partial class ArrowCompute
         ReadOnlySpan<int> srcOffsets = MemoryMarshal.Cast<byte, int>(source.Data.Buffers[1].Span);
         int arrOffset = source.Data.Offset;
 
-        var newOffsets = new int[count + 1];
+        // Every offset is written below, so the bytes the array keeps take them directly (as TakeVarBinary32's).
+        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(int));
+        var newOffsets = MemoryMarshal.Cast<byte, int>(offsetBytes.AsSpan());
         var validity = new ValidityWriter(count, source.NullCount);
         bool probeNulls = validity.SourceHasNulls;
 
@@ -1582,9 +1583,6 @@ public static partial class ArrowCompute
                 childIndices[w++] = start + k;
         }
 
-        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(int));
-        MemoryMarshal.AsBytes(newOffsets.AsSpan()).CopyTo(offsetBytes);
-
         return ArrowArrayFactory.BuildArray(new ArrayData(
             source.Data.DataType, count, validity.NullCount, offset: 0,
             new[] { validity.Build(), new ArrowBuffer(offsetBytes) },
@@ -1602,7 +1600,8 @@ public static partial class ArrowCompute
         ReadOnlySpan<long> srcOffsets = MemoryMarshal.Cast<byte, long>(source.Data.Buffers[1].Span);
         int arrOffset = source.Data.Offset;
 
-        var newOffsets = Uninitialized<long>(count + 1);
+        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(long));
+        var newOffsets = MemoryMarshal.Cast<byte, long>(offsetBytes.AsSpan());
         var validity = new ValidityWriter(count, source.NullCount);
         bool probeNulls = validity.SourceHasNulls;
 
@@ -1637,9 +1636,6 @@ public static partial class ArrowCompute
             for (int k = 0; k < len; k++)
                 childIndices[w++] = start + k;
         }
-
-        var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(long));
-        MemoryMarshal.AsBytes(newOffsets.AsSpan()).CopyTo(offsetBytes);
 
         return ArrowArrayFactory.BuildArray(new ArrayData(
             source.Data.DataType, count, validity.NullCount, offset: 0,

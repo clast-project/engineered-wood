@@ -221,6 +221,71 @@ internal static class SelectionMask
         return n;
     }
 
+    /// <summary>
+    /// How many runs of consecutive selected rows there are: the selected rows whose row before is not selected.
+    /// </summary>
+    public static int CountRuns(ReadOnlySpan<ulong> words)
+    {
+        int runs = 0;
+        ulong carry = 0; // the previous word's last row, selected or not
+        for (int w = 0; w < words.Length; w++)
+        {
+            ulong bits = words[w];
+            runs += PopCount(bits & ~((bits << 1) | carry));
+            carry = bits >> 63;
+        }
+        return runs;
+    }
+
+    /// <summary>
+    /// Writes each run of consecutive selected rows, ascending, as its first row in <paramref name="starts"/> and its
+    /// length in <paramref name="lengths"/>, and returns how many there are. Both must hold <see cref="CountRuns"/>.
+    /// </summary>
+    public static int ToRuns(ReadOnlySpan<ulong> words, Span<int> starts, Span<int> lengths)
+    {
+        int runs = 0;
+        int start = -1; // the first row of the run being read, or -1 between runs
+        for (int w = 0; w < words.Length; w++)
+        {
+            ulong bits = words[w];
+            int baseRow = w << 6;
+            int at = 0; // bits of this word below `at` are accounted for
+            while (at < 64)
+            {
+                ulong rest = at == 0 ? bits : bits >> at;
+                if (start < 0)
+                {
+                    if (rest == 0)
+                        break;
+                    at += System.Numerics.BitOperations.TrailingZeroCount(rest);
+                    start = baseRow + at;
+                }
+                else
+                {
+                    ulong clear = ~rest;
+                    if (at != 0)
+                        clear &= ulong.MaxValue >> at; // only the bits from `at` up
+                    if (clear == 0)
+                        break; // the run goes on into the next word
+                    at += System.Numerics.BitOperations.TrailingZeroCount(clear);
+                    starts[runs] = start;
+                    lengths[runs] = baseRow + at - start;
+                    runs++;
+                    start = -1;
+                }
+            }
+        }
+
+        if (start >= 0)
+        {
+            starts[runs] = start;
+            lengths[runs] = (words.Length << 6) - start;
+            runs++;
+        }
+
+        return runs;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int PopCount(ulong value)
     {
