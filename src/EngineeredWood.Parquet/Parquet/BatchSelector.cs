@@ -114,26 +114,49 @@ internal sealed class BatchSelector(
         static bool IsAnswerable(RowPredicate predicate) => predicate.ValueWise && predicate.Columns.Count == 1;
     }
 
-    /// <summary>Selects the rows of each batch of one row group's read, skipping batches left empty.</summary>
+    /// <summary>
+    /// Selects the rows of each batch of one row group's read, skipping batches left empty. A batch whose selected
+    /// rows lie in a few runs comes out as several, one per run (<see cref="SlicesRuns"/>).
+    /// </summary>
     public async IAsyncEnumerable<SelectedRecordBatch> SelectAsync(IAsyncEnumerable<PositionedRecordBatch> batches)
     {
-        await foreach (var positioned in batches.ConfigureAwait(false))
+        var selected = new List<SelectedRecordBatch>();
+        int next = 0;
+        try
         {
-            if (Select(positioned) is { } selected)
-                yield return selected;
+            await foreach (var positioned in batches.ConfigureAwait(false))
+            {
+                selected.Clear();
+                next = 0;
+                Select(positioned, selected);
+                while (next < selected.Count)
+                    yield return selected[next++];
+            }
+        }
+        finally
+        {
+            // The slices of a batch the enumeration ended part-way through.
+            for (; next < selected.Count; next++)
+                selected[next].Dispose();
         }
     }
 
     /// <summary>
-    /// The selected rows of <paramref name="positioned"/>, or null when none are. Takes ownership of the
-    /// batch: it is disposed, or its arrays move to the result.
+    /// Adds the selected rows of <paramref name="positioned"/> to <paramref name="into"/>: none, one batch, or one
+    /// slice per run of them. Takes ownership of the batch: it is disposed, or its arrays move to the result.
     /// </summary>
-    public SelectedRecordBatch? Select(PositionedRecordBatch positioned)
+    public void Select(PositionedRecordBatch positioned, List<SelectedRecordBatch> into)
     {
         var batch = positioned.Batch;
         int rows = batch.Length;
         if (rows == 0 || (filter is null && excluded is null))
-            return rows == 0 ? Discard(batch) : Whole(batch, positioned.FirstRow);
+        {
+            if (rows == 0)
+                batch.Dispose();
+            else
+                into.Add(Whole(batch, positioned.FirstRow));
+            return;
+        }
 
         int wordCount = SelectionMask.WordCount(rows);
         ulong[] selectionBuffer = ArrayPool<ulong>.Shared.Rent(wordCount);
@@ -144,11 +167,20 @@ internal sealed class BatchSelector(
             var selection = selectionBuffer.AsSpan(0, wordCount);
             int kept = ComputeSelection(batch, positioned.FirstRow, selection);
             if (kept == 0)
-                return Discard(batch);
+                return;
             if (kept == rows)
             {
                 owned = false;
-                return Whole(batch, positioned.FirstRow);
+                into.Add(Whole(batch, positioned.FirstRow));
+                return;
+            }
+
+            int runs = SelectionMask.CountRuns(selection);
+            if (SlicesRuns(rows, kept, runs))
+            {
+                owned = false;
+                Slice(batch, positioned.FirstRow, selection, runs, into);
+                return;
             }
 
             indexBuffer = ArrayPool<int>.Shared.Rent(rows);
@@ -157,7 +189,7 @@ internal sealed class BatchSelector(
             var output = Gather(batch, keptIndices, name => !_dropped.Contains(name));
             owned = false;
             ReleaseAfterGather(batch, output);
-            return new SelectedRecordBatch(output, Positions(positioned.FirstRow, keptIndices));
+            into.Add(new SelectedRecordBatch(output, Positions(positioned.FirstRow, keptIndices)));
         }
         finally
         {
@@ -166,6 +198,107 @@ internal sealed class BatchSelector(
             ArrayPool<ulong>.Shared.Return(selectionBuffer);
             if (indexBuffer is not null)
                 ArrayPool<int>.Shared.Return(indexBuffer);
+        }
+    }
+
+    /// <summary>
+    /// The most runs of selected rows a batch is returned as slices of, one batch per run, rather than gathered (#1193).
+    /// A slice shares the decoded buffers, so it costs no copy, but each is a batch every consumer handles on its own:
+    /// measured, about 4.5-5 µs a slice on a Parquet read and through Iceberg's, against 1-2.5 ms to copy the runs of a
+    /// 512k-row batch. Slicing wins up to a few hundred runs; this stays well below that.
+    /// </summary>
+    internal const int MaxSliceRuns = 32;
+
+    /// <summary>
+    /// The smallest share of a batch's rows that must be selected for it to be returned as slices. The slices keep every
+    /// decoded buffer alive, the rows they leave out included, until the last of them is disposed; a copy keeps only
+    /// what it selects. Below half, the rows left out would cost more memory than the rows kept, and the copy is cheap.
+    /// </summary>
+    internal const double MinSliceKeptShare = 0.5;
+
+    /// <summary>
+    /// The shortest mean run of selected rows for which a gather copies the runs whole
+    /// (<see cref="ArrowCompute.TakeRuns"/>) rather than row by row (#1193). Measured: copying runs wins down to a mean of
+    /// about 4 rows and loses at 1.
+    /// </summary>
+    internal const int MinRunMean = 4;
+
+    /// <summary>Whether a batch of <paramref name="rows"/> rows, <paramref name="kept"/> of them selected in
+    /// <paramref name="runs"/> runs, is returned as one slice per run.</summary>
+    internal static bool SlicesRuns(int rows, int kept, int runs) =>
+        runs <= MaxSliceRuns && kept >= rows * MinSliceKeptShare;
+
+    /// <summary>Whether a gather of <paramref name="kept"/> rows in <paramref name="runs"/> runs copies the runs
+    /// whole.</summary>
+    internal static bool CopiesRuns(int kept, int runs) => kept >= (long)runs * MinRunMean;
+
+    /// <summary>
+    /// Adds one batch per run of <paramref name="selection"/> to <paramref name="into"/>: the run's rows of the columns
+    /// the read returns, as reference-counted slices of <paramref name="batch"/>'s (<see cref="ArrayData.SliceShared"/>),
+    /// which is then released. Each but the last says it shares its buffers with the next, so a scan's memory budget
+    /// charges them once (<see cref="SelectedRecordBatch.SharesBuffersWithNext"/>).
+    /// </summary>
+    private void Slice(
+        RecordBatch batch, long firstRow, ReadOnlySpan<ulong> selection, int runs, List<SelectedRecordBatch> into)
+    {
+        int[] starts = ArrayPool<int>.Shared.Rent(runs);
+        int[] lengths = ArrayPool<int>.Shared.Rent(runs);
+        int added = 0;
+        try
+        {
+            SelectionMask.ToRuns(selection, starts, lengths);
+            var fields = new List<Field>(batch.ColumnCount);
+            var columns = new List<int>(batch.ColumnCount);
+            for (int i = 0; i < batch.ColumnCount; i++)
+            {
+                var field = batch.Schema.GetFieldByIndex(i);
+                if (_dropped.Contains(field.Name))
+                    continue;
+                fields.Add(field);
+                columns.Add(i);
+            }
+
+            var schema = new Apache.Arrow.Schema(fields, batch.Schema.Metadata);
+            for (int r = 0; r < runs; r++)
+            {
+                var arrays = new IArrowArray[columns.Count];
+                try
+                {
+                    for (int c = 0; c < arrays.Length; c++)
+                    {
+                        // Apache.Arrow's factory, which builds every type from sliced data, nested ones included.
+                        arrays[c] = Apache.Arrow.ArrowArrayFactory.BuildArray(
+                            batch.Column(columns[c]).Data.SliceShared(starts[r], lengths[r]));
+                    }
+                }
+                catch
+                {
+                    foreach (var array in arrays)
+                        array?.Dispose();
+                    throw;
+                }
+
+                into.Add(new SelectedRecordBatch(
+                    new RecordBatch(schema, arrays, lengths[r]), new RowPositions(firstRow + starts[r], null))
+                {
+                    SharesBuffersWithNext = r < runs - 1,
+                });
+                added++;
+            }
+        }
+        catch
+        {
+            for (int i = into.Count - added; i < into.Count; i++)
+                into[i].Dispose();
+            into.RemoveRange(into.Count - added, added);
+            throw;
+        }
+        finally
+        {
+            // The slices hold references of their own; the dropped columns go with the batch's.
+            batch.Dispose();
+            ArrayPool<int>.Shared.Return(starts);
+            ArrayPool<int>.Shared.Return(lengths);
         }
     }
 
@@ -476,29 +609,35 @@ internal sealed class BatchSelector(
     private SelectedRecordBatch Whole(RecordBatch batch, long firstRow) =>
         new(Project(batch), new RowPositions(firstRow, null));
 
-    private static SelectedRecordBatch? Discard(RecordBatch batch)
-    {
-        batch.Dispose();
-        return null;
-    }
-
     /// <summary>
     /// The rows at <paramref name="indices"/> of the columns <paramref name="keep"/> accepts (by field name), as a
     /// new batch. The input batch is left for the caller, who releases it with <see cref="ReleaseAfterGather"/>.
+    /// Rows in long enough runs (<see cref="CopiesRuns"/>) are copied a run at a time.
     /// </summary>
     internal static RecordBatch Gather(RecordBatch batch, ReadOnlySpan<int> indices, Func<string, bool> keep)
     {
+        int runs = RunsOf(indices);
+        int[]? starts = null, lengths = null;
         var fields = new List<Field>(batch.ColumnCount);
         var arrays = new List<IArrowArray>(batch.ColumnCount);
         try
         {
+            if (runs > 0 && CopiesRuns(indices.Length, runs))
+            {
+                starts = ArrayPool<int>.Shared.Rent(runs);
+                lengths = ArrayPool<int>.Shared.Rent(runs);
+                ToRuns(indices, starts, lengths);
+            }
+
             for (int i = 0; i < batch.ColumnCount; i++)
             {
                 var field = batch.Schema.GetFieldByIndex(i);
                 if (!keep(field.Name))
                     continue;
                 fields.Add(field);
-                arrays.Add(ArrowCompute.Take(batch.Column(i), indices));
+                arrays.Add(starts is null
+                    ? ArrowCompute.Take(batch.Column(i), indices)
+                    : ArrowCompute.TakeRuns(batch.Column(i), starts.AsSpan(0, runs), lengths.AsSpan(0, runs)));
             }
         }
         catch
@@ -507,8 +646,47 @@ internal sealed class BatchSelector(
                 array.Dispose();
             throw;
         }
+        finally
+        {
+            if (starts is not null)
+                ArrayPool<int>.Shared.Return(starts);
+            if (lengths is not null)
+                ArrayPool<int>.Shared.Return(lengths);
+        }
 
         return new RecordBatch(new Apache.Arrow.Schema(fields, batch.Schema.Metadata), arrays, indices.Length);
+    }
+
+    /// <summary>How many runs of consecutive rows <paramref name="indices"/> lists, one after another.</summary>
+    internal static int RunsOf(ReadOnlySpan<int> indices)
+    {
+        if (indices.IsEmpty)
+            return 0;
+        int runs = 1;
+        for (int i = 1; i < indices.Length; i++)
+        {
+            if (indices[i] != indices[i - 1] + 1)
+                runs++;
+        }
+
+        return runs;
+    }
+
+    // The runs of RunsOf, as each one's first row and length.
+    private static void ToRuns(ReadOnlySpan<int> indices, Span<int> starts, Span<int> lengths)
+    {
+        int run = 0;
+        starts[0] = indices[0];
+        for (int i = 1; i < indices.Length; i++)
+        {
+            if (indices[i] != indices[i - 1] + 1)
+            {
+                lengths[run] = indices[i - 1] - starts[run] + 1;
+                starts[++run] = indices[i];
+            }
+        }
+
+        lengths[run] = indices[^1] - starts[run] + 1;
     }
 
     // The batch without the dropped columns: the kept arrays move to the result, the dropped ones are disposed.

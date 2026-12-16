@@ -71,6 +71,7 @@ public sealed partial class ParquetFileReader
                            static b => b.Dispose(),
                            concurrency,
                            budget,
+                           sharesWithNext: static b => b.SharesBuffersWithNext,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return batch;

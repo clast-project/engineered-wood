@@ -13,6 +13,12 @@ namespace EngineeredWood.Parquet;
 /// <param name="Positions">Where each row is in the file.</param>
 public readonly record struct SelectedRecordBatch(RecordBatch Batch, RowPositions Positions) : IDisposable
 {
+    /// <summary>
+    /// Whether the next batch of the read is another slice of the same decoded rows, sharing this one's buffers
+    /// (#1193): a read's memory budget charges those buffers once, for the slices together.
+    /// </summary>
+    internal bool SharesBuffersWithNext { get; init; }
+
     /// <summary>Disposes the batch and the positions.</summary>
     public void Dispose()
     {
