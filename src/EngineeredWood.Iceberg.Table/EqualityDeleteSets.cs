@@ -327,15 +327,16 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
     private int[] _slots = new int[32]; // entry + 1, or 0 for an empty slot; at most half full
     private int _count;
     private bool _containsNull;
+    private readonly bool _collideAll;
 
     /// <summary>An empty set of values <paramref name="width"/> bytes wide, or of any width (<see cref="Variable"/>).</summary>
     public BytesDeleteSet(int width) => _width = width;
 
-    /// <summary>For tests: a set whose table starts with <paramref name="slots"/> slots (a power of two), to force collisions.</summary>
-    internal BytesDeleteSet(int width, int slots)
+    /// <summary>For tests: a set that hashes every value alike, so that every probe compares bytes.</summary>
+    internal BytesDeleteSet(int width, bool collideAll)
         : this(width)
     {
-        _slots = new int[slots];
+        _collideAll = collideAll;
     }
 
     /// <summary>The width of <paramref name="type"/>'s values as read (decimal as Arrow's decimal128), <see cref="Variable"/>, or null when they are not bytes.</summary>
@@ -450,7 +451,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
         throw Mismatch(_width == Variable ? "variable-width" : $"{_width}-byte", array);
     }
 
-    private static int Hash(ReadOnlySpan<byte> value) => unchecked((int)XxHash3.HashToUInt64(value));
+    private int Hash(ReadOnlySpan<byte> value) => _collideAll ? 0 : unchecked((int)XxHash3.HashToUInt64(value));
 
     // The entry holding value, or -1.
     private int Find(ReadOnlySpan<byte> value, int hash)

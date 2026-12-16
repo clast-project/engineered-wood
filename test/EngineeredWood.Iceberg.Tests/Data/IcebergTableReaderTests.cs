@@ -1107,6 +1107,25 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     /// <summary>
+    /// The same delete file read as byte keys (the tests' oracle) and as a typed set is two entries: the oracle is never
+    /// handed the typed set it checks.
+    /// </summary>
+    [Fact]
+    public async Task EqualityDeleteRowsReadAsByteKeysAreAnotherEntry()
+    {
+        var delete = await WriteEqualityDeletesAsync("oracle-eq.parquet", [1], (Int64Field("id", 1), Longs(5)));
+        var cache = new EqualityDeleteCache();
+        async Task<EqualityDeleteSet> ReadAsync(bool typed) =>
+            (await EqualityDeletes.ReadAsync(
+                [delete], "data.parquet", id => new NestedField(id, "id", IcebergType.Long, false), _resolver, cache,
+                CancellationToken.None, typed))!.GroupRows(0);
+
+        Assert.IsType<LongDeleteSet>(await ReadAsync(typed: true));
+        Assert.IsType<KeyDeleteSet>(await ReadAsync(typed: false));
+        Assert.Equal(2, cache.Loads);
+    }
+
+    /// <summary>
     /// A delete file lacking an equality field is read as that field's nulls only while the field is optional: read for
     /// a schema where it is required (with no default), it is refused even after its rows were kept as optional.
     /// </summary>

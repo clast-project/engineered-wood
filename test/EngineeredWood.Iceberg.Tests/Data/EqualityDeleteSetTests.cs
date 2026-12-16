@@ -55,7 +55,7 @@ public class EqualityDeleteSetTests
             () => Raw(new A.Time64Type(A.TimeUnit.Microsecond), 8, [Le(3_600_000_000L), Le(0L)]),
             [true, false]),
         ["double"] = (IcebergType.Double,
-            () => Doubles(double.NaN, 0.0, 1.5, double.PositiveInfinity),
+            () => Doubles(BitConverter.Int64BitsToDouble(0x7FF0000000000ABC), 0.0, 1.5, double.PositiveInfinity),
             () => Doubles(OtherNaN, -0.0, 0.0, 1.5, 1.5000000000000002, null, double.NegativeInfinity, double.PositiveInfinity, -double.NaN),
             [true, false, true, true, false, false, false, true, true]),
         ["double -0.0"] = (IcebergType.Double,
@@ -63,9 +63,9 @@ public class EqualityDeleteSetTests
             () => Doubles(0.0, -0.0, null),
             [false, true, true]),
         ["float"] = (IcebergType.Float,
-            () => Floats(float.NaN, -0.0f, 0.1f),
-            () => Floats(BitConverter.Int32BitsToSingle(unchecked((int)0xFFC00001)), 0.0f, -0.0f, 0.1f, null, 0.2f),
-            [true, false, true, true, false, false]),
+            () => Floats(Single(0x7FC00005), -0.0f, 0.1f),
+            () => Floats(Single(unchecked((int)0xFFC00001)), 0.0f, -0.0f, 0.1f, null, 0.2f, float.NaN),
+            [true, false, true, true, false, false, true]),
         ["string"] = (IcebergType.String,
             () => Strings("", "ab", "été", null),
             () => Strings("", null, "a", "ab", "abc", "été", "ete", "b"),
@@ -78,6 +78,14 @@ public class EqualityDeleteSetTests
             () => Strings((string?)null),
             () => Strings(null, ""),
             [true, false]),
+        ["string duplicates"] = (IcebergType.String,
+            () => Strings("a", null, "a", null, "b", "a"),
+            () => Strings("a", "b", null, "c"),
+            [true, true, true, false]),
+        ["long duplicates"] = (IcebergType.Long,
+            () => Longs(3, null, 3, null),
+            () => Longs(3, 4, null),
+            [true, false, true]),
         ["binary"] = (IcebergType.Binary,
             () => Binaries([0, 1], [], [0]),
             () => Binaries([0, 1], [0, 1, 0], [], [0], [1], null),
@@ -110,6 +118,25 @@ public class EqualityDeleteSetTests
         Assert.Equal(expected, Deleted(oracle, probes()));
         Assert.Equal(expected, Deleted(typed, probes()));
         Assert.Equal(oracle.Count, typed.Count);
+    }
+
+    /// <summary>
+    /// The byte values compare whole when their hashes are equal: with every value hashed alike, every probe compares
+    /// bytes, and a prefix, an extension or a reordering of a member is no member.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void ByteValuesCompareWholeWhenTheirHashesCollide(string name)
+    {
+        var (type, deletes, probes, expected) = CaseList[name];
+        if (BytesDeleteSet.WidthOf(type) is not { } width)
+            return;
+        var set = new BytesDeleteSet(width, collideAll: true);
+        var column = deletes();
+        set.Add([column], column.Length);
+        set.Seal();
+        Assert.Equal(expected, Deleted(set, probes()));
+        Assert.Equal(Build(type, typed: false, deletes()).Count, set.Count);
     }
 
     /// <summary>
@@ -222,6 +249,9 @@ public class EqualityDeleteSetTests
     }
 
     private static NestedField Field(IcebergType type) => new(1, "f", type, false);
+
+    // BitConverter.Int32BitsToSingle, which .NET Framework lacks.
+    private static float Single(int bits) => System.Runtime.InteropServices.MemoryMarshal.Cast<int, float>(new[] { bits })[0];
 
     private static EqualityDeleteSet Build(IcebergType type, bool typed, IArrowArray deletes)
     {
