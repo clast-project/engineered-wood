@@ -1107,6 +1107,50 @@ public sealed class IcebergTableReaderTests : IDisposable
     }
 
     /// <summary>
+    /// A delete file lacking an equality field is read as that field's nulls only while the field is optional: read for
+    /// a schema where it is required (with no default), it is refused even after its rows were kept as optional.
+    /// </summary>
+    [Fact]
+    public async Task EqualityDeleteRowsReadForAnOptionalFieldDoNotPassForARequiredOne()
+    {
+        // The file's only column is field 9: it lacks field 1, the one it deletes by.
+        var delete = await WriteEqualityDeletesAsync("lacking-eq.parquet", [1], (Int64Field("other", 9), Longs(5)));
+        var cache = new EqualityDeleteCache();
+        Task<EqualityDeletes?> ReadAsync(bool required) =>
+            EqualityDeletes.ReadAsync(
+                [delete], "data.parquet", id => new NestedField(id, "id", IcebergType.Long, required), _resolver, cache,
+                CancellationToken.None).AsTask();
+
+        var optional = (await ReadAsync(required: false))!;
+        Assert.False(optional.Keeps(0, [new Int64Array.Builder().AppendNull().Build()], 1).GetValue(0));
+        Assert.Contains("Required field 1", (await Assert.ThrowsAsync<InvalidDataException>(() => ReadAsync(required: true))).Message);
+        Assert.Equal(2, cache.Loads);
+    }
+
+    /// <summary>
+    /// The union of several delete files is charged for its keys, not only its table: it keeps them alive once the
+    /// files' own entries are dropped. Long string keys make the keys most of what it holds.
+    /// </summary>
+    [Fact]
+    public async Task AnEqualityDeleteUnionIsChargedForItsKeys()
+    {
+        string Long(char c, int i) => new string(c, 1000) + i;
+        var first = await WriteEqualityDeletesAsync("union-eq-1.parquet", [1], (Field("s", A.StringType.Default, 1), Strings(Enumerable.Range(0, 50).Select(i => Long('a', i)).ToArray())));
+        var second = await WriteEqualityDeletesAsync("union-eq-2.parquet", [1], (Field("s", A.StringType.Default, 1), Strings(Enumerable.Range(0, 50).Select(i => Long('b', i)).ToArray())));
+        var cache = new EqualityDeleteCache();
+        Task<EqualityDeletes?> ReadAsync(params DataFile[] files) =>
+            EqualityDeletes.ReadAsync(files, "data.parquet", id => new NestedField(id, "s", IcebergType.String, false), _resolver, cache, CancellationToken.None).AsTask();
+
+        await ReadAsync(first);
+        await ReadAsync(second);
+        long files = cache.Bytes;
+        await ReadAsync(first, second);
+        Assert.Equal(3, cache.Count);
+        // The union's 100 keys hold over 100 kB between them; its table alone is a few kB.
+        Assert.True(cache.Bytes - files > 100 * 1000, $"the union was charged {cache.Bytes - files} bytes");
+    }
+
+    /// <summary>
     /// The rows of <paramref name="task"/>, one string per row, read with the equality deletes pushed down; asserted to
     /// be the rows read with them applied to the batches afterwards.
     /// </summary>

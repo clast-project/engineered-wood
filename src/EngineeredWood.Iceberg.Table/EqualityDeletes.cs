@@ -165,16 +165,18 @@ internal sealed class EqualityDeletes
             return rows;
         }
 
-        // Rows are read at the fields' types (and defaults): the same file read for another schema's fields, an int
-        // field promoted to long say, is another entry. The data file does not matter: its rows are promoted to the
-        // fields' types before they are probed.
-        string signature = string.Join(";", fields.Select(f => $"{f.Id}:{f.Type}:{f.InitialDefault?.GetRawText()}"));
+        // Rows are read at the fields' types, defaults and requiredness (a file lacking a required field with no default
+        // is refused): the same file read for another schema's fields, an int field promoted to long say, is another
+        // entry. The data file does not matter: its rows are promoted to the fields' types before they are probed.
+        string signature = string.Join(
+            ";", fields.Select(f => $"{f.Id}:{f.Type}:{(f.IsRequired ? "required" : "optional")}:{f.InitialDefault?.GetRawText()}"));
         var locations = files.Select(f => f.FilePath).Distinct(StringComparer.Ordinal).OrderBy(l => l, StringComparer.Ordinal).ToList();
         if (locations.Count == 1)
             return await FileRowsAsync(files[0]).ConfigureAwait(false);
 
         // Several files: their union, kept as an entry of its own, so a probe looks in one set. Its keys are the files'
-        // own, shared, so it costs only its table.
+        // own, shared while their entries are kept, but it is charged for them too: it keeps them alive once those
+        // entries are dropped, or when a file's own was too large to keep.
         return await cache.GetOrLoadAsync(
             "group\n" + signature + "\n" + string.Join("\n", locations),
             async ct =>
@@ -182,7 +184,10 @@ internal sealed class EqualityDeletes
                 var union = new HashSet<Key>();
                 foreach (string location in locations)
                     union.UnionWith(await FileRowsAsync(files.First(f => f.FilePath == location)).ConfigureAwait(false));
-                return (union, (long)union.Count * BytesPerRow);
+                long keyBytes = 0;
+                foreach (var key in union)
+                    keyBytes += KeyBytes(key.Length);
+                return (union, (long)union.Count * BytesPerRow + keyBytes);
             },
             cancellationToken).ConfigureAwait(false);
 

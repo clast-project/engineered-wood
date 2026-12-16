@@ -33,7 +33,7 @@ public sealed class EqualityDeleteCacheTests
         Assert.Equal(1, cache.Loads);
         Assert.Same(value, await cache.GetOrLoadAsync("k", Loaded(new Value(), 10), CancellationToken.None));
         Assert.Equal(1, cache.Loads);
-        Assert.Equal(10, cache.Bytes);
+        Assert.Equal(10 + EqualityDeleteCache.EntryBytes("k"), cache.Bytes);
     }
 
     [Fact]
@@ -102,10 +102,13 @@ public sealed class EqualityDeleteCacheTests
         Assert.Equal(1, cache.Loads);
     }
 
+    // Each key is one character, so every entry costs the same besides its value.
+    private static readonly long E = EqualityDeleteCache.EntryBytes("k");
+
     [Fact]
     public async Task AValueLargerThanTheCapIsReturnedButNotKept()
     {
-        var cache = new EqualityDeleteCache(maxBytes: 100);
+        var cache = new EqualityDeleteCache(maxBytes: E + 100);
         var large = new Value();
 
         Assert.Same(large, await cache.GetOrLoadAsync("k", Loaded(large, 101), CancellationToken.None));
@@ -118,7 +121,7 @@ public sealed class EqualityDeleteCacheTests
     [Fact]
     public async Task TheLeastRecentlyUsedValuesAreDroppedToStayWithinTheCap()
     {
-        var cache = new EqualityDeleteCache(maxBytes: 100);
+        var cache = new EqualityDeleteCache(maxBytes: 2 * E + 100);
         var a = new Value();
         await cache.GetOrLoadAsync("a", Loaded(a, 60), CancellationToken.None);
         await cache.GetOrLoadAsync("b", Loaded(new Value(), 30), CancellationToken.None);
@@ -127,10 +130,29 @@ public sealed class EqualityDeleteCacheTests
         await cache.GetOrLoadAsync("c", Loaded(new Value(), 30), CancellationToken.None);
 
         Assert.Equal(2, cache.Count);
-        Assert.Equal(90, cache.Bytes);
+        Assert.Equal(2 * E + 90, cache.Bytes);
         Assert.Same(a, await cache.GetOrLoadAsync("a", Loaded(new Value(), 60), CancellationToken.None));
         Assert.Equal(3, cache.Loads); // a, b, c: b was dropped, a was not
         await cache.GetOrLoadAsync("b", Loaded(new Value(), 30), CancellationToken.None);
         Assert.Equal(4, cache.Loads);
+    }
+
+    /// <summary>
+    /// An empty value (an empty delete file's rows) still costs its entry: however many there are, those kept stay
+    /// within the cap, and a cap of nothing keeps none.
+    /// </summary>
+    [Fact]
+    public async Task EmptyValuesAreChargedForTheirEntries()
+    {
+        var none = new EqualityDeleteCache(maxBytes: 0);
+        await none.GetOrLoadAsync("k", Loaded(new Value(), 0), CancellationToken.None);
+        Assert.Equal(0, none.Count);
+
+        var cache = new EqualityDeleteCache(maxBytes: 3 * E);
+        for (int i = 0; i < 10; i++)
+            await cache.GetOrLoadAsync(((char)('a' + i)).ToString(), Loaded(new Value(), 0), CancellationToken.None);
+        Assert.Equal(3, cache.Count);
+        Assert.Equal(3 * E, cache.Bytes);
+        Assert.Equal(200 + 2 * "a longer key".Length, EqualityDeleteCache.EntryBytes("a longer key"));
     }
 }

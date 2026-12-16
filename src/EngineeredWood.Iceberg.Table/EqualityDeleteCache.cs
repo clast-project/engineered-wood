@@ -13,7 +13,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// its load. A load that fails is not kept: those waiting share its failure, and the next to ask loads again. A load
 /// cancelled by the task that started it is not shared: a waiter whose own token is not cancelled loads again.</para>
 /// <para>At most <see cref="MaxBytes"/> of loaded entries are kept, by their estimated size, the least recently used
-/// dropped first; an entry larger than that on its own is handed to those waiting for it and not kept. A dropped entry
+/// dropped first; an entry larger than that on its own is handed to those waiting for it and not kept. An entry is
+/// charged <see cref="EntryBytes"/> for its bookkeeping as well as its value's size, so that empty values, which a
+/// table's empty delete files load as, are bounded too. A dropped entry
 /// a task still holds lives on until the task lets go of it. The bytes are not charged to a
 /// <see cref="EngineeredWood.Memory.MemoryBudget"/>: the Iceberg reader takes none yet (#719).</para>
 /// <para>Thread-safe.</para>
@@ -37,6 +39,12 @@ internal sealed class EqualityDeleteCache
             throw new ArgumentOutOfRangeException(nameof(maxBytes), maxBytes, "Must not be negative.");
         MaxBytes = maxBytes;
     }
+
+    /// <summary>
+    /// The estimated bytes an entry costs besides its value: its key string and its bookkeeping (the entry, its completion
+    /// source and task, its recency node and its dictionary slot).
+    /// </summary>
+    public static long EntryBytes(string key) => 200 + 2L * key.Length;
 
     /// <summary>The most bytes of loaded entries kept at once, by their estimated size.</summary>
     public long MaxBytes { get; }
@@ -128,18 +136,19 @@ internal sealed class EqualityDeleteCache
             throw;
         }
 
+        long bytes = loaded.Bytes + EntryBytes(key);
         lock (_gate)
         {
-            if (loaded.Bytes > MaxBytes)
+            if (bytes > MaxBytes)
             {
                 // Too large to keep: those waiting get it, the next to ask loads it again.
                 _entries.Remove(key);
             }
             else
             {
-                entry.Bytes = loaded.Bytes;
+                entry.Bytes = bytes;
                 entry.Node = _recency.AddLast(key);
-                _bytes += loaded.Bytes;
+                _bytes += bytes;
                 while (_bytes > MaxBytes && _recency.First is { } oldest && oldest != entry.Node)
                 {
                     _recency.RemoveFirst();
