@@ -438,6 +438,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
         bool hasNulls = array.NullCount > 0;
         var validity = hasNulls ? array.Data.Buffers[0].Span : default;
         int offset = array.Data.Offset;
+        var only = _segments.Length == 1 ? _segments[0] : null; // as nearly every set: its table, probed directly
         if (array is BinaryArray binary) // string too
         {
             if (_width != Variable)
@@ -453,7 +454,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
                     continue;
                 }
                 var value = bytes.Slice(starts[i], starts[i + 1] - starts[i]);
-                if (Contains(value, Hash(value)))
+                if (only is not null ? only.Find(value, Hash(value)) >= 0 : Contains(value, Hash(value)))
                     Clear(keep, i);
             }
             return;
@@ -474,7 +475,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
                 continue;
             }
             var value = data.Slice(i * _width, _width);
-            if (Contains(value, Hash(value)))
+            if (only is not null ? only.Find(value, Hash(value)) >= 0 : Contains(value, Hash(value)))
                 Clear(keep, i);
         }
     }
