@@ -272,6 +272,8 @@ public static partial class ArrowCompute
         IArrowArray source, ReadOnlySpan<int> starts, ReadOnlySpan<int> lengths, int count)
     {
         var (validity, nulls, _) = ValidityOfRuns(source, starts, lengths, count);
+        if (nulls > 0)
+            return ListRunsWithNulls(source, starts, lengths, count, validity, nulls);
         ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(source.Data.Buffers[1].Span).Slice(source.Data.Offset);
 
         var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(int));
@@ -305,6 +307,8 @@ public static partial class ArrowCompute
         IArrowArray source, ReadOnlySpan<int> starts, ReadOnlySpan<int> lengths, int count)
     {
         var (validity, nulls, _) = ValidityOfRuns(source, starts, lengths, count);
+        if (nulls > 0)
+            return ListRunsWithNulls(source, starts, lengths, count, validity, nulls);
         ReadOnlySpan<long> offsets = MemoryMarshal.Cast<byte, long>(source.Data.Buffers[1].Span).Slice(source.Data.Offset);
 
         var offsetBytes = Uninitialized<byte>((count + 1) * sizeof(long));
@@ -330,6 +334,62 @@ public static partial class ArrowCompute
 
         newOffsets[count] = position;
         var child = TakeRunsCore(ArrowArrayFactory.BuildArray(source.Data.Children[0]), childStarts, childLengths, position);
+        return ArrowArrayFactory.BuildArray(new ArrayData(
+            source.Data.DataType, count, nulls, offset: 0, [validity, new ArrowBuffer(offsetBytes)], [child.Data]));
+    }
+
+    // A list, large list or map with null rows among the runs: a null row takes no children, as in TakeList32, even
+    // where its offsets span some (Arrow allows a null row any range), so a run of the child stops short of one. A
+    // decoded list's null rows span none, so the child is copied in as few runs as without nulls.
+    private static IArrowArray ListRunsWithNulls(
+        IArrowArray source, ReadOnlySpan<int> starts, ReadOnlySpan<int> lengths, int count, ArrowBuffer validity, int nulls)
+    {
+        bool large = source.Data.DataType is LargeListType;
+        var buffer = source.Data.Buffers[1].Span;
+        int at = source.Data.Offset;
+
+        int width = large ? sizeof(long) : sizeof(int);
+        var offsetBytes = Uninitialized<byte>((count + 1) * width);
+        var newOffsets32 = MemoryMarshal.Cast<byte, int>(offsetBytes.AsSpan());
+        var newOffsets64 = MemoryMarshal.Cast<byte, long>(offsetBytes.AsSpan());
+        var childStarts = new List<int>();
+        var childLengths = new List<int>();
+        int row = 0, position = 0;
+        long childEnd = -1; // where the last child run ends, to extend it rather than start another
+        for (int r = 0; r < starts.Length; r++)
+        {
+            for (int i = starts[r]; i < starts[r] + lengths[r]; i++, row++)
+            {
+                if (large)
+                    newOffsets64[row] = position;
+                else
+                    newOffsets32[row] = position;
+                if (source.IsNull(i))
+                    continue;
+
+                long first = large ? MemoryMarshal.Cast<byte, long>(buffer)[at + i] : MemoryMarshal.Cast<byte, int>(buffer)[at + i];
+                long end = large ? MemoryMarshal.Cast<byte, long>(buffer)[at + i + 1] : MemoryMarshal.Cast<byte, int>(buffer)[at + i + 1];
+                int length = checked((int)(end - first));
+                if (first == childEnd)
+                {
+                    childLengths[childLengths.Count - 1] += length;
+                }
+                else
+                {
+                    childStarts.Add(checked((int)first));
+                    childLengths.Add(length);
+                }
+                childEnd = end;
+                position = checked(position + length);
+            }
+        }
+
+        if (large)
+            newOffsets64[count] = position;
+        else
+            newOffsets32[count] = position;
+        var child = TakeRunsCore(
+            ArrowArrayFactory.BuildArray(source.Data.Children[0]), childStarts.ToArray(), childLengths.ToArray(), position);
         return ArrowArrayFactory.BuildArray(new ArrayData(
             source.Data.DataType, count, nulls, offset: 0, [validity, new ArrowBuffer(offsetBytes)], [child.Data]));
     }

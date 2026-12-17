@@ -38,6 +38,8 @@ public class TakeRunsTests
         ["struct-of-sliced-children"] = StructOfSlicedChildren,
         ["list-nulls"] = () => List(large: false, withNulls: true),
         ["large-list-nulls"] = () => List(large: true, withNulls: true),
+        ["list-nulls-spanning-children"] = () => List(large: false, withNulls: true, nullsSpan: true),
+        ["large-list-nulls-spanning-children"] = () => List(large: true, withNulls: true, nullsSpan: true),
         ["list-of-struct-of-list"] = ListOfStructOfList,
         ["map"] = Map,
         ["fixed-size-list-nulls"] = FixedSizeList,
@@ -150,6 +152,31 @@ public class TakeRunsTests
         var values = taken.Data.Buffers[1].Span;
         for (int i = 0; i < taken.Length; i++)
             Assert.Equal(!taken.IsNull(i), (values[i >> 3] & (1 << (i & 7))) != 0);
+    }
+
+    /// <summary>
+    /// A null list row takes no children, as in the gather, even where its offsets span some (#1207 review): the copy
+    /// holds only children some row can reach, which a reader of the values (a promotion, say) may then check.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANullListRowTakesNoChildrenAsInTheGather(bool large)
+    {
+        var full = List(large, withNulls: true, nullsSpan: true);
+        foreach (int offset in new[] { 0, 3 })
+        {
+            var array = offset == 0 ? full : ArrowArrayFactory.BuildArray(full.Data.Slice(offset, Rows - offset - 5));
+            foreach (var (shape, runs) in Shapes(array.Length))
+            {
+                int[] indices = [.. runs.SelectMany(r => Enumerable.Range(r.Start, r.Length))];
+                var expected = ArrowCompute.Take(array, indices);
+                var actual = ArrowCompute.TakeRuns(array, [.. runs.Select(r => r.Start)], [.. runs.Select(r => r.Length)]);
+                string where = $"offset {offset}, {shape}";
+                Assert.True(expected.Data.Buffers[1].Span.SequenceEqual(actual.Data.Buffers[1].Span), where);
+                Assert.Equal(expected.Data.Children[0].Length, actual.Data.Children[0].Length);
+            }
+        }
     }
 
     [Fact]
@@ -310,12 +337,13 @@ public class TakeRunsTests
     }
 
     // Row i holds i % 4 items; nulls where i % 5 == 2 (holding none).
-    private static IArrowArray List(bool large, bool withNulls)
+    // nullsSpan: a null row's offsets span children too, which Arrow allows and nothing reads.
+    private static IArrowArray List(bool large, bool withNulls, bool nullsSpan = false)
     {
         var valid = Valid(withNulls);
         var offsets = new long[Rows + 1];
         for (int i = 0; i < Rows; i++)
-            offsets[i + 1] = offsets[i] + (valid[i] ? i % 4 : 0);
+            offsets[i + 1] = offsets[i] + (valid[i] || nullsSpan ? i % 4 : 0);
         var child = RawArrays.Fixed(
             Int32Type.Default, [.. Enumerable.Range(0, (int)offsets[Rows]).Select(i => i * 5)],
             [.. Enumerable.Range(0, (int)offsets[Rows]).Select(i => i % 9 != 4)]);
