@@ -455,15 +455,19 @@ public class ValueWiseTests : IDisposable
     private const int WidenedRows = 20;
     private const int WidenedBad = 7;
 
+    /// <summary>The file system of the table <see cref="CreateWidenedAsync"/> made last.</summary>
+    private LocalTableFileSystem? _widenedFs;
+
     /// <summary>
     /// One file of 20 rows, <c>id</c> 0-19 and a DATE <c>d</c> the table has widened to TIMESTAMP_NTZ; row 7's day count is
     /// <c>int.MaxValue</c>, which overflows when widened (checked, in microseconds).
     /// </summary>
-    private async Task<DeltaTable> CreateWidenedAsync(bool trustStatisticsProofs)
+    private async Task<DeltaTable> CreateWidenedAsync(bool trustStatisticsProofs, bool changeDataFeed = false)
     {
         string root = Path.Combine(_tempDir, $"widened_{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
         var fs = new LocalTableFileSystem(root);
+        _widenedFs = fs;
         var fileSchema = new Apache.Arrow.Schema.Builder()
             .Field(new Field("id", Int64Type.Default, false))
             .Field(new Field("d", Date32Type.Default, true))
@@ -489,7 +493,9 @@ public class ValueWiseTests : IDisposable
                 MinReaderVersion = 3,
                 MinWriterVersion = 7,
                 ReaderFeatures = ["typeWidening", "deletionVectors", "timestampNtz"],
-                WriterFeatures = ["typeWidening", "deletionVectors", "timestampNtz"],
+                WriterFeatures = changeDataFeed
+                    ? ["typeWidening", "deletionVectors", "timestampNtz", "changeDataFeed"]
+                    : ["typeWidening", "deletionVectors", "timestampNtz"],
             },
             new EngineeredWood.DeltaLake.Actions.MetadataAction
             {
@@ -501,6 +507,7 @@ public class ValueWiseTests : IDisposable
                 {
                     { EngineeredWood.DeltaLake.Schema.TypeWidening.EnableKey, "true" },
                     { EngineeredWood.DeltaLake.DeletionVectors.DeletionVectorConfig.EnableKey, "true" },
+                    { "delta.enableChangeDataFeed", changeDataFeed ? "true" : "false" },
                 },
             },
             new EngineeredWood.DeltaLake.Actions.AddFile
@@ -515,6 +522,57 @@ public class ValueWiseTests : IDisposable
 
         return await DeltaTable.OpenAsync(fs, new DeltaTableOptions { TrustStatisticsProofs = trustStatisticsProofs });
     }
+
+    /// <summary>
+    /// #1209 review: a row a deletion vector removed is never widened. Row 7's date overflows when widened; deleted,
+    /// the scan and the change feed of its file return the other 19 rows (most of the batch, in two runs: the case a
+    /// read would shape whole and slice, were the widening not one that checks its values).
+    /// </summary>
+    [Fact]
+    public async Task ARowADeletionVectorRemoved_IsNeverWidened()
+    {
+        await using var table = await CreateWidenedAsync(trustStatisticsProofs: false, changeDataFeed: true);
+
+        // Committed directly: a DELETE asks its condition of the file's rows as the table types them, row 7 included.
+        var file = Assert.Single(table.CurrentSnapshot.ActiveFiles.Values);
+        var vector = await new EngineeredWood.DeltaLake.DeletionVectors.DeletionVectorWriter(_widenedFs!)
+            .CreateAsync(new long[] { WidenedBad });
+        var txn = table.StartTransaction();
+        txn.StageActions([Remove(file), file with { DeletionVector = vector, DataChange = true }]);
+        await txn.CommitAsync();
+
+        var expected = Enumerable.Range(0, WidenedRows).Where(i => i != WidenedBad).Select(i => (long)i).ToList();
+        var rows = await ReadAsync(table, new DeltaReadOptions());
+        Assert.Equal(expected, rows.Select(r => long.Parse(r.Split('|')[0], CultureInfo.InvariantCulture)).OrderBy(i => i));
+
+        // The file's live rows, as the change feed of a commit that removes the file.
+        file = Assert.Single(table.CurrentSnapshot.ActiveFiles.Values);
+        txn = table.StartTransaction();
+        txn.StageActions([Remove(file)]);
+        long version = await txn.CommitAsync();
+        var changed = new List<long>();
+        await foreach (var b in table.ReadChangesAsync(new DeltaChangeReadOptions { StartVersion = version, EndVersion = version }))
+        {
+            using (b)
+            {
+                var ids = (Int64Array)b.Column(b.Schema.GetFieldIndex("id"));
+                for (int r = 0; r < b.Length; r++)
+                    changed.Add(ids.GetValue(r)!.Value);
+            }
+        }
+
+        Assert.Equal(expected, changed.OrderBy(i => i).ToList());
+    }
+
+    private static EngineeredWood.DeltaLake.Actions.RemoveFile Remove(EngineeredWood.DeltaLake.Actions.AddFile file) => new()
+    {
+        Path = file.Path,
+        DeletionTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        DataChange = true,
+        PartitionValues = file.PartitionValues,
+        Size = file.Size,
+        DeletionVector = file.DeletionVector,
+    };
 
     /// <summary>
     /// #807 review round 1: a proof must not hide an error the rows would raise. <c>id &gt;= 0L</c> proves

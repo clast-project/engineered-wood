@@ -15152,7 +15152,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // A few runs of most of the rows (#1208): the batch is brought to the table's shape whole, then cut
                 // into one slice per run, sharing its buffers, with no copy.
                 int runs = RowRuns.Count(kept.Indices);
-                if (slices && RowRuns.Slices(batch.Length, survivors, runs))
+                if (slices && RowRuns.Slices(batch.Length, survivors, runs) && !ShapingChecksValues(snapshot, batch.Schema))
                 {
                     ShapeAndCut(
                         result, raw, kept.Indices, firstRow, addFile, snapshot, columns, partitionColumns,
@@ -15586,6 +15586,22 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     // with a fieldPath for a list element or map key/value. A table can turn delta.enableTypeWidening off after
     // widening; its old files must still be read widened.
     /// <summary>Whether a read of <paramref name="snapshot"/> widens old files' values to the schema's types.</summary>
+    /// <summary>
+    /// Whether bringing a batch of <paramref name="raw"/>'s physical schema to the table's shape can reject a value: a
+    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed. Such a
+    /// batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
+    /// </summary>
+    internal static bool ShapingChecksValues(Snapshot.Snapshot snapshot, Apache.Arrow.Schema raw) =>
+        ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType));
+
+    private static bool HoldsDate32(Apache.Arrow.Types.IArrowType type) => type switch
+    {
+        Apache.Arrow.Types.Date32Type => true,
+        Apache.Arrow.Types.NestedType nested => nested.Fields.Any(f => HoldsDate32(f.DataType)),
+        Apache.Arrow.Types.DictionaryType dictionary => HoldsDate32(dictionary.ValueType),
+        _ => false,
+    };
+
     internal static bool ReadsWiden(Snapshot.Snapshot snapshot) =>
         Schema.TypeWidening.IsEnabled(snapshot.Metadata.Configuration) || HasTypeChanges(snapshot.Schema);
 

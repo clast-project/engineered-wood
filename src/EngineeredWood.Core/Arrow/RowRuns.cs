@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Buffers;
+using System.Runtime.InteropServices;
 using Apache.Arrow;
 
 namespace EngineeredWood.Arrow;
@@ -113,8 +114,7 @@ internal static class RowRuns
         }
         catch
         {
-            foreach (var array in arrays)
-                array.Dispose();
+            ReleaseBuilt(arrays, batch);
             throw;
         }
         finally
@@ -127,6 +127,68 @@ internal static class RowRuns
 
         var schema = keep is null ? batch.Schema : new Apache.Arrow.Schema(fields, batch.Schema.Metadata);
         return new RecordBatch(schema, arrays, indices.Length);
+    }
+
+    /// <summary>
+    /// Releases what a failed gather built, but none of <paramref name="source"/>'s memory. A gathered column can hold
+    /// the source's own (a dictionary column's dictionary, a view column's data buffers), with no reference of its own,
+    /// so disposing the column would free them under the source: it is released buffer by buffer, each one kept when
+    /// the source holds memory of the same allocation (as <c>RawBatchBuffers</c> compares them).
+    /// </summary>
+    private static void ReleaseBuilt(List<IArrowArray> built, RecordBatch source)
+    {
+        var sourceAllocations = new HashSet<object>();
+        for (int c = 0; c < source.ColumnCount; c++)
+            Allocations(source.Column(c).Data, sourceAllocations);
+
+        foreach (var array in built)
+            Release(array.Data, sourceAllocations);
+    }
+
+    private static void Allocations(ArrayData data, HashSet<object> into)
+    {
+        foreach (var buffer in data.Buffers ?? [])
+        {
+            if (!buffer.IsEmpty && AllocationOf(buffer.Memory) is { } allocation)
+                into.Add(allocation);
+        }
+
+        foreach (var child in data.Children ?? [])
+        {
+            if (child is not null)
+                Allocations(child, into);
+        }
+
+        if (data.Dictionary is { } dictionary)
+            Allocations(dictionary, into);
+    }
+
+    private static void Release(ArrayData data, HashSet<object> sourceAllocations)
+    {
+        foreach (var buffer in data.Buffers ?? [])
+        {
+            // Memory with no allocation to compare by is kept: releasing it is only safe when nothing else reads it.
+            if (!buffer.IsEmpty && AllocationOf(buffer.Memory) is { } allocation && !sourceAllocations.Contains(allocation))
+                buffer.Dispose();
+        }
+
+        foreach (var child in data.Children ?? [])
+        {
+            if (child is not null)
+                Release(child, sourceAllocations);
+        }
+
+        if (data.Dictionary is { } dictionary)
+            Release(dictionary, sourceAllocations);
+    }
+
+    /// <summary>What <paramref name="memory"/> is a window of: its memory manager (one per native allocation) or its
+    /// array. Neither overrides <see cref="object.Equals(object)"/>, so they compare by reference.</summary>
+    private static object? AllocationOf(ReadOnlyMemory<byte> memory)
+    {
+        if (MemoryMarshal.TryGetMemoryManager(memory, out MemoryManager<byte>? manager))
+            return manager;
+        return MemoryMarshal.TryGetArray(memory, out var segment) ? segment.Array : null;
     }
 
     /// <summary>The rows at <paramref name="indices"/> of one array, copied as <see cref="Gather(RecordBatch,

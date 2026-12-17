@@ -356,6 +356,7 @@ public class SparseDeleteSliceTests : IDisposable
         };
         using var cts = new CancellationTokenSource();
         int rows = 0;
+        bool ended = false;
         try
         {
             await foreach (var b in table.ReadAsync(options, cts.Token))
@@ -368,14 +369,18 @@ public class SparseDeleteSliceTests : IDisposable
                     cts.Cancel();
             }
 
-            Assert.True(ending is "break" or "limit" or "offset and limit", ending);
         }
         catch (OperationCanceledException) when (ending == "cancel")
         {
+            ended = true;
         }
         catch (Exception) when (ending == "fail")
         {
+            ended = true;
         }
+
+        // A cancelled or failing read must end in its exception; the others end normally.
+        Assert.Equal(ending is "cancel" or "fail", ended);
 
         if (ending.EndsWith("limit", StringComparison.Ordinal))
             Assert.Equal(70, rows);

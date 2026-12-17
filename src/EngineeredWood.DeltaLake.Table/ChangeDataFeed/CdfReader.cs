@@ -906,10 +906,13 @@ internal static class CdfReader
                     // A few runs of most of the rows (#1208): the whole batch becomes the feed's, every row of it, and
                     // is then cut into one slice per run, sharing its buffers, with no copy.
                     int runs = RowRuns.Count(survivorSrc);
-                    if (RowRuns.Slices(rawBatch2.Length, survivorSrc.Length, runs))
+                    if (RowRuns.Slices(rawBatch2.Length, survivorSrc.Length, runs)
+                        && !DeltaTable.ShapingChecksValues(ctx.SchemaSnapshot, rawBatch2.Schema))
                     {
+                        // Every row's position, for row tracking only.
                         var whole = ChangeRows(
-                            rawBatch2, rawMatIds, rawMatVers, AllRows(rawBatch2.Length), thisBatchStart, unit, ctx);
+                            rawBatch2, rawMatIds, rawMatVers, ctx.EmitRowTracking ? AllRows(rawBatch2.Length) : null,
+                            thisBatchStart, unit, ctx);
                         raw.ReleaseAllBut(whole);
                         try
                         {
