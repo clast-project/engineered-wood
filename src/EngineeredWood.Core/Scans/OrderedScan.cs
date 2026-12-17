@@ -133,6 +133,12 @@ internal static class OrderedScan
 
         private readonly object _gate = new();
         private readonly Dictionary<int, Channel<(TItem Item, long Charge)>> _undrained = [];
+
+        // The charge of items a unit's read queued as sharing memory with a next item it never produced: they are
+        // still live in its channel, or with the consumer. A read stops part-way through them only when it fails or
+        // is stopped, which ends the scan, so the charge is released at the shutdown, once the drain has disposed
+        // what was left.
+        private long _unfinishedShares;
         private readonly List<Task> _producers = [];
         private Task _dispatcher = Task.CompletedTask;
         private bool _failed;
@@ -307,7 +313,8 @@ internal static class OrderedScan
 
             // What the items sharing memory with the next have been charged so far (sharesWithNext): settled when
             // the first of them was measured, and queued with the last, so that it is released when the consumer
-            // takes that one. Ours to release if the read ends before the last.
+            // takes that one. If the read ends before the last, released at the shutdown (_unfinishedShares): the
+            // ones queued are still live.
             long carried = 0;
             bool shared = false; // the previous item shares its memory with this one
             try
@@ -351,7 +358,8 @@ internal static class OrderedScan
             }
             finally
             {
-                _budget.Adjust(-carried);
+                if (carried != 0)
+                    Interlocked.Add(ref _unfinishedShares, carried);
                 reservation.ReleasePending();
                 reservation.ReleaseHeld();
                 ReleaseUnit(unit);
@@ -397,6 +405,7 @@ internal static class OrderedScan
                 }
             }
             _undrained.Clear();
+            _budget.Adjust(-Interlocked.Exchange(ref _unfinishedShares, 0));
             _budget.Close();
             _cts.Dispose();
             _running.Dispose();

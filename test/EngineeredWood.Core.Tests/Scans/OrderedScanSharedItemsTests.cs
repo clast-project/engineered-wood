@@ -85,9 +85,24 @@ public class OrderedScanSharedItemsTests
 
         // Each batch's first slice measured, and nothing else: the batch was charged once, not once a slice.
         Assert.All(produced, s => Assert.Equal(s.Index == 0 ? 1 : 0, s.Measured));
+    }
 
-        // Never more than the three files in flight, each with a batch decoded and the next reserved.
-        Assert.InRange(memory.Peak, bytes, 3 * 2 * bytes);
+    [Fact]
+    public async Task OneFilesPeakIsTwoBatches_NotOneASlice()
+    {
+        // A batch's slices fill the file's channel; the next batch is decoded and its first slice waits to be queued.
+        // Charged a slice at a time, the four queued would count four batches.
+        const long bytes = 1000;
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        await foreach (var _ in Scan(memory, files: 1, groups: 5, slices: OrderedScan.ChannelCapacity, bytes, produced)
+                           .WithCancellation(default))
+        {
+            await Task.Yield();
+        }
+
+        Assert.InRange(memory.Peak, bytes, 2 * bytes);
+        Assert.Equal(0, memory.Used);
     }
 
     [Theory]
@@ -127,6 +142,61 @@ public class OrderedScanSharedItemsTests
         Assert.Equal(0, memory.Used);
         Assert.Equal(0, memory.LeftAtClose); // returned by the read, not swept up when the scan closed
         Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"file {s.File} batch {s.Group} slice {s.Index}"));
+    }
+
+    /// <summary>
+    /// A read that fails part-way through a batch's slices leaves the ones it queued live in its channel: their charge
+    /// stays until the scan ends, which the failure brings about, not only until the read ends (#1207 review).
+    /// </summary>
+    [Fact]
+    public async Task AReadThatFailsAmongABatchsSlices_KeepsTheirChargeUntilTheScanEnds()
+    {
+        const long bytes = 1000;
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        var readEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        async IAsyncEnumerable<Slice> FailingReadAsync(ScanReservation reservation, [EnumeratorCancellation] CancellationToken ct)
+        {
+            reservation.SetInitialEstimate(bytes);
+            await reservation.ReserveNextAsync(ct);
+            for (int s = 0; s < 2; s++) // two of a batch's three slices
+            {
+                var slice = new Slice(0, 0, s, sharesNext: true);
+                produced.Add(slice);
+                yield return slice;
+            }
+            throw new InvalidOperationException("the read failed");
+        }
+
+        var items = OrderedScan.RunAsync(
+            OrderedScan.Range(1),
+            (_, r, t) => FailingReadAsync(r, t),
+            _ => bytes,
+            s => Interlocked.Increment(ref s.Disposals),
+            maxConcurrent: 1,
+            memory,
+            releaseUnit: _ => readEnded.TrySetResult(true),
+            sharesWithNext: s => s.SharesNext);
+
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var slice in items.WithCancellation(default))
+            {
+                slice.Delivered = true;
+                if (slice.Index == 0)
+                {
+                    // The read has ended, and the second slice is still queued: its batch is still charged for.
+                    Assert.Same(readEnded.Task, await Task.WhenAny(readEnded.Task, Task.Delay(TimeSpan.FromSeconds(30))));
+                    Assert.True(memory.Used >= bytes, $"{memory.Used} bytes charged while a slice is queued");
+                }
+            }
+        });
+
+        Assert.Equal("the read failed", e.Message);
+        Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose);
+        Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"slice {s.Index}"));
     }
 
     [Fact]
