@@ -168,21 +168,22 @@ internal static class CompactionExecutor
     }
 
     /// <summary>A pluggable reader's batches, which come whole and in file order, positioned by counting them.</summary>
-    private static async IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> InFileOrder(
+    private static async IAsyncEnumerable<PositionedRecordBatch> InFileOrder(
         IAsyncEnumerable<RecordBatch> source,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         long next = 0;
         await foreach (var batch in source.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            yield return (batch, next);
+            yield return new PositionedRecordBatch(batch, next);
             next += batch.Length;
         }
     }
 
     /// <summary>One raw batch of a source file, with what the rewrite needs to know about that file.</summary>
     private readonly record struct SourceBatch(
-        AddFile File, EngineeredWood.Encodings.RoaringPositionBitmap? DeletedRows, RecordBatch Batch, long FirstRow);
+        AddFile File, EngineeredWood.Encodings.RoaringPositionBitmap? DeletedRows, RecordBatch Batch, long FirstRow,
+        bool SharesWithNext = false);
 
     /// <summary>
     /// The raw batches of every file of <paramref name="group"/>, in group order then file order. With
@@ -214,6 +215,8 @@ internal static class CompactionExecutor
             static b => b.Batch.Dispose(),
             maxConcurrentReads,
             new ScanMemoryBudget(maxBufferedReadBytes, memoryBudget),
+            // A nested row group's views share its decode, charged once (#1210). A raw view holds nothing of its own.
+            sharesWithNext: static b => b.SharesWithNext,
             cancellationToken: cancellationToken);
     }
 
@@ -274,7 +277,7 @@ internal static class CompactionExecutor
         ParquetFileReader? reader = null;
         try
         {
-            IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> rawBatches;
+            IAsyncEnumerable<PositionedRecordBatch> rawBatches;
             if (dataFileReader is not null)
             {
                 rawBatches = DeltaTable.Reserving(
@@ -311,9 +314,10 @@ internal static class CompactionExecutor
                 rawBatches = DeltaTable.ReadFileReserving(reader, skip, reservation, cancellationToken);
             }
 
-            await foreach (var (batch, firstRow) in rawBatches.ConfigureAwait(false))
+            await foreach (var positioned in rawBatches.ConfigureAwait(false))
             {
-                yield return new SourceBatch(addFile, deletedRows, batch, firstRow);
+                yield return new SourceBatch(
+                    addFile, deletedRows, positioned.Batch, positioned.FirstRow, positioned.SharesBuffersWithNext);
             }
         }
         finally

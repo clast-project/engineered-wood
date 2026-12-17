@@ -116,11 +116,13 @@ internal sealed class BatchSelector(
 
     /// <summary>
     /// Selects the rows of each batch of one row group's read, skipping batches left empty. A batch whose selected
-    /// rows lie in a few runs comes out as several, one per run (<see cref="SlicesRuns"/>).
+    /// rows lie in a few runs comes out as several, one per run (<see cref="SlicesRuns"/>). A batch left empty that
+    /// was the last view of a decode ends the run of the views before it (<see cref="SharedRunTail{T}"/>, #1210).
     /// </summary>
     public async IAsyncEnumerable<SelectedRecordBatch> SelectAsync(IAsyncEnumerable<PositionedRecordBatch> batches)
     {
         var selected = new List<SelectedRecordBatch>();
+        var tail = new SharedRunTail<SelectedRecordBatch>();
         int next = 0;
         try
         {
@@ -130,14 +132,27 @@ internal sealed class BatchSelector(
                 next = 0;
                 Select(positioned, selected);
                 while (next < selected.Count)
-                    yield return selected[next++];
+                {
+                    if (tail.TryTake(out var before))
+                        yield return before;
+                    var item = selected[next++];
+                    if (tail.Hold(item, item.SharesBuffersWithNext))
+                        yield return item;
+                }
+
+                if (!positioned.SharesBuffersWithNext && tail.TryTake(out var last))
+                    yield return last with { SharesBuffersWithNext = false };
             }
+
+            if (tail.TryTake(out var end))
+                yield return end with { SharesBuffersWithNext = false };
         }
         finally
         {
-            // The slices of a batch the enumeration ended part-way through.
+            // The slices of a batch the enumeration ended part-way through, and one held back.
             for (; next < selected.Count; next++)
                 selected[next].Dispose();
+            tail.DisposeHeld(static b => b.Dispose());
         }
     }
 
@@ -148,13 +163,16 @@ internal sealed class BatchSelector(
     public void Select(PositionedRecordBatch positioned, List<SelectedRecordBatch> into)
     {
         var batch = positioned.Batch;
+        // A view of a decode the next batch shares (#1210): what this one becomes says so, through its last slice. A
+        // copy says so too, so that the next view is charged only what it adds, not the decode again.
+        bool shares = positioned.SharesBuffersWithNext;
         int rows = batch.Length;
         if (rows == 0 || (filter is null && excluded is null))
         {
             if (rows == 0)
                 batch.Dispose();
             else
-                into.Add(Whole(batch, positioned.FirstRow));
+                into.Add(Whole(batch, positioned.FirstRow) with { SharesBuffersWithNext = shares });
             return;
         }
 
@@ -171,7 +189,7 @@ internal sealed class BatchSelector(
             if (kept == rows)
             {
                 owned = false;
-                into.Add(Whole(batch, positioned.FirstRow));
+                into.Add(Whole(batch, positioned.FirstRow) with { SharesBuffersWithNext = shares });
                 return;
             }
 
@@ -179,7 +197,7 @@ internal sealed class BatchSelector(
             if (SlicesRuns(rows, kept, runs))
             {
                 owned = false;
-                Slice(batch, positioned.FirstRow, selection, runs, into);
+                Slice(batch, positioned.FirstRow, selection, runs, into, shares);
                 return;
             }
 
@@ -189,7 +207,7 @@ internal sealed class BatchSelector(
             var output = Gather(batch, keptIndices, name => !_dropped.Contains(name));
             owned = false;
             ReleaseAfterGather(batch, output);
-            into.Add(new SelectedRecordBatch(output, Positions(positioned.FirstRow, keptIndices)));
+            into.Add(new SelectedRecordBatch(output, Positions(positioned.FirstRow, keptIndices)) { SharesBuffersWithNext = shares });
         }
         finally
         {
@@ -227,7 +245,8 @@ internal sealed class BatchSelector(
     /// charges them once (<see cref="SelectedRecordBatch.SharesBuffersWithNext"/>).
     /// </summary>
     private void Slice(
-        RecordBatch batch, long firstRow, ReadOnlySpan<ulong> selection, int runs, List<SelectedRecordBatch> into)
+        RecordBatch batch, long firstRow, ReadOnlySpan<ulong> selection, int runs, List<SelectedRecordBatch> into,
+        bool lastShares = false)
     {
         int[] starts = ArrayPool<int>.Shared.Rent(runs);
         int[] lengths = ArrayPool<int>.Shared.Rent(runs);
@@ -269,7 +288,7 @@ internal sealed class BatchSelector(
                 into.Add(new SelectedRecordBatch(
                     new RecordBatch(schema, arrays, lengths[r]), new RowPositions(firstRow + starts[r], null))
                 {
-                    SharesBuffersWithNext = r < runs - 1,
+                    SharesBuffersWithNext = r < runs - 1 || lastShares,
                 });
                 added++;
             }

@@ -55,7 +55,8 @@ internal static class OrderedScan
     /// the charge is released when the consumer takes the last of them. <paramref name="sizeOf"/> is not asked about the
     /// items after the first: <paramref name="sharedSizeOf"/>, when given, says what each of them holds of its own, beyond
     /// the memory it shares with the items before it (a slice's own metadata columns, or a copy's whole size, #1208), and
-    /// that is added to the run's charge; without it they add nothing.
+    /// that is charged to the item itself, released when the consumer takes it as any item's charge is (#1210: a nested
+    /// row group's view may add most of a batch of its own, its reshaped columns); without it they add nothing.
     /// </summary>
     public static async IAsyncEnumerable<TItem> RunAsync<TUnit, TItem>(
         IAsyncEnumerable<TUnit> units,
@@ -315,13 +316,17 @@ internal static class OrderedScan
         private async Task ProduceAsync(int ordinal, TUnit unit, ChannelWriter<(TItem Item, long Charge)> writer)
         {
             var token = _cts.Token;
-            var reservation = new ScanReservation(_budget, ordinal);
+            // A scan that charges a run of items sharing memory once lets its read reserve a view of a decode already
+            // made as what the view adds; one that charges each item on its own reserves each in full (#1210).
+            var reservation = new ScanReservation(_budget, ordinal) { ChargesSharedRunsOnce = _sharesWithNext is not null };
             Exception? error = null;
 
-            // What the items sharing memory with the next have been charged so far (sharesWithNext): settled when
-            // the first of them was measured, plus what each after it holds of its own (sharedSizeOf), and queued with
-            // the last, so that it is released when the consumer takes that one. If the read ends before the last, released at the shutdown (_unfinishedShares): the
-            // ones queued are still live.
+            // What the first of a run of items sharing memory with the next (sharesWithNext) was charged, the memory they
+            // share: settled when it was measured, and queued with the run's last item, so that it is released when the
+            // consumer takes that one. What each item after the first holds of its own (sharedSizeOf) is queued with
+            // that item: once the consumer takes it, nothing queued holds it (#1210). If the read ends before the run's
+            // last item, what the first was charged is released at the shutdown (_unfinishedShares): the items queued
+            // are still live.
             long carried = 0;
             bool shared = false; // the previous item shares its memory with this one
             try
@@ -341,10 +346,13 @@ internal static class OrderedScan
                         throw;
                     }
 
-                    reservation.Settle(measured);
-                    long earlier = carried; // what the items before this one that share its memory were charged
-                    long charge = sharesNext ? 0 : carried + measured;
-                    carried = sharesNext ? carried + measured : 0;
+                    if (shared)
+                        reservation.SettleShared(measured); // what the read reserved for this view, alone
+                    else
+                        reservation.Settle(measured);
+                    long earlier = carried; // what the first of the items before this one that share its memory was charged
+                    long charge = sharesNext ? (shared ? measured : 0) : carried + measured;
+                    carried = sharesNext ? (shared ? carried : measured) : 0;
                     shared = sharesNext;
                     _budget.Enqueue(ordinal);
                     try
@@ -354,9 +362,9 @@ internal static class OrderedScan
                     catch
                     {
                         // The item never reached the channel, so the drain will not see it: it is still ours. The
-                        // items before it that share its memory may still be queued, so what they carried stays,
-                        // released at the shutdown (_unfinishedShares); one that shares with the next is still
-                        // carried, and the finally keeps that.
+                        // items before it that share its memory may still be queued, so what the first of them was
+                        // charged stays, released at the shutdown (_unfinishedShares); while the run goes on it is
+                        // still carried, and the finally keeps that.
                         long theirs = sharesNext ? 0 : earlier;
                         _budget.Dequeue(ordinal, charge - theirs);
                         Interlocked.Add(ref _unfinishedShares, theirs);

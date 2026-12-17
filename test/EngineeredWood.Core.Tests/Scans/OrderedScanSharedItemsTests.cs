@@ -279,9 +279,9 @@ public class OrderedScanSharedItemsTests
     }
 
     /// <summary>
-    /// With <c>sharedSizeOf</c> (#1208), each slice after a batch's first adds what it holds of its own to the batch's
-    /// charge, which stays until the consumer takes the last slice: the first is measured whole, the rest only for their
-    /// own bytes.
+    /// With <c>sharedSizeOf</c> (#1208), each slice after a batch's first is charged what it holds of its own: the first
+    /// is measured whole, and its charge stays until the consumer takes the last slice; the rest are measured only for
+    /// their own bytes, each released when the consumer takes that slice (#1210).
     /// </summary>
     [Fact]
     public async Task ASliceAfterTheFirst_IsChargedWhatItAdds()
@@ -317,7 +317,7 @@ public class OrderedScanSharedItemsTests
             }
             else if (slice.SharesNext)
             {
-                Assert.Equal(bytes + (slices - 1) * own, memory.Used);
+                Assert.Equal(bytes + (slices - taken) * own, memory.Used);
             }
         }
 

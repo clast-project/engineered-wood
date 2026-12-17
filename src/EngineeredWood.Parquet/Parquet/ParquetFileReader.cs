@@ -399,6 +399,9 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                            static b => b.Batch.Dispose(),
                            concurrency,
                            budget,
+                           // A nested row group's views share its decode, charged once (#1210). A view holds nothing
+                           // of its own, so those after the first add nothing.
+                           sharesWithNext: static b => b.SharesBuffersWithNext,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return batch;
@@ -615,12 +618,12 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         // two places and leave ReadAllAsync unable to read a file ReadRowGroupBatchesAsync can.
         try
         {
-            await foreach (var batch in ReadBatchesAsync(
+            await foreach (var (batch, shares) in ReadDecodedBatchesAsync(
                                    plan.Index, columnNames, ranges, plan.OffsetIndexes, cancellationToken, io: io,
                                    answers: answers)
                 .ConfigureAwait(false))
             {
-                yield return new PositionedRecordBatch(batch, plan.GroupStart + cursor);
+                yield return new PositionedRecordBatch(batch, plan.GroupStart + cursor) { SharesBuffersWithNext = shares };
                 cursor += batch.Length;
                 if (ranges is not null && cursor == ranges[range].End && range + 1 < ranges.Count)
                     cursor = ranges[++range].Start;
@@ -734,9 +737,11 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
 
             e = ReadPlannedAsync(plan, columnNames, cancellationToken, answers, prefetched)
                 .GetAsyncEnumerator(cancellationToken);
+            bool shared = false; // the last batch shares its buffers with the next: decoding it decodes nothing new
+            int lastRows = 0;
             while (true)
             {
-                await reservation.ReserveNextAsync(cancellationToken).ConfigureAwait(false);
+                await reservation.ReserveNextAsync(shared, lastRows, cancellationToken).ConfigureAwait(false);
                 bool more = await e.MoveNextAsync().ConfigureAwait(false);
                 // The read builds its page maps before its first batch and never reads the indexes again, so the
                 // bytes read for the estimate, which the budget does not count, are let go (#847 review).
@@ -754,6 +759,8 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                 if (batches == 0 && estimate.FromPages)
                     growth.Observe(estimate.Baseline, decoded);
                 batches++;
+                shared = e.Current.SharesBuffersWithNext;
+                lastRows = e.Current.Batch.Length;
                 yield return e.Current;
             }
         }
@@ -1525,6 +1532,34 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         byte[]? keepRows = null,
         IReadOnlyDictionary<string, AnswerPlan>? answers = null)
     {
+        await foreach (var decoded in ReadDecodedBatchesAsync(
+                           rowGroupIndex, columnNames, ranges, offsetIndexes, cancellationToken, io, batchRows,
+                           useOffsetIndex, keepRows, answers).ConfigureAwait(false))
+        {
+            yield return decoded.Batch;
+        }
+    }
+
+    /// <summary>A batch of a row group's read, and whether the next batch of the read shares its buffers (#1210).</summary>
+    private readonly record struct DecodedBatch(RecordBatch Batch, bool SharesWithNext);
+
+    /// <summary>
+    /// <see cref="ReadBatchesAsync"/>, saying of each batch whether the next one shares its buffers: the views of a
+    /// nested row group decoded whole (<see cref="ReadNestedRowGroupInBatchesAsync"/>), all but the last (#1210).
+    /// </summary>
+    private async IAsyncEnumerable<DecodedBatch> ReadDecodedBatchesAsync(
+        int rowGroupIndex,
+        ColumnSelection columnNames,
+        IReadOnlyList<RowRange>? ranges,
+        IReadOnlyDictionary<long, byte[]>? offsetIndexes,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken,
+        IRandomAccessFile? io = null,
+        int? batchRows = null,
+        bool useOffsetIndex = true,
+        byte[]? keepRows = null,
+        IReadOnlyDictionary<string, AnswerPlan>? answers = null)
+    {
         var file = io ?? _file;
         int? batchSize = batchRows ?? _options.BatchSize;
         long? maxBytes = batchRows is null ? _options.MaxBatchByteSize : null;
@@ -1624,9 +1659,11 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                         _options.MaxPageUncompressedSize,
                         keepRows);
                 });
-                yield return AssembleRecordBatch(
-                    keepRows is null ? ctx : ctx with { RowCount = results.Length > 0 ? results[0].Array.Length : 0 },
-                    results, wholeAnswers);
+                yield return new DecodedBatch(
+                    AssembleRecordBatch(
+                        keepRows is null ? ctx : ctx with { RowCount = results.Length > 0 ? results[0].Array.Length : 0 },
+                        results, wholeAnswers),
+                    SharesWithNext: false);
             }
             finally
             {
@@ -1955,8 +1992,9 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                             results[i] = new ColumnResult(cursors[i].Take(actualBatchRows), null, null);
                         }
 
-                        yield return AssembleRecordBatch(
-                            ctx with { RowCount = actualBatchRows }, results, dictionaryAnswers);
+                        yield return new DecodedBatch(
+                            AssembleRecordBatch(ctx with { RowCount = actualBatchRows }, results, dictionaryAnswers),
+                            SharesWithNext: false);
                     }
                     finally
                     {
@@ -1990,7 +2028,7 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
     /// same way the flat path does; only the decode strategy differs (whole chunk vs per-page). Only
     /// the rows in <paramref name="spans"/> are yielded, a batch never spanning two of them.
     /// </summary>
-    private async IAsyncEnumerable<RecordBatch> ReadNestedRowGroupInBatchesAsync(
+    private async IAsyncEnumerable<DecodedBatch> ReadNestedRowGroupInBatchesAsync(
         IRandomAccessFile file,
         RowGroupContext ctx,
         (int Start, int End)[] spans,
@@ -2041,11 +2079,14 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
         }
 
         // Each batch holds its own reference to the decoded buffers; this one is let go at the end, or
-        // when the caller stops early, so they are freed once the last batch is disposed.
+        // when the caller stops early, so they are freed once the last batch is disposed. Every view but the last
+        // says the next one shares its buffers, so a scan's budget charges the decode once (#1210). The spans are
+        // never empty, so a view is the last exactly when it ends the last span.
         try
         {
-            foreach (var (start, end) in spans)
+            for (int s = 0; s < spans.Length; s++)
             {
+                var (start, end) = spans[s];
                 int rowsEmitted = start;
                 while (rowsEmitted < end)
                 {
@@ -2054,8 +2095,10 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                     int actualBatchRows = ComputeBatchRowCount(
                         pageMaps, rowsEmitted, end, batchSize, maxBytes);
 
-                    yield return SliceRecordBatch(full, rowsEmitted, actualBatchRows);
                     rowsEmitted += actualBatchRows;
+                    yield return new DecodedBatch(
+                        SliceRecordBatch(full, rowsEmitted - actualBatchRows, actualBatchRows),
+                        SharesWithNext: rowsEmitted < end || s < spans.Length - 1);
                 }
             }
         }

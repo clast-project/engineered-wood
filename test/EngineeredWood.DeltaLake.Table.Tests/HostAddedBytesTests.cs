@@ -497,7 +497,8 @@ public class HostAddedBytesTests : IDisposable
 
     /// <summary>
     /// A scan reads the eight files' row groups at once under a budget of two of the batches it hands on. Reserving
-    /// what each decodes to, a ninth of that, let them all in at once (#851).
+    /// what each decodes to, a ninth of that, let them all in at once (#851). Read in batches, a row group (its struct
+    /// column nested) is decoded once and handed on as views of the decode, charged once (#1210).
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -507,13 +508,21 @@ public class HostAddedBytesTests : IDisposable
         await CreateTableAsync(Files, ColumnMappingMode.None);
         var readOptions = new ParquetReadOptions { BatchSize = batched ? Rows / 4 : null };
         long largest = 0;
+        long own = 0; // the most a view after a decode's first holds of its own: its reshaped columns
+        const int views = 4; // a file's one row group, in batches of a quarter of it
         await using (var serial = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions { ParquetReadOptions = readOptions, MaxConcurrentReads = 1 }))
         {
+            var marker = new EngineeredWood.Arrow.SharedRunMarker(measure: true);
+            int read = 0;
             await foreach (var b in serial.ReadAsync())
             {
                 largest = Math.Max(largest, RollingDataFileWriter.EstimatedBytes(b));
+                own = Math.Max(own, marker.Next(b, sharesWithNext: batched && ++read % views != 0));
                 b.Dispose();
             }
+
+            if (batched)
+                Assert.Equal(Files * views, read);
         }
 
         var shared = new EngineeredWood.Memory.MemoryBudget(long.MaxValue);
@@ -535,7 +544,11 @@ public class HostAddedBytesTests : IDisposable
         Assert.Equal(Files * Rows, rows);
         // The budget, plus the one batch the front may run over by, within 2% of a batch: what the estimate leaves out
         // is each buffer's padding and the raw decode's own small misses, beside the ninth of a batch it once reserved.
-        Assert.InRange(shared.PeakBytes, 1, 3 * largest + largest / 50);
+        // Read in batches, the front runs over by its run of views (#1210): the decode stays charged with the first
+        // until the consumer takes the last, while the front reserves the next view's own columns, and may hold one
+        // more back until the view after it has come (SharedRunTail). Measured: a peak of up to 4.0 batches, each view
+        // after the first holding 0.67 of a batch of its own.
+        Assert.InRange(shared.PeakBytes, 1, 3 * largest + 2 * own + largest / 50);
         Assert.Equal(0, shared.UsedBytes);
     }
 

@@ -7,16 +7,19 @@ namespace EngineeredWood.Scans;
 
 /// <summary>
 /// A unit's handle on the scan's <see cref="ScanMemoryBudget"/>: a unit is one file of a table scan, or one row
-/// group of a Parquet file. The unit's read calls
-/// <see cref="ReserveNextAsync"/> before it DECODES each item, so the memory a decode is about to use is
-/// counted before it is used; the pipeline then trues the reservation up to the item's measured size
-/// (<see cref="Settle"/>). Not thread-safe: one unit's read uses it from one logical flow.
+/// group of a Parquet file. The unit's read calls <see cref="ReserveNextAsync(CancellationToken)"/> before it DECODES
+/// each item, so the memory a decode is about to use is counted before it is used; the pipeline then trues the
+/// reservation up to the item's measured size (<see cref="Settle"/>). Not thread-safe: one unit's read uses it from
+/// one logical flow.
 /// </summary>
 internal sealed class ScanReservation
 {
     private readonly ScanMemoryBudget? _budget;
     private readonly int _unit;
     private long _pending;
+    // What later views of a decode reserved (ReserveNextAsync(bool, long, CancellationToken)), oldest first: each is
+    // settled by the item it was reserved for (SettleShared), which may be measured after the next view's is made.
+    private Queue<long>? _sharedPending;
     private long _estimate;
     private long _held;
 
@@ -108,6 +111,42 @@ internal sealed class ScanReservation
         return ReserveCoreAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Whether the scan charges a run of items sharing memory once (<c>OrderedScan</c>'s <c>sharesWithNext</c>), with
+    /// its first item: then a view of a decode already made is reserved as what it adds
+    /// (<see cref="ReserveNextAsync(bool, long, CancellationToken)"/>). A scan that charges each item on its own (one
+    /// whose items are copies of the rows a view holds) reserves each in full, the decode the views hold included.
+    /// </summary>
+    internal bool ChargesSharedRunsOnce { get; init; }
+
+    /// <summary>
+    /// <see cref="ReserveNextAsync(CancellationToken)"/>, unless <paramref name="shared"/> and the scan charges a run of
+    /// items sharing memory once (<see cref="ChargesSharedRunsOnce"/>): the next item is another view of the decode the
+    /// item before it is (#1210), which decodes nothing new, so the decode is not reserved again.
+    /// Only what the host adds to a batch of <paramref name="rows"/> rows (<see cref="AddedBytesPerRow"/>) is: that
+    /// much of the next item is its own, and that item settles it (<see cref="SettleShared"/>). It is kept apart from
+    /// the reservation still pending, which this leaves as it is: a step between the read and the scan may hold an item
+    /// back until the next view has come (<see cref="SharedRunTail{T}"/>), so the item before may be settled after this
+    /// one is reserved; or the item before was dropped (every row of it deleted), the decode its reservation covers has
+    /// not been charged, and the next view, if it is the first a scan is handed, is charged the decode when it is
+    /// measured (<see cref="Settle"/>).
+    /// </summary>
+    internal ValueTask ReserveNextAsync(bool shared, long rows, CancellationToken cancellationToken)
+    {
+        if (!shared || !ChargesSharedRunsOnce)
+            return ReserveNextAsync(cancellationToken);
+        if (_budget is null)
+            return default;
+        long added = WithAddedBytes(0, AddedBytesPerRow, rows);
+        return added > 0 ? ReserveSharedCoreAsync(added, cancellationToken) : default;
+    }
+
+    private async ValueTask ReserveSharedCoreAsync(long bytes, CancellationToken cancellationToken)
+    {
+        await _budget!.ReserveAsync(_unit, bytes, cancellationToken).ConfigureAwait(false);
+        (_sharedPending ??= new()).Enqueue(bytes);
+    }
+
     private async ValueTask ReserveCoreAsync(CancellationToken cancellationToken)
     {
         await _budget!.ReserveAsync(_unit, _estimate, cancellationToken).ConfigureAwait(false);
@@ -117,8 +156,9 @@ internal sealed class ScanReservation
     /// <summary>
     /// Raises the pending reservation, part-way through an item's read, to <paramref name="bytes"/> plus what the host
     /// adds to a batch of at most <paramref name="rows"/> rows sliced from <paramref name="decodedRows"/>, waiting for
-    /// room as <see cref="ReserveNextAsync"/> does. For a read that learns what its item needs only once it has begun:
-    /// a two-pass read reserves its first pass, and its second once the first has said how many rows it keeps (#887).
+    /// room as <see cref="ReserveNextAsync(CancellationToken)"/> does. For a read that learns what its item needs only
+    /// once it has begun: a two-pass read reserves its first pass, and its second once the first has said how many
+    /// rows it keeps (#887).
     /// The raised reservation is the item's like any other: <see cref="Cover"/> charges only past it, and
     /// <see cref="Settle"/> or <see cref="ReleasePending"/> lets it go. It is also a lower bound for the unit's later
     /// reservations, as <see cref="SetInitialEstimate(long)"/> is.
@@ -145,6 +185,20 @@ internal sealed class ScanReservation
         _budget.Adjust(actual - _pending);
         _pending = 0;
         Observe(actual);
+    }
+
+    /// <summary>
+    /// Replaces the oldest reservation of a later view of a decode (<see cref="ReserveNextAsync(bool, long,
+    /// CancellationToken)"/>) with <paramref name="actual"/>, what an item after the first of a run of items sharing
+    /// memory holds of its own (#1210). The pending reservation, which a run's first item settles, is left as it is;
+    /// so is the estimate, which own bytes alone never reach.
+    /// </summary>
+    internal void SettleShared(long actual)
+    {
+        if (_budget is null)
+            return;
+        long reserved = _sharedPending is { Count: > 0 } ? _sharedPending.Dequeue() : 0;
+        _budget.Adjust(actual - reserved);
     }
 
     /// <summary>
@@ -233,9 +287,14 @@ internal sealed class ScanReservation
 
     internal void ReleasePending()
     {
-        if (_budget is null || _pending == 0)
+        if (_budget is null)
             return;
-        _budget.Adjust(-_pending);
+        long pending = _pending;
+        while (_sharedPending is { Count: > 0 })
+            pending += _sharedPending.Dequeue();
+        if (pending == 0)
+            return;
+        _budget.Adjust(-pending);
         _pending = 0;
     }
 }

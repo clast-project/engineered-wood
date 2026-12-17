@@ -24,34 +24,13 @@ internal readonly record struct ScanBatch(RecordBatch Batch, bool SharesWithNext
 }
 
 /// <summary>
-/// Marks the batches of one unit's read, in order, for <see cref="ScanBatch"/>: a batch after one that shares its
-/// buffers with it is measured by the buffers it holds that none of the batches before it in their run holds. Compared
-/// by buffer, so whatever a later step rebuilt for one slice alone (a widened column, a converted child, a metadata
-/// column) is counted, and what it still shares is not.
+/// Marks the batches of one unit's read, in order, for <see cref="ScanBatch"/>, measuring each as
+/// <see cref="SharedRunMarker"/> does.
 /// </summary>
 internal sealed class ScanBatchMarker(bool measure)
 {
-    // The buffers of the current sharing run's batches so far; null between runs.
-    private HashSet<ReadOnlyMemory<byte>>? _run;
+    private readonly SharedRunMarker _marker = new(measure);
 
-    internal ScanBatch Next(RecordBatch batch, bool sharesWithNext)
-    {
-        if (!measure)
-            return new ScanBatch(batch, sharesWithNext, 0);
-
-        long own = 0;
-        if (_run is not null)
-        {
-            own = ArrowSizes.BytesBeyond(batch, _run);
-        }
-        else if (sharesWithNext)
-        {
-            _run = new HashSet<ReadOnlyMemory<byte>>();
-            ArrowSizes.BytesBeyond(batch, _run);
-        }
-
-        if (!sharesWithNext)
-            _run = null;
-        return new ScanBatch(batch, sharesWithNext, own);
-    }
+    internal ScanBatch Next(RecordBatch batch, bool sharesWithNext) =>
+        new(batch, sharesWithNext, _marker.Next(batch, sharesWithNext));
 }

@@ -52,7 +52,7 @@ public class SparseDeleteSliceTests : IDisposable
     private static readonly MapType MapOf = new(
         new Field("key", StringType.Default, false), new Field("value", Int64Type.Default, true));
 
-    private static readonly Apache.Arrow.Schema Schema = new Apache.Arrow.Schema.Builder()
+    internal static readonly Apache.Arrow.Schema Schema = new Apache.Arrow.Schema.Builder()
         .Field(new Field("id", Int64Type.Default, false))
         .Field(new Field("v", DoubleType.Default, true))
         .Field(new Field("s", StringType.Default, true))
@@ -61,7 +61,7 @@ public class SparseDeleteSliceTests : IDisposable
         .Field(new Field("m", MapOf, true))
         .Build();
 
-    private static RecordBatch Data(int first, int rows)
+    internal static RecordBatch Data(int first, int rows)
     {
         var ids = new Int64Array.Builder();
         var v = new DoubleArray.Builder();

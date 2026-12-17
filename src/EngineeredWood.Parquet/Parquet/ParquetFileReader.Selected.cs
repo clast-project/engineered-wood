@@ -63,18 +63,38 @@ public sealed partial class ParquetFileReader
         var budget = new ScanMemoryBudget(_options.MaxBufferedReadBytes, _options.MemoryBudget);
         LastScanBudget = budget;
         var growth = new DecodedGrowth();
-        await foreach (var batch in OrderedScan.RunAsync(
+        await foreach (var marked in OrderedScan.RunAsync(
                            plans,
-                           (plan, reservation, token) => selected.ReadAsync(plan, reservation, growth, token),
+                           (plan, reservation, token) => Marked(selected.ReadAsync(plan, reservation, growth, token)),
                            // The positions count too: a positions-only read (no columns) holds nothing else.
-                           SelectedBytes,
-                           static b => b.Dispose(),
+                           static b => SelectedBytes(b.Batch),
+                           static b => b.Batch.Dispose(),
                            concurrency,
                            budget,
-                           sharesWithNext: static b => b.SharesBuffersWithNext,
+                           // Slices of a batch (#1193), and the views of a nested row group's decode with what each
+                           // becomes (#1210), are charged once, with what each adds.
+                           sharesWithNext: static b => b.Batch.SharesBuffersWithNext,
+                           sharedSizeOf: static b => b.OwnBytes,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
-            yield return batch;
+            yield return marked.Batch;
+        }
+    }
+
+    /// <summary>A selected batch of a parallel read, with what it holds beyond the batches before it that share
+    /// its buffers (<see cref="SharedRunMarker"/>): for the budget to charge a run of them once (#1210).</summary>
+    private readonly record struct MarkedBatch(SelectedRecordBatch Batch, long OwnBytes);
+
+    /// <summary>Each of one row group's selected batches with what it holds beyond the run it continues: the buffers
+    /// none of the batches before it in their run holds, and its positions.</summary>
+    private static async IAsyncEnumerable<MarkedBatch> Marked(IAsyncEnumerable<SelectedRecordBatch> batches)
+    {
+        var marker = new SharedRunMarker(measure: true);
+        await foreach (var batch in batches.ConfigureAwait(false))
+        {
+            long own = marker.Next(batch.Batch, batch.SharesBuffersWithNext)
+                + (batch.Positions.Explicit is { } positions ? positions.Length * (long)sizeof(long) : 0);
+            yield return new MarkedBatch(batch, own);
         }
     }
 

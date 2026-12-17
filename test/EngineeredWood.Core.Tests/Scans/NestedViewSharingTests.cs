@@ -1,0 +1,312 @@
+// Copyright (c) clast-project. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
+
+using Apache.Arrow;
+using Apache.Arrow.Types;
+using EngineeredWood.Arrow;
+using EngineeredWood.Scans;
+
+namespace EngineeredWood.Core.Tests.Scans;
+
+/// <summary>
+/// #1210: the views of a nested row group's decode share its buffers. A step after the decode holds back the item that
+/// says the next shares (<see cref="SharedRunTail{T}"/>), the reservation before a view of a decode already made reserves
+/// only what the view adds (<see cref="ScanReservation.ReserveNextAsync(bool, long, CancellationToken)"/>), and a run of
+/// items measured by buffer spans both levels of sharing, views and their slices (<see cref="SharedRunMarker"/>).
+/// </summary>
+public class NestedViewSharingTests
+{
+    // ───── SharedRunTail ─────
+
+    [Fact]
+    public void AnItemThatSharesNothingWithTheNext_GoesOutAtOnce()
+    {
+        var tail = new SharedRunTail<string>();
+        Assert.True(tail.Hold("a", sharesWithNext: false));
+        Assert.False(tail.Holding);
+        Assert.False(tail.TryTake(out _));
+    }
+
+    [Fact]
+    public void AnItemThatSharesWithTheNext_IsHeldUntilTaken()
+    {
+        var tail = new SharedRunTail<string>();
+        Assert.False(tail.Hold("a", sharesWithNext: true));
+        Assert.True(tail.Holding);
+        Assert.True(tail.TryTake(out var taken));
+        Assert.Equal("a", taken);
+        Assert.False(tail.Holding);
+        Assert.False(tail.TryTake(out _));
+    }
+
+    [Fact]
+    public void HoldingASecondItem_IsRefused()
+    {
+        var tail = new SharedRunTail<string>();
+        tail.Hold("a", sharesWithNext: true);
+        Assert.Throws<InvalidOperationException>(() => tail.Hold("b", sharesWithNext: false));
+    }
+
+    [Fact]
+    public void AnItemStillHeld_IsDisposedOnce()
+    {
+        var tail = new SharedRunTail<string>();
+        var disposed = new List<string>();
+        tail.DisposeHeld(disposed.Add);
+        Assert.Empty(disposed);
+
+        tail.Hold("a", sharesWithNext: true);
+        tail.DisposeHeld(disposed.Add);
+        tail.DisposeHeld(disposed.Add);
+        Assert.Equal(["a"], disposed);
+    }
+
+    // ───── ScanReservation.ReserveNextAsync(shared, rows) ─────
+
+    private const long Decode = 10_000;
+
+    [Fact]
+    public async Task AViewOfADecodeAlreadyMade_ReservesOnlyWhatTheHostAdds()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var reservation = new ScanReservation(budget, 0) { AddedBytesPerRow = 3, ChargesSharedRunsOnce = true };
+        reservation.SetInitialEstimate(Decode);
+
+        await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None);
+        Assert.Equal(Decode, budget.Used); // the decode
+        reservation.Settle(Decode);
+        Assert.Equal(Decode, budget.Used);
+
+        await reservation.ReserveNextAsync(shared: true, rows: 100, CancellationToken.None);
+        Assert.Equal(Decode + 300, budget.Used); // the next view's own: what the host adds to its 100 rows
+        reservation.SettleShared(40);
+        Assert.Equal(Decode + 40, budget.Used);
+
+        // Nothing added per row: nothing reserved at all.
+        var bare = new ScanReservation(budget, 0) { ChargesSharedRunsOnce = true };
+        bare.SetInitialEstimate(Decode);
+        await bare.ReserveNextAsync(shared: true, rows: 100, CancellationToken.None);
+        Assert.Equal(Decode + 40, budget.Used);
+    }
+
+    /// <summary>
+    /// A view dropped before the scan measured it (every row deleted) leaves its reservation pending: kept for the next
+    /// view of the same decode, which the scan then charges the decode, rather than released and charged without
+    /// waiting. What that view reserved as a later view stays reserved until the next decode's reservation.
+    /// </summary>
+    [Fact]
+    public async Task ADroppedViewsReservation_IsKeptForTheNextView()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var reservation = new ScanReservation(budget, 0) { AddedBytesPerRow = 2, ChargesSharedRunsOnce = true };
+        reservation.SetInitialEstimate(Decode);
+
+        await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None);
+        // The first view is dropped: never settled.
+        await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None);
+        Assert.Equal(Decode + 100, budget.Used);
+        reservation.Settle(Decode + 100); // the first view the scan is handed: the decode, and what it adds
+        Assert.Equal(Decode + 200, budget.Used); // its reservation as a later view is still held, for a view to come
+
+        // The next decode reserves anew, releasing what is left: the last view was settled.
+        await reservation.ReserveNextAsync(shared: false, rows: 50, CancellationToken.None);
+        Assert.Equal(Decode + 100 + reservation.Estimate, budget.Used);
+        reservation.ReleasePending();
+        Assert.Equal(Decode + 100, budget.Used);
+    }
+
+    /// <summary>
+    /// A step that holds an item back until the next view has come (<see cref="SharedRunTail{T}"/>) has the read reserve
+    /// a view before the one before it is settled: each item settles its own reservation, and the last view's is not
+    /// taken by the one before it, to be charged without waiting.
+    /// </summary>
+    [Fact]
+    public async Task AViewHeldBack_SettlesItsOwnReservation_NotTheNextOnes()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var reservation = new ScanReservation(budget, 0) { AddedBytesPerRow = 2, ChargesSharedRunsOnce = true };
+        reservation.SetInitialEstimate(Decode);
+
+        await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None); // view 1: the decode
+        await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None); // view 2, view 1 held
+        Assert.Equal(Decode + 100, budget.Used);
+        reservation.Settle(Decode); // view 1
+        Assert.Equal(Decode + 100, budget.Used);
+        await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None); // view 3, view 2 held
+        reservation.SettleShared(90); // view 2
+        Assert.Equal(Decode + 90 + 100, budget.Used);
+        reservation.SettleShared(80); // view 3, its decode's last
+        Assert.Equal(Decode + 90 + 80, budget.Used);
+
+        reservation.ReleasePending(); // nothing is left pending
+        Assert.Equal(Decode + 90 + 80, budget.Used);
+    }
+
+    [Fact]
+    public async Task ADecodesFirstView_ReleasesWhatAViewBeforeItLeftPending()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var reservation = new ScanReservation(budget, 0) { AddedBytesPerRow = 2, ChargesSharedRunsOnce = true };
+        reservation.SetInitialEstimate(Decode);
+        await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None);
+        await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None);
+
+        // Every view of the decode dropped: the next decode's reservation replaces what they left pending.
+        await reservation.ReserveNextAsync(shared: false, rows: 50, CancellationToken.None);
+        Assert.Equal(reservation.Estimate, budget.Used);
+    }
+
+    /// <summary>A scan that charges each item on its own (its items copies of a view's rows) reserves each view in
+    /// full: its charge of an item does not cover the decode the views hold.</summary>
+    [Fact]
+    public async Task AScanThatChargesEachItemOnItsOwn_ReservesEachViewInFull()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var reservation = new ScanReservation(budget, 0) { AddedBytesPerRow = 3 };
+        reservation.SetInitialEstimate(Decode);
+        await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None);
+        reservation.Settle(500);
+        await reservation.ReserveNextAsync(shared: true, rows: 100, CancellationToken.None);
+        Assert.Equal(500 + reservation.Estimate, budget.Used);
+    }
+
+    /// <summary>
+    /// <see cref="OrderedScan"/> tells each unit's reservation whether it charges a run of items sharing memory once:
+    /// exactly when it is given <c>sharesWithNext</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AScansReservations_ChargeSharedRunsOnce_WhenItDoes(bool sharing)
+    {
+        var seen = new List<bool>();
+        await foreach (var _ in OrderedScan.RunAsync(
+                           OrderedScan.Range(2),
+                           (unit, reservation, ct) => Read(reservation),
+                           static _ => 1L,
+                           static _ => { },
+                           maxConcurrent: 2,
+                           new ScanMemoryBudget(1 << 20),
+                           sharesWithNext: sharing ? static _ => false : null))
+        {
+        }
+
+        Assert.Equal([sharing, sharing], seen);
+
+        async IAsyncEnumerable<int> Read(ScanReservation reservation)
+        {
+            lock (seen)
+                seen.Add(reservation.ChargesSharedRunsOnce);
+            await Task.Yield();
+            yield return 1;
+        }
+    }
+
+    private readonly record struct View(long Size, long Own, bool Shares);
+
+    /// <summary>
+    /// <see cref="OrderedScan"/> settles each view after a run's first against what the read reserved for that view,
+    /// in the order a hold-back makes (the read reserves the next view before the scan has the one before it): once
+    /// the read's last view is settled, the budget holds what the views were charged and nothing reserved besides.
+    /// </summary>
+    [Fact]
+    public async Task AScan_SettlesEachLaterViewAgainstItsOwnReservation()
+    {
+        var budget = new ScanMemoryBudget(1 << 20);
+        var readEnded = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int taken = 0;
+        await foreach (var _ in OrderedScan.RunAsync(
+                           OrderedScan.Range(1),
+                           (unit, reservation, ct) => Read(reservation),
+                           static v => v.Size,
+                           static _ => { },
+                           maxConcurrent: 1,
+                           budget,
+                           sharesWithNext: static v => v.Shares,
+                           sharedSizeOf: static v => v.Own))
+        {
+            if (taken++ == 0)
+                Assert.Equal(Decode + 90 + 80, await readEnded.Task); // the decode, then each later view's own
+        }
+
+        Assert.Equal(3, taken);
+        Assert.Equal(0, budget.Used);
+        Assert.Equal(0, budget.LeftAtClose);
+
+        async IAsyncEnumerable<View> Read(ScanReservation reservation)
+        {
+            reservation.AddedBytesPerRow = 2;
+            reservation.SetInitialEstimate(Decode);
+            await reservation.ReserveNextAsync(shared: false, rows: 0, CancellationToken.None); // view 1: the decode
+            await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None); // view 2, view 1 held
+            yield return new View(Decode, 0, Shares: true);
+            await reservation.ReserveNextAsync(shared: true, rows: 50, CancellationToken.None); // view 3, view 2 held
+            yield return new View(0, 90, Shares: true);
+            yield return new View(0, 80, Shares: false);
+            readEnded.SetResult(budget.Used); // the scan settled view 3 before asking for more
+        }
+    }
+
+    [Fact]
+    public async Task WithoutABudget_ASharedReservationReservesNothing()
+    {
+        var reservation = ScanReservation.None;
+        await reservation.ReserveNextAsync(shared: true, rows: 100, CancellationToken.None);
+        await reservation.ReserveNextAsync(shared: false, rows: 100, CancellationToken.None);
+        Assert.Null(reservation.BudgetBytes);
+    }
+
+    // ───── SharedRunMarker ─────
+
+    private static RecordBatch Decoded(int rows)
+    {
+        var ids = new Int64Array.Builder();
+        var names = new StringArray.Builder();
+        for (int i = 0; i < rows; i++)
+        {
+            ids.Append(i);
+            if (i % 3 == 0) names.AppendNull(); else names.Append("name " + i);
+        }
+
+        var schema = new Apache.Arrow.Schema(
+            [new Field("id", Int64Type.Default, false), new Field("name", StringType.Default, true)], null);
+        return new RecordBatch(schema, [ids.Build(), names.Build()], rows);
+    }
+
+    /// <summary>
+    /// A decode returned as views, a view cut into slices, another gathered: one run. Only the first item is measured
+    /// whole (by the scan); after it, a slice of a view of the decode holds nothing of its own, and a gather holds its
+    /// copy. The last view's last slice ends the run, and a batch after it starts a new one.
+    /// </summary>
+    [Fact]
+    public void AViewsSlices_AndAGatheredView_AreOneRunWithTheDecode()
+    {
+        using var decoded = Decoded(400);
+        var marker = new SharedRunMarker(measure: true);
+        using var view0 = RowRuns.Slice(decoded, 0, 100);
+        using var view1 = RowRuns.Slice(decoded, 100, 100);
+        using var view2 = RowRuns.Slice(decoded, 200, 100);
+        using var view3 = RowRuns.Slice(decoded, 300, 100);
+
+        Assert.Equal(0, marker.Next(view0, sharesWithNext: true));
+
+        // view1, cut into two slices: the first shares with the second, the second inherits the view's flag.
+        using var slice1a = RowRuns.Slice(view1, 0, 40);
+        using var slice1b = RowRuns.Slice(view1, 41, 59);
+        Assert.Equal(0, marker.Next(slice1a, sharesWithNext: true));
+        Assert.Equal(0, marker.Next(slice1b, sharesWithNext: true));
+
+        // view2, gathered: its copy is its own.
+        using var gathered = RowRuns.Gather(view2, [0, 2, 4, 6, 8]);
+        Assert.Equal(ArrowSizes.EstimatedBytes(gathered), marker.Next(gathered, sharesWithNext: true));
+
+        // view3, the decode's last: ends the run.
+        Assert.Equal(0, marker.Next(view3, sharesWithNext: false));
+
+        // A new decode: a new run, its first item measured by the scan, its second by what it shares with the first.
+        using var next = Decoded(10);
+        Assert.Equal(0, marker.Next(next, sharesWithNext: true));
+        using var other = Decoded(10);
+        Assert.Equal(ArrowSizes.EstimatedBytes(other), marker.Next(other, sharesWithNext: false));
+    }
+}
