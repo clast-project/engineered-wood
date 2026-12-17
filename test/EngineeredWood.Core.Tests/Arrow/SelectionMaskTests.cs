@@ -251,6 +251,46 @@ public class SelectionMaskTests
         Assert.Throws<ArgumentException>(() => SelectionMask.AndThreeValued(live, allTrue, 10, mask, new[] { 1, 2, 3 }));
     }
 
+    /// <summary>
+    /// <see cref="SelectionMask.CountRuns"/> and <see cref="SelectionMask.ToRuns"/> (#1193) against the runs of a
+    /// <c>bool[]</c>: random densities, with runs that start, end and cross at word boundaries.
+    /// </summary>
+    [Fact]
+    public void RunsMatchTheRunsOfThePerRowSelection()
+    {
+        var rng = new Random(1193);
+        for (int trial = 0; trial < 3000; trial++)
+        {
+            int rows = trial < 200 ? trial : rng.Next(0, 700);
+            double density = rng.NextDouble();
+            bool[] selected = trial switch
+            {
+                < 200 => [.. Enumerable.Range(0, rows).Select(i => (trial + i) % 3 != 0)],
+                _ when trial % 7 == 0 => [.. Enumerable.Range(0, rows).Select(i => i % 64 != 63 && i % 64 != 0)],
+                _ when trial % 11 == 0 => [.. Enumerable.Range(0, rows).Select(_ => true)],
+                _ => [.. Enumerable.Range(0, rows).Select(_ => rng.NextDouble() < density)],
+            };
+
+            var expected = new List<(int, int)>();
+            for (int i = 0; i < rows; i++)
+            {
+                if (!selected[i] || (i > 0 && selected[i - 1]))
+                    continue;
+                int end = i;
+                while (end < rows && selected[end])
+                    end++;
+                expected.Add((i, end - i));
+            }
+
+            var words = FromBools(selected);
+            Assert.Equal(expected.Count, SelectionMask.CountRuns(words));
+            var starts = new int[expected.Count + 1];
+            var lengths = new int[expected.Count + 1];
+            int runs = SelectionMask.ToRuns(words, starts, lengths);
+            Assert.Equal(expected, Enumerable.Range(0, runs).Select(r => (starts[r], lengths[r])));
+        }
+    }
+
     private static BooleanArray Build(bool?[] values)
     {
         var builder = new BooleanArray.Builder();

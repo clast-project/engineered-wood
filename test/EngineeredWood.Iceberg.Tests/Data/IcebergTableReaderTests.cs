@@ -338,6 +338,63 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Equal([9L], values.Values.ToArray());
     }
 
+    /// <summary>
+    /// A deleted row's value is not promoted, inside a struct, list or map too (#1207 review). Rows kept around a delete
+    /// can come back as slices of the decoded batch, whose nested children still hold the deleted row; its date 2300,
+    /// past what timestamp_ns holds, must not fail the read.
+    /// </summary>
+    [Fact]
+    public async Task ADeletedRowsNestedValueIsNotPromoted()
+    {
+        var far = new DateTime(2300, 1, 1);
+        var near = new DateTime(2024, 2, 29);
+        var dField = Field("d", A.Date32Type.Default, 3);
+        var st = new StructArray(
+            new A.StructType([dField]), 3, [new Date32Array.Builder().Append(near).Append(far).Append(near).Build()], ArrowBuffer.Empty);
+        var elementField = Field("element", A.Date32Type.Default, 5);
+        var list = new ListArray.Builder(elementField);
+        foreach (var date in new[] { near, far, near })
+        {
+            list.Append();
+            ((Date32Array.Builder)list.ValueBuilder).Append(date);
+        }
+        var keyField = new Field("key", A.Int32Type.Default, false, [new("PARQUET:field_id", "7")]);
+        var valueField = Field("value", A.Date32Type.Default, 8);
+        var map = new MapArray.Builder(new A.MapType(keyField, valueField));
+        foreach (var date in new[] { near, far, near })
+        {
+            map.Append();
+            ((Int32Array.Builder)map.KeyBuilder).Append(1);
+            ((Date32Array.Builder)map.ValueBuilder).Append(date);
+        }
+        string file = await WriteAsync("deleted-far.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2)),
+            (Field("st", new A.StructType([dField]), 2), st),
+            (Field("ls", new A.ListType(elementField), 4), list.Build()),
+            (Field("mp", new A.MapType(keyField, valueField), 6), map.Build())));
+        var deletes = await WritePositionDeletesAsync("deleted-far-deletes.parquet", [(file, 1)]);
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "st", new StructType([new NestedField(3, "d", IcebergType.TimestampNs, false)]), false),
+            new NestedField(4, "ls", new ListType(5, IcebergType.TimestampNs, ElementRequired: false), false),
+            new NestedField(6, "mp", new MapType(7, IcebergType.Int, 8, IcebergType.TimestampNs, ValueRequired: false), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, formatVersion: 3), _resolver);
+
+        var batch = Joined(await DrainAsync(reader.ReadAsync(Task(file) with { Deletes = [new ScanDeleteFile(deletes, 0, 1)] }, schema)));
+
+        Assert.Equal([0L, 2], Values((Int64Array)batch.Column(0)));
+        long nanos = 19782 * 86_400_000_000_000L; // 2024-02-29
+        var d = (TimestampArray)((StructArray)batch.Column(1)).Fields[0];
+        Assert.Equal([nanos, nanos], [d.GetValue(0)!.Value, d.GetValue(1)!.Value]);
+        var list2 = (ListArray)batch.Column(2);
+        var elements = (TimestampArray)list2.Values;
+        Assert.Equal([nanos, nanos], [elements.GetValue(list2.ValueOffsets[0])!.Value, elements.GetValue(list2.ValueOffsets[1])!.Value]);
+        var map2 = (MapArray)batch.Column(3);
+        var mapValues = (TimestampArray)map2.Values;
+        Assert.Equal([nanos, nanos], [mapValues.GetValue(map2.ValueOffsets[0])!.Value, mapValues.GetValue(map2.ValueOffsets[1])!.Value]);
+    }
+
     [Fact]
     public async Task AVariantColumnReadsAsAVariantAtAnyDepth()
     {
@@ -752,7 +809,7 @@ public sealed class IcebergTableReaderTests : IDisposable
         // The equality fields are read even when the schema to read leaves them out, and are not returned.
         var nameOnly = new Schema(0, [schema.Fields[1]]);
         batches = await DrainAsync(reader.ReadAsync(task, nameOnly));
-        var batch = Assert.Single(batches);
+        var batch = Joined(batches);
         Assert.Equal(1, batch.ColumnCount);
         Assert.Equal(["a", "a", "d", "e"], Enumerable.Range(0, batch.Length).Select(i => ((StringArray)batch.Column(0)).GetString(i)));
 
@@ -823,7 +880,7 @@ public sealed class IcebergTableReaderTests : IDisposable
         var deletes = await WriteEqualityDeletesAsync("eqdropped-deletes.parquet", [1], (Int64Field("k", 1), Longs(5)));
         var task = Task(file) with { Deletes = [new ScanDeleteFile(deletes, 0, 2)] };
 
-        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, current)));
+        var batch = Joined(await DrainAsync(reader.ReadAsync(task, current)));
         Assert.Equal(["a", "c"], Enumerable.Range(0, batch.Length).Select(i => ((StringArray)batch.Column(0)).GetString(i)));
     }
 
@@ -1298,7 +1355,7 @@ public sealed class IcebergTableReaderTests : IDisposable
 
         // Rows 4-7 are the second row group, deleted whole; position 12 is past the file's end and deletes nothing.
         Assert.Equal([0L, 2, 3, 8, 9], batches.SelectMany(b => Values((Int64Array)b.Column(0))));
-        Assert.Equal(2, batches.Count);
+        Assert.All(batches, b => Assert.NotEqual(0, b.Length));
 
         var defaults = new Schema(0, [new NestedField(5, "c", IcebergType.Int, false, InitialDefault: Json("34"))]);
         batches = await DrainAsync(reader.ReadAsync(task, defaults));
@@ -1400,7 +1457,7 @@ public sealed class IcebergTableReaderTests : IDisposable
         var reader = new IcebergTableReader(TableMetadata.Create(schema), _resolver);
         var task = Task(file, GreaterThan("id", 2)) with { Deletes = [new ScanDeleteFile(dv, 0, 1)] };
 
-        var batch = Assert.Single(await DrainAsync(reader.ReadAsync(task, schema)));
+        var batch = Joined(await DrainAsync(reader.ReadAsync(task, schema)));
 
         Assert.Equal([3L, 5L], Values((Int64Array)batch.Column(0)));
     }
@@ -1898,6 +1955,21 @@ public sealed class IcebergTableReaderTests : IDisposable
         RecordCount = 0,
         FileSizeInBytes = 0, // the reader takes the size from the file
     };
+
+    /// <summary>
+    /// The rows of <paramref name="batches"/> as one batch: a file's selected rows may come back as several, one per run
+    /// of them between deleted rows (#1193).
+    /// </summary>
+    private static RecordBatch Joined(List<RecordBatch> batches)
+    {
+        Assert.NotEmpty(batches);
+        if (batches.Count == 1)
+            return batches[0];
+        var columns = new IArrowArray[batches[0].ColumnCount];
+        for (int c = 0; c < columns.Length; c++)
+            columns[c] = EngineeredWood.Arrow.ArrowCompute.Concatenate([.. batches.Select(b => b.Column(c))]);
+        return new RecordBatch(batches[0].Schema, columns, batches.Sum(b => b.Length));
+    }
 
     private static async Task<List<RecordBatch>> DrainAsync(IAsyncEnumerable<RecordBatch> batches)
     {

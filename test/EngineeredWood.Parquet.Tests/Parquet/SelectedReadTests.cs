@@ -59,6 +59,14 @@ public class SelectedReadTests : IDisposable
             Ex.LessThan("k", LiteralValue.Of(500)),
             Ex.GreaterThan("n", LiteralValue.Of(100))],
         ["nothing"] = [Ex.LessThan("k", LiteralValue.Of(0))],
+
+        // A few holes in a row group (#1193): its rows come back as one slice per run.
+        ["all but one id"] = [Ex.NotEqual("id", LiteralValue.Of(12_345L))],
+        ["all but ids at word and group edges"] = [
+            Ex.NotEqual("id", LiteralValue.Of(63L)),
+            Ex.NotEqual("id", LiteralValue.Of(64L)),
+            Ex.NotEqual("id", LiteralValue.Of(9_999L)),
+            Ex.NotEqual("id", LiteralValue.Of(20_000L))],
     };
 
     private static readonly Dictionary<string, string[]?> Projections = new()
@@ -426,6 +434,82 @@ public class SelectedReadTests : IDisposable
         }
 
         return notes.ToArray();
+    }
+
+    // ---- Slices of a few runs (#1193) ------------------------------------------------------------------------
+
+    /// <summary>
+    /// A row group whose selected rows lie in a few runs comes back as one batch per run, each contiguous and each but a
+    /// group's last saying it shares its buffers with the next; a group with no hole comes back whole.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFewHolesComeBackAsOneBatchPerRun(bool explicitPositions)
+    {
+        string path = await WriteFileAsync();
+        await using var file = new LocalRandomAccessFile(path);
+        using var reader = new ParquetFileReader(file, ownsFile: false) { TwoPassReads = false };
+        var scan = new ParquetScan
+        {
+            Columns = ["id", "tags", "pt", "flag"],
+            ExcludedRows = new TestExclusions([0, 100, 101, 5_000, 9_999, 25_000]),
+            ExplicitPositions = explicitPositions,
+        };
+
+        var seen = new List<(long First, int Length, bool SharesNext)>();
+        await foreach (var selected in reader.ReadSelectedAsync(scan))
+        {
+            using (selected)
+            {
+                Assert.True(selected.Positions.IsContiguous);
+                var ids = (Int64Array)selected.Batch.Column(0);
+                for (int i = 0; i < ids.Length; i++)
+                    Assert.Equal(selected.Positions.FirstRow + i, ids.GetValue(i));
+                seen.Add((selected.Positions.FirstRow, selected.Batch.Length, selected.SharesBuffersWithNext));
+            }
+        }
+
+        Assert.Equal(
+            [
+                (1, 99, true), (102, 4_898, true), (5_001, 4_998, false),
+                (10_000, 10_000, false),
+                (20_000, 5_000, true), (25_001, 4_999, false),
+            ],
+            seen);
+    }
+
+    /// <summary>
+    /// A parallel read that stops part-way through a row group's slices hands back every byte it charged: the
+    /// slices still to come carried the group's charge.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task StoppingAmongTheSlicesReturnsTheirCharge(int take)
+    {
+        string path = await WriteFileAsync();
+        await using var file = new LocalRandomAccessFile(path);
+        using var reader = new ParquetFileReader(
+            file, ownsFile: false, new ParquetReadOptions { MaxConcurrentRowGroups = 3 }) { TwoPassReads = false };
+        var scan = new ParquetScan
+        {
+            Columns = ["id", "note"],
+            ExcludedRows = new TestExclusions([10, 20, 30, 10_010, 10_020, 20_010]),
+        };
+
+        int n = 0;
+        await foreach (var selected in reader.ReadSelectedAsync(scan))
+        {
+            selected.Dispose();
+            if (++n == take)
+                break;
+        }
+
+        Assert.NotNull(reader.LastScanBudget);
+        Assert.True(reader.LastScanBudget!.Peak > 0);
+        Assert.Equal(0, reader.LastScanBudget.Used);
+        Assert.Equal(0, reader.LastScanBudget.LeftAtClose);
     }
 
     // ---- Positions -----------------------------------------------------------------------------------------
