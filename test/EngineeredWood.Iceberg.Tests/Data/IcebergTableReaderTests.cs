@@ -338,6 +338,63 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Equal([9L], values.Values.ToArray());
     }
 
+    /// <summary>
+    /// A deleted row's value is not promoted, inside a struct, list or map too (#1207 review). Rows kept around a delete
+    /// can come back as slices of the decoded batch, whose nested children still hold the deleted row; its date 2300,
+    /// past what timestamp_ns holds, must not fail the read.
+    /// </summary>
+    [Fact]
+    public async Task ADeletedRowsNestedValueIsNotPromoted()
+    {
+        var far = new DateTime(2300, 1, 1);
+        var near = new DateTime(2024, 2, 29);
+        var dField = Field("d", A.Date32Type.Default, 3);
+        var st = new StructArray(
+            new A.StructType([dField]), 3, [new Date32Array.Builder().Append(near).Append(far).Append(near).Build()], ArrowBuffer.Empty);
+        var elementField = Field("element", A.Date32Type.Default, 5);
+        var list = new ListArray.Builder(elementField);
+        foreach (var date in new[] { near, far, near })
+        {
+            list.Append();
+            ((Date32Array.Builder)list.ValueBuilder).Append(date);
+        }
+        var keyField = new Field("key", A.Int32Type.Default, false, [new("PARQUET:field_id", "7")]);
+        var valueField = Field("value", A.Date32Type.Default, 8);
+        var map = new MapArray.Builder(new A.MapType(keyField, valueField));
+        foreach (var date in new[] { near, far, near })
+        {
+            map.Append();
+            ((Int32Array.Builder)map.KeyBuilder).Append(1);
+            ((Date32Array.Builder)map.ValueBuilder).Append(date);
+        }
+        string file = await WriteAsync("deleted-far.parquet", Batch(
+            (Int64Field("id", 1), Longs(0, 1, 2)),
+            (Field("st", new A.StructType([dField]), 2), st),
+            (Field("ls", new A.ListType(elementField), 4), list.Build()),
+            (Field("mp", new A.MapType(keyField, valueField), 6), map.Build())));
+        var deletes = await WritePositionDeletesAsync("deleted-far-deletes.parquet", [(file, 1)]);
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "st", new StructType([new NestedField(3, "d", IcebergType.TimestampNs, false)]), false),
+            new NestedField(4, "ls", new ListType(5, IcebergType.TimestampNs, ElementRequired: false), false),
+            new NestedField(6, "mp", new MapType(7, IcebergType.Int, 8, IcebergType.TimestampNs, ValueRequired: false), false),
+        ]);
+        var reader = new IcebergTableReader(TableMetadata.Create(schema, formatVersion: 3), _resolver);
+
+        var batch = Joined(await DrainAsync(reader.ReadAsync(Task(file) with { Deletes = [new ScanDeleteFile(deletes, 0, 1)] }, schema)));
+
+        Assert.Equal([0L, 2], Values((Int64Array)batch.Column(0)));
+        long nanos = 19782 * 86_400_000_000_000L; // 2024-02-29
+        var d = (TimestampArray)((StructArray)batch.Column(1)).Fields[0];
+        Assert.Equal([nanos, nanos], [d.GetValue(0)!.Value, d.GetValue(1)!.Value]);
+        var list2 = (ListArray)batch.Column(2);
+        var elements = (TimestampArray)list2.Values;
+        Assert.Equal([nanos, nanos], [elements.GetValue(list2.ValueOffsets[0])!.Value, elements.GetValue(list2.ValueOffsets[1])!.Value]);
+        var map2 = (MapArray)batch.Column(3);
+        var mapValues = (TimestampArray)map2.Values;
+        Assert.Equal([nanos, nanos], [mapValues.GetValue(map2.ValueOffsets[0])!.Value, mapValues.GetValue(map2.ValueOffsets[1])!.Value]);
+    }
+
     [Fact]
     public async Task AVariantColumnReadsAsAVariantAtAnyDepth()
     {

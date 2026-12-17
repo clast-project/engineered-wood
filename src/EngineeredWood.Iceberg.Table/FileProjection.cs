@@ -95,7 +95,7 @@ internal sealed class FileProjection
         for (int i = 0; i < data.Length; i++)
             data[i] = batch.Column(i).Data;
 
-        var columns = ProjectFields(_fields, fileFields, data, batch.Length, _mapping, "");
+        var columns = ProjectFields(_fields, fileFields, data, batch.Length, new Reach(0, batch.Length), _mapping, "");
         return new RecordBatch(ArrowSchema, columns.Select(ArrowArrayFactory.BuildArray), batch.Length);
     }
 
@@ -116,6 +116,7 @@ internal sealed class FileProjection
         IReadOnlyList<Field> fileFields,
         IReadOnlyList<ArrayData> fileData,
         int length,
+        Reach reach,
         NameMapping? mapping,
         string path)
     {
@@ -138,7 +139,7 @@ internal sealed class FileProjection
             if (_constants.TryGetValue(field.Id, out var constant))
                 columns.Add(ConstantArrays.Of(field.Type, PartitionConstant(field, constant, at), length));
             else if (byId.TryGetValue(field.Id, out var match))
-                columns.Add(ProjectValue(field.Type, field.Id, fileFields[match.Index], fileData[match.Index], match.Mapping, at));
+                columns.Add(ProjectValue(field.Type, field.Id, fileFields[match.Index], fileData[match.Index], reach, match.Mapping, at));
             else
                 columns.Add(ConstantArrays.Missing(field, length));
         }
@@ -187,9 +188,11 @@ internal sealed class FileProjection
     /// <summary>
     /// A file column's values as values of <paramref name="type"/>. The result holds its own references to the buffers
     /// it shares with <paramref name="data"/> (<see cref="ArrowBuffer.Retain"/>), so the file's batch can be disposed.
+    /// <para>Only the slots in <paramref name="reach"/> are rows of the batch: a value elsewhere is not checked
+    /// (<see cref="Reach"/>).</para>
     /// </summary>
     private ArrayData ProjectValue(
-        IcebergType type, int fieldId, Field fileField, ArrayData data, NameMapping? mapping, string path)
+        IcebergType type, int fieldId, Field fileField, ArrayData data, Reach reach, NameMapping? mapping, string path)
     {
         switch (type)
         {
@@ -205,15 +208,19 @@ internal sealed class FileProjection
             {
                 // A struct's children cover its offset as well as its length.
                 int childLength = data.Offset + data.Length;
-                var children = ProjectFields(st.Fields, fileStruct.Fields, data.Children, childLength, mapping, path);
+                var children = ProjectFields(
+                    st.Fields, fileStruct.Fields, data.Children, childLength, reach.Shifted(data.Offset), mapping, path);
                 return new ArrayData(
                     IcebergArrowSchema.ToArrowType(st), data.Length, data.NullCount, data.Offset, Retain([data.Buffers[0]]), children);
             }
             case MapType mt when fileField.DataType is A.MapType fileMap:
             {
                 var entries = data.Children[0];
-                var key = ProjectChild(mt.KeyId, mt.KeyType, required: true, fileMap.KeyField, entries.Children[0], mapping, "key", path);
-                var value = ProjectChild(mt.ValueId, mt.ValueType, mt.ValueRequired, fileMap.ValueField, entries.Children[1], mapping, "value", path);
+                var keyReach = Reach.Elements(data, reach).Shifted(entries.Offset);
+                var key = ProjectChild(
+                    mt.KeyId, mt.KeyType, required: true, fileMap.KeyField, entries.Children[0], keyReach, mapping, "key", path);
+                var value = ProjectChild(
+                    mt.ValueId, mt.ValueType, mt.ValueRequired, fileMap.ValueField, entries.Children[1], keyReach, mapping, "value", path);
                 var mapType = (A.MapType)IcebergArrowSchema.ToArrowType(mt);
                 var projectedEntries = new ArrayData(
                     mapType.KeyValueType, entries.Length, entries.NullCount, entries.Offset, Retain(entries.Buffers), [key, value]);
@@ -222,7 +229,8 @@ internal sealed class FileProjection
             case ListType lt when fileField.DataType is A.ListType fileList:
             {
                 var element = ProjectChild(
-                    lt.ElementId, lt.ElementType, lt.ElementRequired, fileList.ValueField, data.Children[0], mapping, "element", path);
+                    lt.ElementId, lt.ElementType, lt.ElementRequired, fileList.ValueField, data.Children[0],
+                    Reach.Elements(data, reach), mapping, "element", path);
                 return new ArrayData(
                     IcebergArrowSchema.ToArrowType(lt), data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [element]);
             }
@@ -236,13 +244,13 @@ internal sealed class FileProjection
         var expected = IcebergArrowSchema.ToArrowType(type);
         if (SameLayout(expected, data.DataType, fieldId))
             return new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null);
-        if (Promote(type, expected, data, path) is { } promoted)
+        if (Promote(type, expected, data, reach, path) is { } promoted)
             return promoted;
         if (expected is A.TimestampType { Unit: A.TimeUnit.Microsecond or A.TimeUnit.Nanosecond } to
             && data.DataType is A.TimestampType { Unit: A.TimeUnit.Millisecond } from
             && (SameZone(to, from) || !HasLogicalTimestamp(fieldId)))
         {
-            return FromMillis(expected, data, to.Unit == A.TimeUnit.Microsecond ? 1000 : 1_000_000, path);
+            return FromMillis(expected, data, to.Unit == A.TimeUnit.Microsecond ? 1000 : 1_000_000, reach, path);
         }
 
         throw new InvalidDataException(
@@ -295,7 +303,7 @@ internal sealed class FileProjection
     /// slot up to the offset plus the length. A decimal's values are already 16 bytes (the Parquet reader reads every
     /// decimal as Decimal128 here), so it only takes the wider type.</para>
     /// </remarks>
-    private static ArrayData? Promote(IcebergType type, A.IArrowType expected, ArrayData data, string path) =>
+    private static ArrayData? Promote(IcebergType type, A.IArrowType expected, ArrayData data, Reach reach, string path) =>
         (type, data.DataType) switch
         {
             (LongType, A.Int32Type) => Widen<int, long>(expected, data, static v => v),
@@ -304,8 +312,8 @@ internal sealed class FileProjection
             (DoubleType, A.FloatType) => Widen<float, double>(expected, data, static v => v),
             (DecimalType to, A.Decimal128Type from) when to.Scale == from.Scale && to.Precision >= from.Precision =>
                 new ArrayData(expected, data.Length, data.NullCount, data.Offset, Retain(data.Buffers), [], null),
-            (TimestampType, A.Date32Type) => FromDates(expected, data, MicrosPerDay, path),
-            (TimestampNsType, A.Date32Type) => FromDates(expected, data, MicrosPerDay * 1000, path),
+            (TimestampType, A.Date32Type) => FromDates(expected, data, MicrosPerDay, reach, path),
+            (TimestampNsType, A.Date32Type) => FromDates(expected, data, MicrosPerDay * 1000, reach, path),
             _ => null,
         };
 
@@ -328,15 +336,16 @@ internal sealed class FileProjection
 
     /// <summary>A millisecond timestamp column as microseconds or nanoseconds (<paramref name="factor"/> per
     /// millisecond); a value the finer unit cannot hold is an error.</summary>
-    private static ArrayData FromMillis(A.IArrowType expected, ArrayData data, long factor, string path)
+    private static ArrayData FromMillis(A.IArrowType expected, ArrayData data, long factor, Reach reach, string path)
     {
-        // Only valid slots are checked: a null slot's garbage must not fail the read.
+        // Only valid slots of the batch's rows are checked: a null slot's garbage, or a deleted row's value beside the
+        // rows a slice keeps, must not fail the read. The others are left zero.
         var millis = data.Buffers[1].Span.CastTo<long>();
         var validity = data.Buffers[0];
         int end = data.Offset + data.Length;
         var bytes = new byte[checked(end * sizeof(long))];
         var values = MemoryMarshal.Cast<byte, long>(bytes.AsSpan());
-        for (int i = data.Offset; i < end; i++)
+        for (int i = data.Offset + reach.Start; i < data.Offset + reach.End; i++)
         {
             if (!validity.IsEmpty && !BitUtility.GetBit(validity.Span, i))
                 continue;
@@ -351,15 +360,16 @@ internal sealed class FileProjection
             expected, data.Length, data.NullCount, data.Offset, [validity.Retain(), new ArrowBuffer(bytes)], [], null);
     }
 
-    private static ArrayData FromDates(A.IArrowType expected, ArrayData data, long unitsPerDay, string path)
+    private static ArrayData FromDates(A.IArrowType expected, ArrayData data, long unitsPerDay, Reach reach, string path)
     {
-        // Only valid slots are checked: a null slot's garbage must not fail the read.
+        // Only valid slots of the batch's rows are checked: a null slot's garbage, or a deleted row's value beside the
+        // rows a slice keeps, must not fail the read. The others are left zero.
         var days = data.Buffers[1].Span.CastTo<int>();
         var validity = data.Buffers[0];
         int end = data.Offset + data.Length;
         var bytes = new byte[checked(end * sizeof(long))];
         var values = MemoryMarshal.Cast<byte, long>(bytes.AsSpan());
-        for (int i = data.Offset; i < end; i++)
+        for (int i = data.Offset + reach.Start; i < data.Offset + reach.End; i++)
         {
             if (!validity.IsEmpty && !BitUtility.GetBit(validity.Span, i))
                 continue;
@@ -380,12 +390,13 @@ internal sealed class FileProjection
     /// (the elements, keys or values themselves, not the lists or maps), and an error when required.
     /// </summary>
     private ArrayData ProjectChild(
-        int id, IcebergType type, bool required, Field fileField, ArrayData data, NameMapping? mapping, string name, string path)
+        int id, IcebergType type, bool required, Field fileField, ArrayData data, Reach reach, NameMapping? mapping,
+        string name, string path)
     {
         string at = path + "." + name;
         var resolved = _fileHasIds ? FileId(fileField, null) : FileId(name, null, mapping);
         if (resolved?.Id == id)
-            return ProjectValue(type, id, fileField, data, resolved.Value.Mapping, at);
+            return ProjectValue(type, id, fileField, data, reach, resolved.Value.Mapping, at);
         if (required)
             throw new InvalidDataException(
                 $"Required field {id} ('{at}') is missing from a data file: its {name} has " +
@@ -413,6 +424,28 @@ internal sealed class FileProjection
 
     private bool HasLogicalTimestamp(int fieldId) =>
         _fileHasIds && _fileSchema.FindFieldId(fieldId)?.Element.LogicalType is LogicalType.TimestampType;
+
+    /// <summary>
+    /// The slots of an array, [<see cref="Start"/>, <see cref="End"/>) counted from its offset, that hold rows of the
+    /// batch. At the top level that is every slot. A struct's children cover its offset too, and a list's or map's
+    /// values hold every entry of the decode it was sliced from; a batch of the rows kept around a delete is such a
+    /// slice (#1193), so its nested children also hold the deleted rows, which a promotion must not check (#1207).
+    /// </summary>
+    private readonly record struct Reach(int Start, int End)
+    {
+        /// <summary>The same slots of a struct's child, which counts from the struct's <paramref name="offset"/>.</summary>
+        public Reach Shifted(int offset) => new(offset + Start, offset + End);
+
+        /// <summary>The entries of a list's or map's child that the slots <paramref name="reach"/> of
+        /// <paramref name="list"/> hold, from its offsets.</summary>
+        public static Reach Elements(ArrayData list, Reach reach)
+        {
+            if (reach.Start == reach.End)
+                return new(0, 0); // an empty list may have no offsets buffer
+            var offsets = MemoryMarshal.Cast<byte, int>(list.Buffers[1].Span);
+            return new(offsets[list.Offset + reach.Start], offsets[list.Offset + reach.End]);
+        }
+    }
 
     private static ArrowBuffer[] Retain(IReadOnlyList<ArrowBuffer> buffers)
     {
