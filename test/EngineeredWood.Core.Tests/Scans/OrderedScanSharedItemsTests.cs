@@ -87,6 +87,68 @@ public class OrderedScanSharedItemsTests
         Assert.All(produced, s => Assert.Equal(s.Index == 0 ? 1 : 0, s.Measured));
     }
 
+    /// <summary>
+    /// A slice that cannot be queued (the scan is cancelled while the read waits on a full channel) returns only its
+    /// own charge: the slices before it are still queued, and keep theirs until the scan ends (#1207 review). Whether
+    /// it is the batch's last slice or one sharing with a next.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASliceThatCannotBeQueued_LeavesTheQueuedSlicesCharged(bool last)
+    {
+        const long bytes = 1000;
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        var readEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+
+        // One batch: the first slice taken, the next ChannelCapacity queued, and the one after waiting for room.
+        int slices = OrderedScan.ChannelCapacity + (last ? 2 : 3);
+        int waiting = OrderedScan.ChannelCapacity + 2;
+        var items = OrderedScan.RunAsync(
+            OrderedScan.Range(1),
+            (f, r, t) => ReadAsync(f, r, groups: 1, slices, bytes, produced, t),
+            _ => bytes,
+            s => Interlocked.Increment(ref s.Disposals),
+            maxConcurrent: 1,
+            memory,
+            releaseUnit: _ => readEnded.TrySetResult(true),
+            sharesWithNext: s => s.SharesNext,
+            cancellationToken: cts.Token);
+
+        var e = items.GetAsyncEnumerator(default);
+        try
+        {
+            Assert.True(await e.MoveNextAsync());
+            e.Current.Delivered = true;
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (Count(produced) < waiting && DateTime.UtcNow < deadline)
+                await Task.Delay(1);
+            Assert.Equal(waiting, Count(produced));
+
+            cts.Cancel();
+            Assert.Same(readEnded.Task, await Task.WhenAny(readEnded.Task, Task.Delay(TimeSpan.FromSeconds(30))));
+            Assert.True(memory.Used >= bytes, $"{memory.Used} bytes charged while a batch's slices are queued");
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await e.MoveNextAsync());
+        }
+        finally
+        {
+            await e.DisposeAsync();
+        }
+
+        Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose);
+        Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"slice {s.Index}"));
+    }
+
+    private static int Count(List<Slice> produced)
+    {
+        lock (produced)
+            return produced.Count;
+    }
+
     [Fact]
     public async Task OneFilesPeakIsTwoBatches_NotOneASlice()
     {

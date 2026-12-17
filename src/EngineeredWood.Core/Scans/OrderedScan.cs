@@ -335,6 +335,7 @@ internal static class OrderedScan
                     }
 
                     reservation.Settle(measured);
+                    long earlier = carried; // what the items before this one that share its memory were charged
                     long charge = sharesNext ? 0 : carried + measured;
                     carried = sharesNext ? carried + measured : 0;
                     shared = sharesNext;
@@ -345,8 +346,13 @@ internal static class OrderedScan
                     }
                     catch
                     {
-                        // The item never reached the channel, so the drain will not see it: it is still ours.
-                        _budget.Dequeue(ordinal, charge);
+                        // The item never reached the channel, so the drain will not see it: it is still ours. The
+                        // items before it that share its memory may still be queued, so what they carried stays,
+                        // released at the shutdown (_unfinishedShares); one that shares with the next is still
+                        // carried, and the finally keeps that.
+                        long theirs = sharesNext ? 0 : earlier;
+                        _budget.Dequeue(ordinal, charge - theirs);
+                        Interlocked.Add(ref _unfinishedShares, theirs);
                         _dispose(item);
                         throw;
                     }
