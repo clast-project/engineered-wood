@@ -13,6 +13,12 @@ namespace EngineeredWood.DeltaLake.Table;
 /// </summary>
 internal readonly record struct ScanBatch(RecordBatch Batch, bool SharesWithNext, long OwnBytes)
 {
+    /// <summary>Whether the next batch is cut from the same view of a decode (#1211 review): its other slices hold what
+    /// this one's view holds of its own.</summary>
+    internal bool SameViewAsNext { get; init; }
+
+    internal static bool SameView(ScanBatch item) => item.SameViewAsNext;
+
     /// <summary>The first batch of a sharing run, or one that shares nothing: every buffer it holds.</summary>
     internal static long SizeOf(ScanBatch item) => ArrowSizes.EstimatedBytes(item.Batch);
 
@@ -31,6 +37,6 @@ internal sealed class ScanBatchMarker(bool measure)
 {
     private readonly SharedRunMarker _marker = new(measure);
 
-    internal ScanBatch Next(RecordBatch batch, bool sharesWithNext) =>
-        new(batch, sharesWithNext, _marker.Next(batch, sharesWithNext));
+    internal ScanBatch Next(RecordBatch batch, bool sharesWithNext, bool sameViewAsNext = false) =>
+        new(batch, sharesWithNext, _marker.Next(batch, sharesWithNext)) { SameViewAsNext = sharesWithNext && sameViewAsNext };
 }

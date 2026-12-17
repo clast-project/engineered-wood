@@ -17,9 +17,12 @@ internal sealed class ScanReservation
     private readonly ScanMemoryBudget? _budget;
     private readonly int _unit;
     private long _pending;
-    // What later views of a decode reserved (ReserveNextAsync(bool, long, CancellationToken)), oldest first: each is
+    // What later views of a decode reserved (ReserveNextAsync with shared), oldest first: each is
     // settled by the item it was reserved for (SettleShared), which may be measured after the next view's is made.
     private Queue<long>? _sharedPending;
+    // The most a later view of a decode has been seen to hold of its own (SettleShared), once one has been measured.
+    private long _sharedEstimate;
+    private bool _sharedSeen;
     private long _estimate;
     private long _held;
 
@@ -114,7 +117,7 @@ internal sealed class ScanReservation
     /// <summary>
     /// Whether the scan charges a run of items sharing memory once (<c>OrderedScan</c>'s <c>sharesWithNext</c>), with
     /// its first item: then a view of a decode already made is reserved as what it adds
-    /// (<see cref="ReserveNextAsync(bool, long, CancellationToken)"/>). A scan that charges each item on its own (one
+    /// (<see cref="ReserveNextAsync(bool, long, long, CancellationToken)"/>). A scan that charges each item on its own (one
     /// whose items are copies of the rows a view holds) reserves each in full, the decode the views hold included.
     /// </summary>
     internal bool ChargesSharedRunsOnce { get; init; }
@@ -123,22 +126,33 @@ internal sealed class ScanReservation
     /// <see cref="ReserveNextAsync(CancellationToken)"/>, unless <paramref name="shared"/> and the scan charges a run of
     /// items sharing memory once (<see cref="ChargesSharedRunsOnce"/>): the next item is another view of the decode the
     /// item before it is (#1210), which decodes nothing new, so the decode is not reserved again.
-    /// Only what the host adds to a batch of <paramref name="rows"/> rows (<see cref="AddedBytesPerRow"/>) is: that
-    /// much of the next item is its own, and that item settles it (<see cref="SettleShared"/>). It is kept apart from
+    /// Only what the host adds to the view is, its own: the largest a later view has been seen to hold of its own, and
+    /// at least what the host adds to a batch of <paramref name="rows"/> rows (<see cref="AddedBytesPerRow"/>). Until a
+    /// later view has been measured, what it adds per element (<see cref="AddedBytesPerDecodedRow"/>) is bounded by
+    /// the decode's <paramref name="decodedRows"/> rows, as for a first batch: the view's rows may hold any share of
+    /// the decode's elements. As every reservation, it can fall short only for the first later view, or for one larger
+    /// than any before it. The view settles it (<see cref="SettleShared"/>), once. It is kept apart from
     /// the reservation still pending, which this leaves as it is: a step between the read and the scan may hold an item
     /// back until the next view has come (<see cref="SharedRunTail{T}"/>), so the item before may be settled after this
     /// one is reserved; or the item before was dropped (every row of it deleted), the decode its reservation covers has
     /// not been charged, and the next view, if it is the first a scan is handed, is charged the decode when it is
     /// measured (<see cref="Settle"/>).
     /// </summary>
-    internal ValueTask ReserveNextAsync(bool shared, long rows, CancellationToken cancellationToken)
+    internal ValueTask ReserveNextAsync(bool shared, long rows, long decodedRows, CancellationToken cancellationToken)
     {
         if (!shared || !ChargesSharedRunsOnce)
             return ReserveNextAsync(cancellationToken);
         if (_budget is null)
             return default;
         long added = WithAddedBytes(0, AddedBytesPerRow, rows);
-        return added > 0 ? ReserveSharedCoreAsync(added, cancellationToken) : default;
+        if (!_sharedSeen)
+            added = WithAddedBytes(added, AddedBytesPerDecodedRow, decodedRows);
+        added = Math.Max(added, _sharedEstimate);
+        if (added > 0)
+            return ReserveSharedCoreAsync(added, cancellationToken);
+        // Queued even when nothing is reserved: each view settles its own entry, in order.
+        (_sharedPending ??= new()).Enqueue(0);
+        return default;
     }
 
     private async ValueTask ReserveSharedCoreAsync(long bytes, CancellationToken cancellationToken)
@@ -188,10 +202,12 @@ internal sealed class ScanReservation
     }
 
     /// <summary>
-    /// Replaces the oldest reservation of a later view of a decode (<see cref="ReserveNextAsync(bool, long,
+    /// Replaces the oldest reservation of a later view of a decode (<see cref="ReserveNextAsync(bool, long, long,
     /// CancellationToken)"/>) with <paramref name="actual"/>, what an item after the first of a run of items sharing
-    /// memory holds of its own (#1210). The pending reservation, which a run's first item settles, is left as it is;
-    /// so is the estimate, which own bytes alone never reach.
+    /// memory holds of its own (#1210): the first slice of a view after the run's first, which a view cut into slices
+    /// settles once (<see cref="SettleSlice"/> charges its others). The pending reservation, which a run's first item
+    /// settles, is left as it is; the estimate too, which own bytes alone never reach: they raise the estimate of later
+    /// views' reservations instead.
     /// </summary>
     internal void SettleShared(long actual)
     {
@@ -199,6 +215,21 @@ internal sealed class ScanReservation
             return;
         long reserved = _sharedPending is { Count: > 0 } ? _sharedPending.Dequeue() : 0;
         _budget.Adjust(actual - reserved);
+        _sharedSeen = true;
+        if (actual > _sharedEstimate)
+            _sharedEstimate = Math.Min(actual, MemoryBudget.MaxCharge);
+    }
+
+    /// <summary>
+    /// Charges <paramref name="actual"/>, what a slice of a view holds of its own after the view's first slice
+    /// (<see cref="SettleShared"/>), which settled the view's reservation: a view cut into slices (a deletion vector's
+    /// runs) was reserved once, as a whole (#1211 review).
+    /// </summary>
+    internal void SettleSlice(long actual)
+    {
+        if (_budget is null || actual == 0)
+            return;
+        _budget.Adjust(actual);
     }
 
     /// <summary>

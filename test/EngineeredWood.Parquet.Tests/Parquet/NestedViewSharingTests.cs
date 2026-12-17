@@ -196,25 +196,27 @@ public class NestedViewSharingTests : IDisposable
     public async Task ASelectedReadsItems_CarryTheirViewsFlag(int concurrency)
     {
         using var reader = await OpenAsync(concurrency);
-        var seen = new List<(long FirstId, int Length, bool Shares)>();
+        var seen = new List<(long FirstId, int Length, bool Shares, bool SameView)>();
         await foreach (var selected in reader.ReadSelectedAsync(Scan()))
         {
             using (selected)
             {
                 var ids = (Int64Array)selected.Batch.Column(0);
-                seen.Add((ids.GetValue(0)!.Value, selected.Batch.Length, selected.SharesBuffersWithNext));
+                seen.Add((ids.GetValue(0)!.Value, selected.Batch.Length, selected.SharesBuffersWithNext,
+                    selected.SameViewAsNext));
             }
         }
 
+        // SameView: the next item is cut from the same view (#1211 review).
         Assert.Equal(
             [
-                (0, 10, true), (11, 289, true), // view 0's two slices
-                (301, 200, true), // view 1, gathered
-                (600, 300, false), // view 2, whole: the last item of its decode, as view 3 is dropped
-                (1000, 300, true), // view 1 dropped: the run goes on
-                (1600, 300, true),
-                (1900, 99, false), // view 3's one slice
-                (2000, 250, false),
+                (0, 10, true, true), (11, 289, true, false), // view 0's two slices
+                (301, 200, true, false), // view 1, gathered
+                (600, 300, false, false), // view 2, whole: the last item of its decode, as view 3 is dropped
+                (1000, 300, true, false), // view 1 dropped: the run goes on
+                (1600, 300, true, false),
+                (1900, 99, false, false), // view 3's one slice
+                (2000, 250, false, false),
             ],
             seen);
     }

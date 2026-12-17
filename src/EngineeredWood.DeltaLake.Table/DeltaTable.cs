@@ -7209,6 +7209,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                            // with what each slice adds (#1208).
                            sharesWithNext: ScanBatch.Shares,
                            sharedSizeOf: ScanBatch.OwnBytesOf,
+                           sameViewAsNext: ScanBatch.SameView,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return batch.Batch;
@@ -7514,7 +7515,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                                .ConfigureAwait(false))
             {
-                yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
+                yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext);
             }
 
             yield break;
@@ -7526,7 +7527,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                            .ConfigureAwait(false))
         {
-            yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
+            yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext);
         }
     }
 
@@ -7644,6 +7645,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     private readonly record struct FileBatch(
         RecordBatch Batch, Int64Array? Positions, Int64Array? RowIds, Int64Array? Versions, bool SharesWithNext = false)
     {
+        /// <summary>Whether the next batch is cut from the same view of a decode as this one (#1211 review).</summary>
+        public bool SameViewAsNext { get; init; }
+
         /// <summary>Disposes the batch and its metadata arrays.</summary>
         public void Dispose()
         {
@@ -14782,7 +14786,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 result, snapshot, addFile.PartitionValues, read.Columns, read.PartitionColumns, read.HasPartitions,
                 read.LogicalToPhysical, addFile.Path, byteArrays);
             raw.ReleaseAllBut(shaped, positions);
-            yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext);
+            yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext)
+            {
+                SameViewAsNext = selected.SameViewAsNext,
+            };
         }
     }
 
@@ -14978,7 +14985,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             RowRuns.ToRuns(kept, starts, lengths);
             for (int r = 0; r < runs; r++)
-                cut.Add(SliceOf(fb, starts[r], lengths[r], sharesWithNext: r < runs - 1 || fb.SharesWithNext));
+                cut.Add(SliceOf(fb, starts[r], lengths[r], sharesWithNext: r < runs - 1 || fb.SharesWithNext)
+                    with { SameViewAsNext = r < runs - 1 });
         }
         catch
         {
@@ -15081,11 +15089,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 }
 
                 if (!positioned.SharesBuffersWithNext && tail.TryTake(out var last))
-                    yield return last with { SharesWithNext = false };
+                    yield return last with { SharesWithNext = false, SameViewAsNext = false };
             }
 
             if (tail.TryTake(out var end))
-                yield return end with { SharesWithNext = false };
+                yield return end with { SharesWithNext = false, SameViewAsNext = false };
         }
         finally
         {

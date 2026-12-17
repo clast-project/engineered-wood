@@ -75,7 +75,8 @@ public sealed partial class ParquetFileReader
                 while (true)
                 {
                     await TopUpAsync().ConfigureAwait(false);
-                    await reservation.ReserveNextAsync(shared, lastRows, cancellationToken).ConfigureAwait(false);
+                    await reservation.ReserveNextAsync(
+                        shared, lastRows, metadata.RowGroups[head.Plan.Index].NumRows, cancellationToken).ConfigureAwait(false);
                     if (!await e.MoveNextAsync().ConfigureAwait(false))
                         break;
                     // The raw batch is what the next decode will produce (see ReadPlannedAsync).

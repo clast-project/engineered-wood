@@ -19,6 +19,13 @@ public readonly record struct SelectedRecordBatch(RecordBatch Batch, RowPosition
     /// </summary>
     internal bool SharesBuffersWithNext { get; init; }
 
+    /// <summary>
+    /// Whether the next batch of the read is cut from the same view of a decode as this one (#1211 review): one of a
+    /// few runs of its rows. What the view holds of its own is measured with its first slice, and its other slices
+    /// hold it too.
+    /// </summary>
+    internal bool SameViewAsNext { get; init; }
+
     /// <summary>Disposes the batch and the positions.</summary>
     public void Dispose()
     {

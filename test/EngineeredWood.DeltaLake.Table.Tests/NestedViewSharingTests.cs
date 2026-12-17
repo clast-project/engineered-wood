@@ -165,6 +165,61 @@ public class NestedViewSharingTests : IDisposable
     }
 
     /// <summary>
+    /// What a view holds of its own is built once and cut with the view: a scan's locator positions, or a change feed's
+    /// change columns. Once the reads have queued all they can, taking the first slice of a view cut into two releases
+    /// nothing of the view's own; taking its last slice does (#1211 review).
+    /// </summary>
+    [Theory]
+    [InlineData("scan")]
+    [InlineData("selected")]
+    [InlineData("change feed")]
+    public async Task AViewCutIntoSlices_StaysChargedUntilItsLastSliceIsTaken(string path)
+    {
+        // Files of one row group, so that a change feed's unit (a file) is one decode. In each: one row of view 2,
+        // cutting it into two slices, and view 3 whole, so the read of the decode is four items (view 1, view 2's two
+        // slices, view 4), all queued at once.
+        string dir = Path.Combine(_tempDir, Guid.NewGuid().ToString("N"));
+        var fs = new LocalTableFileSystem(dir);
+        var configuration = new Dictionary<string, string> { ["delta.enableChangeDataFeed"] = "true" };
+        await using var table = await DeltaTable.CreateAsync(
+            fs, SparseDeleteSliceTests.Schema, Options(2), enableDeletionVectors: true, configuration: configuration);
+        for (int f = 0; f < Files; f++)
+            await table.WriteAsync([SparseDeleteSliceTests.Data(f * RowGroupRows, RowGroupRows)]);
+        var deleted = new HashSet<long>(Enumerable.Range(0, Files).SelectMany(f =>
+            Enumerable.Range(2 * BatchRows, BatchRows).Append(BatchRows + 50).Select(r => (long)f * RowGroupRows + r)));
+        await DeleteAsync(table, deleted);
+        if (path == "change feed")
+            await table.WriteAsync([SparseDeleteSliceTests.Data(0, 1)], DeltaWriteMode.Overwrite); // the files' rows removed
+        long version = table.CurrentSnapshot.Version;
+
+        var used = new List<long>();
+        int rows = 0;
+        var read = path switch
+        {
+            "scan" => table.ReadAsync(new DeltaReadOptions { Metadata = DeltaRowMetadata.Locator }),
+            "selected" => table.ReadAsync(new DeltaReadOptions
+            {
+                Metadata = DeltaRowMetadata.Locator,
+                Filter = X.GreaterThanOrEqual("id", Expressions.LiteralValue.Of(0L)),
+                FilterRows = true,
+            }),
+            _ => table.ReadChangesAsync(new DeltaChangeReadOptions { StartVersion = version, EndVersion = version }),
+        };
+        await foreach (var b in read)
+        {
+            if (used.Count < 3)
+                used.Add(await SettledUsedAsync(table.LastScanBudget!));
+            rows += b.Length;
+            b.Dispose();
+        }
+
+        Assert.Equal(Files * RowGroupRows - deleted.Count + (path == "change feed" ? 1 : 0), rows);
+        Assert.Equal(used[0], used[1]); // view 2's first slice taken: its slice after it holds the view's own
+        Assert.True(used[2] < used[1], $"taking view 2's last slice released nothing: {used[1]} then {used[2]}");
+        AssertReturned(table);
+    }
+
+    /// <summary>
     /// A read that ends part-way through a decode's views (a consumer that stops, a cancellation, a limit) or fails
     /// after views were queued (a later file missing) still returns its budget in full, by the read rather than swept
     /// up at its close, and releases every buffer it decoded: views it held back or never handed on included.

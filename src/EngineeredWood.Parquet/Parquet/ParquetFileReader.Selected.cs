@@ -75,6 +75,7 @@ public sealed partial class ParquetFileReader
                            // becomes (#1210), are charged once, with what each adds.
                            sharesWithNext: static b => b.Batch.SharesBuffersWithNext,
                            sharedSizeOf: static b => b.OwnBytes,
+                           sameViewAsNext: static b => b.Batch.SameViewAsNext,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return marked.Batch;

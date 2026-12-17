@@ -150,6 +150,7 @@ internal static class CdfReader
                 // share its decode (#1210): charged once, with what each adds.
                 sharesWithNext: ScanBatch.Shares,
                 sharedSizeOf: ScanBatch.OwnBytesOf,
+                sameViewAsNext: ScanBatch.SameView,
                 cancellationToken: cancellationToken);
         }
 
@@ -540,6 +541,9 @@ internal static class CdfReader
         {
             var added = await AddedBytesPerRowAsync(reader, unit.PartitionValues, null, ctx, cancellationToken)
                 .ConfigureAwait(false);
+            // A later view of a nested decode reserves what it adds (#1211 review).
+            reservation.AddedBytesPerRow = added.PerRow;
+            reservation.AddedBytesPerDecodedRow = added.PerDecodedRow;
             reservation.SetInitialEstimate(await DeltaTable.LargestFirstBatchBytesAsync(
                 reader, null, null, cancellationToken, added.PerRow, added.PerDecodedRow).ConfigureAwait(false));
         }
@@ -864,6 +868,9 @@ internal static class CdfReader
         {
             var added = await AddedBytesPerRowAsync(reader, partitionValues, changeType, ctx, cancellationToken)
                 .ConfigureAwait(false);
+            // A later view of a nested decode reserves what it adds (#1211 review).
+            reservation.AddedBytesPerRow = added.PerRow;
+            reservation.AddedBytesPerDecodedRow = added.PerDecodedRow;
             reservation.SetInitialEstimate(await DeltaTable.LargestFirstBatchBytesAsync(
                 reader, null, filter.KeepOnlyPositions ? null : filter.Positions, cancellationToken,
                 added.PerRow, added.PerDecodedRow).ConfigureAwait(false));
@@ -877,6 +884,7 @@ internal static class CdfReader
         // no row of is part of the change, and was the decode's last, ends the run of the views before it (#1210).
         // Marked as it goes out, when its flag is final.
         var tail = new SharedRunTail<RecordBatch>();
+        bool heldSameView = false; // the item held back is cut from the same view as the next
         bool shares = false;
         int next = 0;
         try
@@ -958,11 +966,14 @@ internal static class CdfReader
                 while (next < cut.Count)
                 {
                     if (tail.TryTake(out var before))
-                        yield return marker.Next(before, sharesWithNext: true);
+                        yield return marker.Next(before, sharesWithNext: true, heldSameView);
                     var item = cut[next++];
                     bool itemShares = next < cut.Count || shares;
+                    bool itemSameView = next < cut.Count; // a slice of this batch follows it (#1211 review)
                     if (tail.Hold(item, itemShares))
-                        yield return marker.Next(item, itemShares);
+                        yield return marker.Next(item, itemShares, itemSameView);
+                    else
+                        heldSameView = itemSameView;
                 }
             }
 

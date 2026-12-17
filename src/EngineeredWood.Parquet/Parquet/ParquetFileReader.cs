@@ -741,7 +741,8 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             int lastRows = 0;
             while (true)
             {
-                await reservation.ReserveNextAsync(shared, lastRows, cancellationToken).ConfigureAwait(false);
+                await reservation.ReserveNextAsync(
+                    shared, lastRows, metadata.RowGroups[plan.Index].NumRows, cancellationToken).ConfigureAwait(false);
                 bool more = await e.MoveNextAsync().ConfigureAwait(false);
                 // The read builds its page maps before its first batch and never reads the indexes again, so the
                 // bytes read for the estimate, which the budget does not count, are let go (#847 review).

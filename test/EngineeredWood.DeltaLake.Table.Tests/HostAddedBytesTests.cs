@@ -553,24 +553,36 @@ public class HostAddedBytesTests : IDisposable
     }
 
     /// <summary>The change feed brings each file to the table's shape too (<see cref="AScan_ReservesWhatReshapingAdds"/>).</summary>
-    [Fact]
-    public async Task TheChangeFeed_ReservesWhatReshapingAdds()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheChangeFeed_ReservesWhatReshapingAdds(bool batched)
     {
         await CreateTableAsync(Files, ColumnMappingMode.None, changeFeed: true);
         var changes = new DeltaChangeReadOptions { StartVersion = 1, EndVersion = Files };
+        var readOptions = new ParquetReadOptions { BatchSize = batched ? Rows / 4 : null };
         long largest = 0;
-        await using (var serial = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions { MaxConcurrentReads = 1 }))
+        long own = 0; // as in AScan_ReservesWhatReshapingAdds
+        const int views = 4;
+        await using (var serial = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions { ParquetReadOptions = readOptions, MaxConcurrentReads = 1 }))
         {
+            var marker = new EngineeredWood.Arrow.SharedRunMarker(measure: true);
+            int read = 0;
             await foreach (var b in serial.ReadChangesAsync(changes))
             {
                 largest = Math.Max(largest, RollingDataFileWriter.EstimatedBytes(b));
+                own = Math.Max(own, marker.Next(b, sharesWithNext: batched && ++read % views != 0));
                 b.Dispose();
             }
+
+            if (batched)
+                Assert.Equal(Files * views, read);
         }
 
         var shared = new EngineeredWood.Memory.MemoryBudget(long.MaxValue);
         await using var table = await DeltaTable.OpenAsync(_fs, new DeltaTableOptions
         {
+            ParquetReadOptions = readOptions,
             MaxConcurrentReads = Files,
             MaxBufferedReadBytes = 2 * largest,
             MemoryBudget = shared,
@@ -584,7 +596,8 @@ public class HostAddedBytesTests : IDisposable
         }
 
         Assert.Equal(Files * Rows, rows);
-        Assert.InRange(shared.PeakBytes, 1, 3 * largest + largest / 50);
+        // As in AScan_ReservesWhatReshapingAdds: read in batches, the front runs over by its run of views (#1210).
+        Assert.InRange(shared.PeakBytes, 1, 3 * largest + 2 * own + largest / 50);
         Assert.Equal(0, shared.UsedBytes);
     }
 }

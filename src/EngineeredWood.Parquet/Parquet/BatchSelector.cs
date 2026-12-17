@@ -141,11 +141,11 @@ internal sealed class BatchSelector(
                 }
 
                 if (!positioned.SharesBuffersWithNext && tail.TryTake(out var last))
-                    yield return last with { SharesBuffersWithNext = false };
+                    yield return last with { SharesBuffersWithNext = false, SameViewAsNext = false };
             }
 
             if (tail.TryTake(out var end))
-                yield return end with { SharesBuffersWithNext = false };
+                yield return end with { SharesBuffersWithNext = false, SameViewAsNext = false };
         }
         finally
         {
@@ -289,6 +289,7 @@ internal sealed class BatchSelector(
                     new RecordBatch(schema, arrays, lengths[r]), new RowPositions(firstRow + starts[r], null))
                 {
                     SharesBuffersWithNext = r < runs - 1 || lastShares,
+                    SameViewAsNext = r < runs - 1,
                 });
                 added++;
             }
