@@ -52,8 +52,10 @@ internal static class OrderedScan
     /// of a resource (the open file several row groups are read from) releases its share there.
     /// <paramref name="sharesWithNext"/>, when given, says an item shares its memory with the unit's next item (row
     /// slices of one decoded batch, #1193): the first of such a run of items is measured and charged for them all, and
-    /// the charge is released when the consumer takes the last of them, which <paramref name="sizeOf"/> then measures
-    /// as part of the same memory and is not asked about.
+    /// the charge is released when the consumer takes the last of them. <paramref name="sizeOf"/> is not asked about the
+    /// items after the first: <paramref name="sharedSizeOf"/>, when given, says what each of them holds of its own, beyond
+    /// the memory it shares with the items before it (a slice's own metadata columns, or a copy's whole size, #1208), and
+    /// that is added to the run's charge; without it they add nothing.
     /// </summary>
     public static async IAsyncEnumerable<TItem> RunAsync<TUnit, TItem>(
         IAsyncEnumerable<TUnit> units,
@@ -64,13 +66,15 @@ internal static class OrderedScan
         ScanMemoryBudget budget,
         Action<TUnit>? releaseUnit = null,
         Func<TItem, bool>? sharesWithNext = null,
+        Func<TItem, long>? sharedSizeOf = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (maxConcurrent < 1)
             throw new ArgumentOutOfRangeException(nameof(maxConcurrent), maxConcurrent, "Must be at least 1.");
 
         var run = new Run<TUnit, TItem>(
-            units, readUnit, sizeOf, dispose, releaseUnit, maxConcurrent, budget, cancellationToken, sharesWithNext);
+            units, readUnit, sizeOf, dispose, releaseUnit, maxConcurrent, budget, cancellationToken, sharesWithNext,
+            sharedSizeOf);
         run.Start();
         try
         {
@@ -121,6 +125,7 @@ internal static class OrderedScan
         private readonly Func<TUnit, ScanReservation, CancellationToken, IAsyncEnumerable<TItem>> _readUnit;
         private readonly Func<TItem, long> _sizeOf;
         private readonly Func<TItem, bool>? _sharesWithNext;
+        private readonly Func<TItem, long>? _sharedSizeOf;
         private readonly Action<TItem> _dispose;
         private readonly Action<TUnit>? _releaseUnit;
         private readonly ScanMemoryBudget _budget;
@@ -153,12 +158,14 @@ internal static class OrderedScan
             int maxConcurrent,
             ScanMemoryBudget budget,
             CancellationToken cancellationToken,
-            Func<TItem, bool>? sharesWithNext = null)
+            Func<TItem, bool>? sharesWithNext = null,
+            Func<TItem, long>? sharedSizeOf = null)
         {
             _units = units;
             _readUnit = readUnit;
             _sizeOf = sizeOf;
             _sharesWithNext = sharesWithNext;
+            _sharedSizeOf = sharedSizeOf;
             _dispose = dispose;
             _releaseUnit = releaseUnit;
             _budget = budget;
@@ -312,8 +319,8 @@ internal static class OrderedScan
             Exception? error = null;
 
             // What the items sharing memory with the next have been charged so far (sharesWithNext): settled when
-            // the first of them was measured, and queued with the last, so that it is released when the consumer
-            // takes that one. If the read ends before the last, released at the shutdown (_unfinishedShares): the
+            // the first of them was measured, plus what each after it holds of its own (sharedSizeOf), and queued with
+            // the last, so that it is released when the consumer takes that one. If the read ends before the last, released at the shutdown (_unfinishedShares): the
             // ones queued are still live.
             long carried = 0;
             bool shared = false; // the previous item shares its memory with this one
@@ -325,7 +332,7 @@ internal static class OrderedScan
                     bool sharesNext;
                     try
                     {
-                        measured = shared ? 0 : _sizeOf(item);
+                        measured = !shared ? _sizeOf(item) : _sharedSizeOf is null ? 0 : _sharedSizeOf(item);
                         sharesNext = _sharesWithNext?.Invoke(item) == true;
                     }
                     catch

@@ -7169,11 +7169,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             try
             {
-                await foreach (var batch in ReadScanUnitAsync(
+                await foreach (var item in ReadScanUnitAsync(
                                    unit, scan, included[unit.File].Ordinal, ScanReservation.None, growth: null,
                                    cancellationToken).ConfigureAwait(false))
                 {
-                    yield return batch;
+                    yield return item.Batch;
                 }
             }
             finally
@@ -7199,14 +7199,18 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                ? ReadScanUnitAsync(unit, scan, included[unit.File].Ordinal, reservation, growth, ct)
                                : LimitedUnit(
                                    ReadScanUnitAsync(unit, scan, included[unit.File].Ordinal, reservation, growth, ct), limit),
-                           RollingDataFileWriter.EstimatedBytes,
-                           static b => b.Dispose(),
+                           ScanBatch.SizeOf,
+                           ScanBatch.Dispose,
                            window,
                            budget,
                            releaseUnit: static unit => unit.Read.Release(),
+                           // A batch a deletion vector or filter left a few runs of comes as slices of it, charged once
+                           // with what each slice adds (#1208).
+                           sharesWithNext: ScanBatch.Shares,
+                           sharedSizeOf: ScanBatch.OwnBytesOf,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
-            yield return batch;
+            yield return batch.Batch;
         }
     }
 
@@ -7214,14 +7218,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// A unit's batches, telling <paramref name="limit"/> how many rows it yielded when its read has ended (a bounded
     /// scan's ramp).
     /// </summary>
-    private static async IAsyncEnumerable<RecordBatch> LimitedUnit(IAsyncEnumerable<RecordBatch> batches, ScanLimit limit)
+    private static async IAsyncEnumerable<ScanBatch> LimitedUnit(IAsyncEnumerable<ScanBatch> batches, ScanLimit limit)
     {
         long rows = 0;
         try
         {
             await foreach (var batch in batches.ConfigureAwait(false))
             {
-                rows += batch.Length;
+                rows += batch.Batch.Length;
                 yield return batch;
             }
         }
@@ -7469,7 +7473,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <paramref name="growth"/> is the parallel scan's shared estimate of how far decoded row groups outgrow
     /// their footer sizes; null for a serial scan, which reserves nothing.
     /// </summary>
-    private async IAsyncEnumerable<RecordBatch> ReadScanUnitAsync(
+    private async IAsyncEnumerable<ScanBatch> ReadScanUnitAsync(
         ScanUnit unit,
         ScanFileShape scan,
         int ordinal,
@@ -7481,6 +7485,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var read = unit.Read;
         bool wantPositions = scan.WantAddress || scan.WantLocator;
         byte[]? pathBytes = scan.WantLocator ? System.Text.Encoding.UTF8.GetBytes(read.AddFile.Path) : null;
+        var marker = new ScanBatchMarker(measure: reservation != ScanReservation.None);
 
         // The batch the scan settles carries what reshaping and the metadata columns add to the decoded one (#851).
         if (reservation != ScanReservation.None)
@@ -7508,7 +7513,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                                .ConfigureAwait(false))
             {
-                yield return WithMetadataColumns(fb, scan, ordinal, pathBytes);
+                yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
             }
 
             yield break;
@@ -7520,7 +7525,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                            .ConfigureAwait(false))
         {
-            yield return WithMetadataColumns(fb, scan, ordinal, pathBytes);
+            yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
         }
     }
 
@@ -7632,10 +7637,21 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// A batch of one data file as a scan returns it, with the per-row metadata the read asked for, aligned
     /// row for row: <see cref="Positions"/> each surviving row's ABSOLUTE in-file position (DV-inclusive),
     /// <see cref="RowIds"/> and <see cref="Versions"/> its resolved stable row id and commit version. A null
-    /// array was not asked for.
+    /// array was not asked for. <see cref="SharesWithNext"/> says the batch and its arrays are slices of the same
+    /// memory as the next batch of the file (#1208), for a scan's budget to charge once.
     /// </summary>
     private readonly record struct FileBatch(
-        RecordBatch Batch, Int64Array? Positions, Int64Array? RowIds, Int64Array? Versions);
+        RecordBatch Batch, Int64Array? Positions, Int64Array? RowIds, Int64Array? Versions, bool SharesWithNext = false)
+    {
+        /// <summary>Disposes the batch and its metadata arrays.</summary>
+        public void Dispose()
+        {
+            Batch.Dispose();
+            Positions?.Dispose();
+            RowIds?.Dispose();
+            Versions?.Dispose();
+        }
+    }
 
     /// <summary>A row's ABSOLUTE in-file position: the out-param value where the read surfaced one, else the
     /// batch offset — which is the same number for a file with no deletion vector, the only case where the
@@ -14765,7 +14781,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 result, snapshot, addFile.PartitionValues, read.Columns, read.PartitionColumns, read.HasPartitions,
                 read.LogicalToPhysical, addFile.Path, byteArrays);
             raw.ReleaseAllBut(shaped, positions);
-            yield return new FileBatch(shaped, positions, rowIds, versions);
+            yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext);
         }
     }
 
@@ -14786,10 +14802,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         ByteArrayOutputKind? byteArrays,
         CancellationToken cancellationToken)
     {
+        // A read that hands its batches on returns a batch the deletion vector leaves a few runs of as slices of it
+        // (#1208), unless conditions still have to be applied to it through the seam: those ask about a compact batch.
+        // A DML read (byteArrays null) copies: it writes its rows back, and checks their values.
         var batches = ProcessFileBatchesAsync(
             source, read.AddFile, read.Snapshot, read.Columns, read.MappingMode, read.PhysicalToLogical,
             read.LogicalToPhysical, read.DeletedRows, read.PartitionColumns, read.HasPartitions,
-            wantPositions: wantPositions || read.SeamConditions is not null, wantTracking, byteArrays, cancellationToken);
+            wantPositions: wantPositions || read.SeamConditions is not null, wantTracking, byteArrays,
+            slices: byteArrays is not null && read.SeamConditions is null, cancellationToken);
         return read.SeamConditions is { } conditions
             ? FilterSeamBatchesAsync(batches, conditions, read.FilterColumns, wantPositions, cancellationToken)
             : batches;
@@ -14808,86 +14828,191 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         bool wantPositions,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await foreach (var fb in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
+        // The slices of a batch not yet handed on: disposed if the enumeration ends part-way through them.
+        var cut = new List<FileBatch>();
+        int next = 0;
+        try
         {
-            RecordBatch? batch = fb.Batch;
-            Int64Array? positions = fb.Positions, rowIds = fb.RowIds, versions = fb.Versions;
-            foreach (var condition in conditions)
+            await foreach (var fb in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                int[] kept;
-                var mask = condition.Evaluate(batch);
-                kept = ArrowCompute.SelectedIndices(mask);
-                BatchSelector.Release(mask, batch);
-                if (kept.Length == batch.Length)
+                cut.Clear();
+                next = 0;
+                if (FilterSeamBatch(fb, conditions, returned, wantPositions, cut) is { } whole)
+                {
+                    yield return whole;
                     continue;
-                if (kept.Length == 0)
-                {
-                    // Nothing to emit, so nothing to gather: a gather of every column would be wasted work, and
-                    // fails outright on a column type ArrowCompute.Take doesn't gather.
-                    batch.Dispose();
-                    positions?.Dispose();
-                    rowIds?.Dispose();
-                    versions?.Dispose();
-                    batch = null;
-                    break;
                 }
 
-                var gathered = ArrowCompute.Take(batch, batch.Schema, kept);
-                var (p, r, v) = (positions, rowIds, versions);
-                positions = p is null ? null : (Int64Array)ArrowCompute.Take(p, kept);
-                rowIds = r is null ? null : (Int64Array)ArrowCompute.Take(r, kept);
-                versions = v is null ? null : (Int64Array)ArrowCompute.Take(v, kept);
-
-                // The superseded arrays: a fixed-width gather copies, so the metadata goes outright; the batch
-                // keeps any column the gather shares a buffer with (a view's data, a dictionary).
-                BatchSelector.ReleaseAfterGather(batch, gathered);
-                p?.Dispose();
-                r?.Dispose();
-                v?.Dispose();
-                batch = gathered;
+                while (next < cut.Count)
+                    yield return cut[next++];
             }
+        }
+        finally
+        {
+            for (; next < cut.Count; next++)
+                cut[next].Dispose();
+        }
+    }
 
-            if (batch is null)
+    /// <summary>
+    /// <see cref="FilterSeamBatchesAsync"/> for one batch: the batch it becomes, or null when it becomes none or one
+    /// slice per run of the rows the last condition keeps, added to <paramref name="cut"/> (#1208). A condition before
+    /// the last is asked only about the rows the ones before it kept, so those are copied (a run at a time when the runs
+    /// are long enough); the last one's rows are sliced when they are a few runs of most of the batch
+    /// (<see cref="RowRuns.Slices"/>), with the positions, ids and versions cut by the same runs. Takes ownership of
+    /// the batch and its arrays.
+    /// </summary>
+    private static FileBatch? FilterSeamBatch(
+        FileBatch fb,
+        IReadOnlyList<RowCondition> conditions,
+        IReadOnlyList<string>? returned,
+        bool wantPositions,
+        List<FileBatch> cut)
+    {
+        var batch = fb.Batch;
+        Int64Array? positions = fb.Positions, rowIds = fb.RowIds, versions = fb.Versions;
+        int[]? sliced = null; // the rows the last condition keeps, when they are sliced
+        for (int c = 0; c < conditions.Count; c++)
+        {
+            var mask = conditions[c].Evaluate(batch);
+            int[] kept = ArrowCompute.SelectedIndices(mask);
+            BatchSelector.Release(mask, batch);
+            if (kept.Length == batch.Length)
                 continue;
-            if (batch.Length == 0)
+            if (kept.Length == 0)
             {
-                batch.Dispose();
-                positions?.Dispose();
-                rowIds?.Dispose();
-                versions?.Dispose();
-                continue;
+                // Nothing to emit, so nothing to gather: a gather of every column would be wasted work, and
+                // fails outright on a column type ArrowCompute.Take doesn't gather.
+                new FileBatch(batch, positions, rowIds, versions).Dispose();
+                return null;
             }
 
-            if (!wantPositions)
+            int runs = RowRuns.Count(kept);
+            if (c == conditions.Count - 1 && RowRuns.Slices(batch.Length, kept.Length, runs))
             {
-                positions?.Dispose();
-                positions = null;
+                sliced = kept;
+                break;
             }
 
-            // By name, not by count: a projection naming a column the table lacks returns fewer columns than it
-            // names, so a filter column could make up the difference and survive a count comparison.
-            if (returned is not null && batch.Schema.FieldsList.Any(f => !returned.Contains(f.Name)))
+            var gathered = RowRuns.Gather(batch, kept, runs);
+            var (p, r, v) = (positions, rowIds, versions);
+            positions = p is null ? null : (Int64Array)RowRuns.Gather(p, kept, runs);
+            rowIds = r is null ? null : (Int64Array)RowRuns.Gather(r, kept, runs);
+            versions = v is null ? null : (Int64Array)RowRuns.Gather(v, kept, runs);
+
+            // The superseded arrays: a fixed-width gather copies, so the metadata goes outright; the batch
+            // keeps any column the gather shares a buffer with (a view's data, a dictionary).
+            BatchSelector.ReleaseAfterGather(batch, gathered);
+            p?.Dispose();
+            r?.Dispose();
+            v?.Dispose();
+            batch = gathered;
+        }
+
+        if (batch.Length == 0)
+        {
+            new FileBatch(batch, positions, rowIds, versions).Dispose();
+            return null;
+        }
+
+        if (!wantPositions)
+        {
+            positions?.Dispose();
+            positions = null;
+        }
+
+        // By name, not by count: a projection naming a column the table lacks returns fewer columns than it
+        // names, so a filter column could make up the difference and survive a count comparison.
+        if (returned is not null && batch.Schema.FieldsList.Any(f => !returned.Contains(f.Name)))
+        {
+            var fields = new List<Field>(returned.Count);
+            var arrays = new List<IArrowArray>(returned.Count);
+            for (int i = 0; i < batch.ColumnCount; i++)
             {
-                var fields = new List<Field>(returned.Count);
-                var arrays = new List<IArrowArray>(returned.Count);
-                for (int i = 0; i < batch.ColumnCount; i++)
+                var field = batch.Schema.GetFieldByIndex(i);
+                if (returned.Contains(field.Name))
                 {
-                    var field = batch.Schema.GetFieldByIndex(i);
-                    if (returned.Contains(field.Name))
-                    {
-                        fields.Add(field);
-                        arrays.Add(batch.Column(i));
-                    }
+                    fields.Add(field);
+                    arrays.Add(batch.Column(i));
                 }
-
-                // The dropped columns are released buffer by buffer, keeping any the kept ones share (a gather of a view or
-                // a dictionary column does): a whole column's Dispose would free those too (#855).
-                var all = RawBatchBuffers.Of(batch);
-                batch = new RecordBatch(new Apache.Arrow.Schema(fields, batch.Schema.Metadata), arrays, batch.Length);
-                all.ReleaseAllBut(batch, positions, rowIds, versions);
             }
 
-            yield return new FileBatch(batch, positions, rowIds, versions);
+            // The dropped columns are released buffer by buffer, keeping any the kept ones share (a gather of a view or
+            // a dictionary column does): a whole column's Dispose would free those too (#855).
+            var all = RawBatchBuffers.Of(batch);
+            batch = new RecordBatch(new Apache.Arrow.Schema(fields, batch.Schema.Metadata), arrays, batch.Length);
+            all.ReleaseAllBut(batch, positions, rowIds, versions);
+        }
+
+        var whole = new FileBatch(batch, positions, rowIds, versions);
+        if (sliced is null)
+            return whole;
+
+        try
+        {
+            CutIntoRuns(whole, sliced, cut);
+        }
+        finally
+        {
+            // The slices hold references of their own.
+            whole.Dispose();
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="cut"/> one slice of <paramref name="fb"/> and its metadata arrays per run of the rows
+    /// <paramref name="kept"/> lists (ascending, at least one), each but the last saying it shares its memory with the
+    /// next. <paramref name="fb"/> is left for the caller to release. On a failure, nothing is left in
+    /// <paramref name="cut"/>.
+    /// </summary>
+    private static void CutIntoRuns(FileBatch fb, ReadOnlySpan<int> kept, List<FileBatch> cut)
+    {
+        int runs = RowRuns.Count(kept);
+        int[] starts = System.Buffers.ArrayPool<int>.Shared.Rent(runs);
+        int[] lengths = System.Buffers.ArrayPool<int>.Shared.Rent(runs);
+        try
+        {
+            RowRuns.ToRuns(kept, starts, lengths);
+            for (int r = 0; r < runs; r++)
+                cut.Add(SliceOf(fb, starts[r], lengths[r], sharesWithNext: r < runs - 1));
+        }
+        catch
+        {
+            foreach (var slice in cut)
+                slice.Dispose();
+            cut.Clear();
+            throw;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(starts);
+            System.Buffers.ArrayPool<int>.Shared.Return(lengths);
+        }
+    }
+
+    /// <summary>Rows [<paramref name="start"/>, +<paramref name="length"/>) of a batch and its metadata arrays, each
+    /// holding a reference of its own to their buffers. On a failure, what was sliced is disposed.</summary>
+    private static FileBatch SliceOf(FileBatch fb, int start, int length, bool sharesWithNext)
+    {
+        RecordBatch? batch = null;
+        Int64Array? positions = null, rowIds = null, versions = null;
+        try
+        {
+            batch = RowRuns.Slice(fb.Batch, start, length);
+            positions = fb.Positions is null ? null : (Int64Array)RowRuns.Slice(fb.Positions, start, length);
+            rowIds = fb.RowIds is null ? null : (Int64Array)RowRuns.Slice(fb.RowIds, start, length);
+            versions = fb.Versions is null ? null : (Int64Array)RowRuns.Slice(fb.Versions, start, length);
+            return new FileBatch(batch, positions, rowIds, versions, sharesWithNext);
+        }
+        catch
+        {
+            batch?.Dispose();
+            positions?.Dispose();
+            rowIds?.Dispose();
+            versions?.Dispose();
+            throw;
         }
     }
 
@@ -14913,6 +15038,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         bool wantPositions,
         bool wantTracking,
         ByteArrayOutputKind? byteArrays,
+        bool slices,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         // Hidden materialized row-tracking columns (a copy-on-write rewrite wrote each moved row's original id +
@@ -14922,106 +15048,256 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .TryGetMaterializedColumnNames(snapshot.Metadata.Configuration);
         bool hasMaterialized = matRowIdName is not null || matRowVerName is not null;
 
-        await foreach (var (batch, firstRow) in source.WithCancellation(cancellationToken).ConfigureAwait(false))
+        // The slices of a batch not yet handed on: disposed if the enumeration ends part-way through them.
+        var cut = new List<FileBatch>();
+        int next = 0;
+        try
         {
-            // Absolute file position of this raw batch's first row, from the SOURCE rather than a running
-            // count of batch lengths: a pruned read skips row groups, and every position after the first
-            // skipped one would be off by its row count.
-            long thisBatchStart = firstRow;
-            // What the batch holds as read, before any step releases part of it: what the output drops is released
-            // once it is built (#855).
-            var raw = RawBatchBuffers.Of(batch);
-
-            // Rename columns back to logical names.
-            var result = ToLogicalBatch(batch, snapshot.Schema, mappingMode, physicalToLogical);
-
-            // The file's field ids have done their job (resolving columns above); a caller never sees them.
-            result = ColumnMappingRecursive.StripParquetFieldIds(result);
-
-            // Strip the hidden materialized row-tracking columns UP FRONT (before DV filter / widening /
-            // partition re-add / backfill), so the rest of the pipeline operates on exactly the user columns
-            // — its behavior is unchanged for a file that carries no such column (the common case).
-            Int64Array? rawMatIds = null, rawMatVers = null;
-            if (hasMaterialized)
+            await foreach (var (batch, firstRow) in source.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                (result, rawMatIds, rawMatVers) = RowTracking.RowTrackingWriter
-                    .StripMaterializedColumns(result, matRowIdName, matRowVerName);
-            }
-
-            // The raw batch's rows that survive the deletion vector, in emit order: computed ONCE, from a selection
-            // mask, and used both to drop the deleted rows and to keep the rowid out-params row-aligned with the
-            // emitted batch. A batch the DV does not touch allocates nothing and passes through untouched.
-            Int64Array? positions = null, rowIds = null, versions = null;
-            using (var kept = deletedRows is null
-                ? default
-                : KeptRows.For(deletedRows, thisBatchStart, batch.Length))
-            {
-                int survivors = deletedRows is null ? batch.Length : kept.Count;
-                if (survivors == 0)
+                cut.Clear();
+                next = 0;
+                if (ProcessFileBatch(
+                        batch, firstRow, addFile, snapshot, columns, mappingMode, physicalToLogical, logicalToPhysical,
+                        deletedRows, partitionColumns, hasPartitions, wantPositions, wantTracking, byteArrays, slices,
+                        matRowIdName, matRowVerName, hasMaterialized, cut) is { } whole)
                 {
-                    // All rows in this batch were deleted (no surviving ids to emit either): nothing reads it again.
-                    // The renames above reuse the source's arrays, so disposing `result` releases its buffers (#791).
-                    result.Dispose();
-                    rawMatIds?.Dispose();
-                    rawMatVers?.Dispose();
-                    raw.ReleaseAllBut(null); // and a column the renames dropped (#855)
+                    yield return whole;
                     continue;
                 }
 
-                if (deletedRows is not null && !kept.AllKept)
-                {
-                    // Release what the gather supersedes (#791): every column of the batch gathered from, except one
-                    // the output still shares a buffer with (a view's data, a dictionary). The renames above reuse
-                    // their input's arrays, so these are the source's own. The stripped row-tracking columns are not
-                    // among them; they are read below, and released after.
-                    var gatheredFrom = result;
-                    result = ArrowCompute.Take(gatheredFrom, gatheredFrom.Schema, kept.Indices);
-                    BatchSelector.ReleaseAfterGather(gatheredFrom, result);
-                }
+                while (next < cut.Count)
+                    yield return cut[next++];
+            }
+        }
+        finally
+        {
+            for (; next < cut.Count; next++)
+                cut[next].Dispose();
+        }
+    }
 
-                // Surface each surviving row's RESOLVED id + commit version (row-aligned with the emitted batch):
-                // the materialized value where present, else add.baseRowId + absolute position /
-                // defaultRowCommitVersion (null when the file carries neither — a pre-row-tracking source). The
-                // rewrite path preserves ids.
-                if (wantTracking)
-                {
-                    var idb = new Int64ArrayWriter(survivors);
-                    var vrb = new Int64ArrayWriter(survivors);
-                    for (int n = 0; n < survivors; n++)
-                    {
-                        int i = deletedRows is null ? n : kept[n];
-                        long? mid = rawMatIds is not null && !rawMatIds.IsNull(i) ? rawMatIds.GetValue(i) : null;
-                        long? id = mid ?? (addFile.BaseRowId is { } ab ? ab + thisBatchStart + i : (long?)null);
-                        if (id is { } iv) idb.Append(iv); else idb.AppendNull();
+    /// <summary>
+    /// <see cref="ProcessFileBatchesAsync"/> for one raw batch, whose first row is at file position
+    /// <paramref name="firstRow"/>: the batch it becomes, or null when it becomes none or (with
+    /// <paramref name="slices"/>) one slice per run of the rows the deletion vector leaves, added to
+    /// <paramref name="cut"/>. Takes ownership of the batch.
+    /// </summary>
+    private static FileBatch? ProcessFileBatch(
+        RecordBatch batch,
+        long firstRow,
+        AddFile addFile,
+        Snapshot.Snapshot snapshot,
+        IReadOnlyList<string>? columns,
+        ColumnMappingMode mappingMode,
+        Dictionary<string, string> physicalToLogical,
+        Dictionary<string, string> logicalToPhysical,
+        RoaringPositionBitmap? deletedRows,
+        IReadOnlyList<string> partitionColumns,
+        bool hasPartitions,
+        bool wantPositions,
+        bool wantTracking,
+        ByteArrayOutputKind? byteArrays,
+        bool slices,
+        string? matRowIdName,
+        string? matRowVerName,
+        bool hasMaterialized,
+        List<FileBatch> cut)
+    {
+        // firstRow is the absolute file position of this raw batch's first row, from the SOURCE rather than a
+        // running count of batch lengths: a pruned read skips row groups, and every position after the first
+        // skipped one would be off by its row count.
+        // What the batch holds as read, before any step releases part of it: what the output drops is released
+        // once it is built (#855).
+        var raw = RawBatchBuffers.Of(batch);
 
-                        long? mv = rawMatVers is not null && !rawMatVers.IsNull(i) ? rawMatVers.GetValue(i) : null;
-                        long? ver = mv ?? addFile.DefaultRowCommitVersion;
-                        if (ver is { } vv) vrb.Append(vv); else vrb.AppendNull();
-                    }
-                    rowIds = idb.Build();
-                    versions = vrb.Build();
-                }
-                if (wantPositions)
-                {
-                    var pb = new Int64ArrayWriter(survivors);
-                    for (int n = 0; n < survivors; n++)
-                        pb.Append(thisBatchStart + (deletedRows is null ? n : kept[n])); // absolute in-file position (DV-inclusive), for the remap
-                    positions = pb.Build();
-                }
+        // Rename columns back to logical names.
+        var result = ToLogicalBatch(batch, snapshot.Schema, mappingMode, physicalToLogical);
+
+        // The file's field ids have done their job (resolving columns above); a caller never sees them.
+        result = ColumnMappingRecursive.StripParquetFieldIds(result);
+
+        // Strip the hidden materialized row-tracking columns UP FRONT (before DV filter / widening /
+        // partition re-add / backfill), so the rest of the pipeline operates on exactly the user columns
+        // — its behavior is unchanged for a file that carries no such column (the common case).
+        Int64Array? rawMatIds = null, rawMatVers = null;
+        if (hasMaterialized)
+        {
+            (result, rawMatIds, rawMatVers) = RowTracking.RowTrackingWriter
+                .StripMaterializedColumns(result, matRowIdName, matRowVerName);
+        }
+
+        // The raw batch's rows that survive the deletion vector, in emit order: computed ONCE, from a selection
+        // mask, and used both to drop the deleted rows and to keep the rowid out-params row-aligned with the
+        // emitted batch. A batch the DV does not touch allocates nothing and passes through untouched.
+        Int64Array? positions = null, rowIds = null, versions = null;
+        using (var kept = deletedRows is null
+            ? default
+            : KeptRows.For(deletedRows, firstRow, batch.Length))
+        {
+            int survivors = deletedRows is null ? batch.Length : kept.Count;
+            if (survivors == 0)
+            {
+                // All rows in this batch were deleted (no surviving ids to emit either): nothing reads it again.
+                // The renames above reuse the source's arrays, so disposing `result` releases its buffers (#791).
+                result.Dispose();
+                rawMatIds?.Dispose();
+                rawMatVers?.Dispose();
+                raw.ReleaseAllBut(null); // and a column the renames dropped (#855)
+                return null;
             }
 
-            // The stripped row-tracking columns have fed the ids above, and the caller never sees them (#791).
-            rawMatIds?.Dispose();
-            rawMatVers?.Dispose();
+            if (deletedRows is not null && !kept.AllKept)
+            {
+                // A few runs of most of the rows (#1208): the batch is brought to the table's shape whole, then cut
+                // into one slice per run, sharing its buffers, with no copy.
+                int runs = RowRuns.Count(kept.Indices);
+                if (slices && RowRuns.Slices(batch.Length, survivors, runs) && !ShapingChecksValues(snapshot, batch.Schema))
+                {
+                    ShapeAndCut(
+                        result, raw, kept.Indices, firstRow, addFile, snapshot, columns, partitionColumns,
+                        hasPartitions, logicalToPhysical, wantPositions, wantTracking, byteArrays, rawMatIds, rawMatVers,
+                        cut);
+                    return null;
+                }
 
-            // The materialized row-tracking columns were already stripped up front (above).
-            var cleanResult = ReconcileToTableShape(
+                // Release what the gather supersedes (#791): every column of the batch gathered from, except one
+                // the output still shares a buffer with (a view's data, a dictionary). The renames above reuse
+                // their input's arrays, so these are the source's own. The stripped row-tracking columns are not
+                // among them; they are read below, and released after. Long enough runs are copied a run at a time
+                // (#1208).
+                var gatheredFrom = result;
+                result = RowRuns.Gather(gatheredFrom, kept.Indices, runs);
+                BatchSelector.ReleaseAfterGather(gatheredFrom, result);
+            }
+
+            // Surface each surviving row's RESOLVED id + commit version (row-aligned with the emitted batch):
+            // the materialized value where present, else add.baseRowId + absolute position /
+            // defaultRowCommitVersion (null when the file carries neither — a pre-row-tracking source). The
+            // rewrite path preserves ids.
+            if (wantTracking)
+            {
+                var idb = new Int64ArrayWriter(survivors);
+                var vrb = new Int64ArrayWriter(survivors);
+                for (int n = 0; n < survivors; n++)
+                {
+                    int i = deletedRows is null ? n : kept[n];
+                    long? mid = rawMatIds is not null && !rawMatIds.IsNull(i) ? rawMatIds.GetValue(i) : null;
+                    long? id = mid ?? (addFile.BaseRowId is { } ab ? ab + firstRow + i : (long?)null);
+                    if (id is { } iv) idb.Append(iv); else idb.AppendNull();
+
+                    long? mv = rawMatVers is not null && !rawMatVers.IsNull(i) ? rawMatVers.GetValue(i) : null;
+                    long? ver = mv ?? addFile.DefaultRowCommitVersion;
+                    if (ver is { } vv) vrb.Append(vv); else vrb.AppendNull();
+                }
+                rowIds = idb.Build();
+                versions = vrb.Build();
+            }
+            if (wantPositions)
+            {
+                var pb = new Int64ArrayWriter(survivors);
+                for (int n = 0; n < survivors; n++)
+                    pb.Append(firstRow + (deletedRows is null ? n : kept[n])); // absolute in-file position (DV-inclusive), for the remap
+                positions = pb.Build();
+            }
+        }
+
+        // The stripped row-tracking columns have fed the ids above, and the caller never sees them (#791).
+        rawMatIds?.Dispose();
+        rawMatVers?.Dispose();
+
+        // The materialized row-tracking columns were already stripped up front (above).
+        var cleanResult = ReconcileToTableShape(
+            result, snapshot, addFile.PartitionValues, columns, partitionColumns, hasPartitions, logicalToPhysical,
+            addFile.Path, byteArrays);
+        raw.ReleaseAllBut(cleanResult);
+
+        return new FileBatch(cleanResult, positions, rowIds, versions);
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="cut"/> one slice per run of the rows <paramref name="kept"/> lists of
+    /// <paramref name="result"/> (the raw batch, renamed and stripped), each with its rows' positions, ids and versions
+    /// (#1208). The batch is brought to the table's shape whole first, so that reshaping runs once per batch rather
+    /// than once per slice; the deleted rows it reshapes with the rest cannot fail it, since no step of it checks a
+    /// value. The metadata arrays are built over every raw row and cut by the same runs, so they stay row-aligned.
+    /// Each slice but the last says it shares its memory with the next. On a failure, nothing is left in
+    /// <paramref name="cut"/> and everything is released.
+    /// </summary>
+    private static void ShapeAndCut(
+        RecordBatch result,
+        RawBatchBuffers raw,
+        ReadOnlySpan<int> kept,
+        long firstRow,
+        AddFile addFile,
+        Snapshot.Snapshot snapshot,
+        IReadOnlyList<string>? columns,
+        IReadOnlyList<string> partitionColumns,
+        bool hasPartitions,
+        Dictionary<string, string> logicalToPhysical,
+        bool wantPositions,
+        bool wantTracking,
+        ByteArrayOutputKind? byteArrays,
+        Int64Array? rawMatIds,
+        Int64Array? rawMatVers,
+        List<FileBatch> cut)
+    {
+        int rows = result.Length;
+        Int64Array? positions = null, rowIds = null, versions = null;
+        RecordBatch? shaped = null;
+        try
+        {
+            if (wantTracking)
+                (rowIds, versions) = ResolvedRowTracking(addFile, firstRow, rows, rawMatIds, rawMatVers);
+            if (wantPositions)
+                positions = SequentialInt64(firstRow, rows);
+
+            shaped = ReconcileToTableShape(
                 result, snapshot, addFile.PartitionValues, columns, partitionColumns, hasPartitions, logicalToPhysical,
                 addFile.Path, byteArrays);
-            raw.ReleaseAllBut(cleanResult);
-
-            yield return new FileBatch(cleanResult, positions, rowIds, versions);
+            raw.ReleaseAllBut(shaped);
+            CutIntoRuns(new FileBatch(shaped, positions, rowIds, versions), kept, cut);
         }
+        catch
+        {
+            if (shaped is null)
+                raw.ReleaseAllBut(null);
+            throw;
+        }
+        finally
+        {
+            // The slices hold references of their own.
+            shaped?.Dispose();
+            positions?.Dispose();
+            rowIds?.Dispose();
+            versions?.Dispose();
+            rawMatIds?.Dispose();
+            rawMatVers?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The resolved row id and commit version of rows [0, <paramref name="rows"/>) of a raw batch whose first row is at
+    /// file position <paramref name="firstRow"/>: the materialized value where the file has one, else
+    /// <c>baseRowId</c> + position and the file's <c>defaultRowCommitVersion</c>, NULL when it has neither.
+    /// </summary>
+    private static (Int64Array Ids, Int64Array Versions) ResolvedRowTracking(
+        AddFile addFile, long firstRow, int rows, Int64Array? rawMatIds, Int64Array? rawMatVers)
+    {
+        var idb = new Int64ArrayWriter(rows);
+        var vrb = new Int64ArrayWriter(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            long? mid = rawMatIds is not null && !rawMatIds.IsNull(i) ? rawMatIds.GetValue(i) : null;
+            long? id = mid ?? (addFile.BaseRowId is { } ab ? ab + firstRow + i : (long?)null);
+            if (id is { } iv) idb.Append(iv); else idb.AppendNull();
+
+            long? mv = rawMatVers is not null && !rawMatVers.IsNull(i) ? rawMatVers.GetValue(i) : null;
+            long? ver = mv ?? addFile.DefaultRowCommitVersion;
+            if (ver is { } vv) vrb.Append(vv); else vrb.AppendNull();
+        }
+
+        return (idb.Build(), vrb.Build());
     }
 
     /// <summary>
@@ -15310,6 +15586,22 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     // with a fieldPath for a list element or map key/value. A table can turn delta.enableTypeWidening off after
     // widening; its old files must still be read widened.
     /// <summary>Whether a read of <paramref name="snapshot"/> widens old files' values to the schema's types.</summary>
+    /// <summary>
+    /// Whether bringing a batch of <paramref name="raw"/>'s physical schema to the table's shape can reject a value: a
+    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed. Such a
+    /// batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
+    /// </summary>
+    internal static bool ShapingChecksValues(Snapshot.Snapshot snapshot, Apache.Arrow.Schema raw) =>
+        ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType));
+
+    private static bool HoldsDate32(Apache.Arrow.Types.IArrowType type) => type switch
+    {
+        Apache.Arrow.Types.Date32Type => true,
+        Apache.Arrow.Types.NestedType nested => nested.Fields.Any(f => HoldsDate32(f.DataType)),
+        Apache.Arrow.Types.DictionaryType dictionary => HoldsDate32(dictionary.ValueType),
+        _ => false,
+    };
+
     internal static bool ReadsWiden(Snapshot.Snapshot snapshot) =>
         Schema.TypeWidening.IsEnabled(snapshot.Metadata.Configuration) || HasTypeChanges(snapshot.Schema);
 

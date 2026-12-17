@@ -16,7 +16,8 @@ public static class DeletionVectorFilter
     /// <summary>
     /// Returns <paramref name="batch"/> without the rows <paramref name="deletedRows"/> deletes, or
     /// <paramref name="batch"/> itself when it holds none of them. Positions in the deletion vector are absolute
-    /// in the data file; <paramref name="batchStartRow"/> is the absolute position of the batch's first row.
+    /// in the data file; <paramref name="batchStartRow"/> is the absolute position of the batch's first row. The rows
+    /// kept are copied into a new batch, a run at a time where they come in long enough runs (#1208).
     /// </summary>
     public static RecordBatch Filter(RecordBatch batch, RoaringPositionBitmap deletedRows, long batchStartRow)
     {
@@ -26,7 +27,7 @@ public static class DeletionVectorFilter
             throw new ArgumentNullException(nameof(deletedRows));
 
         using var kept = KeptRows.For(deletedRows, batchStartRow, batch.Length);
-        return kept.AllKept ? batch : ArrowCompute.Take(batch, batch.Schema, kept.Indices);
+        return kept.AllKept ? batch : RowRuns.Gather(batch, kept.Indices);
     }
 
     /// <summary>
@@ -62,11 +63,7 @@ public static class DeletionVectorFilter
         // selection already yields a correctly-typed zero-length column for every type, where the old
         // per-type construction fell back to a StringArray and produced a batch whose columns
         // contradicted its own schema.
-        var columns = new IArrowArray[batch.ColumnCount];
-        for (int col = 0; col < batch.ColumnCount; col++)
-            columns[col] = ArrowCompute.Take(batch.Column(col), keepRows);
-
-        return new RecordBatch(batch.Schema, columns, keepRows.Count);
+        return RowRuns.Gather(batch, keepRows.ToArray());
     }
 }
 

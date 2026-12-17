@@ -292,10 +292,17 @@ public class VariantTests : IDisposable
         var rows = read.Sum(b => b.Length);
         Assert.Equal(2, rows);
 
-        var v = Assert.IsType<VariantArray>(read[0].Column(1));
-        Assert.Equal(True, v.GetValueBytes(0).ToArray());
-        Assert.Equal(Int8Val, v.GetValueBytes(1).ToArray());
-        GC.KeepAlive(v);
+        // The rows either side of the deleted one may come as slices of the batch, one per run (#1208).
+        var values = new List<byte[]>();
+        foreach (var b in read)
+        {
+            var v = Assert.IsType<VariantArray>(b.Column(1));
+            for (int i = 0; i < v.Length; i++)
+                values.Add(v.GetValueBytes(i).ToArray());
+            GC.KeepAlive(v);
+        }
+
+        Assert.Equal([True, Int8Val], values);
     }
 
     [Fact]

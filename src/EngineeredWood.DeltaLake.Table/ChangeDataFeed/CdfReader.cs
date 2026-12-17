@@ -129,19 +129,22 @@ internal static class CdfReader
             log, toRead, new CommitTimestampWalk(inCommitTimestampRangeStart), Math.Max(1, maxConcurrentReads),
             dvReader, cancellationToken);
 
-        IAsyncEnumerable<RecordBatch> batches = maxConcurrentReads <= 1
+        IAsyncEnumerable<ScanBatch> batches = maxConcurrentReads <= 1
             ? SeriallyAsync(files, units, readOptions, ctx, dvReader, cancellationToken)
             : OrderedScan.RunAsync(
                 units,
                 (unit, reservation, ct) => ReadUnitAsync(files, unit, readOptions, ctx, dvReader, reservation, ct),
-                static b => RollingDataFileWriter.EstimatedBytes(b),
-                static b => b.Dispose(),
+                ScanBatch.SizeOf,
+                ScanBatch.Dispose,
                 maxConcurrentReads,
                 new ScanMemoryBudget(maxBufferedReadBytes, memoryBudget),
+                // A batch a vector leaves a few runs of comes as slices of it, charged once with what each adds (#1208).
+                sharesWithNext: ScanBatch.Shares,
+                sharedSizeOf: ScanBatch.OwnBytesOf,
                 cancellationToken: cancellationToken);
 
         await foreach (var batch in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
-            yield return batch;
+            yield return batch.Batch;
     }
 
     /// <summary><see cref="DeltaTableOptions.MaxBufferedReadBytes"/>'s default, for a caller that gives none.</summary>
@@ -373,7 +376,7 @@ internal static class CdfReader
         }
     }
 
-    private static async IAsyncEnumerable<RecordBatch> SeriallyAsync(
+    private static async IAsyncEnumerable<ScanBatch> SeriallyAsync(
         DeltaFileLocator files,
         IAsyncEnumerable<CdfUnit> units,
         ParquetReadOptions? readOptions,
@@ -391,7 +394,7 @@ internal static class CdfReader
         }
     }
 
-    private static IAsyncEnumerable<RecordBatch> ReadUnitAsync(
+    private static IAsyncEnumerable<ScanBatch> ReadUnitAsync(
         DeltaFileLocator files,
         CdfUnit unit,
         ParquetReadOptions? readOptions,
@@ -400,8 +403,15 @@ internal static class CdfReader
         ScanReservation reservation,
         CancellationToken cancellationToken) =>
         unit.IsChangeFile
-            ? ReadCdcFileAsync(files, unit, readOptions, ctx, reservation, cancellationToken)
+            ? Unshared(ReadCdcFileAsync(files, unit, readOptions, ctx, reservation, cancellationToken))
             : ReadDataFileAsChangesAsync(files, unit, readOptions, ctx, dvReader, reservation, cancellationToken);
+
+    /// <summary>Batches that share no memory with one another, as a scan's items.</summary>
+    private static async IAsyncEnumerable<ScanBatch> Unshared(IAsyncEnumerable<RecordBatch> batches)
+    {
+        await foreach (var batch in batches.ConfigureAwait(false))
+            yield return new ScanBatch(batch, SharesWithNext: false, OwnBytes: 0);
+    }
 
     /// <summary>
     /// Opens <paramref name="diskPath"/> and reads its footer, which is where a missing file shows up. The size
@@ -754,15 +764,16 @@ internal static class CdfReader
 
         /// <summary>The batch-relative indices, ascending, of the rows of [<paramref name="start"/>,
         /// <paramref name="start"/> + <paramref name="rows"/>) the filter keeps.</summary>
-        public List<int> Selected(long start, int rows)
+        public int[] Selected(long start, int rows)
         {
-            var selected = new List<int>(rows);
             if (Positions is null)
             {
-                if (!KeepOnlyPositions)
-                    for (int i = 0; i < rows; i++)
-                        selected.Add(i);
-                return selected;
+                if (KeepOnlyPositions)
+                    return [];
+                var all = new int[rows];
+                for (int i = 0; i < rows; i++)
+                    all[i] = i;
+                return all;
             }
 
             int words = SelectionMask.WordCount(rows);
@@ -776,9 +787,7 @@ internal static class CdfReader
                 if (KeepOnlyPositions)
                     SelectionMask.Invert(selection, rows);
                 int n = SelectionMask.ToIndices(selection, indices);
-                for (int k = 0; k < n; k++)
-                    selected.Add(indices[k]);
-                return selected;
+                return indices.AsSpan(0, n).ToArray();
             }
             finally
             {
@@ -788,7 +797,7 @@ internal static class CdfReader
         }
     }
 
-    private static async IAsyncEnumerable<RecordBatch> ReadDataFileAsChangesAsync(
+    private static async IAsyncEnumerable<ScanBatch> ReadDataFileAsChangesAsync(
         DeltaFileLocator files,
         CdfUnit unit,
         ParquetReadOptions? readOptions,
@@ -856,79 +865,166 @@ internal static class CdfReader
 
         // DV positions are absolute within the file, and so is a row's positional id: each batch's first row comes
         // from the reader, which counts the row groups the filter lets it skip unread (#618).
-        await foreach (var (rawBatch, thisBatchStart) in DeltaTable.ReadFileReserving(
-            reader, filter.SkipRows, reservation, cancellationToken).ConfigureAwait(false))
+        var marker = new ScanBatchMarker(measure: reservation != ScanReservation.None);
+        var cut = new List<RecordBatch>(); // the slices of a batch not yet handed on (#1208)
+        int next = 0;
+        try
         {
-            var raw = RawBatchBuffers.Of(rawBatch); // what the output drops is released once it is built (#855)
-
-            // Hidden row-tracking columns off first — a data file carries them for every row a rewrite moved,
-            // and they are indexed by RAW position, so they must be captured before the DV filter renumbers.
-            var rawBatch2 = rawBatch;
-            Int64Array? rawMatIds = null, rawMatVers = null;
-            if (ctx.HasMaterializedColumns)
+            await foreach (var (rawBatch, thisBatchStart) in DeltaTable.ReadFileReserving(
+                reader, filter.SkipRows, reservation, cancellationToken).ConfigureAwait(false))
             {
-                (rawBatch2, rawMatIds, rawMatVers) = RowTracking.RowTrackingWriter.StripMaterializedColumns(
-                    rawBatch, ctx.MaterializedRowIdName, ctx.MaterializedRowVersionName);
-            }
+                cut.Clear();
+                next = 0;
+                var raw = RawBatchBuffers.Of(rawBatch); // what the output drops is released once it is built (#855)
 
-            // Source indices of the rows the filter keeps, in emit order — the map back to the raw arrays above,
-            // and to each row's absolute in-file position.
-            bool filtered = filter.Positions is not null;
-            List<int>? survivorSrc = ctx.EmitRowTracking || filtered
-                ? filter.Selected(thisBatchStart, rawBatch2.Length)
-                : null;
-
-            var batch = rawBatch2;
-            if (filtered && survivorSrc!.Count < rawBatch2.Length)
-            {
-                if (survivorSrc.Count == 0)
+                // Hidden row-tracking columns off first — a data file carries them for every row a rewrite moved,
+                // and they are indexed by RAW position, so they must be captured before the DV filter renumbers.
+                var rawBatch2 = rawBatch;
+                Int64Array? rawMatIds = null, rawMatVers = null;
+                if (ctx.HasMaterializedColumns)
                 {
-                    raw.ReleaseAllBut(null);
-                    continue; // no row of this batch is part of the change
+                    (rawBatch2, rawMatIds, rawMatVers) = RowTracking.RowTrackingWriter.StripMaterializedColumns(
+                        rawBatch, ctx.MaterializedRowIdName, ctx.MaterializedRowVersionName);
                 }
-                var columns = new IArrowArray[rawBatch2.ColumnCount];
-                for (int col = 0; col < rawBatch2.ColumnCount; col++)
-                    columns[col] = ArrowCompute.Take(rawBatch2.Column(col), survivorSrc);
-                batch = new RecordBatch(rawBatch2.Schema, columns, survivorSrc.Count);
+
+                // Source indices of the rows the filter keeps, in emit order — the map back to the raw arrays above,
+                // and to each row's absolute in-file position.
+                bool filtered = filter.Positions is not null;
+                int[]? survivorSrc = ctx.EmitRowTracking || filtered
+                    ? filter.Selected(thisBatchStart, rawBatch2.Length)
+                    : null;
+
+                var batch = rawBatch2;
+                if (filtered && survivorSrc!.Length < rawBatch2.Length)
+                {
+                    if (survivorSrc.Length == 0)
+                    {
+                        raw.ReleaseAllBut(null);
+                        continue; // no row of this batch is part of the change
+                    }
+
+                    // A few runs of most of the rows (#1208): the whole batch becomes the feed's, every row of it, and
+                    // is then cut into one slice per run, sharing its buffers, with no copy.
+                    int runs = RowRuns.Count(survivorSrc);
+                    if (RowRuns.Slices(rawBatch2.Length, survivorSrc.Length, runs)
+                        && !DeltaTable.ShapingChecksValues(ctx.SchemaSnapshot, rawBatch2.Schema))
+                    {
+                        // Every row's position, for row tracking only.
+                        var whole = ChangeRows(
+                            rawBatch2, rawMatIds, rawMatVers, ctx.EmitRowTracking ? AllRows(rawBatch2.Length) : null,
+                            thisBatchStart, unit, ctx);
+                        raw.ReleaseAllBut(whole);
+                        try
+                        {
+                            CutIntoRuns(whole, survivorSrc, runs, cut);
+                        }
+                        finally
+                        {
+                            whole.Dispose(); // the slices hold references of their own
+                        }
+
+                        while (next < cut.Count)
+                        {
+                            var slice = cut[next++];
+                            yield return marker.Next(slice, sharesWithNext: next < cut.Count);
+                        }
+
+                        continue;
+                    }
+
+                    // Long enough runs are copied a run at a time (#1208).
+                    batch = RowRuns.Gather(rawBatch2, survivorSrc, runs);
+                }
+
+                var output = ChangeRows(batch, rawMatIds, rawMatVers, survivorSrc, thisBatchStart, unit, ctx);
+                raw.ReleaseAllBut(output);
+                yield return marker.Next(output, sharesWithNext: false);
             }
+        }
+        finally
+        {
+            for (; next < cut.Count; next++)
+                cut[next].Dispose();
+        }
+    }
 
-            // Strip a _change_type column if the data file happens to carry one (defensive), map physical → logical
-            // + reconcile to the feed's schema, then add the constant _change_type for this add/remove.
-            var cleanBatch = StripChangeTypeColumn(batch);
-            var logical = ToTableShape(cleanBatch, partitionValues, ctx);
-            var withChangeType = CdfWriter.AddChangeTypeColumn(logical, changeType);
-            var withMetadata = AddMetadataColumns(withChangeType, commitVersion, commitTimestamp);
+    /// <summary>
+    /// The rows of <paramref name="batch"/> as the feed reports them: the data file's columns in the schema snapshot's
+    /// shape, with the action's <c>_change_type</c>, the commit's version and timestamp, and, when the feed emits row
+    /// tracking, each row's resolved id and commit version. <paramref name="survivorSrc"/> maps each row of the batch
+    /// back to its row of the raw batch (null when the feed needs no map), whose first row is at file position
+    /// <paramref name="thisBatchStart"/>, and which the materialized arrays are indexed by.
+    /// </summary>
+    private static RecordBatch ChangeRows(
+        RecordBatch batch, Int64Array? rawMatIds, Int64Array? rawMatVers, int[]? survivorSrc, long thisBatchStart,
+        CdfUnit unit, CdfSchemaContext ctx)
+    {
+        // Strip a _change_type column if the data file happens to carry one (defensive), map physical → logical
+        // + reconcile to the feed's schema, then add the constant _change_type for this add/remove.
+        var cleanBatch = StripChangeTypeColumn(batch);
+        var logical = ToTableShape(cleanBatch, unit.PartitionValues, ctx);
+        var withChangeType = CdfWriter.AddChangeTypeColumn(logical, unit.ChangeType);
+        var withMetadata = AddMetadataColumns(withChangeType, unit.Version, unit.CommitTimestamp);
+        if (!ctx.EmitRowTracking)
+            return withMetadata;
 
-            if (!ctx.EmitRowTracking)
-            {
-                raw.ReleaseAllBut(withMetadata);
-                yield return withMetadata;
-                continue;
-            }
+        // Inferred from a data file, so the full resolution applies: the materialized value where the file
+        // has one, else the action's baseRowId + the row's absolute position / its defaultRowCommitVersion.
+        var positions = new long[survivorSrc!.Length];
+        for (int k = 0; k < survivorSrc.Length; k++)
+            positions[k] = thisBatchStart + survivorSrc[k];
 
-            // Inferred from a data file, so the full resolution applies: the materialized value where the file
-            // has one, else the action's baseRowId + the row's absolute position / its defaultRowCommitVersion.
-            var positions = new long[survivorSrc!.Count];
-            for (int k = 0; k < survivorSrc.Count; k++)
-                positions[k] = thisBatchStart + survivorSrc[k];
+        return ResolveRowTracking(
+            withMetadata,
+            Gather(rawMatIds, survivorSrc), Gather(rawMatVers, survivorSrc),
+            unit.BaseRowId, unit.DefaultRowCommitVersion, positions,
+            ctx.EmittedRowIdName, ctx.EmittedRowVersionName);
+    }
 
-            var tracked = ResolveRowTracking(
-                withMetadata,
-                Gather(rawMatIds, survivorSrc), Gather(rawMatVers, survivorSrc),
-                baseRowId, defaultRowCommitVersion, positions,
-                ctx.EmittedRowIdName, ctx.EmittedRowVersionName);
-            raw.ReleaseAllBut(tracked);
-            yield return tracked;
+    private static int[] AllRows(int rows)
+    {
+        var all = new int[rows];
+        for (int i = 0; i < rows; i++)
+            all[i] = i;
+        return all;
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="cut"/> one slice of <paramref name="batch"/> per run of the rows <paramref name="kept"/>
+    /// lists (ascending; <paramref name="runs"/> runs). <paramref name="batch"/> is left for the caller to release. On a
+    /// failure, nothing is left in <paramref name="cut"/>.
+    /// </summary>
+    private static void CutIntoRuns(RecordBatch batch, int[] kept, int runs, List<RecordBatch> cut)
+    {
+        int[] starts = System.Buffers.ArrayPool<int>.Shared.Rent(runs);
+        int[] lengths = System.Buffers.ArrayPool<int>.Shared.Rent(runs);
+        try
+        {
+            RowRuns.ToRuns(kept, starts, lengths);
+            for (int r = 0; r < runs; r++)
+                cut.Add(RowRuns.Slice(batch, starts[r], lengths[r]));
+        }
+        catch
+        {
+            foreach (var slice in cut)
+                slice.Dispose();
+            cut.Clear();
+            throw;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(starts);
+            System.Buffers.ArrayPool<int>.Shared.Return(lengths);
         }
     }
 
     /// <summary>Picks <paramref name="src"/>'s values at <paramref name="indices"/> (the DV survivors), so a
     /// raw-position-indexed array lines up with the emitted batch. Null in, null out.</summary>
-    private static Int64Array? Gather(Int64Array? src, List<int> indices)
+    private static Int64Array? Gather(Int64Array? src, int[] indices)
     {
         if (src is null)
             return null;
-        var b = new Int64ArrayWriter(indices.Count);
+        var b = new Int64ArrayWriter(indices.Length);
         foreach (int i in indices)
         {
             if (i < src.Length && !src.IsNull(i))

@@ -230,15 +230,55 @@ internal static class ByteArrayRepresentation
             return ConvertLeaf(ArrowArrayFactory.BuildArray(data), target).Data;
         }
 
-        // A container keeps its own buffers and offset; only its children change, and Of built the target from the
-        // same per-child decisions. ArrayData.Children are unsliced (the parent's offset applies to the parent), so
-        // each is converted whole, at its own length.
-        var children = new ArrayData[data.Children.Length];
-        for (int i = 0; i < children.Length; i++)
-            children[i] = Convert(data.Children[i], kind, replaced);
+        // Of built the target from the same per-child decisions. ArrayData.Children are unsliced (the parent's offset
+        // applies to the parent), so a container sliced from a larger decode (a slice of a batch a deletion vector or a
+        // filter left a few runs of, or a batch of a row group's nested decode) has children spanning the whole decode.
+        // Only the entries its own rows reach are converted (#1208, as NestedWindow does for widening): the rest are not
+        // this batch's, and converting them once per slice converted the decode once per slice. A container that is
+        // windowed is rebuilt at offset 0 over them.
+        switch (data.DataType)
+        {
+            case StructType:
+            {
+                var windowed = NestedWindow.StructChildren(data);
+                var children = new ArrayData[windowed.Length];
+                for (int i = 0; i < children.Length; i++)
+                    children[i] = Convert(windowed[i], kind, Whole(windowed[i], data.Children[i], replaced));
+                return NestedWindow.Struct(data, target, children);
+            }
 
-        return new ArrayData(target, data.Length, data.NullCount, data.Offset, data.Buffers, children, data.Dictionary);
+            case ListType or LargeListType or MapType:
+            {
+                var range = NestedWindow.ElementRange(data);
+                var elements = NestedWindow.Elements(data, range);
+                var converted = Convert(elements, kind, Whole(elements, data.Children[0], replaced));
+                return NestedWindow.List(data, target, range, converted);
+            }
+
+            case FixedSizeListType:
+            {
+                var elements = NestedWindow.FixedSizeElements(data);
+                var converted = Convert(elements, kind, Whole(elements, data.Children[0], replaced));
+                return NestedWindow.FixedSizeList(data, target, converted);
+            }
+
+            default:
+            {
+                // A container keeps its own buffers and offset; only its children change, each converted whole.
+                var children = new ArrayData[data.Children.Length];
+                for (int i = 0; i < children.Length; i++)
+                    children[i] = Convert(data.Children[i], kind, replaced);
+
+                return new ArrayData(target, data.Length, data.NullCount, data.Offset, data.Buffers, children, data.Dictionary);
+            }
+        }
     }
+
+    // The replaced list for a window of a child: only the child itself, whole, may be released once converted. A window
+    // of part of it is a plain slice over the child's buffers, which disposing would free under the rows outside it,
+    // still another slice's; those buffers go with the child (a read's own with what its output drops, #855).
+    private static List<ArrayData>? Whole(ArrayData window, ArrayData child, List<ArrayData>? replaced) =>
+        ReferenceEquals(window, child) ? replaced : null;
 
     private static IArrowArray ConvertLeaf(IArrowArray source, IArrowType target)
     {
