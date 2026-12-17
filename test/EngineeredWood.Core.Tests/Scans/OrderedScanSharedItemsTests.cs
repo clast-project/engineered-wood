@@ -20,6 +20,7 @@ public class OrderedScanSharedItemsTests
         public int Index { get; } = index;
         public bool SharesNext { get; } = sharesNext;
         public int Measured;
+        public int MeasuredOwn;
         public int Disposals;
         public bool Delivered;
     }
@@ -47,7 +48,7 @@ public class OrderedScanSharedItemsTests
 
     private static IAsyncEnumerable<Slice> Scan(
         ScanMemoryBudget memory, int files, int groups, int slices, long bytes, List<Slice> produced,
-        CancellationToken ct = default) =>
+        CancellationToken ct = default, long own = -1) =>
         OrderedScan.RunAsync(
             OrderedScan.Range(files),
             (f, r, t) => ReadAsync(f, r, groups, slices, bytes, produced, t),
@@ -60,7 +61,15 @@ public class OrderedScanSharedItemsTests
             maxConcurrent: 3,
             memory,
             sharesWithNext: s => s.SharesNext,
+            sharedSizeOf: Own(own),
             cancellationToken: ct);
+
+    // What each slice after a batch's first adds of its own (#1208); -1: the scan is given no sharedSizeOf.
+    private static Func<Slice, long>? Own(long own) => own < 0 ? null : s =>
+    {
+        Interlocked.Increment(ref s.MeasuredOwn);
+        return own;
+    };
 
     [Fact]
     public async Task ADecodedBatchIsChargedOnce_UntilItsLastSliceIsTaken()
@@ -93,9 +102,11 @@ public class OrderedScanSharedItemsTests
     /// it is the batch's last slice or one sharing with a next.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ASliceThatCannotBeQueued_LeavesTheQueuedSlicesCharged(bool last)
+    [InlineData(true, -1)]
+    [InlineData(false, -1)]
+    [InlineData(true, 100)]
+    [InlineData(false, 100)]
+    public async Task ASliceThatCannotBeQueued_LeavesTheQueuedSlicesCharged(bool last, long own)
     {
         const long bytes = 1000;
         var memory = new ScanMemoryBudget(1 << 20);
@@ -115,6 +126,7 @@ public class OrderedScanSharedItemsTests
             memory,
             releaseUnit: _ => readEnded.TrySetResult(true),
             sharesWithNext: s => s.SharesNext,
+            sharedSizeOf: Own(own),
             cancellationToken: cts.Token);
 
         var e = items.GetAsyncEnumerator(default);
@@ -168,9 +180,11 @@ public class OrderedScanSharedItemsTests
     }
 
     [Theory]
-    [InlineData("break mid-batch")]
-    [InlineData("cancel mid-batch")]
-    public async Task HoweverAScanEnds_TheChargeOfABatchPartlyTakenIsReturned(string ending)
+    [InlineData("break mid-batch", -1)]
+    [InlineData("cancel mid-batch", -1)]
+    [InlineData("break mid-batch", 100)]
+    [InlineData("cancel mid-batch", 100)]
+    public async Task HoweverAScanEnds_TheChargeOfABatchPartlyTakenIsReturned(string ending, long own)
     {
         var parent = new MemoryBudget(1 << 20);
         var memory = new ScanMemoryBudget(1 << 20, parent);
@@ -181,7 +195,7 @@ public class OrderedScanSharedItemsTests
             int n = 0;
             // Batches of more slices than a unit's channel holds, so the read is held up part-way through one, with
             // its charge carried, when the scan ends.
-            await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 3 * OrderedScan.ChannelCapacity, 1000, produced, cts.Token)
+            await foreach (var slice in Scan(memory, files: 4, groups: 5, slices: 3 * OrderedScan.ChannelCapacity, 1000, produced, cts.Token, own)
                                .WithCancellation(default))
             {
                 slice.Delivered = true;
@@ -210,8 +224,10 @@ public class OrderedScanSharedItemsTests
     /// A read that fails part-way through a batch's slices leaves the ones it queued live in its channel: their charge
     /// stays until the scan ends, which the failure brings about, not only until the read ends (#1207 review).
     /// </summary>
-    [Fact]
-    public async Task AReadThatFailsAmongABatchsSlices_KeepsTheirChargeUntilTheScanEnds()
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(100)]
+    public async Task AReadThatFailsAmongABatchsSlices_KeepsTheirChargeUntilTheScanEnds(long own)
     {
         const long bytes = 1000;
         var memory = new ScanMemoryBudget(1 << 20);
@@ -239,7 +255,8 @@ public class OrderedScanSharedItemsTests
             maxConcurrent: 1,
             memory,
             releaseUnit: _ => readEnded.TrySetResult(true),
-            sharesWithNext: s => s.SharesNext);
+            sharesWithNext: s => s.SharesNext,
+            sharedSizeOf: Own(own));
 
         var e = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
@@ -259,6 +276,72 @@ public class OrderedScanSharedItemsTests
         Assert.Equal(0, memory.Used);
         Assert.Equal(0, memory.LeftAtClose);
         Assert.All(produced, s => Assert.True(s.Delivered ^ (s.Disposals == 1), $"slice {s.Index}"));
+    }
+
+    /// <summary>
+    /// With <c>sharedSizeOf</c> (#1208), each slice after a batch's first adds what it holds of its own to the batch's
+    /// charge, which stays until the consumer takes the last slice: the first is measured whole, the rest only for their
+    /// own bytes.
+    /// </summary>
+    [Fact]
+    public async Task ASliceAfterTheFirst_IsChargedWhatItAdds()
+    {
+        const long bytes = 1000, own = 100;
+        const int slices = 3; // within a channel, so the read queues them all while the first is out
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        var readEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var items = OrderedScan.RunAsync(
+            OrderedScan.Range(1),
+            (f, r, t) => ReadAsync(f, r, groups: 1, slices, bytes, produced, t),
+            s =>
+            {
+                Interlocked.Increment(ref s.Measured);
+                return bytes;
+            },
+            s => Interlocked.Increment(ref s.Disposals),
+            maxConcurrent: 1,
+            memory,
+            releaseUnit: _ => readEnded.TrySetResult(true),
+            sharesWithNext: s => s.SharesNext,
+            sharedSizeOf: Own(own));
+
+        int taken = 0;
+        await foreach (var slice in items.WithCancellation(default))
+        {
+            slice.Delivered = true;
+            if (taken++ == 0)
+            {
+                Assert.Same(readEnded.Task, await Task.WhenAny(readEnded.Task, Task.Delay(TimeSpan.FromSeconds(30))));
+                Assert.Equal(bytes + (slices - 1) * own, memory.Used);
+            }
+            else if (slice.SharesNext)
+            {
+                Assert.Equal(bytes + (slices - 1) * own, memory.Used);
+            }
+        }
+
+        Assert.Equal(slices, taken);
+        Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose);
+        Assert.All(produced, s => Assert.Equal((s.Index == 0 ? 1 : 0, s.Index == 0 ? 0 : 1), (s.Measured, s.MeasuredOwn)));
+    }
+
+    /// <summary>An item that shares nothing is measured whole even after a run that shared: sharedSizeOf is asked only
+    /// about an item the one before it shares with.</summary>
+    [Fact]
+    public async Task AfterARun_TheNextBatchIsMeasuredWhole()
+    {
+        var memory = new ScanMemoryBudget(1 << 20);
+        var produced = new List<Slice>();
+        await foreach (var _ in Scan(memory, files: 2, groups: 3, slices: 2, bytes: 10, produced, own: 1)
+                           .WithCancellation(default))
+        {
+        }
+
+        Assert.All(produced, s => Assert.Equal((s.Index == 0 ? 1 : 0, s.Index == 0 ? 0 : 1), (s.Measured, s.MeasuredOwn)));
+        Assert.Equal(0, memory.Used);
+        Assert.Equal(0, memory.LeftAtClose);
     }
 
     [Fact]

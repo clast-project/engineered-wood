@@ -59,6 +59,21 @@ internal static class NestedWindow
         return new ArrayData(type, original.Length, nulls, 0, [validity, Offsets(original, range.Start)], [elements]);
     }
 
+    /// <summary>A fixed-size list's child over the entries its rows cover: <c>ListSize</c> per row.</summary>
+    public static ArrayData FixedSizeElements(ArrayData data)
+    {
+        int size = ((FixedSizeListType)data.DataType).ListSize;
+        return Window(data.Children[0], checked(data.Offset * size), checked(data.Length * size));
+    }
+
+    /// <summary>A fixed-size list over its own rows, at offset 0, with <paramref name="elements"/> (built over the
+    /// entries <see cref="FixedSizeElements"/> found) as its child.</summary>
+    public static ArrayData FixedSizeList(ArrayData original, IArrowType type, ArrayData elements)
+    {
+        var (validity, nulls) = Validity(original);
+        return new ArrayData(type, original.Length, nulls, 0, [validity], [elements]);
+    }
+
     private static ArrayData Window(ArrayData child, int offset, int length) =>
         offset == 0 && child.Length == length ? child : child.Slice(offset, length);
 

@@ -484,8 +484,11 @@ internal static class CompactionExecutor
                         snapshot.Schema, mappingMode);
                 }
                 var liveBatch = ColumnMappingRecursive.StripParquetFieldIds(userBatch);
+                // Copied, never sliced (#1208): the rows are written, and a slice would hold the whole decode (a
+                // compaction reads row groups of up to a million rows) until the writer has flushed it. Long enough
+                // runs of them are copied a run at a time.
                 if (deletedRows is not null && !kept.AllKept)
-                    liveBatch = ArrowCompute.Take(liveBatch, liveBatch.Schema, kept.Indices);
+                    liveBatch = RowRuns.Gather(liveBatch, kept.Indices);
                 if (liveBatch.Length == 0)
                 {
                     raw.ReleaseAllBut(null);
