@@ -432,8 +432,9 @@ jobs:
       # output whenever it is selected (checked for each). --selection makes that a check, not an assumption: a
       # selected src project no built output holds fails the step rather than passing unscanned.
       #
-      # On the runner (#1215) the step took 1m45s with two symbol sets: 24 s for the two builds, 81 s for the scan.
-      # This leg still finished first, minutes before net472.
+      # On the runner (#1215) the step took 1m19s-1m39s with every target framework: about 13 s for the two
+      # builds, the rest the scan, one scanner run per project, which skips a target whose sources preprocess the
+      # same as one already scanned (every net8.0 does). This leg still finished before net472 and net11.0.
       #
       # After Test, and run whether or not the tests passed, so that neither failure hides the other.
       #
