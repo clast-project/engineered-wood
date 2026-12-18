@@ -13,13 +13,15 @@ namespace EngineeredWood.Benchmarks;
 
 /// <summary>
 /// A file of many row groups, with columns whose dictionaries are refused and columns whose are kept, written with
-/// the dictionary trial in every row group, with refusals remembered across row groups (#1222), and with the
-/// dictionary off.
+/// the dictionary trial in every row group, with refusals remembered across row groups (#1222, #1224), and with the
+/// dictionary off, by <see cref="ParquetFileWriter"/> and by <see cref="BufferedParquetWriter"/>.
 /// </summary>
 /// <remarks>
 /// Run with: dotnet run -c Release -f net10.0 -- dict-backoff-ab [rounds] [groupRows] [groups]. Snappy (the default),
-/// in memory, bytes counted and discarded, one <see cref="ParquetFileWriter.WriteRowGroupAsync"/> of the whole table.
-/// Each case is warmed for 3 s first.
+/// in memory, bytes counted and discarded. <see cref="ParquetFileWriter"/> takes one
+/// <see cref="ParquetFileWriter.WriteRowGroupAsync"/> of the whole table; <see cref="BufferedParquetWriter"/> takes
+/// the table a row group at a time, cut by <see cref="ParquetWriteOptions.RowGroupMaxRows"/>. Each case is warmed for
+/// 3 s first.
 /// </remarks>
 internal static class DictionaryBackoffAb
 {
@@ -36,15 +38,20 @@ internal static class DictionaryBackoffAb
         Console.WriteLine($"{groups} row groups of {groupRows:N0} rows, {batch.ColumnCount} columns, Snappy; best of {rounds} after a 3 s warm-up.");
         Console.WriteLine("| Case | Write (ms) | Bytes |");
         Console.WriteLine("|---|---|---|");
-        foreach (var (name, options, remember) in new[]
+        foreach (var (name, options, remember, buffered) in new[]
         {
-            ("Dictionary, tried every row group", on, false),
-            ("Dictionary, refusals remembered", on, true),
-            ("Dictionary off", off, true),
+            ("Dictionary, tried every row group", on, false, false),
+            ("Dictionary, refusals remembered", on, true, false),
+            ("Dictionary off", off, true, false),
+            ("Buffered: dictionary, tried every row group", on, false, true),
+            ("Buffered: dictionary, refusals remembered", on, true, true),
+            ("Buffered: dictionary off", off, true, true),
         })
         {
             long bytes = 0;
-            double ms = Time(rounds, () => bytes = WriteAsync(batch, options, remember).GetAwaiter().GetResult());
+            double ms = Time(rounds, () => bytes = (buffered
+                ? WriteBufferedAsync(batch, groupRows, options, remember)
+                : WriteAsync(batch, options, remember)).GetAwaiter().GetResult());
             Console.WriteLine($"| {name} | {ms:F1} | {bytes:N0} |");
         }
 
@@ -56,6 +63,16 @@ internal static class DictionaryBackoffAb
         var file = new CountingSequentialFile();
         await using var writer = new ParquetFileWriter(file, ownsFile: true, options) { RemembersDictionaryRefusals = remember };
         await writer.WriteRowGroupAsync(batch);
+        await writer.CloseAsync();
+        return file.Position;
+    }
+
+    private static async Task<long> WriteBufferedAsync(RecordBatch batch, int groupRows, ParquetWriteOptions options, bool remember)
+    {
+        var file = new CountingSequentialFile();
+        await using var writer = new BufferedParquetWriter(file, ownsFile: true, options) { RemembersDictionaryRefusals = remember };
+        for (int start = 0; start < batch.Length; start += groupRows)
+            await writer.AppendAsync(batch.Slice(start, Math.Min(groupRows, batch.Length - start)));
         await writer.CloseAsync();
         return file.Position;
     }
