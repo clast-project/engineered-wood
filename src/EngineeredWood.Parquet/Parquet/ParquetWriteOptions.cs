@@ -307,6 +307,11 @@ public sealed record ParquetWriteOptions
     /// before writing and dictionary encoding is used if the cardinality is sufficiently low.
     /// Default is <see langword="true"/>.
     /// </summary>
+    /// <remarks>
+    /// <see cref="ParquetFileWriter"/> remembers a refusal across a file's row groups: a column whose dictionary did
+    /// not pay in one row group skips the trial in the next 1, then 2, 4 and at most 8 row groups, and a kept
+    /// dictionary resets that. parquet-mr and arrow-cpp try in every row group.
+    /// </remarks>
     public bool DictionaryEnabled { get; init; } = true;
 
     /// <summary>

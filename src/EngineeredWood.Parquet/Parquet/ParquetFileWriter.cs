@@ -43,6 +43,16 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     private OpenRowGroup? _open;
 
     /// <summary>
+    /// Each leaf column's memory of its dictionary trials, by top-level column and leaf (#1222): a column refused in
+    /// one row group skips the trial in the next ones. Opened with the first row group; a column's entries are only
+    /// touched by the thread encoding that column.
+    /// </summary>
+    private DictionaryBackoff?[]?[]? _dictionaryBackoff;
+
+    /// <summary>Whether refusals are remembered across row groups (#1222): false for tests and benchmarks to compare against.</summary>
+    internal bool RemembersDictionaryRefusals { get; set; } = true;
+
+    /// <summary>
     /// The encoded bytes per row of the last row group written, for cutting a batch that arrives before the open
     /// row group has an estimate of its own. Null before the first.
     /// </summary>
@@ -499,6 +509,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         CancellationToken cancellationToken)
     {
         batch = ShredAndCheck(batch);
+        _dictionaryBackoff ??= new DictionaryBackoff?[batch.ColumnCount][];
 
         // Each leaf column's chunk is encoded by its own ColumnChunkWriter: one append of this batch, then
         // finish. The unit of parallel work is a top-level column's append (#936 decision 6): its leaves run
@@ -554,7 +565,8 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
                 var leaf = leaves[l];
                 var writer = leafWriters[l] ??= new ColumnChunkWriter(
                     leaf.PathInSchema, leaf.PhysicalType, leaf.TypeLength,
-                    leaf.MaxDefLevel, leaf.MaxRepLevel, _options, bloomFilterExpectedValues);
+                    leaf.MaxDefLevel, leaf.MaxRepLevel, _options, bloomFilterExpectedValues,
+                    DictionaryBackoffFor(column, l, leaves.Count));
                 writer.Append(leaf.Array, leaf.DefLevels, leaf.RepLevels, leaf.NonNullCount, leaf.LevelCount);
                 if (detach)
                     writer.Detach();
@@ -576,7 +588,17 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
         var element = ArrowToSchemaConverter.FlatLeafElement(_topLevelElements!, column, field);
         return new ColumnChunkWriter(
             new[] { field.Name }, element.Type!.Value, element.TypeLength ?? 0,
-            maxDefLevel: field.IsNullable ? 1 : 0, maxRepLevel: 0, _options, bloomFilterExpectedValues);
+            maxDefLevel: field.IsNullable ? 1 : 0, maxRepLevel: 0, _options, bloomFilterExpectedValues,
+            DictionaryBackoffFor(column, 0, 1));
+    }
+
+    /// <summary>The dictionary trial memory of a column's leaf, opened on its first use (#1222).</summary>
+    private DictionaryBackoff? DictionaryBackoffFor(int column, int leaf, int leafCount)
+    {
+        if (!RemembersDictionaryRefusals)
+            return null;
+        var leaves = _dictionaryBackoff![column] ??= new DictionaryBackoff?[leafCount];
+        return leaves[leaf] ??= new DictionaryBackoff();
     }
 
     /// <summary>
@@ -627,6 +649,7 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
     {
         // Refusals here (shredding, a schema mismatch) come before any column is touched: the open row group stays.
         batch = ShredAndCheck(batch);
+        _dictionaryBackoff ??= new DictionaryBackoff?[batch.ColumnCount][];
         var open = _open ??= new OpenRowGroup(batch.ColumnCount);
         long bloomHint = _options.RowGroupMaxRows;
 

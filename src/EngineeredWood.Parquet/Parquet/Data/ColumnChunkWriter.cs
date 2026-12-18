@@ -173,6 +173,15 @@ internal sealed class ColumnChunkWriter
     /// </summary>
     private DictionaryEncoder.DictionaryBuilder? _dictionary;
 
+    /// <summary>
+    /// The column's trial memory (#1222), when this chunk tries a dictionary on its say-so: told at
+    /// <see cref="Finish"/> whether the dictionary was kept.
+    /// </summary>
+    private readonly DictionaryBackoff? _dictionaryBackoff;
+
+    /// <summary>Whether this chunk built a dictionary to try: the builder was created.</summary>
+    private bool _dictionaryTried;
+
     /// <summary>A whole chunk's dictionary handed over already built (<see cref="AppendDictionaryEncoded"/>).</summary>
     private DictionaryEncoder.DictionaryResult? _prebuiltDictionary;
 
@@ -432,6 +441,10 @@ internal sealed class ColumnChunkWriter
     /// The distinct values to size a Bloom filter for, for a chunk of several appends; see
     /// <see cref="_bloomFilterExpectedValues"/>.
     /// </param>
+    /// <param name="dictionaryBackoff">
+    /// The column's memory of its earlier chunks' dictionary trials, or null to try as the options say. Asked here
+    /// whether this chunk tries one, and told at <see cref="Finish"/> how a trial went (#1222).
+    /// </param>
     public ColumnChunkWriter(
         IReadOnlyList<string> pathInSchema,
         PhysicalType physicalType,
@@ -439,7 +452,8 @@ internal sealed class ColumnChunkWriter
         int maxDefLevel,
         int maxRepLevel,
         ParquetWriteOptions options,
-        long? bloomFilterExpectedValues = null)
+        long? bloomFilterExpectedValues = null,
+        DictionaryBackoff? dictionaryBackoff = null)
     {
         _pathInSchema = pathInSchema;
         _physicalType = physicalType;
@@ -448,6 +462,15 @@ internal sealed class ColumnChunkWriter
         _maxRepLevel = maxRepLevel;
         _options = ResolveColumnOptions(pathInSchema, options);
         _bloomFilterExpectedValues = bloomFilterExpectedValues;
+
+        // Asked only of a column that would try: one with its dictionary off has nothing to back off from.
+        if (dictionaryBackoff is not null && _options.DictionaryEnabled)
+        {
+            if (dictionaryBackoff.TryNextChunk())
+                _dictionaryBackoff = dictionaryBackoff;
+            else
+                _options = _options with { DictionaryEnabled = false };
+        }
     }
 
     /// <summary>
@@ -690,6 +713,7 @@ internal sealed class ColumnChunkWriter
                 : null;
             BeginStatistics();
             _dictionary = DictionaryEncoder.DictionaryBuilder.Create(physicalType, typeLength, options);
+            _dictionaryTried = _dictionary is not null;
         }
 
         // Only when the values are still timestamps. The buffered writer encodes at accumulation time --
@@ -1198,6 +1222,11 @@ internal sealed class ColumnChunkWriter
 
         FlushTail();
         _finished = true;
+
+        // Kept is any dictionary page at all, a dictionary that filled partway included. A chunk with no values gave
+        // its dictionary nothing to be judged on.
+        if (_dictionaryTried && _nonNullCount > 0)
+            _dictionaryBackoff?.Record(kept: _dictionaryPagesStarted);
 
         var options = _options;
         var physicalType = _physicalType;
