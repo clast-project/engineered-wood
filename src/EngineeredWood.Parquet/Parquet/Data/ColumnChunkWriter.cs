@@ -465,7 +465,9 @@ internal sealed class ColumnChunkWriter
         try
         {
             writer.AppendFlat(array);
-            return writer.Finish();
+            var result = writer.Finish();
+            GC.KeepAlive(array); // Finish reads spans over it, which root nothing: see doc/arrow-span-lifetime.md
+            return result;
         }
         finally
         {
@@ -495,7 +497,9 @@ internal sealed class ColumnChunkWriter
         try
         {
             writer.Append(array, defLevels, repLevels, nonNullCount, levelCount);
-            return writer.Finish();
+            var result = writer.Finish();
+            GC.KeepAlive(array); // as above
+            return result;
         }
         finally
         {
@@ -1973,6 +1977,9 @@ internal sealed class ColumnChunkWriter
                 pageValues - pageNonNull, pageNonNull, bounds, pageUnencodedBytes);
         }
 
+        // The page's array may be held nowhere else (a page FlushTail let go of, or a native join of an open page's
+        // parts), and the encoders above read it through spans: see doc/arrow-span-lifetime.md.
+        GC.KeepAlive(array);
         _encodings.Add(pageEncoding);
     }
 
