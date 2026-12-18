@@ -250,6 +250,32 @@ public class CoalescingFileReaderTests
         Assert.Equal(0, tracker.DoubleDisposeCount);
     }
 
+    [Fact]
+    public async Task SliceAllocationFailure_AfterHandOver_ReleasesEveryBufferOnce()
+    {
+        // The lone member sorts first, so its read buffer has been handed over as a result when the
+        // merged group's first slice allocation (the third allocation, after the two reads) throws.
+        // The catch must release the handed-over buffer and the finally must skip it.
+        var tracker = new TrackingAllocator { FailOnAllocation = 3 };
+        var inner = new FakeRandomAccessFile(100_000, tracker);
+        var options = new CoalescingOptions { MaxGapBytes = 100 };
+        var reader = new CoalescingFileReader(inner, options, tracker);
+
+        var ranges = new FileRange[]
+        {
+            new(0, 1_000),      // alone
+            new(60_000, 500),   // merged with the next
+            new(60_550, 500),
+        };
+
+        await Assert.ThrowsAsync<InsufficientMemoryException>(
+            async () => await reader.ReadRangesAsync(ranges));
+
+        Assert.Equal(3, tracker.AllocationCount);
+        Assert.Equal(0, tracker.LiveBytes);
+        Assert.Equal(0, tracker.DoubleDisposeCount);
+    }
+
     /// <summary>
     /// Allocator that counts allocations and the bytes outstanding, live and at peak, and how often a buffer
     /// was disposed more than once.
@@ -266,9 +292,13 @@ public class CoalescingFileReaderTests
         public int AllocationCount => Volatile.Read(ref _allocationCount);
         public int DoubleDisposeCount => Volatile.Read(ref _doubleDisposeCount);
 
+        /// <summary>The 1-based allocation that throws instead of allocating; 0 for none.</summary>
+        public int FailOnAllocation { get; init; }
+
         public override IMemoryOwner<byte> Allocate(int size)
         {
-            Interlocked.Increment(ref _allocationCount);
+            if (Interlocked.Increment(ref _allocationCount) == FailOnAllocation)
+                throw new InsufficientMemoryException("Test allocation failure.");
             long live = Interlocked.Add(ref _liveBytes, size);
             long peak;
             while (live > (peak = Interlocked.Read(ref _peakLiveBytes)) &&
