@@ -53,9 +53,14 @@ $scan src/EngineeredWood.Avro test/EngineeredWood.Avro.Tests/bin/Release/net10.0
 $scan test/EngineeredWood.Avro.Tests test/EngineeredWood.Avro.Tests/bin/Release/net10.0 net472
 ```
 
-The optional third argument picks the preprocessor symbols: `net10.0` (the default) or `net472`, each with the
-SDK's cumulative `…_OR_GREATER` symbols, or a comma-separated list of your own. Scan both, since a keep-alive
-inside one branch of an `#if` protects only the targets that compile it.
+The optional third argument picks the preprocessor symbols: a target framework (`net10.0`, the default, or
+`net11.0`, `net8.0`, `netstandard2.0`, `net472`), with the SDK's cumulative `…_OR_GREATER` symbols, or a
+comma-separated list of your own. Scan every framework the project targets, since a keep-alive inside one branch of
+an `#if` protects only the targets that compile it. The libraries' net472 tests run their `netstandard2.0` build, so
+for a library that is the one to scan, not `net472`.
+
+The framework references are the scanner's own runtime, .NET 10, unless `SPANSCAN_REFDIR` names another runtime
+directory. A newer target's branches can need it: Core's `#if NET11_0_OR_GREATER` code uses .NET 11 APIs.
 
 Code generated at build time, such as the ORC and Lance protobuf classes, lives in `obj/`. The scan
 compiles it from `obj/Release/net10.0`, without scanning it, so the project must have been built there
@@ -71,10 +76,13 @@ unresolved symbols, and with them, sites missed.
 
 ## The CI check
 
-`check.py` runs the scan over every `src/` project, with both symbol sets, and fails when it reports a site
-that [`allowlist.txt`](allowlist.txt) does not list. CI runs it in the net10.0 test leg (`.github/workflows/ci.yml`),
+`check.py` runs the scan over every `src/` project, once for each framework in its `<TargetFrameworks>`, and fails
+when it reports a site that [`allowlist.txt`](allowlist.txt) does not list. For a target newer than .NET 10, it
+passes that runtime's directory as `SPANSCAN_REFDIR`. An older target compiles against .NET 10's assemblies, because
+the test output's packages are their net10.0 builds. CI runs it in the net10.0 test leg (`.github/workflows/ci.yml`),
 against the test projects that leg has built. Sites `indexed` or `length` are left out, as above. It also fails when
-a project's binding count is over 10, since sites would then be missed.
+a project's binding count is over 10, since sites would then be missed, and prints the most common errors. `--update`
+refuses to run then, since it would drop the missed sites' entries as stale.
 
 ```bash
 dotnet build -c Release -p:EwTestTargetFrameworks=net10.0   # what the CI leg builds

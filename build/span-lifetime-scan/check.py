@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """CI check for the Arrow span-lifetime hazard (doc/arrow-span-lifetime.md).
 
-Runs span-lifetime-scan over every src/ project that has a built bin to scan against, with both symbol sets
-(net10.0, and net472 for the #else branches), and fails when it reports a site that allowlist.txt does not
-list. Sites indexed or measured where the span is taken (`indexed`, `length`) are left out, as the scan's README
+Runs span-lifetime-scan over every src/ project that has a built bin to scan against, once per target framework
+in its <TargetFrameworks> (each its own #if branches: net11.0, net10.0, net8.0, netstandard2.0, net472), and fails
+when it reports a site that allowlist.txt does not list. Sites indexed or measured where the span is taken (`indexed`, `length`) are left out, as the scan's README
 explains.
 
     python build/span-lifetime-scan/check.py            # check
@@ -16,6 +16,7 @@ import argparse
 import collections
 import concurrent.futures
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,6 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 ALLOWLIST = HERE / "allowlist.txt"
 SCANNER = HERE / "bin" / "Release" / "net10.0" / "span-lifetime-scan.dll"
-SYMBOL_SETS = ("net10.0", "net472")
 SKIPPED_CONSUMPTION = ("indexed", "length")
 TODO = "TODO"
 SEP = " | "
@@ -62,9 +62,44 @@ def bin_for(project):
     return None
 
 
+def target_frameworks(project):
+    """The project's <TargetFrameworks>, each a symbol set the scan takes: every #if branch some build compiles."""
+    text = next(project.glob("*.csproj")).read_text(encoding="utf-8-sig")
+    m = re.search(r"<TargetFrameworks?>([^<]+)</TargetFrameworks?>", text)
+    if not m:
+        raise RuntimeError(f"{project.name}: no <TargetFrameworks> in its project file")
+    return [t.strip() for t in m.group(1).split(";") if t.strip()]
+
+
+_runtimes = None
+
+
+def runtime_dir(tfm):
+    """For a target newer than the scanner's own runtime (.NET 10), the newest installed Microsoft.NETCore.App of its
+    major version, whose assemblies hold the APIs its #if branches use. Otherwise None: the scanner's runtime.
+
+    Older targets (net8.0, netstandard2.0, net472) compile against .NET 10's assemblies too, which hold what their
+    branches use (the libraries' polyfills stand in for the rest). Their own runtime would not do: the test output's
+    packages are its net10.0 builds, which reference .NET 10 (measured: up to 93 binding errors with .NET 8's)."""
+    global _runtimes
+    m = re.fullmatch(r"net(\d+)\.\d+", tfm)
+    if not m or int(m.group(1)) <= 10:
+        return None
+    if _runtimes is None:
+        out = subprocess.run(["dotnet", "--list-runtimes"], capture_output=True, encoding="utf-8").stdout
+        _runtimes = re.findall(r"^Microsoft\.NETCore\.App (\d+)\.(\d+)\.(\d+)(\S*) \[(.+)\]$", out, re.M)
+    matches = [(int(a), int(b), int(c), Path(d) / f"{a}.{b}.{c}{pre}")
+               for a, b, c, pre, d in _runtimes if int(a) == int(m.group(1)) and not pre]
+    return str(max(matches)[3]) if matches else None
+
+
 def scan(project, bin_dir, symbols):
-    env = dict(os.environ, SPANSCAN_TSV="1", SPANSCAN_SNK=str(ROOT / "Clast.snk"))
+    # SPANSCAN_ERRORS lists the most common compile errors, shown when a project has too many binding errors.
+    env = dict(os.environ, SPANSCAN_TSV="1", SPANSCAN_ERRORS="1", SPANSCAN_SNK=str(ROOT / "Clast.snk"))
     env.pop("SPANSCAN_FIX", None)
+    env.pop("SPANSCAN_REFDIR", None)
+    if refs := runtime_dir(symbols):
+        env["SPANSCAN_REFDIR"] = refs
     r = subprocess.run(["dotnet", str(SCANNER), str(project), str(bin_dir), symbols],
                        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -75,6 +110,7 @@ def scan(project, bin_dir, symbols):
             errors = int(line.split(" compile errors, ")[1].split(" ")[0])
     if errors is None:
         raise RuntimeError(f"span-lifetime-scan printed no error count for {project.name} ({symbols}):\n{r.stderr}")
+    detail = [line for line in r.stderr.splitlines() if line.startswith("  ")]
     sites = []
     for line in r.stdout.splitlines():
         if not line.strip():
@@ -86,7 +122,7 @@ def scan(project, bin_dir, symbols):
         # The source line comes last in an allowlist entry, so only it may hold the separator.
         member, owner = (f.replace(SEP, " ¦ ") for f in (member, owner))
         sites.append(((rel, member, owner, consumption, text), int(lineno)))
-    return project, symbols, errors, sites
+    return project, symbols, errors, detail, sites
 
 
 def format_key(key):
@@ -159,21 +195,22 @@ def main():
         if b is None:
             skipped.append(p.name)
             continue
-        jobs.extend((p, b, s) for s in SYMBOL_SETS)
+        jobs.extend((p, b, s) for s in target_frameworks(p))
 
-    found = {s: collections.Counter() for s in SYMBOL_SETS}
+    found = collections.defaultdict(collections.Counter)
     lines = {}
     scanned = set()
     failed = False
+    incomplete = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-        for project, symbols, errors, sites in pool.map(lambda j: scan(*j), jobs):
+        for project, symbols, errors, detail, sites in pool.map(lambda j: scan(*j), jobs):
             scanned.add(f"src/{project.name}/")
             print(f"{project.name} ({symbols}): {len(sites)} sites, {errors} binding errors")
             if errors > MAX_COMPILE_ERRORS:
-                failed = True
+                failed = incomplete = True
                 msg = (f"span-lifetime-scan: {project.name} ({symbols}) has {errors} binding errors, more than "
-                       f"{MAX_COMPILE_ERRORS}: its references are incomplete, so sites would be missed. Rerun with "
-                       f"SPANSCAN_ERRORS=1 to see which.")
+                       f"{MAX_COMPILE_ERRORS}: its references are incomplete, so sites would be missed. The most "
+                       f"common compile errors:\n" + "\n".join(detail))
                 print(msg)
                 github("error", msg)
             for key, lineno in sites:
@@ -182,7 +219,7 @@ def main():
     if skipped:
         print(f"Not scanned (no net10.0 build holds them here): {', '.join(skipped)}")
 
-    # A site must be listed as often as either symbol set reports it.
+    # A site must be listed as often as any symbol set reports it.
     required = collections.Counter()
     for counts in found.values():
         for key, n in counts.items():
@@ -195,6 +232,10 @@ def main():
     stale = {k: n - required[k] for k, n in allowed.items() if in_scope(k) and n > required[k]}
 
     if args.update:
+        # Sites the incomplete scan missed would be removed as stale.
+        if incomplete:
+            print(f"Not updating {REL_ALLOWLIST}: a scan was incomplete (above).")
+            return 1
         # Entries outside the projects scanned here are kept as they are.
         remaining = collections.Counter(required)
         for g in groups:
@@ -248,7 +289,7 @@ def main():
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write("### Arrow span lifetime\n\n")
-            f.write(f"Scanned {len(scanned)} src projects (net10.0 and net472 symbols); "
+            f.write(f"Scanned {len(scanned)} src projects, once per target framework; "
                     f"{sum(required.values())} sites, {sum(new.values())} not on the allowlist, "
                     f"{sum(stale.values())} stale entries.\n")
             if skipped:

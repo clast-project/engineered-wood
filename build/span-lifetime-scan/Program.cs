@@ -21,17 +21,10 @@ if (args.Length < 2)
 string projectDir = Path.GetFullPath(args[0]);
 string binDir = Path.GetFullPath(args[1]);
 // The preprocessor symbols the SDK defines for a target, cumulative (`NET6_0_OR_GREATER` holds on net10.0 too), so the
-// branches scanned are the ones that target builds (review round 1). `net472` scans .NET Framework's #else branches;
-// anything else is taken as a comma-separated list.
-const string net10 = "NET,NETCOREAPP,NET10_0,NETCOREAPP1_0_OR_GREATER,NETCOREAPP1_1_OR_GREATER,NETCOREAPP2_0_OR_GREATER," +
-    "NETCOREAPP2_1_OR_GREATER,NETCOREAPP2_2_OR_GREATER,NETCOREAPP3_0_OR_GREATER,NETCOREAPP3_1_OR_GREATER," +
-    "NET5_0_OR_GREATER,NET6_0_OR_GREATER,NET7_0_OR_GREATER,NET8_0_OR_GREATER,NET9_0_OR_GREATER,NET10_0_OR_GREATER,RELEASE";
-const string net472 = "NETFRAMEWORK,NET472,NET20_OR_GREATER,NET30_OR_GREATER,NET35_OR_GREATER,NET40_OR_GREATER," +
-    "NET45_OR_GREATER,NET451_OR_GREATER,NET452_OR_GREATER,NET46_OR_GREATER,NET461_OR_GREATER,NET462_OR_GREATER," +
-    "NET47_OR_GREATER,NET471_OR_GREATER,NET472_OR_GREATER,RELEASE";
+// branches scanned are the ones that target builds (review round 1). A target framework (net11.0, net10.0, net8.0,
+// netstandard2.0, net472) gives its symbols; anything else is taken as a comma-separated list.
 string symbolArg = args.Length > 2 ? args[2] : "net10.0";
-var symbols = (symbolArg switch { "net10.0" => net10, "net472" => net472, _ => symbolArg })
-    .Split(',', StringSplitOptions.RemoveEmptyEntries);
+var symbols = (TargetSymbols(symbolArg) ?? symbolArg).Split(',', StringSplitOptions.RemoveEmptyEntries);
 var parse = new CSharpParseOptions(LanguageVersion.Preview, preprocessorSymbols: symbols);
 
 var files = Directory.EnumerateFiles(projectDir, "*.cs", SearchOption.AllDirectories)
@@ -56,7 +49,11 @@ const string globals = """
 trees.Add(CSharpSyntaxTree.ParseText(globals, parse, "globals.cs"));
 
 var refs = new List<MetadataReference>();
-string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+// The runtime's assemblies are the framework references: this tool's own runtime, unless SPANSCAN_REFDIR names another
+// (check.py passes .NET 11's for net11.0, whose #if branches use APIs .NET 10 lacks).
+string runtimeDir = Environment.GetEnvironmentVariable("SPANSCAN_REFDIR") is { Length: > 0 } refDir
+    ? refDir
+    : Path.GetDirectoryName(typeof(object).Assembly.Location)!;
 foreach (var dll in Directory.EnumerateFiles(runtimeDir, "*.dll"))
 {
     try { refs.Add(MetadataReference.CreateFromFile(dll)); } catch { }
@@ -396,6 +393,31 @@ static string Member(SemanticModel model, SyntaxNode site)
     parts.RemoveAll(p => p.Length == 0);
     parts.AddRange(locals);
     return string.Join('.', parts);
+}
+
+// The SDK's symbols for a target framework, or null when the argument is not one this knows.
+static string? TargetSymbols(string tfm)
+{
+    var m = System.Text.RegularExpressions.Regex.Match(tfm, @"^net(\d+)\.(\d+)$");
+    if (m.Success && int.Parse(m.Groups[1].Value) >= 5)
+    {
+        int major = int.Parse(m.Groups[1].Value), minor = int.Parse(m.Groups[2].Value);
+        var s = new List<string> { "NET", "NETCOREAPP", $"NET{major}_{minor}" };
+        s.AddRange(new[] { "1_0", "1_1", "2_0", "2_1", "2_2", "3_0", "3_1" }.Select(v => $"NETCOREAPP{v}_OR_GREATER"));
+        s.AddRange(Enumerable.Range(5, major - 4).Select(v => $"NET{v}_0_OR_GREATER"));
+        return string.Join(',', s.Append("RELEASE"));
+    }
+
+    return tfm switch
+    {
+        "netstandard2.0" => "NETSTANDARD,NETSTANDARD2_0,NETSTANDARD1_0_OR_GREATER,NETSTANDARD1_1_OR_GREATER," +
+            "NETSTANDARD1_2_OR_GREATER,NETSTANDARD1_3_OR_GREATER,NETSTANDARD1_4_OR_GREATER,NETSTANDARD1_5_OR_GREATER," +
+            "NETSTANDARD1_6_OR_GREATER,NETSTANDARD2_0_OR_GREATER,RELEASE",
+        "net472" => "NETFRAMEWORK,NET472,NET20_OR_GREATER,NET30_OR_GREATER,NET35_OR_GREATER,NET40_OR_GREATER," +
+            "NET45_OR_GREATER,NET451_OR_GREATER,NET452_OR_GREATER,NET46_OR_GREATER,NET461_OR_GREATER,NET462_OR_GREATER," +
+            "NET47_OR_GREATER,NET471_OR_GREATER,NET472_OR_GREATER,RELEASE",
+        _ => null,
+    };
 }
 
 static string Collapse(string s) => string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

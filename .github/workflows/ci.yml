@@ -421,23 +421,41 @@ jobs:
       # does not list. Its README says how to fix or allowlist one.
       #
       # In the net10.0 leg because the scan compiles each src project against a test project's net10.0 output,
-      # which this leg has just built; both symbol sets (net10.0, and net472's #else branches) scan that same
-      # output. A selective run scans the libraries its test projects hold. The test tool is referenced by no
-      # test project, so it is built here, after Parquet. On the runner (#1215) the step took 1m45s: 24 s for the two
-      # builds, 81 s for 20 libraries x 2 symbol sets. This leg still finished first, minutes before net472.
+      # which this leg has just built. Each project is scanned once per target framework, against that same
+      # output, so every #if branch is seen: net11.0, net10.0, net8.0, netstandard2.0 (the net472 tests' build)
+      # and the test tool's net472. A selective run scans the libraries its test projects hold.
+      #
+      # The test tool is referenced by no test project, so it is built here: when Parquet was, or when the
+      # selection names the tool. A change to the tool alone selects no tests and builds nothing above, so this
+      # step runs then too (a skipped Build, with the tool selected).
+      #
+      # On the runner (#1215) the step took 1m45s with two symbol sets: 24 s for the two builds, 81 s for the scan.
+      # This leg still finished first, minutes before net472.
       #
       # After Test, and run whether or not the tests passed, so that neither failure hides the other.
       #
       # Verified to fail, not just to pass: an unrooted `array.Values` read added to Core made this exit 1 naming
-      # the site, locally and on #1215's runner; rooting it with GC.KeepAlive made it pass.
+      # the site, locally and on #1215's runner; rooting it with GC.KeepAlive made it pass. The same read inside
+      # `#if NETSTANDARD2_0` fails too, through the netstandard2.0 scan alone.
       - name: Check Arrow span lifetimes
-        if: matrix.tfm == 'net10.0' && !cancelled() && steps.build.outcome == 'success'
+        if: >-
+          matrix.tfm == 'net10.0' && !cancelled()
+          && (steps.build.outcome == 'success' || steps.target.outputs.path == 'none')
         shell: bash
         run: |
-          dotnet build build/span-lifetime-scan --configuration Release -nologo -v quiet
-          if [ -f test/EngineeredWood.Parquet.Tests/bin/Release/net10.0/EngineeredWood.Parquet.dll ]; then
+          tool=false
+          if [ -f test/EngineeredWood.Parquet.Tests/bin/Release/net10.0/EngineeredWood.Parquet.dll ] \
+             || grep -q 'EngineeredWood\.Parquet\.TestTool' "${{ steps.select.outputs.target }}"; then
+            tool=true
+          fi
+          if [ "${{ steps.build.outcome }}" != success ] && [ "$tool" != true ]; then
+            echo "No src project was built in this leg; nothing to scan."
+            exit 0
+          fi
+          if [ "$tool" = true ]; then
             dotnet build src/EngineeredWood.Parquet.TestTool --configuration Release --framework net10.0 -nologo -v quiet
           fi
+          dotnet build build/span-lifetime-scan --configuration Release -nologo -v quiet
           python build/span-lifetime-scan/check.py
 
       - name: Pack
