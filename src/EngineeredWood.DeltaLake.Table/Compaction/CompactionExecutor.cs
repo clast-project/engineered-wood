@@ -270,11 +270,13 @@ internal static class CompactionExecutor
             IAsyncEnumerable<PositionedRecordBatch> rawBatches;
             if (dataFileReader is not null)
             {
-                rawBatches = DeltaTable.Reserving(
-                    DeltaTable.SeamBatches(dataFileReader,
+                // Each batch reserved before it is asked of the host, and its runs ended at the file's end: nothing after
+                // this ends them, and the hold-back that does so asks for each next batch through the reservation.
+                rawBatches = DeltaTable.EndingRuns(
+                    DeltaTable.ReservedSeamBatches(dataFileReader,
                         files.ResolveInTable(addFile.Path, nameof(DeltaTableOptions.DataFileReader)), null,
-                        cancellationToken),
-                    reservation, cancellationToken, sharedViews: true);
+                        reservation, cancellationToken),
+                    cancellationToken);
             }
             else
             {

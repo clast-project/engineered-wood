@@ -14372,8 +14372,57 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// batch the one before says shares its buffers as what it adds (#1213).</summary>
     private static IAsyncEnumerable<PositionedRecordBatch> SeamSource(
         DataFileRead read, ScanReservation reservation, CancellationToken cancellationToken) =>
-        Reserving(SeamBatches(read.Seam!, read.SeamPath!, read.SeamColumns, cancellationToken),
+        ReservedSeamBatches(read.Seam!, read.SeamPath!, read.SeamColumns, reservation, cancellationToken);
+
+    /// <summary>
+    /// A file's raw batches through the codec seam, with their positions, each reserved before it is asked of the host
+    /// (<see cref="Reserving"/>): a batch the one before says shares its buffers as what it adds (#1213). A step that holds
+    /// a batch back until the next comes wraps this, so that it asks for the next through the reservation (#1218
+    /// review): a scan's <see cref="ProcessFileBatchesAsync"/>, which also ends a run at the end of its input, or
+    /// compaction's <see cref="EndingRuns"/>.
+    /// </summary>
+    internal static IAsyncEnumerable<PositionedRecordBatch> ReservedSeamBatches(
+        IDataFileReader seam, string relativePath, IReadOnlyList<string>? physicalColumns,
+        ScanReservation reservation, CancellationToken cancellationToken) =>
+        Reserving(SeamBatches(seam, relativePath, physicalColumns, cancellationToken),
             reservation, cancellationToken, sharedViews: true);
+
+    /// <summary>
+    /// <paramref name="source"/>'s batches, a batch that says the next shares its buffers held back until the next comes
+    /// (<see cref="SharedRunTail{T}"/>), and the last batch with its flag cleared whatever it said: no run stays open past
+    /// the file's end, where a scan's charge for it would be held until the scan ends. For a consumer of the raw batches
+    /// that does not do so itself (compaction); it wraps the reserving source, so that the next batch is reserved before
+    /// it is asked for (#1218 review).
+    /// </summary>
+    internal static async IAsyncEnumerable<PositionedRecordBatch> EndingRuns(
+        IAsyncEnumerable<PositionedRecordBatch> source,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var tail = new SharedRunTail<PositionedRecordBatch>();
+        // The batch just taken while the one held back goes out: ours until it is held or handed on, so disposed if the
+        // enumeration stops at that yield (#1218 review).
+        RecordBatch? taken = null;
+        try
+        {
+            await foreach (var positioned in source.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                taken = positioned.Batch;
+                if (tail.TryTake(out var before))
+                    yield return before;
+                taken = null;
+                if (tail.Hold(positioned, positioned.SharesBuffersWithNext))
+                    yield return positioned;
+            }
+
+            if (tail.TryTake(out var last))
+                yield return last with { SharesBuffersWithNext = false };
+        }
+        finally
+        {
+            taken?.Dispose();
+            tail.DisposeHeld(static p => p.Batch.Dispose());
+        }
+    }
 
     /// <summary>
     /// A row condition as the Parquet read's row predicate (#502): over the condition's physical columns as the file
@@ -15574,48 +15623,22 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>
     /// A file's raw batches through the codec seam, which come whole and in file order, positioned by counting them.
     /// An <see cref="IDataFileViewReader"/> says which share their buffers with the next (#1213); the batches of a plain
-    /// <see cref="IDataFileReader"/> share nothing as far as a budget knows.
-    /// <para>A batch that says the next shares is held back until the next comes (<see cref="SharedRunTail{T}"/>), which
-    /// for a reader that says so truly is another view of a decode already made; the read's last batch goes out with its
-    /// flag cleared, whatever it said, so that no run stays open past the file's end (a scan's charge for it would
-    /// otherwise be held until the scan ends).</para>
+    /// <see cref="IDataFileReader"/> share nothing as far as a budget knows. Each batch is asked of the host when the
+    /// batch before it has been taken, nothing ahead: a reservation wrapped round this one (<see cref="Reserving"/>)
+    /// comes before each (#1218 review).
     /// </summary>
-    internal static async IAsyncEnumerable<PositionedRecordBatch> SeamBatches(
+    private static async IAsyncEnumerable<PositionedRecordBatch> SeamBatches(
         IDataFileReader seam, string relativePath, IReadOnlyList<string>? physicalColumns,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         long next = 0;
         if (seam is IDataFileViewReader views)
         {
-            var tail = new SharedRunTail<PositionedRecordBatch>();
-            // The batch just taken from the host while the one held back goes out: ours until it is held or handed on,
-            // so disposed if the enumeration stops at that yield (#1218 review).
-            RecordBatch? taken = null;
-            try
+            await foreach (var b in views.ReadBatchesAsync(relativePath, physicalColumns, cancellationToken)
+                               .WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                await foreach (var b in views.ReadBatchesAsync(relativePath, physicalColumns, cancellationToken)
-                                   .WithCancellation(cancellationToken).ConfigureAwait(false))
-                {
-                    taken = b.Batch;
-                    var positioned = new PositionedRecordBatch(b.Batch, next)
-                    {
-                        SharesBuffersWithNext = b.SharesBuffersWithNext,
-                    };
-                    next += b.Batch.Length;
-                    if (tail.TryTake(out var before))
-                        yield return before;
-                    taken = null;
-                    if (tail.Hold(positioned, positioned.SharesBuffersWithNext))
-                        yield return positioned;
-                }
-
-                if (tail.TryTake(out var last))
-                    yield return last with { SharesBuffersWithNext = false };
-            }
-            finally
-            {
-                taken?.Dispose();
-                tail.DisposeHeld(static p => p.Batch.Dispose());
+                yield return new PositionedRecordBatch(b.Batch, next) { SharesBuffersWithNext = b.SharesBuffersWithNext };
+                next += b.Batch.Length;
             }
 
             yield break;

@@ -208,7 +208,63 @@ public class CodecSeamSharedViewsTests : IDisposable
         Assert.Equal(expected.OrderBy(r => r, StringComparer.Ordinal), after.OrderBy(r => r, StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// Each batch is reserved before it is asked of the host (#1218 review): a step that holds a batch back until the
+    /// next comes, to learn whether its run goes on, asks for the next through the reservation, so a later view's own
+    /// buffers, or a whole decode a wrong flag joins to the run, are never live unreserved. The probe host records the
+    /// budget as it makes each batch: a reservation came between each two. Through compaction's chain, whose hold-back
+    /// (<c>EndingRuns</c>) sits above the reservation; a scan's (<c>ProcessFileBatchesAsync</c>) sits there too.
+    /// </summary>
+    [Fact]
+    public async Task EachBatchOfAHostsViews_IsReservedBeforeTheHostMakesIt()
+    {
+        var budget = new EngineeredWood.Scans.ScanMemoryBudget(1 << 30);
+        var reservation = new EngineeredWood.Scans.ScanReservation(budget, 0)
+        {
+            ChargesSharedRunsOnce = true,
+            AddedBytesPerRow = 1,
+        };
+        reservation.SetInitialEstimate(1_000);
+        var host = new ProbeHost(budget, views: 4, rows: 100);
+
+        int count = 0;
+        await foreach (var positioned in DeltaTable.EndingRuns(
+                           DeltaTable.ReservedSeamBatches(host, "probe", null, reservation, default), default))
+        {
+            positioned.Batch.Dispose();
+            count++;
+        }
+
+        Assert.Equal(4, count);
+        for (int k = 1; k < host.UsedWhenMade.Count; k++)
+            Assert.True(host.UsedWhenMade[k] > host.UsedWhenMade[k - 1],
+                $"View {k} was made with {host.UsedWhenMade[k]} bytes reserved, as view {k - 1} was: not reserved first.");
+    }
+
     // ───── Hosts ─────
+
+    /// <summary>One decode of <paramref name="rows"/>-row views, recording the budget's use as it makes each.</summary>
+    private sealed class ProbeHost(EngineeredWood.Scans.ScanMemoryBudget budget, int views, int rows) : IDataFileViewReader
+    {
+        public List<long> UsedWhenMade { get; } = [];
+
+        public async IAsyncEnumerable<DataFileBatch> ReadBatchesAsync(
+            string relativePath, IReadOnlyList<string>? physicalColumns,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            using var decoded = SparseDeleteSliceTests.Data(0, views * rows);
+            for (int v = 0; v < views; v++)
+            {
+                UsedWhenMade.Add(budget.Used);
+                yield return new DataFileBatch(RowRuns.Slice(decoded, v * rows, rows), v < views - 1);
+            }
+        }
+
+        public IAsyncEnumerable<RecordBatch> ReadAsync(
+            string relativePath, IReadOnlyList<string>? physicalColumns, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
 
     /// <summary>
     /// Decodes each row group whole with the built-in reader and hands it on as views of <see cref="ViewRows"/> rows
