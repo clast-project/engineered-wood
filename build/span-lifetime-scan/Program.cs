@@ -1,6 +1,6 @@
 // Type-aware scan for spans taken off Apache.Arrow objects after which the owner is never used again (#834).
 //
-// Usage: span-lifetime-scan <project dir> <bin dir> [<preprocessor symbols, comma-separated>]; see README.md.
+// Usage: span-lifetime-scan <project dir> <bin dir> [<target frameworks, `;`-separated, or symbols>]; see README.md.
 //
 // For each member access or invocation whose symbol belongs to an Apache.Arrow type and whose type is Span<T> or
 // ReadOnlySpan<T>, the receiver chain is walked to its root: a local, a parameter, `this`, or a temporary (a call
@@ -23,9 +23,20 @@ string binDir = Path.GetFullPath(args[1]);
 // The preprocessor symbols the SDK defines for a target, cumulative (`NET6_0_OR_GREATER` holds on net10.0 too), so the
 // branches scanned are the ones that target builds (review round 1). A target framework (net11.0, net10.0, net8.0,
 // netstandard2.0, net472) gives its symbols; anything else is taken as a comma-separated list.
-string symbolArg = args.Length > 2 ? args[2] : "net10.0";
-var symbols = (TargetSymbols(symbolArg) ?? symbolArg).Split(',', StringSplitOptions.RemoveEmptyEntries);
-var parse = new CSharpParseOptions(LanguageVersion.Preview, preprocessorSymbols: symbols);
+// Several targets, `;`-separated, are scanned in one run: the references load once, and a target whose sources
+// preprocess to the same tokens as one already scanned is skipped, since it would report the same.
+var symbolSets = (args.Length > 2 ? args[2] : "net10.0").Split(';', StringSplitOptions.RemoveEmptyEntries);
+bool fix = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
+if (fix && symbolSets.Length > 1)
+{
+    Console.Error.WriteLine("SPANSCAN_FIX scans one target at a time.");
+    return 2;
+}
+
+// Tab-separated output, for check.py: path, line, enclosing member, owner, consumption, source line.
+bool tsv = Environment.GetEnvironmentVariable("SPANSCAN_TSV") == "1";
+if (tsv)
+    Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
 var files = Directory.EnumerateFiles(projectDir, "*.cs", SearchOption.AllDirectories)
     .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}")
@@ -33,7 +44,7 @@ var files = Directory.EnumerateFiles(projectDir, "*.cs", SearchOption.AllDirecto
     .ToList();
 
 // Linked compile items (e.g. test/Shared/*.cs) are left out; they are scanned with their own project if any.
-var trees = files.Select(f => CSharpSyntaxTree.ParseText(File.ReadAllText(f), parse, f)).ToList();
+var sources = files.Select(f => (Path: f, Text: File.ReadAllText(f))).ToList();
 
 // Global usings the SDK generates (ImplicitUsings) and the project's own <Using> items live in obj; add the common set.
 const string globals = """
@@ -47,7 +58,6 @@ const string globals = """
     """;
 // Xunit only where the output holds it (a test project's), or it is an unresolved name in every other compilation.
 string xunitGlobal = File.Exists(Path.Combine(binDir, "xunit.assert.dll")) ? "global using global::Xunit;\n" : "";
-trees.Add(CSharpSyntaxTree.ParseText(globals + xunitGlobal, parse, "globals.cs"));
 
 var refs = new List<MetadataReference>();
 // The runtime's assemblies are the framework references: this tool's own runtime, unless SPANSCAN_REFDIR names another
@@ -71,19 +81,11 @@ foreach (var dll in Directory.EnumerateFiles(binDir, "*.dll"))
 
 // Signed with the repo's key, so InternalsVisibleTo grants resolve and the tests' use of internals binds.
 string? snk = Environment.GetEnvironmentVariable("SPANSCAN_SNK");
-// An executable's top-level statements are an error in a library.
-var kind = trees.Any(t => t.GetRoot().ChildNodes().OfType<GlobalStatementSyntax>().Any())
-    ? OutputKind.ConsoleApplication
-    : OutputKind.DynamicallyLinkedLibrary;
-var options = new CSharpCompilationOptions(kind, allowUnsafe: true,
-    nullableContextOptions: NullableContextOptions.Enable);
-if (snk is not null)
-    options = options.WithCryptoKeyFile(snk).WithStrongNameProvider(new DesktopStrongNameProvider());
 refs.RemoveAll(r => r.Display is { } d && d.EndsWith(".Native.dll", StringComparison.OrdinalIgnoreCase));
 // Code generated at build time (the ORC and Lance protobuf classes, from Grpc.Tools) lives only in obj. Without it
 // every use of those types is unresolved, and the sites that touch them are missed (#837). It is compiled from the
 // Release net10.0 output the README asks for, but not scanned or rewritten.
-var generated = new List<SyntaxTree>();
+var generatedSources = new List<(string Path, string Text)>();
 string generatedDir = Path.Combine(projectDir, "obj", "Release", "net10.0");
 if (Directory.Exists(generatedDir))
 {
@@ -94,242 +96,267 @@ if (Directory.Exists(generatedDir))
             || name.EndsWith(".AssemblyInfo.cs", StringComparison.Ordinal)
             || name.EndsWith(".GlobalUsings.g.cs", StringComparison.Ordinal))
             continue;
-        generated.Add(CSharpSyntaxTree.ParseText(File.ReadAllText(f), parse, f));
+        generatedSources.Add((f, File.ReadAllText(f)));
     }
 }
-var compilation = CSharpCompilation.Create(projectName, trees.Concat(generated), refs, options);
 
-var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-// The count that says whether sites were missed leaves out the errors that bind nothing: a native DLL in the runtime
-// directory (CS0009) and an [Experimental] API's diagnostic, whose id is the library's own (EWDELTA0001).
-var bindingErrors = errors.Where(d => d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id != "CS0009").ToList();
-int binding = bindingErrors.Count;
-Console.Error.WriteLine($"{projectName}: {files.Count} files, {errors.Count} compile errors, {binding} binding (unresolved symbols are skipped)");
-if (Environment.GetEnvironmentVariable("SPANSCAN_ERRORS") == "1")
+var scannedAs = new Dictionary<string, string>();
+foreach (string symbolArg in symbolSets)
 {
-    foreach (var g in errors.GroupBy(d => d.Id).OrderByDescending(g => g.Count()).Take(6))
-        Console.Error.WriteLine($"  {g.Key} x{g.Count()}: {g.First().GetMessage()}");
-}
+    var symbols = (TargetSymbols(symbolArg) ?? symbolArg).Split(',', StringSplitOptions.RemoveEmptyEntries);
+    var parse = new CSharpParseOptions(LanguageVersion.Preview, preprocessorSymbols: symbols);
+    var trees = sources.Select(f => CSharpSyntaxTree.ParseText(f.Text, parse, f.Path)).ToList();
+    trees.Add(CSharpSyntaxTree.ParseText(globals + xunitGlobal, parse, "globals.cs"));
+    var generated = generatedSources.Select(f => CSharpSyntaxTree.ParseText(f.Text, parse, f.Path)).ToList();
 
-int reported = 0;
-bool fix = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
-// Tab-separated output, for check.py: path, line, enclosing member, owner, consumption, source line.
-bool tsv = Environment.GetEnvironmentVariable("SPANSCAN_TSV") == "1";
-if (tsv)
-    Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
-// Each binding error too, for check.py's baseline of them: code the scan cannot bind may hide sites, so a new one
-// fails the check. `ERROR`, path (empty without one), line, id, message.
-if (tsv)
-{
-    foreach (var d in bindingErrors)
+    // The sources as this target compiles them: their tokens, without the trivia that holds disabled #if branches.
+    string tokens = string.Join("\0", trees.Concat(generated).Select(t => string.Concat(t.GetRoot().DescendantTokens().Select(k => k.Text))));
+    if (tsv)
+        Console.WriteLine($"SET\t{symbolArg}\t{(scannedAs.TryGetValue(tokens, out var sameAs) ? sameAs : "")}");
+    if (scannedAs.TryGetValue(tokens, out var same))
     {
-        var span = d.Location.GetLineSpan();
-        string path = d.Location.IsInSource ? span.Path : "";
-        int line = d.Location.IsInSource ? span.StartLinePosition.Line + 1 : 0;
-        Console.WriteLine(string.Join('\t', "ERROR", path, line, d.Id, Collapse(d.GetMessage())));
-    }
-}
-foreach (var tree in trees)
-{
-    var model = compilation.GetSemanticModel(tree);
-    var root = tree.GetRoot();
-
-    // Fix mode: per (body, owner), the latest position a span off the owner is read, so a GC.KeepAlive(owner) can
-    // follow the statement holding it.
-    var latest = new Dictionary<(SyntaxNode Body, ISymbol Owner), int>();
-    var firstSite = new Dictionary<(SyntaxNode Body, ISymbol Owner), int>();
-    var manual = new List<string>();
-    foreach (var node in root.DescendantNodes())
-    {
-        ExpressionSyntax? site = node switch
-        {
-            InvocationExpressionSyntax inv => inv,
-            MemberAccessExpressionSyntax ma when ma.Parent is not InvocationExpressionSyntax { Expression: var e } || e != ma => ma,
-            _ => null,
-        };
-        if (site is null)
-            continue;
-
-        var symbol = model.GetSymbolInfo(site).Symbol;
-        ITypeSymbol? type = symbol switch
-        {
-            IPropertySymbol p => p.Type,
-            IMethodSymbol m => m.ReturnType,
-            _ => null,
-        };
-        if (symbol is null || type is null || !IsSpan(type) || !IsArrow(symbol.ContainingType))
-            continue;
-
-        ExpressionSyntax? receiver = site switch
-        {
-            InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma } => ma.Expression,
-            MemberAccessExpressionSyntax ma => ma.Expression,
-            _ => null,
-        };
-        if (receiver is null)
-            continue;
-
-        var (ownerKind, ownerName, ownerSymbol) = Root(receiver, model);
-        var body = EnclosingBody(site);
-        if (body is null)
-            continue;
-
-        // Mentions count only after the span's last read, so a keep-alive placed before a stored span is read does not
-        // pass for protection (review round 2).
-        int end = LastRead(site, body, model);
-        bool dead;
-        if (ownerSymbol is null)
-        {
-            dead = ownerKind is "temporary";
-        }
-        else if (ownerSymbol is ILocalSymbol local && IsUsingLocal(local, body))
-        {
-            dead = false;
-        }
-        else
-        {
-            // In fix mode a keep-alive is not a use: one placed too early must be found to be moved.
-            bool fixing = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
-            // A later mention keeps the owner alive only if it can run after the site on the same path: not in a
-            // branch exclusive with the site's (the other side of an if/else, ?: or switch; review round 2). Within a
-            // loop, a mention after the site runs later in the same iteration, so it counts; one before the site (the
-            // loop's condition, or earlier in its body) runs only on the next iteration, and is never counted.
-            dead = !body.DescendantNodes().OfType<IdentifierNameSyntax>()
-                .Where(id => id.SpanStart >= end && id.Identifier.ValueText == ownerName)
-                .Where(id => !fixing || id.Ancestors().OfType<ExpressionStatementSyntax>().FirstOrDefault() is not { } s
-                             || !IsKeepAliveOf(s, ownerName))
-                .Where(id => !Exclusive(site, id))
-                .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, ownerSymbol));
-            if (ownerKind == "this")
-                dead = false; // an instance method's `this` is the caller's problem
-        }
-
-        if (!dead)
-            continue;
-
-        var line = tree.GetLineSpan(site.Span).StartLinePosition.Line + 1;
-        string text = tree.GetText().Lines[line - 1].ToString().Trim();
-        string consumption = Consumption(site);
-        if (tsv)
-        {
-            // For check.py's allowlist: fields that survive unrelated edits (no line number), whitespace collapsed.
-            Console.WriteLine(string.Join('\t', tree.FilePath, line, Member(model, site), $"{ownerKind} {Collapse(ownerName)}",
-                consumption, Collapse(text)));
-        }
-        else
-        {
-            Console.WriteLine($"{tree.FilePath}({line}): {ownerKind} {ownerName} | {consumption} | {text}");
-        }
-        reported++;
-
-        // Indexed or measured where taken: no call between taking the span and reading it. Left alone.
-        if (!fix || consumption is "indexed" or "length")
-            continue;
-        if (ownerSymbol is null)
-        {
-            manual.Add($"{tree.FilePath}({line}): owner is a {ownerKind}");
-            continue;
-        }
-
-        var key = (body, ownerSymbol);
-        latest[key] = latest.TryGetValue(key, out int seen) ? Math.Max(seen, end) : end;
-        firstSite[key] = firstSite.TryGetValue(key, out int first) ? Math.Min(first, site.SpanStart) : site.SpanStart;
-    }
-
-    if (!fix)
+        Console.Error.WriteLine($"{projectName} ({symbolArg}): the same source as {same}, not scanned again");
         continue;
+    }
+    scannedAs[tokens] = symbolArg;
 
-    // One insertion per statement, each naming its owners once; and keep-alives placed too early, to remove.
-    var inserts = new SortedDictionary<int, (string Indent, List<string> Owners)>();
-    var removals = new List<StatementSyntax>();
-    string newline = tree.GetText().ToString().Contains("\r\n") ? "\r\n" : "\n";
-    foreach (var ((body, owner), position) in latest)
+    // An executable's top-level statements are an error in a library.
+    var kind = trees.Any(t => t.GetRoot().ChildNodes().OfType<GlobalStatementSyntax>().Any())
+        ? OutputKind.ConsoleApplication
+        : OutputKind.DynamicallyLinkedLibrary;
+    var options = new CSharpCompilationOptions(kind, allowUnsafe: true,
+        nullableContextOptions: NullableContextOptions.Enable);
+    if (snk is not null)
+        options = options.WithCryptoKeyFile(snk).WithStrongNameProvider(new DesktopStrongNameProvider());
+    var compilation = CSharpCompilation.Create(projectName, trees.Concat(generated), refs, options);
+
+    var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+    // The count that says whether sites were missed leaves out the errors that bind nothing: a native DLL in the runtime
+    // directory (CS0009) and an [Experimental] API's diagnostic, whose id is the library's own (EWDELTA0001).
+    var bindingErrors = errors.Where(d => d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id != "CS0009").ToList();
+    int binding = bindingErrors.Count;
+    Console.Error.WriteLine($"{projectName}: {files.Count} files, {errors.Count} compile errors, {binding} binding (unresolved symbols are skipped)");
+    if (Environment.GetEnvironmentVariable("SPANSCAN_ERRORS") == "1")
     {
-        var token = root.FindToken(Math.Max(0, position - 1));
-        StatementSyntax? statement = null;
-        for (var n = token.Parent; n is not null && n != body; n = n.Parent)
+        foreach (var g in errors.GroupBy(d => d.Id).OrderByDescending(g => g.Count()).Take(6))
+            Console.Error.WriteLine($"  {g.Key} x{g.Count()}: {g.First().GetMessage()}");
+    }
+
+    int reported = 0;
+    // Each binding error too, for check.py's baseline of them: code the scan cannot bind may hide sites, so a new one
+    // fails the check. `ERROR`, path (empty without one), line, id, message.
+    if (tsv)
+    {
+        foreach (var d in bindingErrors)
         {
-            if (n is StatementSyntax s && s.Parent is BlockSyntax)
+            var span = d.Location.GetLineSpan();
+            string path = d.Location.IsInSource ? span.Path : "";
+            int line = d.Location.IsInSource ? span.StartLinePosition.Line + 1 : 0;
+            Console.WriteLine(string.Join('\t', "ERROR", path, line, d.Id, Collapse(d.GetMessage())));
+        }
+    }
+    foreach (var tree in trees)
+    {
+        var model = compilation.GetSemanticModel(tree);
+        var root = tree.GetRoot();
+
+        // Fix mode: per (body, owner), the latest position a span off the owner is read, so a GC.KeepAlive(owner) can
+        // follow the statement holding it.
+        var latest = new Dictionary<(SyntaxNode Body, ISymbol Owner), int>();
+        var firstSite = new Dictionary<(SyntaxNode Body, ISymbol Owner), int>();
+        var manual = new List<string>();
+        foreach (var node in root.DescendantNodes())
+        {
+            ExpressionSyntax? site = node switch
             {
-                statement = s;
-                break;
+                InvocationExpressionSyntax inv => inv,
+                MemberAccessExpressionSyntax ma when ma.Parent is not InvocationExpressionSyntax { Expression: var e } || e != ma => ma,
+                _ => null,
+            };
+            if (site is null)
+                continue;
+
+            var symbol = model.GetSymbolInfo(site).Symbol;
+            ITypeSymbol? type = symbol switch
+            {
+                IPropertySymbol p => p.Type,
+                IMethodSymbol m => m.ReturnType,
+                _ => null,
+            };
+            if (symbol is null || type is null || !IsSpan(type) || !IsArrow(symbol.ContainingType))
+                continue;
+
+            ExpressionSyntax? receiver = site switch
+            {
+                InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma } => ma.Expression,
+                MemberAccessExpressionSyntax ma => ma.Expression,
+                _ => null,
+            };
+            if (receiver is null)
+                continue;
+
+            var (ownerKind, ownerName, ownerSymbol) = Root(receiver, model);
+            var body = EnclosingBody(site);
+            if (body is null)
+                continue;
+
+            // Mentions count only after the span's last read, so a keep-alive placed before a stored span is read does not
+            // pass for protection (review round 2).
+            int end = LastRead(site, body, model);
+            bool dead;
+            if (ownerSymbol is null)
+            {
+                dead = ownerKind is "temporary";
             }
-        }
-
-        var where = tree.GetLineSpan(token.Span).StartLinePosition.Line + 1;
-        if (statement is null || !body.Span.Contains(statement.Span))
-        {
-            manual.Add($"{tree.FilePath}({where}): {owner.Name}: no enclosing block statement (expression body)");
-            continue;
-        }
-
-        if (statement is ReturnStatementSyntax or ThrowStatementSyntax or YieldStatementSyntax)
-        {
-            manual.Add($"{tree.FilePath}({where}): {owner.Name}: read in a {statement.Kind()}");
-            continue;
-        }
-
-        // Whether the owner is in scope after the statement (a pattern variable is not) is left to the compiler: an
-        // inserted line that does not compile is removed afterwards, and the site handled by hand.
-
-        // A keep-alive of this owner between its first span and this statement was placed too early (an earlier pass
-        // did not follow spans through Cast or Slice): it moves here.
-        foreach (var early in body.DescendantNodes().OfType<ExpressionStatementSyntax>())
-        {
-            if (early.SpanStart > firstSite[(body, owner)] && early.SpanStart < statement.Span.End
-                && IsKeepAliveOf(early, owner.Name) && !statement.Span.Contains(early.Span))
+            else if (ownerSymbol is ILocalSymbol local && IsUsingLocal(local, body))
             {
-                removals.Add(early);
+                dead = false;
             }
-        }
-
-        // Already kept alive right after.
-        if (statement.Parent is BlockSyntax block)
-        {
-            int index = block.Statements.IndexOf(statement);
-            if (index + 1 < block.Statements.Count
-                && block.Statements[index + 1] is ExpressionStatementSyntax after && IsKeepAliveOf(after, owner.Name))
+            else
             {
+                // In fix mode a keep-alive is not a use: one placed too early must be found to be moved.
+                bool fixing = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
+                // A later mention keeps the owner alive only if it can run after the site on the same path: not in a
+                // branch exclusive with the site's (the other side of an if/else, ?: or switch; review round 2). Within a
+                // loop, a mention after the site runs later in the same iteration, so it counts; one before the site (the
+                // loop's condition, or earlier in its body) runs only on the next iteration, and is never counted.
+                dead = !body.DescendantNodes().OfType<IdentifierNameSyntax>()
+                    .Where(id => id.SpanStart >= end && id.Identifier.ValueText == ownerName)
+                    .Where(id => !fixing || id.Ancestors().OfType<ExpressionStatementSyntax>().FirstOrDefault() is not { } s
+                                 || !IsKeepAliveOf(s, ownerName))
+                    .Where(id => !Exclusive(site, id))
+                    .Any(id => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, ownerSymbol));
+                if (ownerKind == "this")
+                    dead = false; // an instance method's `this` is the caller's problem
+            }
+
+            if (!dead)
+                continue;
+
+            var line = tree.GetLineSpan(site.Span).StartLinePosition.Line + 1;
+            string text = tree.GetText().Lines[line - 1].ToString().Trim();
+            string consumption = Consumption(site);
+            if (tsv)
+            {
+                // For check.py's allowlist: fields that survive unrelated edits (no line number), whitespace collapsed.
+                Console.WriteLine(string.Join('\t', tree.FilePath, line, Member(model, site), $"{ownerKind} {Collapse(ownerName)}",
+                    consumption, Collapse(text)));
+            }
+            else
+            {
+                Console.WriteLine($"{tree.FilePath}({line}): {ownerKind} {ownerName} | {consumption} | {text}");
+            }
+            reported++;
+
+            // Indexed or measured where taken: no call between taking the span and reading it. Left alone.
+            if (!fix || consumption is "indexed" or "length")
+                continue;
+            if (ownerSymbol is null)
+            {
+                manual.Add($"{tree.FilePath}({line}): owner is a {ownerKind}");
                 continue;
             }
+
+            var key = (body, ownerSymbol);
+            latest[key] = latest.TryGetValue(key, out int seen) ? Math.Max(seen, end) : end;
+            firstSite[key] = firstSite.TryGetValue(key, out int first) ? Math.Min(first, site.SpanStart) : site.SpanStart;
         }
 
-        string lineText = tree.GetText().Lines.GetLineFromPosition(statement.SpanStart).ToString();
-        string indent = lineText[..(lineText.Length - lineText.TrimStart().Length)];
-        int at = statement.FullSpan.End;
-        if (!inserts.TryGetValue(at, out var entry))
-            inserts[at] = entry = (indent, new List<string>());
-        if (!entry.Owners.Contains(owner.Name))
-            entry.Owners.Add(owner.Name);
+        if (!fix)
+            continue;
+
+        // One insertion per statement, each naming its owners once; and keep-alives placed too early, to remove.
+        var inserts = new SortedDictionary<int, (string Indent, List<string> Owners)>();
+        var removals = new List<StatementSyntax>();
+        string newline = tree.GetText().ToString().Contains("\r\n") ? "\r\n" : "\n";
+        foreach (var ((body, owner), position) in latest)
+        {
+            var token = root.FindToken(Math.Max(0, position - 1));
+            StatementSyntax? statement = null;
+            for (var n = token.Parent; n is not null && n != body; n = n.Parent)
+            {
+                if (n is StatementSyntax s && s.Parent is BlockSyntax)
+                {
+                    statement = s;
+                    break;
+                }
+            }
+
+            var where = tree.GetLineSpan(token.Span).StartLinePosition.Line + 1;
+            if (statement is null || !body.Span.Contains(statement.Span))
+            {
+                manual.Add($"{tree.FilePath}({where}): {owner.Name}: no enclosing block statement (expression body)");
+                continue;
+            }
+
+            if (statement is ReturnStatementSyntax or ThrowStatementSyntax or YieldStatementSyntax)
+            {
+                manual.Add($"{tree.FilePath}({where}): {owner.Name}: read in a {statement.Kind()}");
+                continue;
+            }
+
+            // Whether the owner is in scope after the statement (a pattern variable is not) is left to the compiler: an
+            // inserted line that does not compile is removed afterwards, and the site handled by hand.
+
+            // A keep-alive of this owner between its first span and this statement was placed too early (an earlier pass
+            // did not follow spans through Cast or Slice): it moves here.
+            foreach (var early in body.DescendantNodes().OfType<ExpressionStatementSyntax>())
+            {
+                if (early.SpanStart > firstSite[(body, owner)] && early.SpanStart < statement.Span.End
+                    && IsKeepAliveOf(early, owner.Name) && !statement.Span.Contains(early.Span))
+                {
+                    removals.Add(early);
+                }
+            }
+
+            // Already kept alive right after.
+            if (statement.Parent is BlockSyntax block)
+            {
+                int index = block.Statements.IndexOf(statement);
+                if (index + 1 < block.Statements.Count
+                    && block.Statements[index + 1] is ExpressionStatementSyntax after && IsKeepAliveOf(after, owner.Name))
+                {
+                    continue;
+                }
+            }
+
+            string lineText = tree.GetText().Lines.GetLineFromPosition(statement.SpanStart).ToString();
+            string indent = lineText[..(lineText.Length - lineText.TrimStart().Length)];
+            int at = statement.FullSpan.End;
+            if (!inserts.TryGetValue(at, out var entry))
+                inserts[at] = entry = (indent, new List<string>());
+            if (!entry.Owners.Contains(owner.Name))
+                entry.Owners.Add(owner.Name);
+        }
+
+        foreach (var m in manual)
+            Console.Error.WriteLine("MANUAL " + m);
+
+        if (inserts.Count == 0 && removals.Count == 0)
+            continue;
+
+        // Edits applied from the end, so earlier positions stay valid: (position, length removed, text inserted).
+        string source = tree.GetText().ToString();
+        var edits = new List<(int At, int Remove, string Insert)>();
+        foreach (var (at, (indent, owners)) in inserts)
+        {
+            // FullSpan.End follows the statement's trailing newline, unless the statement ends the file.
+            string prefix = at > 0 && source[at - 1] == '\n' ? "" : newline;
+            edits.Add((at, 0, prefix + string.Concat(owners.Select(o => $"{indent}GC.KeepAlive({o});{newline}"))));
+        }
+
+        foreach (var removal in removals.Distinct())
+            edits.Add((removal.FullSpan.Start, removal.FullSpan.Length, ""));
+        foreach (var (at, remove, insert) in edits.OrderByDescending(e => e.At).ThenBy(e => e.Remove))
+            source = source[..at] + insert + source[(at + remove)..];
+
+        File.WriteAllText(tree.FilePath, source, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Console.Error.WriteLine($"FIXED {tree.FilePath}: {inserts.Sum(i => i.Value.Owners.Count)} keep-alives, {removals.Distinct().Count()} moved");
     }
 
-    foreach (var m in manual)
-        Console.Error.WriteLine("MANUAL " + m);
-
-    if (inserts.Count == 0 && removals.Count == 0)
-        continue;
-
-    // Edits applied from the end, so earlier positions stay valid: (position, length removed, text inserted).
-    string source = tree.GetText().ToString();
-    var edits = new List<(int At, int Remove, string Insert)>();
-    foreach (var (at, (indent, owners)) in inserts)
-    {
-        // FullSpan.End follows the statement's trailing newline, unless the statement ends the file.
-        string prefix = at > 0 && source[at - 1] == '\n' ? "" : newline;
-        edits.Add((at, 0, prefix + string.Concat(owners.Select(o => $"{indent}GC.KeepAlive({o});{newline}"))));
-    }
-
-    foreach (var removal in removals.Distinct())
-        edits.Add((removal.FullSpan.Start, removal.FullSpan.Length, ""));
-    foreach (var (at, remove, insert) in edits.OrderByDescending(e => e.At).ThenBy(e => e.Remove))
-        source = source[..at] + insert + source[(at + remove)..];
-
-    File.WriteAllText(tree.FilePath, source, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-    Console.Error.WriteLine($"FIXED {tree.FilePath}: {inserts.Sum(i => i.Value.Owners.Count)} keep-alives, {removals.Distinct().Count()} moved");
+    Console.Error.WriteLine($"{projectName}: {reported} sites");
 }
 
-Console.Error.WriteLine($"{projectName}: {reported} sites");
 return 0;
 
 

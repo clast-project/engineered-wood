@@ -57,7 +57,9 @@ The optional third argument picks the preprocessor symbols: a target framework (
 `net11.0`, `net8.0`, `netstandard2.0`, `net472`), with the SDK's cumulative `…_OR_GREATER` symbols, or a
 comma-separated list of your own. Scan every framework the project targets, since a keep-alive inside one branch of
 an `#if` protects only the targets that compile it. The libraries' net472 tests run their `netstandard2.0` build, so
-for a library that is the one to scan, not `net472`.
+for a library that is the one to scan, not `net472`. Several targets, `;`-separated (`"net10.0;net8.0;netstandard2.0"`), scan in one run:
+the references load once, and a target whose sources preprocess to the same tokens as one already scanned is
+skipped, since it would report the same (`SPANSCAN_FIX` takes one target at a time).
 
 The framework references are the scanner's own runtime, .NET 10, unless `SPANSCAN_REFDIR` names another runtime
 directory. A newer target's branches can need it: Core's `#if NET11_0_OR_GREATER` code uses .NET 11 APIs.
@@ -77,7 +79,8 @@ ones. Any other binding error means unresolved symbols, and with them, sites pos
 
 ## The CI check
 
-`check.py` runs the scan over every `src/` project, once for each framework in its `<TargetFrameworks>`, and fails
+`check.py` runs the scan over every `src/` project, for each framework in its `<TargetFrameworks>` (one run of the
+scanner per set of framework references), and fails
 when it reports a site that [`allowlist.txt`](allowlist.txt) does not list. For a target newer than .NET 10, it
 passes that runtime's directory as `SPANSCAN_REFDIR`. An older target compiles against .NET 10's assemblies, because
 the test output's packages are their net10.0 builds. CI runs it in the net10.0 test leg (`.github/workflows/ci.yml`),

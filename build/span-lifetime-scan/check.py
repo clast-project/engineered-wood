@@ -168,19 +168,27 @@ def runtime_dir(tfm):
     return str(max(matches)[3])
 
 
-def scan(project, bin_dir, symbols):
+def scan(project, bin_dir, refs, tfms):
+    """Scans the project for each of `tfms`, in one run of the scanner: they share framework references (`refs`, or
+    None for the scanner's own). Returns (project, [(tfm, same_as, sites, errors)]): same_as names an earlier target
+    whose sources preprocess the same, which the scanner did not scan again."""
     env = dict(os.environ, SPANSCAN_TSV="1", SPANSCAN_SNK=str(ROOT / "Clast.snk"))
     env.pop("SPANSCAN_FIX", None)
     env.pop("SPANSCAN_REFDIR", None)
-    if refs := runtime_dir(symbols):
+    if refs:
         env["SPANSCAN_REFDIR"] = refs
-    r = subprocess.run(["dotnet", str(SCANNER), str(project), str(bin_dir), symbols],
+    r = subprocess.run(["dotnet", str(SCANNER), str(project), str(bin_dir), ";".join(tfms)],
                        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
-        raise RuntimeError(f"span-lifetime-scan failed on {project.name} ({symbols}):\n{r.stderr}")
-    sites, errors = [], []
+        raise RuntimeError(f"span-lifetime-scan failed on {project.name} ({', '.join(tfms)}):\n{r.stderr}")
+    results = []
     for line in r.stdout.splitlines():
         if not line.strip():
+            continue
+        if line.startswith("SET\t"):
+            _, tfm, same_as = line.split("\t", 2)
+            sites, errors = [], []
+            results.append((tfm, same_as or None, sites, errors))
             continue
         if line.startswith("ERROR\t"):
             _, path, lineno, eid, message = line.split("\t", 4)
@@ -199,7 +207,9 @@ def scan(project, bin_dir, symbols):
         # The source line comes last in an allowlist entry, so only it may hold the separator.
         member, owner = (f.replace(SEP, " ¦ ") for f in (member, owner))
         sites.append(((rel, member, owner, consumption, text), int(lineno)))
-    return project, symbols, sites, errors
+    if [t for t, *_ in results] != list(tfms):
+        raise RuntimeError(f"span-lifetime-scan reported {[t for t, *_ in results]} for {project.name}, not {tfms}")
+    return project, results
 
 
 def most(found):
@@ -227,22 +237,31 @@ def main():
         if b is None:
             skipped.append(p.name)
             continue
-        jobs.extend((p, b, s) for s in target_frameworks(p))
+        # One run per set of framework references: .NET 10's for most targets, a newer runtime's for a newer one.
+        by_refs = collections.defaultdict(list)
+        for t in target_frameworks(p):
+            by_refs[runtime_dir(t)].append(t)
+        jobs.extend((p, b, refs, tfms) for refs, tfms in by_refs.items())
 
     found_sites = collections.defaultdict(collections.Counter)
     found_errors = collections.defaultdict(collections.Counter)
     lines = {}
     scanned = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-        for project, symbols, sites, errors in pool.map(lambda j: scan(*j), jobs):
+        for project, results in pool.map(lambda j: scan(*j), jobs):
             scanned.add(f"src/{project.name}/")
-            print(f"{project.name} ({symbols}): {len(sites)} sites, {len(errors)} binding errors")
-            for key, lineno in sites:
-                found_sites[symbols][key] += 1
-                lines.setdefault(key, lineno)
-            for key, lineno in errors:
-                found_errors[symbols][key] += 1
-                lines.setdefault(key, lineno)
+            for tfm, same_as, sites, errors in results:
+                if same_as:
+                    # Same tokens as a target scanned in this run, so the same sites and errors.
+                    print(f"{project.name} ({tfm}): the same source as {same_as}")
+                    continue
+                print(f"{project.name} ({tfm}): {len(sites)} sites, {len(errors)} binding errors")
+                for key, lineno in sites:
+                    found_sites[(project.name, tfm)][key] += 1
+                    lines.setdefault(key, lineno)
+                for key, lineno in errors:
+                    found_errors[(project.name, tfm)][key] += 1
+                    lines.setdefault(key, lineno)
     if skipped:
         print(f"Not scanned (no net10.0 build holds them here): {', '.join(skipped)}")
 
