@@ -61,7 +61,7 @@ public sealed class CoalescingFileReader : IRandomAccessFile, IReadConcurrencyHi
         // Fetch each merged range individually (in parallel). Using ReadAsync
         // rather than ReadRangesAsync avoids recursion when this coalescer
         // is composed inside another IRandomAccessFile implementation.
-        var mergedBuffers = new IMemoryOwner<byte>[mergedGroups.Count];
+        var mergedBuffers = new IMemoryOwner<byte>?[mergedGroups.Count];
         if (mergedGroups.Count == 1)
         {
             mergedBuffers[0] = await _inner.ReadAsync(mergedGroups[0].MergedRange, cancellationToken)
@@ -94,13 +94,23 @@ public sealed class CoalescingFileReader : IRandomAccessFile, IReadConcurrencyHi
         }
 
         // Slice results back into individual buffers in original order
-        var results = new IMemoryOwner<byte>[ranges.Count];
+        var results = new IMemoryOwner<byte>?[ranges.Count];
         try
         {
             for (int groupIndex = 0; groupIndex < mergedGroups.Count; groupIndex++)
             {
                 MergedGroup group = mergedGroups[groupIndex];
-                ReadOnlyMemory<byte> mergedMemory = mergedBuffers[groupIndex].Memory;
+
+                // A group's only member is its merged range: hand over the merged buffer itself
+                // rather than copy it into a second buffer of the same size (#1219).
+                if (group.Members.Count == 1)
+                {
+                    results[group.Members[0].OriginalIndex] = mergedBuffers[groupIndex];
+                    mergedBuffers[groupIndex] = null;
+                    continue;
+                }
+
+                ReadOnlyMemory<byte> mergedMemory = mergedBuffers[groupIndex]!.Memory;
 
                 foreach ((FileRange range, int originalIndex) in group.Members)
                 {
@@ -113,7 +123,7 @@ public sealed class CoalescingFileReader : IRandomAccessFile, IReadConcurrencyHi
                 }
             }
 
-            return results;
+            return results!;
         }
         catch
         {
@@ -123,9 +133,10 @@ public sealed class CoalescingFileReader : IRandomAccessFile, IReadConcurrencyHi
         }
         finally
         {
-            // Dispose the merged buffers — individual slices have been copied out
-            foreach (IMemoryOwner<byte> buf in mergedBuffers)
-                buf.Dispose();
+            // Dispose the merged buffers whose slices were copied out; one handed over as a
+            // result was cleared, and is the caller's (or the catch's) to dispose.
+            foreach (IMemoryOwner<byte>? buf in mergedBuffers)
+                buf?.Dispose();
         }
     }
 
