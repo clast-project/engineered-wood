@@ -446,6 +446,41 @@ public class NestedViewSharingTests
         Assert.Equal((decode, 0), unaware.Mark(view1, sharesWithNext: false));
     }
 
+    /// <summary>
+    /// A later view is compared only with what stays charged while it is queued (#1218 review): the run's first batch,
+    /// and the earlier slices of its own view. Views A = {X}, B = {X, Y}, C = {X, Y}: B holds Y of its own, and the scan
+    /// releases B's charge when B is taken, with C still queued, so C is charged Y too. A view cut into slices is charged
+    /// until its last slice is taken, so its later slices are not charged what its first holds.
+    /// </summary>
+    [Fact]
+    public void ALaterView_IsChargedWhatAnEarlierViewHeldOfItsOwn_ButNotWhatItsOwnSlicesDo()
+    {
+        using var x = Decoded(100);
+        using var y = Decoded(100);
+        var schema = new Apache.Arrow.Schema(
+            [.. x.Schema.FieldsList, .. y.Schema.FieldsList.Select(f => new Field("y_" + f.Name, f.DataType, f.IsNullable))],
+            null);
+        // Not disposed: their columns are x's and y's.
+        var a = x;
+        var b = new RecordBatch(schema, [x.Column(0), x.Column(1), y.Column(0), y.Column(1)], 100);
+        var c = new RecordBatch(schema, [x.Column(0), x.Column(1), y.Column(0), y.Column(1)], 100);
+        long ownY = ArrowSizes.EstimatedBytes(y);
+
+        var marker = new SharedRunMarker(measure: true);
+        Assert.Equal(0, marker.Next(a, sharesWithNext: true));
+        Assert.Equal(ownY, marker.Next(b, sharesWithNext: true));
+        Assert.Equal(ownY, marker.Next(c, sharesWithNext: false));
+
+        // B cut into two slices: the second shares the view's charge, held until it is taken.
+        using var b1 = RowRuns.Slice(b, 0, 40);
+        using var b2 = RowRuns.Slice(b, 40, 60);
+        var sliced = new SharedRunMarker(measure: true);
+        Assert.Equal(0, sliced.Next(a, sharesWithNext: true));
+        Assert.Equal(ownY, sliced.Next(b1, sharesWithNext: true, sameViewAsNext: true));
+        Assert.Equal(0, sliced.Next(b2, sharesWithNext: true));
+        Assert.Equal(ownY, sliced.Next(c, sharesWithNext: false));
+    }
+
     /// <summary>The views dropped since the last one handed on, counted per decode (#1211 review).</summary>
     [Fact]
     public void DroppedViews_AreCountedPerDecode()

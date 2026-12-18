@@ -15588,11 +15588,15 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         if (seam is IDataFileViewReader views)
         {
             var tail = new SharedRunTail<PositionedRecordBatch>();
+            // The batch just taken from the host while the one held back goes out: ours until it is held or handed on,
+            // so disposed if the enumeration stops at that yield (#1218 review).
+            RecordBatch? taken = null;
             try
             {
                 await foreach (var b in views.ReadBatchesAsync(relativePath, physicalColumns, cancellationToken)
                                    .WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
+                    taken = b.Batch;
                     var positioned = new PositionedRecordBatch(b.Batch, next)
                     {
                         SharesBuffersWithNext = b.SharesBuffersWithNext,
@@ -15600,6 +15604,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     next += b.Batch.Length;
                     if (tail.TryTake(out var before))
                         yield return before;
+                    taken = null;
                     if (tail.Hold(positioned, positioned.SharesBuffersWithNext))
                         yield return positioned;
                 }
@@ -15609,6 +15614,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             }
             finally
             {
+                taken?.Dispose();
                 tail.DisposeHeld(static p => p.Batch.Dispose());
             }
 

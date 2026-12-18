@@ -18,6 +18,7 @@ namespace EngineeredWood.DeltaLake.Table.Tests;
 /// does for the built-in reader's (#1210). A plain <see cref="IDataFileReader"/> returning the same views is charged
 /// the decode once per view. A host that says batches share when they do not is still charged what each holds.
 /// </summary>
+[Collection(NativeMemoryCollection.Name)]
 public class CodecSeamSharedViewsTests : IDisposable
 {
     // Files of 3 row groups of 1,000 rows; the host decodes a row group whole and hands it on 100 rows at a time.
@@ -126,6 +127,60 @@ public class CodecSeamSharedViewsTests : IDisposable
 
         Assert.Equal(expected, rows);
         AssertReturned(table);
+    }
+
+    /// <summary>
+    /// However a read through a host's views ends, it returns its budget and releases every buffer the host handed it:
+    /// the batch it held back, and the one it had just taken from the host to learn that the held one's run goes on
+    /// (#1218 review).
+    /// </summary>
+    [Theory]
+    [InlineData("scan", "break")]
+    [InlineData("scan", "cancel")]
+    [InlineData("scan", "limit")]
+    [InlineData("selected", "break")]
+    [InlineData("selected", "limit")]
+    public async Task HoweverAReadOfAHostsViewsEnds_ItReleasesEveryView(string path, string ending)
+    {
+        var fs = await CreateAsync(files: 3);
+        await using var table = await DeltaTable.OpenAsync(fs, Options(new ViewHost(fs), window: 4));
+        long live = SettledLiveBytes();
+        long allocated = NativeMemoryTracker.TotalAllocated;
+        using var cts = new CancellationTokenSource();
+        var read = path == "scan"
+            ? table.ReadAsync(new DeltaReadOptions { Limit = ending == "limit" ? 250 : null }, cts.Token)
+            : table.ReadAsync(new DeltaReadOptions
+            {
+                Filter = X.GreaterThanOrEqual("id", Expressions.LiteralValue.Of(0L)),
+                FilterRows = true,
+                Limit = ending == "limit" ? 250 : null,
+            }, cts.Token);
+        int rows = 0;
+        bool cancelled = false;
+        try
+        {
+            await foreach (var b in read)
+            {
+                rows += b.Length;
+                b.Dispose();
+                if (ending == "break")
+                    break;
+                if (ending == "cancel")
+                    cts.Cancel();
+            }
+        }
+        catch (OperationCanceledException) when (ending == "cancel")
+        {
+            cancelled = true;
+        }
+
+        Assert.Equal(ending == "cancel", cancelled);
+        if (ending == "limit")
+            Assert.Equal(250, rows);
+        AssertReturned(table);
+        Assert.True(NativeMemoryTracker.TotalAllocated > allocated, "The read decoded nothing natively.");
+        // Not collected first: a native buffer nothing disposed is freed by its finalizer, which would hide it.
+        Assert.Equal(0, NativeMemoryTracker.LiveBytes - live);
     }
 
     /// <summary>A compaction reads its source files through the host's views, in parallel, and keeps every row.</summary>
@@ -324,6 +379,18 @@ public class CodecSeamSharedViewsTests : IDisposable
             return answer.Build();
         }, RowDeleteMode.DeletionVector);
         Assert.Equal(deleted.Count, gone);
+    }
+
+    /// <summary>The native bytes live once what was released has been finalized.</summary>
+    private static long SettledLiveBytes()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        return NativeMemoryTracker.LiveBytes;
     }
 
     private static async Task<long> SettledUsedAsync(EngineeredWood.Scans.ScanMemoryBudget budget)

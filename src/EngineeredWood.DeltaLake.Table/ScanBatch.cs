@@ -54,7 +54,7 @@ internal sealed class ScanBatchMarker(bool measure)
         RecordBatch batch, bool sharesWithNext, bool sameViewAsNext = false,
         IReadOnlyList<ReadOnlyMemory<byte>>? decode = null, int viewsDroppedBefore = 0)
     {
-        var (own, held) = _marker.Mark(batch, sharesWithNext, decode);
+        var (own, held) = _marker.Mark(batch, sharesWithNext, decode, sameViewAsNext);
         return new(batch, sharesWithNext, own)
         {
             SameViewAsNext = sharesWithNext && sameViewAsNext,
