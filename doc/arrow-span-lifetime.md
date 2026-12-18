@@ -164,3 +164,26 @@ leaving out indexed and measured spans. Each was resolved by following the array
   later under another name.
 
 Those sites still appear in the scan, because it does not follow ownership into callers.
+
+**Swept (#1212):** the sites added since #837. `EqualityDeleteSetTests` took an
+`AccessViolationException` on net472, in `LongDeleteSet.Add`: the test handed the set a column it held
+nowhere else. The scan reported 76 new sites in `src/`, and each was followed to its owner:
+- **`EqualityDeleteSet`'s `Add` and `ClearDeleted`** root their columns. They are entry points: a
+  host's columns reach `ClearDeleted` through `EqualityDeletes.Keeps`. The root is in the base class, so
+  each kind of set (long, bytes, key) is covered.
+- **`StatsBounds`' `TryInt32`, `TryInt64`, `FindString` and `FindDecimal128`** root their array. The Delta
+  stats collector holds the batch, but tests call these directly.
+- **`ColumnChunkWriter.WriteColumn`** roots its array until `Finish`, and `EmitValuePage` roots the page's
+  array. That array can be held nowhere else: `FlushTail` lets go of the open page before emitting it, and a
+  join of an open page's parts may be native.
+- **The rest are rooted upstream.** This covers the Iceberg sort, z-order and partition-statistics paths,
+  and the Parquet buffered writer, held rows, dictionary and statistics paths.
+
+`EqualityDeleteSetTests.ASetKeepsTheColumnsItReadsAlive` shows the hazard deterministically on net472. It
+does this in three ways, and each was needed:
+- **A poisoning allocator.** The buffers are managed and overwritten when released, so a read after release
+  returns wrong values. Freed native memory usually still holds the right ones.
+- **A thread that collects young generations in a loop.** It runs back to back, so a collection lands
+  during the read.
+- **Each column built in the call that hands it over, in a method of its own.** In a method with a
+  `try`/`finally`, the JIT may report a temporary live to the method's end, and that roots the column.

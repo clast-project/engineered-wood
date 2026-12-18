@@ -1,8 +1,11 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using Apache.Arrow;
 using Apache.Arrow.Arrays;
+using Apache.Arrow.Memory;
 using EngineeredWood.Iceberg.Data;
 using A = Apache.Arrow.Types;
 
@@ -328,6 +331,95 @@ public class EqualityDeleteSetTests
         Assert.InRange(strings.EstimatedBytes / (double)count, 11 + 8, 11 + 24);
         var keys = Build(IcebergType.Long, typed: false, Longs(Enumerable.Range(0, count).Select(i => (long?)i).ToArray()));
         Assert.True(keys.EstimatedBytes > 3 * longs.EstimatedBytes);
+    }
+
+    /// <summary>
+    /// #1212: a set reads its columns through spans over their buffers, which root nothing, and an Arrow buffer's memory
+    /// is released by a finalizer once its array is unreachable (an Arrow builder's is native memory, freed). So the set
+    /// must keep the columns alive until it has read them. Here nothing else can: each column is built in the call that
+    /// hands it to the set. Collections run all the while, and the allocator overwrites a buffer when it is released, so
+    /// a read after release returns wrong values. The root is in the base class, so one kind of set stands for all.
+    /// Without it this failed 20 runs in 20 on net472; it shows only where the JIT ends a variable's life at its last use, which
+    /// tier-0 code on .NET 10 and 11 does not.
+    /// </summary>
+    [Fact]
+    public void ASetKeepsTheColumnsItReadsAlive()
+    {
+        var allocator = new PoisoningAllocator();
+        using var stop = new CancellationTokenSource();
+        var collector = Task.Run(() =>
+        {
+            // The columns are new, so a young collection finds them; a full one would starve the reads.
+            while (!stop.IsCancellationRequested)
+            {
+                GC.Collect(1);
+                GC.WaitForPendingFinalizers();
+            }
+        });
+        try
+        {
+            for (int round = 0; round < 100; round++)
+            {
+                var longs = EqualityDeleteSet.Create([Field(IcebergType.Long)], typed: true);
+                AddSequence(longs, allocator);
+                Assert.Equal(LiveCount, longs.Count);
+                Assert.Equal(LiveCount, DeletedOfSequence(longs, allocator));
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            collector.Wait();
+        }
+    }
+
+    private const int LiveCount = 1 << 18;
+
+    // Each column below is built in the call that hands it to the set, in a method of its own: in the test method, which
+    // has a try/finally, the JIT may report a temporary live to the method's end, and so root the column itself.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AddSequence(EqualityDeleteSet set, MemoryAllocator allocator) =>
+        set.Add([Sequence(LiveCount, allocator)], LiveCount);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int DeletedOfSequence(EqualityDeleteSet set, MemoryAllocator allocator)
+    {
+        var keep = AllKept(LiveCount);
+        set.ClearDeleted([Sequence(LiveCount, allocator)], LiveCount, keep);
+        return LiveCount - BitUtility.CountBits(keep);
+    }
+
+    private static byte[] AllKept(int count)
+    {
+        var keep = new byte[(count + 7) / 8];
+        keep.AsSpan().Fill(0xFF);
+        return keep;
+    }
+
+    // 0, 1, ..., count - 1.
+    private static Int64Array Sequence(int count, MemoryAllocator allocator)
+    {
+        var builder = new Int64Array.Builder().Reserve(count);
+        for (long i = 0; i < count; i++)
+            builder.Append(i);
+        return builder.Build(allocator);
+    }
+
+    /// <summary>Managed buffers, overwritten when released, so a read after release returns wrong values.</summary>
+    private sealed class PoisoningAllocator : MemoryAllocator
+    {
+        protected override IMemoryOwner<byte> AllocateInternal(int length, out int bytesAllocated)
+        {
+            bytesAllocated = length;
+            return new Owner(new byte[length]);
+        }
+
+        private sealed class Owner(byte[] bytes) : IMemoryOwner<byte>
+        {
+            public Memory<byte> Memory => bytes;
+
+            public void Dispose() => bytes.AsSpan().Fill(0xEE);
+        }
     }
 
     private static NestedField Field(IcebergType type) => new(1, "f", type, false);

@@ -32,7 +32,11 @@ internal static class StatsBounds
         var values = array.Values;
         min = max = 0;
         if (array.NullCount == 0)
-            return IntegerBounds.TryInt32(values, default, unsigned: false, out min, out max);
+        {
+            bool found = IntegerBounds.TryInt32(values, default, unsigned: false, out min, out max);
+            GC.KeepAlive(array); // the spans root nothing: see doc/arrow-span-lifetime.md
+            return found;
+        }
 
         bool any = false;
         int[] levels = ArrayPool<int>.Shared.Rent(Chunk);
@@ -53,6 +57,7 @@ internal static class StatsBounds
             ArrayPool<int>.Shared.Return(levels);
         }
 
+        GC.KeepAlive(array);
         return any;
     }
 
@@ -62,7 +67,11 @@ internal static class StatsBounds
         var values = array.Values;
         min = max = 0;
         if (array.NullCount == 0)
-            return IntegerBounds.TryInt64(values, default, unsigned: false, out min, out max);
+        {
+            bool found = IntegerBounds.TryInt64(values, default, unsigned: false, out min, out max);
+            GC.KeepAlive(array); // the spans root nothing: see doc/arrow-span-lifetime.md
+            return found;
+        }
 
         bool any = false;
         int[] levels = ArrayPool<int>.Shared.Rent(Chunk);
@@ -83,6 +92,7 @@ internal static class StatsBounds
             ArrayPool<int>.Shared.Return(levels);
         }
 
+        GC.KeepAlive(array);
         return any;
     }
 
@@ -210,7 +220,11 @@ internal static class StatsBounds
         ReadOnlySpan<int> offsets = array.ValueOffsets;
         ReadOnlySpan<byte> data = array.ValueBuffer.Span;
         if (array.NullCount == 0)
-            return ByteArrayBounds.Find(offsets, data, null, 0, array.Length);
+        {
+            var found = ByteArrayBounds.Find(offsets, data, null, 0, array.Length);
+            GC.KeepAlive(array); // the spans root nothing: see doc/arrow-span-lifetime.md
+            return found;
+        }
 
         int minIdx = -1, maxIdx = -1;
         int[] levels = ArrayPool<int>.Shared.Rent(Chunk);
@@ -240,6 +254,7 @@ internal static class StatsBounds
             ArrayPool<int>.Shared.Return(levels);
         }
 
+        GC.KeepAlive(array);
         return (minIdx, maxIdx);
     }
 
@@ -288,6 +303,7 @@ internal static class StatsBounds
             }
         }
 
+        GC.KeepAlive(array); // the span roots nothing: see doc/arrow-span-lifetime.md
         return (minIdx, maxIdx);
     }
 
