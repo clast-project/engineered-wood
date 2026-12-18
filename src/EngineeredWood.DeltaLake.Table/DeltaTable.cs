@@ -6697,6 +6697,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             latestVersion: snapshot.Version,
             memoryBudget: _options.MemoryBudget,
             resolver: _options.StorageResolver,
+            onBudget: budget => LastScanBudget = budget,
             cancellationToken: cancellationToken);
 
         // Keep set for the projection, if one was asked for. The feed's own three columns are never dropped
@@ -7208,6 +7209,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                            // with what each slice adds (#1208).
                            sharesWithNext: ScanBatch.Shares,
                            sharedSizeOf: ScanBatch.OwnBytesOf,
+                           sameViewAsNext: ScanBatch.SameView,
+                           viewsDroppedBefore: ScanBatch.DroppedBefore,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return batch.Batch;
@@ -7513,7 +7516,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                                .ConfigureAwait(false))
             {
-                yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
+                yield return marker.Next(
+                WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext, fb.DecodeBuffers,
+                fb.ViewsDroppedBefore);
             }
 
             yield break;
@@ -7525,13 +7530,15 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                            .ConfigureAwait(false))
         {
-            yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext);
+            yield return marker.Next(
+                WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext, fb.DecodeBuffers,
+                fb.ViewsDroppedBefore);
         }
     }
 
     /// <summary>One unit's raw batches, each with the file position of its first row: its planned row group, or
     /// through the codec seam the whole file. <paramref name="growth"/> null reads without reserving.</summary>
-    private static IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> UnitSource(
+    private static IAsyncEnumerable<PositionedRecordBatch> UnitSource(
         ScanUnit unit,
         ScanReservation reservation,
         ParquetFileReader.DecodedGrowth? growth,
@@ -7545,15 +7552,15 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         return Positioned(read.Reader!.ReadPlannedAsync(plan, read.FileColumns, reservation, growth, cancellationToken), cancellationToken);
     }
 
-    private static async IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> Positioned(
+    private static async IAsyncEnumerable<PositionedRecordBatch> Positioned(
         IAsyncEnumerable<PositionedRecordBatch> source,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await foreach (var positioned in source.WithCancellation(cancellationToken).ConfigureAwait(false))
-            yield return (positioned.Batch, positioned.FirstRow);
+            yield return positioned;
     }
 
-    /// <summary>The memory budget of the most recent parallel scan, for tests to read its
+    /// <summary>The memory budget of the most recent parallel scan (a change feed's too), for tests to read its
     /// <see cref="ScanMemoryBudget.Peak"/>.</summary>
     internal ScanMemoryBudget? LastScanBudget { get; private set; }
 
@@ -7643,6 +7650,16 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     private readonly record struct FileBatch(
         RecordBatch Batch, Int64Array? Positions, Int64Array? RowIds, Int64Array? Versions, bool SharesWithNext = false)
     {
+        /// <summary>Whether the next batch is cut from the same view of a decode as this one (#1211 review).</summary>
+        public bool SameViewAsNext { get; init; }
+
+        /// <summary>The buffers of the view of a decode this batch came from, as read, when the next view goes on
+        /// reading the decode; on the first batch of a view only (#1211 review).</summary>
+        public ReadOnlyMemory<byte>[]? DecodeBuffers { get; init; }
+
+        /// <summary>How many views of the batch's decode were dropped whole since the batch before it (#1211 review).</summary>
+        public int ViewsDroppedBefore { get; init; }
+
         /// <summary>Disposes the batch and its metadata arrays.</summary>
         public void Dispose()
         {
@@ -14316,7 +14333,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .ConfigureAwait(false);
         try
         {
-            IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> source;
+            IAsyncEnumerable<PositionedRecordBatch> source;
             if (read.Reader is null)
             {
                 source = SeamSource(read, reservation, cancellationToken);
@@ -14352,7 +14369,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     }
 
     /// <summary>A whole file's raw batches through the codec seam, with their positions, reserving before each.</summary>
-    private static IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> SeamSource(
+    private static IAsyncEnumerable<PositionedRecordBatch> SeamSource(
         DataFileRead read, ScanReservation reservation, CancellationToken cancellationToken) =>
         Reserving(InFileOrder(read.Seam!.ReadAsync(
             read.SeamPath!, read.SeamColumns, cancellationToken),
@@ -14781,7 +14798,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 result, snapshot, addFile.PartitionValues, read.Columns, read.PartitionColumns, read.HasPartitions,
                 read.LogicalToPhysical, addFile.Path, byteArrays);
             raw.ReleaseAllBut(shaped, positions);
-            yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext);
+            yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext)
+            {
+                SameViewAsNext = selected.SameViewAsNext,
+                DecodeBuffers = selected.DecodeBuffers,
+                ViewsDroppedBefore = selected.ViewsDroppedBefore,
+            };
         }
     }
 
@@ -14795,7 +14817,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// DML read, which keeps the representations it always had (review round 2: partition routing and other DML
     /// steps don't take a view for a partition or backfilled column).</param>
     private IAsyncEnumerable<FileBatch> ProcessDataFileBatchesAsync(
-        IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> source,
+        IAsyncEnumerable<PositionedRecordBatch> source,
         DataFileRead read,
         bool wantPositions,
         bool wantTracking,
@@ -14964,7 +14986,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>
     /// Adds to <paramref name="cut"/> one slice of <paramref name="fb"/> and its metadata arrays per run of the rows
     /// <paramref name="kept"/> lists (ascending, at least one), each but the last saying it shares its memory with the
-    /// next. <paramref name="fb"/> is left for the caller to release. On a failure, nothing is left in
+    /// next, and the last saying so when <paramref name="fb"/> does: a view of a decode the next batch shares (#1210).
+    /// <paramref name="fb"/> is left for the caller to release. On a failure, nothing is left in
     /// <paramref name="cut"/>.
     /// </summary>
     private static void CutIntoRuns(FileBatch fb, ReadOnlySpan<int> kept, List<FileBatch> cut)
@@ -14976,7 +14999,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             RowRuns.ToRuns(kept, starts, lengths);
             for (int r = 0; r < runs; r++)
-                cut.Add(SliceOf(fb, starts[r], lengths[r], sharesWithNext: r < runs - 1));
+                cut.Add(SliceOf(fb, starts[r], lengths[r], sharesWithNext: r < runs - 1 || fb.SharesWithNext)
+                    with { SameViewAsNext = r < runs - 1 });
         }
         catch
         {
@@ -15025,7 +15049,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// file order, which is part of the <see cref="IDataFileReader"/> contract.
     /// </summary>
     private async IAsyncEnumerable<FileBatch> ProcessFileBatchesAsync(
-        IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> source,
+        IAsyncEnumerable<PositionedRecordBatch> source,
         AddFile addFile,
         Snapshot.Snapshot snapshot,
         IReadOnlyList<string>? columns,
@@ -15048,32 +15072,57 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .TryGetMaterializedColumnNames(snapshot.Metadata.Configuration);
         bool hasMaterialized = matRowIdName is not null || matRowVerName is not null;
 
-        // The slices of a batch not yet handed on: disposed if the enumeration ends part-way through them.
+        // The batches a raw batch becomes, not yet handed on: disposed if the enumeration ends part-way through them.
         var cut = new List<FileBatch>();
+        // The last batch handed on while it says the next shares its memory, until that is so: a raw batch the
+        // deletion vector deletes whole that was the last view of its decode ends the run of the views before it (#1210).
+        var tail = new SharedRunTail<FileBatch>();
+        var dropped = new DroppedViews();
         int next = 0;
         try
         {
-            await foreach (var (batch, firstRow) in source.WithCancellation(cancellationToken).ConfigureAwait(false))
+            await foreach (var positioned in source.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 cut.Clear();
                 next = 0;
+                dropped.Next(positioned.SharesBuffersWithNext);
+                // The decode the next view goes on reading, before a step lets this view's buffers go (#1211 review).
+                var decode = positioned.SharesBuffersWithNext ? ArrowSizes.BuffersOf(positioned.Batch) : null;
                 if (ProcessFileBatch(
-                        batch, firstRow, addFile, snapshot, columns, mappingMode, physicalToLogical, logicalToPhysical,
+                        positioned.Batch, positioned.FirstRow, positioned.SharesBuffersWithNext, addFile, snapshot, columns,
+                        mappingMode, physicalToLogical, logicalToPhysical,
                         deletedRows, partitionColumns, hasPartitions, wantPositions, wantTracking, byteArrays, slices,
                         matRowIdName, matRowVerName, hasMaterialized, cut) is { } whole)
                 {
-                    yield return whole;
-                    continue;
+                    cut.Add(whole);
                 }
 
+                if (cut.Count == 0)
+                    dropped.Dropped();
+                else
+                    cut[0] = cut[0] with { DecodeBuffers = decode, ViewsDroppedBefore = dropped.HandedOn() };
+
                 while (next < cut.Count)
-                    yield return cut[next++];
+                {
+                    if (tail.TryTake(out var before))
+                        yield return before;
+                    var fb = cut[next++];
+                    if (tail.Hold(fb, fb.SharesWithNext))
+                        yield return fb;
+                }
+
+                if (!positioned.SharesBuffersWithNext && tail.TryTake(out var last))
+                    yield return last with { SharesWithNext = false, SameViewAsNext = false };
             }
+
+            if (tail.TryTake(out var end))
+                yield return end with { SharesWithNext = false, SameViewAsNext = false };
         }
         finally
         {
             for (; next < cut.Count; next++)
                 cut[next].Dispose();
+            tail.DisposeHeld(static fb => fb.Dispose());
         }
     }
 
@@ -15086,6 +15135,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     private static FileBatch? ProcessFileBatch(
         RecordBatch batch,
         long firstRow,
+        bool sharesWithNext,
         AddFile addFile,
         Snapshot.Snapshot snapshot,
         IReadOnlyList<string>? columns,
@@ -15157,7 +15207,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     ShapeAndCut(
                         result, raw, kept.Indices, firstRow, addFile, snapshot, columns, partitionColumns,
                         hasPartitions, logicalToPhysical, wantPositions, wantTracking, byteArrays, rawMatIds, rawMatVers,
-                        cut);
+                        cut, sharesWithNext);
                     return null;
                 }
 
@@ -15212,7 +15262,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             addFile.Path, byteArrays);
         raw.ReleaseAllBut(cleanResult);
 
-        return new FileBatch(cleanResult, positions, rowIds, versions);
+        // A view of a decode the next batch shares (#1210) says so, copied or not: the next is charged what it adds.
+        return new FileBatch(cleanResult, positions, rowIds, versions, sharesWithNext);
     }
 
     /// <summary>
@@ -15240,7 +15291,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         ByteArrayOutputKind? byteArrays,
         Int64Array? rawMatIds,
         Int64Array? rawMatVers,
-        List<FileBatch> cut)
+        List<FileBatch> cut,
+        bool sharesWithNext)
     {
         int rows = result.Length;
         Int64Array? positions = null, rowIds = null, versions = null;
@@ -15256,7 +15308,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 result, snapshot, addFile.PartitionValues, columns, partitionColumns, hasPartitions, logicalToPhysical,
                 addFile.Path, byteArrays);
             raw.ReleaseAllBut(shaped);
-            CutIntoRuns(new FileBatch(shaped, positions, rowIds, versions), kept, cut);
+            CutIntoRuns(new FileBatch(shaped, positions, rowIds, versions, sharesWithNext), kept, cut);
         }
         catch
         {
@@ -15403,8 +15455,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// Reserves scan memory before pulling each raw batch from <paramref name="source"/>, i.e. before it is
     /// decoded. A read outside a parallel scan passes <see cref="ScanReservation.None"/>, which reserves nothing.
     /// </summary>
-    internal static async IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> Reserving(
-        IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> source,
+    internal static async IAsyncEnumerable<PositionedRecordBatch> Reserving(
+        IAsyncEnumerable<PositionedRecordBatch> source,
         ScanReservation reservation,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -15442,7 +15494,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// (<see cref="ParquetFileReader.ReadFileReservingAsync(ColumnSelection, RowSkipPredicate?, EngineeredWood.Scans.ScanReservation, int, CancellationToken)"/>,
     /// #846); a read outside one (<see cref="ScanReservation.None"/>) reads one row group at a time, as before.
     /// </summary>
-    internal static IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> ReadFileReserving(
+    internal static IAsyncEnumerable<PositionedRecordBatch> ReadFileReserving(
         ParquetFileReader reader, RowSkipPredicate? skipRows, ScanReservation reservation,
         CancellationToken cancellationToken) =>
         Positioned(
@@ -15474,14 +15526,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             fileColumns, skipped, cancellationToken, addedBytesPerRow, addedBytesPerDecodedRow);
     }
 
-    private static async IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> InFileOrder(
+    private static async IAsyncEnumerable<PositionedRecordBatch> InFileOrder(
         IAsyncEnumerable<RecordBatch> source,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         long next = 0;
         await foreach (var batch in source.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            yield return (batch, next);
+            yield return new PositionedRecordBatch(batch, next);
             next += batch.Length;
         }
     }
@@ -15521,7 +15573,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <para>Row groups <paramref name="deletedRows"/> deletes in full are skipped unread: every row in them would
     /// be dropped after decoding anyway. With no vector, or an empty one, nothing is asked per row group.</para>
     /// </summary>
-    private static async IAsyncEnumerable<(RecordBatch Batch, long FirstRow)> ReadPositionedAsync(
+    private static async IAsyncEnumerable<PositionedRecordBatch> ReadPositionedAsync(
         ParquetFileReader reader,
         Expressions.Predicate? filter,
         IReadOnlyList<string>? columns,
@@ -15532,7 +15584,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         await foreach (var positioned in reader.ReadWithPositionsAsync(filter, columns, skip, cancellationToken)
             .ConfigureAwait(false))
         {
-            yield return (positioned.Batch, positioned.FirstRow);
+            yield return positioned;
         }
     }
 

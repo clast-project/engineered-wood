@@ -5,6 +5,10 @@ using System.Diagnostics;
 using BenchmarkDotNet.Running;
 using EngineeredWood.Iceberg.Benchmarks;
 
+// nv1210-profile [repeats]: #1210's nested-view cases, timed (NestedViewIcebergCase.Profile).
+if (args.Length > 0 && args[0] == "nv1210-profile")
+    return NestedViewIcebergCase.Profile(args.Skip(1).ToArray());
+
 // profile-shared <push down: true|false> <delete keys> <seconds>: SharedDeleteFileBenchmarks' read in a loop, local, for a
 // profiler to attach to; prints the mean of the last half of the runs.
 if (args.Length > 0 && args[0] == "profile-shared")

@@ -70,14 +70,18 @@ public sealed partial class ParquetFileReader
                 var head = held.Peek();
                 e = ReadPlannedAsync(head.Plan, columnNames, cancellationToken, answers: null, io: head.Io)
                     .GetAsyncEnumerator(cancellationToken);
+                bool shared = false; // as in ReadPlannedAsync
+                long viewRows = FirstBatchRowBound(metadata.RowGroups[head.Plan.Index], head.Plan.Ranges);
                 while (true)
                 {
                     await TopUpAsync().ConfigureAwait(false);
-                    await reservation.ReserveNextAsync(cancellationToken).ConfigureAwait(false);
+                    await reservation.ReserveNextAsync(
+                        shared, viewRows, metadata.RowGroups[head.Plan.Index].NumRows, cancellationToken).ConfigureAwait(false);
                     if (!await e.MoveNextAsync().ConfigureAwait(false))
                         break;
                     // The raw batch is what the next decode will produce (see ReadPlannedAsync).
                     reservation.Observe(EngineeredWood.Arrow.ArrowSizes.EstimatedBytes(e.Current.Batch));
+                    shared = e.Current.SharesBuffersWithNext;
                     yield return e.Current;
                 }
                 await e.DisposeAsync().ConfigureAwait(false);

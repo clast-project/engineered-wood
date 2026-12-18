@@ -55,7 +55,15 @@ internal static class OrderedScan
     /// the charge is released when the consumer takes the last of them. <paramref name="sizeOf"/> is not asked about the
     /// items after the first: <paramref name="sharedSizeOf"/>, when given, says what each of them holds of its own, beyond
     /// the memory it shares with the items before it (a slice's own metadata columns, or a copy's whole size, #1208), and
-    /// that is added to the run's charge; without it they add nothing.
+    /// that is charged to the item itself, released when the consumer takes it as any item's charge is (#1210: a nested
+    /// row group's view may add most of a batch of its own, its reshaped columns); without it they add nothing.
+    /// <paramref name="sameViewAsNext"/>, when given, says an item that shares its memory with the next is cut from the
+    /// same view as it (a deletion vector's runs of one view of a decode, #1211 review): what the view holds of its own
+    /// is measured with its first slice, which its other slices hold too, so it is released with the view's last
+    /// slice; and the view's reservation is settled once, by its first slice.
+    /// <paramref name="viewsDroppedBefore"/>, when given, says how many views of the item's decode were dropped whole
+    /// since the item before it was handed on (<see cref="DroppedViews"/>, #1211 review): their reservations, which no
+    /// item settles, are released before the item is settled.
     /// </summary>
     public static async IAsyncEnumerable<TItem> RunAsync<TUnit, TItem>(
         IAsyncEnumerable<TUnit> units,
@@ -67,6 +75,8 @@ internal static class OrderedScan
         Action<TUnit>? releaseUnit = null,
         Func<TItem, bool>? sharesWithNext = null,
         Func<TItem, long>? sharedSizeOf = null,
+        Func<TItem, bool>? sameViewAsNext = null,
+        Func<TItem, int>? viewsDroppedBefore = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (maxConcurrent < 1)
@@ -74,7 +84,7 @@ internal static class OrderedScan
 
         var run = new Run<TUnit, TItem>(
             units, readUnit, sizeOf, dispose, releaseUnit, maxConcurrent, budget, cancellationToken, sharesWithNext,
-            sharedSizeOf);
+            sharedSizeOf, sameViewAsNext, viewsDroppedBefore);
         run.Start();
         try
         {
@@ -126,6 +136,8 @@ internal static class OrderedScan
         private readonly Func<TItem, long> _sizeOf;
         private readonly Func<TItem, bool>? _sharesWithNext;
         private readonly Func<TItem, long>? _sharedSizeOf;
+        private readonly Func<TItem, bool>? _sameViewAsNext;
+        private readonly Func<TItem, int>? _viewsDroppedBefore;
         private readonly Action<TItem> _dispose;
         private readonly Action<TUnit>? _releaseUnit;
         private readonly ScanMemoryBudget _budget;
@@ -159,13 +171,17 @@ internal static class OrderedScan
             ScanMemoryBudget budget,
             CancellationToken cancellationToken,
             Func<TItem, bool>? sharesWithNext = null,
-            Func<TItem, long>? sharedSizeOf = null)
+            Func<TItem, long>? sharedSizeOf = null,
+            Func<TItem, bool>? sameViewAsNext = null,
+            Func<TItem, int>? viewsDroppedBefore = null)
         {
             _units = units;
             _readUnit = readUnit;
             _sizeOf = sizeOf;
             _sharesWithNext = sharesWithNext;
             _sharedSizeOf = sharedSizeOf;
+            _sameViewAsNext = sameViewAsNext;
+            _viewsDroppedBefore = viewsDroppedBefore;
             _dispose = dispose;
             _releaseUnit = releaseUnit;
             _budget = budget;
@@ -315,25 +331,36 @@ internal static class OrderedScan
         private async Task ProduceAsync(int ordinal, TUnit unit, ChannelWriter<(TItem Item, long Charge)> writer)
         {
             var token = _cts.Token;
-            var reservation = new ScanReservation(_budget, ordinal);
+            // A scan that charges a run of items sharing memory once lets its read reserve a view of a decode already
+            // made as what the view adds; one that charges each item on its own reserves each in full (#1210).
+            var reservation = new ScanReservation(_budget, ordinal) { ChargesSharedRunsOnce = _sharesWithNext is not null };
             Exception? error = null;
 
-            // What the items sharing memory with the next have been charged so far (sharesWithNext): settled when
-            // the first of them was measured, plus what each after it holds of its own (sharedSizeOf), and queued with
-            // the last, so that it is released when the consumer takes that one. If the read ends before the last, released at the shutdown (_unfinishedShares): the
-            // ones queued are still live.
-            long carried = 0;
+            // What the first of a run of items sharing memory with the next (sharesWithNext) was charged, the memory they
+            // share: settled when it was measured, and queued with the run's last item, so that it is released when the
+            // consumer takes that one. What each item after the first holds of its own (sharedSizeOf) is queued with
+            // the last slice of its view (sameViewAsNext; without it, each item is a view of its own): once the
+            // consumer takes that, nothing queued holds it (#1210, #1211 review). If the read ends before the run's
+            // last item, what is carried is released at the shutdown (_unfinishedShares): the items queued are still
+            // live.
+            long carriedRun = 0;
+            long carriedView = 0;
             bool shared = false; // the previous item shares its memory with this one
+            bool sameView = false; // the previous item is cut from the same view as this one
             try
             {
                 await foreach (var item in _readUnit(unit, reservation, token).WithCancellation(token).ConfigureAwait(false))
                 {
                     long measured;
                     bool sharesNext;
+                    bool viewNext;
+                    int dropped;
                     try
                     {
                         measured = !shared ? _sizeOf(item) : _sharedSizeOf is null ? 0 : _sharedSizeOf(item);
                         sharesNext = _sharesWithNext?.Invoke(item) == true;
+                        viewNext = sharesNext && _sameViewAsNext?.Invoke(item) == true;
+                        dropped = _viewsDroppedBefore?.Invoke(item) ?? 0;
                     }
                     catch
                     {
@@ -341,11 +368,17 @@ internal static class OrderedScan
                         throw;
                     }
 
-                    reservation.Settle(measured);
-                    long earlier = carried; // what the items before this one that share its memory were charged
-                    long charge = sharesNext ? 0 : carried + measured;
-                    carried = sharesNext ? carried + measured : 0;
-                    shared = sharesNext;
+                    if (dropped > 0)
+                        reservation.ReleaseDropped(dropped); // views dropped before this one: nothing settles them
+                    if (!shared)
+                        reservation.Settle(measured);
+                    else if (!sameView)
+                        reservation.SettleShared(measured); // what the read reserved for this view, alone
+                    else
+                        reservation.SettleSlice(measured); // the view's reservation was settled by its first slice
+                    long runPart = shared ? 0 : measured; // the run's first item: the memory the run shares
+                    long viewPart = shared ? measured : 0; // what a later item holds of its own, which its view's slices share
+                    long charge = (sharesNext ? 0 : carriedRun + runPart) + (viewNext ? 0 : carriedView + viewPart);
                     _budget.Enqueue(ordinal);
                     try
                     {
@@ -353,16 +386,18 @@ internal static class OrderedScan
                     }
                     catch
                     {
-                        // The item never reached the channel, so the drain will not see it: it is still ours. The
-                        // items before it that share its memory may still be queued, so what they carried stays,
-                        // released at the shutdown (_unfinishedShares); one that shares with the next is still
-                        // carried, and the finally keeps that.
-                        long theirs = sharesNext ? 0 : earlier;
-                        _budget.Dequeue(ordinal, charge - theirs);
-                        Interlocked.Add(ref _unfinishedShares, theirs);
+                        // The item never reached the channel, so the drain will not see it: it is still ours, and what
+                        // it was charged goes with it. The items before it that share its memory may still be queued,
+                        // so what they carry stays, released at the shutdown (the finally).
+                        _budget.Dequeue(ordinal, measured);
                         _dispose(item);
                         throw;
                     }
+
+                    carriedRun = sharesNext ? carriedRun + runPart : 0;
+                    carriedView = viewNext ? carriedView + viewPart : 0;
+                    shared = sharesNext;
+                    sameView = viewNext;
                 }
             }
             catch (Exception ex)
@@ -371,8 +406,8 @@ internal static class OrderedScan
             }
             finally
             {
-                if (carried != 0)
-                    Interlocked.Add(ref _unfinishedShares, carried);
+                if (carriedRun + carriedView != 0)
+                    Interlocked.Add(ref _unfinishedShares, carriedRun + carriedView);
                 reservation.ReleasePending();
                 reservation.ReleaseHeld();
                 ReleaseUnit(unit);

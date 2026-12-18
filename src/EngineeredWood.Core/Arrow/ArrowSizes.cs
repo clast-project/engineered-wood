@@ -34,6 +34,46 @@ internal static class ArrowSizes
         return bytes;
     }
 
+    /// <summary>The bytes of <paramref name="buffers"/> not yet in <paramref name="seen"/>, which they are added to.</summary>
+    internal static long BytesBeyond(IReadOnlyList<ReadOnlyMemory<byte>> buffers, HashSet<ReadOnlyMemory<byte>> seen)
+    {
+        long bytes = 0;
+        foreach (var buffer in buffers)
+        {
+            if (!buffer.IsEmpty && seen.Add(buffer))
+                bytes += buffer.Length;
+        }
+        return bytes;
+    }
+
+    /// <summary>
+    /// The memory of every buffer <paramref name="batch"/> holds, at every depth: recorded before a step works on the
+    /// batch, for what it held as read once that step has released part of it (a gather, a widened column).
+    /// </summary>
+    internal static ReadOnlyMemory<byte>[] BuffersOf(RecordBatch batch)
+    {
+        var buffers = new List<ReadOnlyMemory<byte>>();
+        for (int c = 0; c < batch.ColumnCount; c++)
+            Collect(batch.Column(c).Data, buffers);
+        return [.. buffers];
+
+        static void Collect(ArrayData data, List<ReadOnlyMemory<byte>> into)
+        {
+            foreach (var buffer in data.Buffers ?? [])
+            {
+                if (!buffer.IsEmpty)
+                    into.Add(buffer.Memory);
+            }
+            if (data.Children is { } children)
+            {
+                foreach (var child in children)
+                    Collect(child, into);
+            }
+            if (data.Dictionary is { } dictionary)
+                Collect(dictionary, into);
+        }
+    }
+
     private static long BytesBeyond(ArrayData data, HashSet<ReadOnlyMemory<byte>> seen)
     {
         long bytes = 0;

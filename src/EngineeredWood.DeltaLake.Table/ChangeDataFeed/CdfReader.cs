@@ -102,6 +102,7 @@ internal static class CdfReader
         long latestVersion = -1,
         EngineeredWood.Memory.MemoryBudget? memoryBudget = null,
         StorageResolver? resolver = null,
+        Action<ScanMemoryBudget>? onBudget = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var toRead = CommitsToRead(commits, inCommitTimestampRangeStart, startVersion, endVersion, latestVersion);
@@ -129,19 +130,30 @@ internal static class CdfReader
             log, toRead, new CommitTimestampWalk(inCommitTimestampRangeStart), Math.Max(1, maxConcurrentReads),
             dvReader, cancellationToken);
 
-        IAsyncEnumerable<ScanBatch> batches = maxConcurrentReads <= 1
-            ? SeriallyAsync(files, units, readOptions, ctx, dvReader, cancellationToken)
-            : OrderedScan.RunAsync(
+        IAsyncEnumerable<ScanBatch> batches;
+        if (maxConcurrentReads <= 1)
+        {
+            batches = SeriallyAsync(files, units, readOptions, ctx, dvReader, cancellationToken);
+        }
+        else
+        {
+            var budget = new ScanMemoryBudget(maxBufferedReadBytes, memoryBudget);
+            onBudget?.Invoke(budget);
+            batches = OrderedScan.RunAsync(
                 units,
                 (unit, reservation, ct) => ReadUnitAsync(files, unit, readOptions, ctx, dvReader, reservation, ct),
                 ScanBatch.SizeOf,
                 ScanBatch.Dispose,
                 maxConcurrentReads,
-                new ScanMemoryBudget(maxBufferedReadBytes, memoryBudget),
-                // A batch a vector leaves a few runs of comes as slices of it, charged once with what each adds (#1208).
+                budget,
+                // A batch a vector leaves a few runs of comes as slices of it (#1208), and a nested row group's views
+                // share its decode (#1210): charged once, with what each adds.
                 sharesWithNext: ScanBatch.Shares,
                 sharedSizeOf: ScanBatch.OwnBytesOf,
+                sameViewAsNext: ScanBatch.SameView,
+                viewsDroppedBefore: ScanBatch.DroppedBefore,
                 cancellationToken: cancellationToken);
+        }
 
         await foreach (var batch in batches.WithCancellation(cancellationToken).ConfigureAwait(false))
             yield return batch.Batch;
@@ -403,15 +415,8 @@ internal static class CdfReader
         ScanReservation reservation,
         CancellationToken cancellationToken) =>
         unit.IsChangeFile
-            ? Unshared(ReadCdcFileAsync(files, unit, readOptions, ctx, reservation, cancellationToken))
+            ? ReadCdcFileAsync(files, unit, readOptions, ctx, reservation, cancellationToken)
             : ReadDataFileAsChangesAsync(files, unit, readOptions, ctx, dvReader, reservation, cancellationToken);
-
-    /// <summary>Batches that share no memory with one another, as a scan's items.</summary>
-    private static async IAsyncEnumerable<ScanBatch> Unshared(IAsyncEnumerable<RecordBatch> batches)
-    {
-        await foreach (var batch in batches.ConfigureAwait(false))
-            yield return new ScanBatch(batch, SharesWithNext: false, OwnBytes: 0);
-    }
 
     /// <summary>
     /// Opens <paramref name="diskPath"/> and reads its footer, which is where a missing file shows up. The size
@@ -511,7 +516,7 @@ internal static class CdfReader
         return (bits + 7) / 8;
     }
 
-    private static async IAsyncEnumerable<RecordBatch> ReadCdcFileAsync(
+    private static async IAsyncEnumerable<ScanBatch> ReadCdcFileAsync(
         DeltaFileLocator files,
         CdfUnit unit,
         ParquetReadOptions? readOptions,
@@ -537,14 +542,22 @@ internal static class CdfReader
         {
             var added = await AddedBytesPerRowAsync(reader, unit.PartitionValues, null, ctx, cancellationToken)
                 .ConfigureAwait(false);
+            // A later view of a nested decode reserves what it adds (#1211 review).
+            reservation.AddedBytesPerRow = added.PerRow;
+            reservation.AddedBytesPerDecodedRow = added.PerDecodedRow;
             reservation.SetInitialEstimate(await DeltaTable.LargestFirstBatchBytesAsync(
                 reader, null, null, cancellationToken, added.PerRow, added.PerDecodedRow).ConfigureAwait(false));
         }
 
-        await foreach (var (batch, _) in DeltaTable.ReadFileReserving(reader, null, reservation, cancellationToken)
+        // A nested row group's views share its decode, charged once with what each adds (#1210).
+        var marker = new ScanBatchMarker(measure: reservation != ScanReservation.None);
+        await foreach (var positioned in DeltaTable.ReadFileReserving(reader, null, reservation, cancellationToken)
             .ConfigureAwait(false))
         {
+            var batch = positioned.Batch;
             var raw = RawBatchBuffers.Of(batch); // what the output drops is released once it is built (#855)
+            // The decode the next view goes on reading, before reshaping lets this view's buffers go (#1211 review).
+            var decode = positioned.SharesBuffersWithNext ? ArrowSizes.BuffersOf(batch) : null;
 
             // The file already carries _change_type (per-row); split it off so the physical data columns can be
             // mapped to logical + interleaved with the re-materialized partition columns, then re-attach it.
@@ -581,7 +594,7 @@ internal static class CdfReader
                     ctx.EmittedRowIdName, ctx.EmittedRowVersionName)
                 : withMetadata;
             raw.ReleaseAllBut(output);
-            yield return output;
+            yield return marker.Next(output, positioned.SharesBuffersWithNext, decode: decode);
         }
     }
 
@@ -858,6 +871,9 @@ internal static class CdfReader
         {
             var added = await AddedBytesPerRowAsync(reader, partitionValues, changeType, ctx, cancellationToken)
                 .ConfigureAwait(false);
+            // A later view of a nested decode reserves what it adds (#1211 review).
+            reservation.AddedBytesPerRow = added.PerRow;
+            reservation.AddedBytesPerDecodedRow = added.PerDecodedRow;
             reservation.SetInitialEstimate(await DeltaTable.LargestFirstBatchBytesAsync(
                 reader, null, filter.KeepOnlyPositions ? null : filter.Positions, cancellationToken,
                 added.PerRow, added.PerDecodedRow).ConfigureAwait(false));
@@ -866,16 +882,31 @@ internal static class CdfReader
         // DV positions are absolute within the file, and so is a row's positional id: each batch's first row comes
         // from the reader, which counts the row groups the filter lets it skip unread (#618).
         var marker = new ScanBatchMarker(measure: reservation != ScanReservation.None);
-        var cut = new List<RecordBatch>(); // the slices of a batch not yet handed on (#1208)
+        var cut = new List<RecordBatch>(); // what a batch becomes, not yet handed on: its slices (#1208), or one batch
+        // The last batch handed on while it says the next shares its memory, until that is so: a view of a decode that
+        // no row of is part of the change, and was the decode's last, ends the run of the views before it (#1210).
+        // Marked as it goes out, when its flag is final.
+        var tail = new SharedRunTail<RecordBatch>();
+        bool heldSameView = false; // the item held back is cut from the same view as the next
+        ReadOnlyMemory<byte>[]? heldDecode = null; // and the decode its view was read from (#1211 review)
+        int heldDropped = 0; // and the views dropped before it
+        var dropped = new DroppedViews();
+        bool shares = false;
         int next = 0;
         try
         {
-            await foreach (var (rawBatch, thisBatchStart) in DeltaTable.ReadFileReserving(
+            await foreach (var positioned in DeltaTable.ReadFileReserving(
                 reader, filter.SkipRows, reservation, cancellationToken).ConfigureAwait(false))
             {
+                var (rawBatch, thisBatchStart) = positioned;
+                // A view of a decode the next batch shares (#1210): what it becomes says so, through its last slice.
+                shares = positioned.SharesBuffersWithNext;
                 cut.Clear();
                 next = 0;
                 var raw = RawBatchBuffers.Of(rawBatch); // what the output drops is released once it is built (#855)
+                dropped.Next(shares);
+                // The decode the next view goes on reading, before a step lets this view's buffers go (#1211 review).
+                var decode = shares ? ArrowSizes.BuffersOf(rawBatch) : null;
 
                 // Hidden row-tracking columns off first — a data file carries them for every row a rewrite moved,
                 // and they are indexed by RAW position, so they must be captured before the DV filter renumbers.
@@ -900,7 +931,12 @@ internal static class CdfReader
                     if (survivorSrc.Length == 0)
                     {
                         raw.ReleaseAllBut(null);
-                        continue; // no row of this batch is part of the change
+                        dropped.Dropped();
+                        // No row of this batch is part of the change; if it was its decode's last view, the run of
+                        // the views before it ends with the last of them handed on.
+                        if (!shares && tail.TryTake(out var ended))
+                            yield return marker.Next(ended, sharesWithNext: false, decode: heldDecode, viewsDroppedBefore: heldDropped);
+                        continue;
                     }
 
                     // A few runs of most of the rows (#1208): the whole batch becomes the feed's, every row of it, and
@@ -922,29 +958,47 @@ internal static class CdfReader
                         {
                             whole.Dispose(); // the slices hold references of their own
                         }
-
-                        while (next < cut.Count)
-                        {
-                            var slice = cut[next++];
-                            yield return marker.Next(slice, sharesWithNext: next < cut.Count);
-                        }
-
-                        continue;
                     }
-
-                    // Long enough runs are copied a run at a time (#1208).
-                    batch = RowRuns.Gather(rawBatch2, survivorSrc, runs);
+                    else
+                    {
+                        // Long enough runs are copied a run at a time (#1208).
+                        batch = RowRuns.Gather(rawBatch2, survivorSrc, runs);
+                    }
                 }
 
-                var output = ChangeRows(batch, rawMatIds, rawMatVers, survivorSrc, thisBatchStart, unit, ctx);
-                raw.ReleaseAllBut(output);
-                yield return marker.Next(output, sharesWithNext: false);
+                if (cut.Count == 0)
+                {
+                    var output = ChangeRows(batch, rawMatIds, rawMatVers, survivorSrc, thisBatchStart, unit, ctx);
+                    raw.ReleaseAllBut(output);
+                    cut.Add(output);
+                }
+
+                int droppedBefore = dropped.HandedOn();
+                while (next < cut.Count)
+                {
+                    if (tail.TryTake(out var before))
+                        yield return marker.Next(before, sharesWithNext: true, heldSameView, heldDecode, heldDropped);
+                    bool first = next == 0;
+                    var item = cut[next++];
+                    bool itemShares = next < cut.Count || shares;
+                    bool itemSameView = next < cut.Count; // a slice of this batch follows it (#1211 review)
+                    var itemDecode = first ? decode : null;
+                    int itemDropped = first ? droppedBefore : 0;
+                    if (tail.Hold(item, itemShares))
+                        yield return marker.Next(item, itemShares, itemSameView, itemDecode, itemDropped);
+                    else
+                        (heldSameView, heldDecode, heldDropped) = (itemSameView, itemDecode, itemDropped);
+                }
             }
+
+            if (tail.TryTake(out var end))
+                yield return marker.Next(end, sharesWithNext: false, decode: heldDecode, viewsDroppedBefore: heldDropped);
         }
         finally
         {
             for (; next < cut.Count; next++)
                 cut[next].Dispose();
+            tail.DisposeHeld(static b => b.Dispose());
         }
     }
 
