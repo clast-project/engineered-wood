@@ -270,6 +270,17 @@ positions, row ids and commit versions are preserved for free, with no materiali
    built-in path now does. A column added by a later `AddColumnAsync` is absent from older files; the
    built-in reader backfills it as NULL, but a host decoder asked for it will fail or return nothing
    depending on its own behaviour. The obligation belongs in the contract.
+8. **A host could not say its batches share buffers.** **Closed (2026-12-18, #1213)** by an opt-in
+   extension of the contract. A parallel scan's budget charges memory several batches share once: the
+   views of a nested row group's decode (#1210), which the built-in reader marks. `ReadAsync` returns
+   plain batches, so a host returning views of one decode was charged the decode once per view: safe,
+   but less concurrency from the same budget. A host now implements `IDataFileViewReader`, whose
+   `ReadBatchesAsync` yields each batch with `SharesBuffersWithNext`; a plain `IDataFileReader` is read
+   as before. Detecting sharing by buffer identity alone was rejected: a batch learns that its run ends
+   only when the next one arrives, so every batch would wait for the host's next decode, and a unit
+   would hold two decodes at each row-group boundary, which every host pays for, sharing or not. The
+   scan still compares a later batch's buffers with its run's, so a host that claims sharing wrongly is
+   charged no less than its batches hold.
 
 ## 6. Why the seam is codec-shaped
 

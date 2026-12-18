@@ -95,7 +95,8 @@ public sealed partial class ParquetFileReader
         var marker = new SharedRunMarker(measure: true);
         await foreach (var batch in batches.ConfigureAwait(false))
         {
-            var (own, held) = marker.Mark(batch.Batch, batch.SharesBuffersWithNext, batch.DecodeBuffers);
+            var (own, held) = marker.Mark(
+                batch.Batch, batch.SharesBuffersWithNext, batch.DecodeBuffers, batch.SameViewAsNext);
             own += batch.Positions.Explicit is { } positions ? positions.Length * (long)sizeof(long) : 0;
             yield return new MarkedBatch(batch, own, held);
         }
