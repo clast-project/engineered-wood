@@ -47,7 +47,14 @@ internal abstract class EqualityDeleteSet
     }
 
     /// <summary>Adds the <paramref name="length"/> rows of <paramref name="columns"/> (one per field, in the fields' order).</summary>
-    public abstract void Add(IReadOnlyList<IArrowArray> columns, int length);
+    public void Add(IReadOnlyList<IArrowArray> columns, int length)
+    {
+        AddRows(columns, length);
+        // The sets read the columns through spans over their buffers, which root nothing: a column built by an Arrow
+        // builder is native memory a finalizer frees, so a caller that holds it nowhere else could lose it mid-read
+        // (#1212). See doc/arrow-span-lifetime.md.
+        GC.KeepAlive(columns);
+    }
 
     /// <summary>Adds the rows of <paramref name="other"/>, a set made for the same fields.</summary>
     public abstract void UnionWith(EqualityDeleteSet other);
@@ -59,7 +66,17 @@ internal abstract class EqualityDeleteSet
     /// Clears the bit of <paramref name="keep"/> (one per row, LSB first) of each of the <paramref name="length"/> rows of
     /// <paramref name="columns"/> the set holds; leaves the others as they are.
     /// </summary>
-    public abstract void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep);
+    public void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
+    {
+        ClearDeletedRows(columns, length, keep);
+        GC.KeepAlive(columns); // as in Add
+    }
+
+    /// <summary><see cref="Add"/>, which keeps <paramref name="columns"/> alive until this returns.</summary>
+    protected abstract void AddRows(IReadOnlyList<IArrowArray> columns, int length);
+
+    /// <summary><see cref="ClearDeleted"/>, which keeps <paramref name="columns"/> alive until this returns.</summary>
+    protected abstract void ClearDeletedRows(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep);
 
     protected static void Clear(Span<byte> bits, int index) => bits[index >> 3] &= (byte)~(1 << (index & 7));
 
@@ -125,7 +142,7 @@ internal sealed class LongDeleteSet : EqualityDeleteSet
     /// <summary>A double's key: its bits, every NaN as one.</summary>
     internal static long DoubleKey(double value) => double.IsNaN(value) ? NaNBits : BitConverter.DoubleToInt64Bits(value);
 
-    public override void Add(IReadOnlyList<IArrowArray> columns, int length)
+    protected override void AddRows(IReadOnlyList<IArrowArray> columns, int length)
     {
         var array = columns[0];
         var validity = array.NullCount > 0 ? array.Data.Buffers[0].Span : default;
@@ -206,7 +223,7 @@ internal sealed class LongDeleteSet : EqualityDeleteSet
 
     public override void Seal() => _values.TrimExcess();
 
-    public override void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
+    protected override void ClearDeletedRows(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
     {
         var array = columns[0];
         int offset = array.Data.Offset;
@@ -398,7 +415,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
     /// <summary>For tests: whether the set holds <paramref name="value"/>.</summary>
     internal bool Contains(ReadOnlySpan<byte> value) => Contains(value, Hash(value));
 
-    public override void Add(IReadOnlyList<IArrowArray> columns, int length)
+    protected override void AddRows(IReadOnlyList<IArrowArray> columns, int length)
     {
         var array = columns[0];
         bool hasNulls = array.NullCount > 0;
@@ -432,7 +449,7 @@ internal sealed class BytesDeleteSet : EqualityDeleteSet
             segment.Seal();
     }
 
-    public override void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
+    protected override void ClearDeletedRows(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
     {
         var array = columns[0];
         bool hasNulls = array.NullCount > 0;
@@ -631,7 +648,7 @@ internal sealed class KeyDeleteSet : EqualityDeleteSet
     /// <summary>The estimated bytes of a key's own array: an array's 24-byte header and its bytes, rounded up to 8.</summary>
     private static long KeyBytes(int length) => 24 + ((length + 7) & ~7);
 
-    public override void Add(IReadOnlyList<IArrowArray> columns, int length)
+    protected override void AddRows(IReadOnlyList<IArrowArray> columns, int length)
     {
         var writer = new KeyWriter();
         for (int row = 0; row < length; row++)
@@ -658,7 +675,7 @@ internal sealed class KeyDeleteSet : EqualityDeleteSet
     {
     }
 
-    public override void ClearDeleted(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
+    protected override void ClearDeletedRows(IReadOnlyList<IArrowArray> columns, int length, Span<byte> keep)
     {
         var probe = new KeyWriter();
         for (int row = 0; row < length; row++)
