@@ -1,0 +1,28 @@
+# Binding errors span-lifetime-scan is known to report in src/. check.py fails CI on any other: the scan cannot bind
+# code with an error in it, so it may miss span sites there. See README.md here.
+#
+# One error per line: path | id | message. No line numbers, so an entry survives edits elsewhere in the file. An
+# error reported twice in a file is listed twice. Grouped as in allowlist.txt: the `#` lines at the head of a group
+# say why its errors hide no sites. `check.py --update` adds new ones under a TODO reason, which the check rejects.
+
+# Source-generated JSON contexts. System.Text.Json's generator writes their other half at build time, and the scan
+# does not run generators, so the class and each `.Default` are unresolved. The calls through them pass no Arrow
+# span; the rest of each file binds.
+src/EngineeredWood.DeltaLake/Log/ActionSerializer.cs | CS0117 | 'DeltaJsonContext' does not contain a definition for 'Default'
+src/EngineeredWood.DeltaLake/Log/DeltaJsonContext.cs | CS0534 | 'DeltaJsonContext' does not implement inherited abstract member 'JsonSerializerContext.GeneratedSerializerOptions.get'
+src/EngineeredWood.DeltaLake/Log/DeltaJsonContext.cs | CS0534 | 'DeltaJsonContext' does not implement inherited abstract member 'JsonSerializerContext.GetTypeInfo(Type)'
+src/EngineeredWood.DeltaLake/Log/DeltaJsonContext.cs | CS7036 | There is no argument given that corresponds to the required parameter 'options' of 'JsonSerializerContext.JsonSerializerContext(JsonSerializerOptions?)'
+src/EngineeredWood.Iceberg/Manifest/ManifestIO.cs | CS0117 | 'IcebergJsonContext' does not contain a definition for 'Default'
+src/EngineeredWood.Iceberg/Serialization/IcebergJsonContext.cs | CS0534 | 'IcebergJsonContext' does not implement inherited abstract member 'JsonSerializerContext.GeneratedSerializerOptions.get'
+src/EngineeredWood.Iceberg/Serialization/IcebergJsonContext.cs | CS0534 | 'IcebergJsonContext' does not implement inherited abstract member 'JsonSerializerContext.GetTypeInfo(Type)'
+src/EngineeredWood.Iceberg/Serialization/IcebergJsonContext.cs | CS7036 | There is no argument given that corresponds to the required parameter 'options' of 'JsonSerializerContext.JsonSerializerContext(JsonSerializerOptions?)'
+src/EngineeredWood.Iceberg/Serialization/IcebergJsonSerializer.cs | CS0117 | 'IcebergJsonContext' does not contain a definition for 'Default'
+
+# A [GeneratedRegex] partial method, whose implementation the regex generator writes at build time.
+src/EngineeredWood.Parquet/Parquet/ParquetFileReader.cs | CS8795 | Partial method 'ParquetFileReader.VersionRegex()' must have an implementation part because it has accessibility modifiers.
+
+# BrotliSharpLib, which only Core's netstandard2.0 build references, so the net10.0 output the scan compiles against
+# lacks it. These calls compress and decompress byte spans, not Arrow buffers.
+src/EngineeredWood.Core/Compression/Compressor.cs | CS0103 | The name 'BrotliSharpLib' does not exist in the current context
+src/EngineeredWood.Core/Compression/Compressor.cs | CS0103 | The name 'BrotliSharpLib' does not exist in the current context
+src/EngineeredWood.Core/Compression/Decompressor.cs | CS0103 | The name 'BrotliSharpLib' does not exist in the current context

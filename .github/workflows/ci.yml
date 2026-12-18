@@ -376,6 +376,7 @@ jobs:
         run: dotnet restore "${{ steps.target.outputs.path }}" -p:EwTestTargetFrameworks=${{ matrix.tfm }}
 
       - name: Build
+        id: build
         if: steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none' && steps.target.outputs.path != 'none'
         run: dotnet build "${{ steps.target.outputs.path }}" --no-restore --configuration Release -p:EwTestTargetFrameworks=${{ matrix.tfm }}
 
@@ -412,6 +413,50 @@ jobs:
         # artifact held one framework per project. The prefix gets the framework and a
         # timestamp appended.
         run: dotnet test "${{ steps.target.outputs.path }}" --no-build --configuration Release -p:EwTestTargetFrameworks=${{ matrix.tfm }} --logger "trx;LogFilePrefix=test-results"
+
+      # The Arrow span-lifetime hazard (doc/arrow-span-lifetime.md): a span read off an Arrow array after the
+      # array's last use, which lets a GC free native memory under the span. It failed CI three times, each as a
+      # rare flake on one runtime, and between the #837 sweep and #1212 76 new sites built up unnoticed. This
+      # fails on any site build/span-lifetime-scan reports in src/ that build/span-lifetime-scan/allowlist.txt
+      # does not list, and on any binding error not in binding-errors.txt beside it: the scan cannot see sites in
+      # code it cannot bind. Its README says how to fix or list either.
+      #
+      # In the net10.0 leg because the scan compiles each src project against a test project's net10.0 output,
+      # which this leg has just built. Each project is scanned once per target framework, against that same
+      # output, so every #if branch is seen: net11.0, net10.0, net8.0, netstandard2.0 (the net472 tests' build)
+      # and the test tool's net472. A selective run scans the libraries its test projects hold.
+      #
+      # The test tool is referenced by no test project, so it is built here: when Parquet was, or when the
+      # selection names the tool. A change to the tool alone selects no tests and builds nothing above, so this
+      # step runs then too (a skipped Build). Every other src project is held by some selected test project's
+      # output whenever it is selected (checked for each). --selection makes that a check, not an assumption: a
+      # selected src project no built output holds fails the step rather than passing unscanned.
+      #
+      # On the runner (#1215) the step took 1m19s-1m39s with every target framework: about 13 s for the two
+      # builds, the rest the scan, one scanner run per project, which skips a target whose sources preprocess the
+      # same as one already scanned (every net8.0 does). This leg still finished before net472 and net11.0.
+      #
+      # After Test, and run whether or not the tests passed, so that neither failure hides the other.
+      #
+      # Verified to fail, not just to pass: an unrooted `array.Values` read added to Core made this exit 1 naming
+      # the site, locally and on #1215's runner; rooting it with GC.KeepAlive made it pass. The same read inside
+      # `#if NETSTANDARD2_0` fails too, through the netstandard2.0 scan alone.
+      - name: Check Arrow span lifetimes
+        if: >-
+          matrix.tfm == 'net10.0' && !cancelled()
+          && (steps.build.outcome == 'success' || steps.target.outputs.path == 'none')
+        shell: bash
+        run: |
+          tool=false
+          if [ -f test/EngineeredWood.Parquet.Tests/bin/Release/net10.0/EngineeredWood.Parquet.dll ] \
+             || grep -q 'EngineeredWood\.Parquet\.TestTool' "${{ steps.select.outputs.target }}"; then
+            tool=true
+          fi
+          if [ "$tool" = true ]; then
+            dotnet build src/EngineeredWood.Parquet.TestTool --configuration Release --framework net10.0 -nologo -v quiet
+          fi
+          dotnet build build/span-lifetime-scan --configuration Release -nologo -v quiet
+          python build/span-lifetime-scan/check.py --selection "${{ steps.select.outputs.target }}"
 
       - name: Pack
         if: matrix.primary && steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none'
