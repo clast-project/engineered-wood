@@ -3,7 +3,8 @@
 # See doc/arrow-span-lifetime.md for the hazard, and README.md here for the check.
 #
 # One site per line: path | member | owner | consumption | source line (whitespace collapsed). No line numbers,
-# so an entry survives edits elsewhere in the file. A site that appears twice in a member is listed twice.
+# so an entry survives edits elsewhere in the file. A site that appears twice in a member is listed twice, even
+# when the two are in exclusive #if branches.
 # Entries are grouped: a group is a run of lines with no blank line in it, and the `#` lines at its head say
 # why its sites are safe. Every entry needs one. `check.py --update` adds new sites under a TODO reason, which
 # the check rejects until it is replaced, and removes entries no longer reported.

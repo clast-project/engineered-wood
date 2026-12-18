@@ -101,6 +101,8 @@ python build/span-lifetime-scan/check.py
 
 Each `src/` project is scanned against its own test project's output, else the first `*.Tests` output that holds
 its assembly, else its own (the test tool, an Exe). A project no built output holds is listed as not scanned.
+`--selection <slnx or slnf>`, which CI passes, makes that a failure for any `src/` project the file names: a project
+a change selected must not pass unscanned.
 
 When it fails, it prints each new site, and the allowlist line for it. For each one, either:
 - **Root the array.** Add `GC.KeepAlive(owner)` after the span's last read, at the entry point that receives or
@@ -111,7 +113,8 @@ When it fails, it prints each new site, and the allowlist line for it. For each 
   reason; the check rejects that reason until it is replaced.
 
 An entry is `path | member | owner | consumption | source line`, with no line number, so it survives edits
-elsewhere in the file. Changing the line itself, renaming its method or moving it to another file reports it again
+elsewhere in the file. An entry counts occurrences in the source: the same text on two lines (in two branches of an
+`#if`, say) is two entries, even though no one target compiles both. Changing the line itself, renaming its method or moving it to another file reports it again
 as new: read it again, and update its entry. An entry the scan no longer reports is a warning, not a failure;
 `--update` removes such entries, and keeps every reason line that still has entries under it. It updates both lists. While
 a binding error is new, it keeps the allowlist's stale entries, since a site in code the scan could not bind would

@@ -428,7 +428,9 @@ jobs:
       #
       # The test tool is referenced by no test project, so it is built here: when Parquet was, or when the
       # selection names the tool. A change to the tool alone selects no tests and builds nothing above, so this
-      # step runs then too (a skipped Build, with the tool selected).
+      # step runs then too (a skipped Build). Every other src project is held by some selected test project's
+      # output whenever it is selected (checked for each). --selection makes that a check, not an assumption: a
+      # selected src project no built output holds fails the step rather than passing unscanned.
       #
       # On the runner (#1215) the step took 1m45s with two symbol sets: 24 s for the two builds, 81 s for the scan.
       # This leg still finished first, minutes before net472.
@@ -449,15 +451,11 @@ jobs:
              || grep -q 'EngineeredWood\.Parquet\.TestTool' "${{ steps.select.outputs.target }}"; then
             tool=true
           fi
-          if [ "${{ steps.build.outcome }}" != success ] && [ "$tool" != true ]; then
-            echo "No src project was built in this leg; nothing to scan."
-            exit 0
-          fi
           if [ "$tool" = true ]; then
             dotnet build src/EngineeredWood.Parquet.TestTool --configuration Release --framework net10.0 -nologo -v quiet
           fi
           dotnet build build/span-lifetime-scan --configuration Release -nologo -v quiet
-          python build/span-lifetime-scan/check.py
+          python build/span-lifetime-scan/check.py --selection "${{ steps.select.outputs.target }}"
 
       - name: Pack
         if: matrix.primary && steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none'

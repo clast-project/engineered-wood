@@ -212,19 +212,33 @@ def scan(project, bin_dir, refs, tfms):
     return project, results
 
 
-def most(found):
-    """Each key's count: the most any one symbol set reports, since each set compiles its own branches."""
-    required = collections.Counter()
+def occurrences(found):
+    """Each key's count: how many times it occurs in the source. Every target scans the same files, so a line is the
+    same place in each, and counts as often as the most any one target reports on it. A site that every target
+    compiles counts once; the same text in two exclusive #if branches, on two lines, counts twice. (Taking the most
+    any target reports of a key would count that once, so a copy added to the other branch would pass.)"""
+    per_line = collections.Counter()
     for counts in found.values():
-        for key, n in counts.items():
-            required[key] = max(required[key], n)
+        for key_line, n in counts.items():
+            per_line[key_line] = max(per_line[key_line], n)
+    required = collections.Counter()
+    for (key, _), n in per_line.items():
+        required[key] += n
     return required
+
+
+def selected_src_projects(selection):
+    """The src/ projects a solution or solution filter names: those CI selected for this change."""
+    text = Path(selection).read_text(encoding="utf-8-sig")
+    return sorted(set(re.findall(r"src[\\/]+(EngineeredWood[^\\/\"]*)[\\/]+[^\"]*\.csproj", text)))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--update", action="store_true",
                     help="rewrite the lists: drop entries no longer reported, add new ones under a TODO reason")
+    ap.add_argument("--selection", metavar="SLNF",
+                    help="the solution or filter CI selected: fail if a src project it names could not be scanned")
     args = ap.parse_args()
 
     if not SCANNER.exists():
@@ -257,18 +271,28 @@ def main():
                     continue
                 print(f"{project.name} ({tfm}): {len(sites)} sites, {len(errors)} binding errors")
                 for key, lineno in sites:
-                    found_sites[(project.name, tfm)][key] += 1
-                    lines.setdefault(key, lineno)
+                    found_sites[(project.name, tfm)][(key, lineno)] += 1
+                    lines.setdefault(key, set()).add(lineno)
                 for key, lineno in errors:
-                    found_errors[(project.name, tfm)][key] += 1
-                    lines.setdefault(key, lineno)
+                    found_errors[(project.name, tfm)][(key, lineno)] += 1
+                    lines.setdefault(key, set()).add(lineno)
     if skipped:
         print(f"Not scanned (no net10.0 build holds them here): {', '.join(skipped)}")
+    unscanned = []
+    if args.selection:
+        # A selected project no built output holds would otherwise pass unscanned: one no test project references.
+        unscanned = [n for n in selected_src_projects(args.selection) if n in skipped]
+        for n in unscanned:
+            msg = (f"span-lifetime-scan: src/{n} is selected for this change, but no net10.0 output built here holds "
+                   f"it, so it was not scanned. Build one that does before the check (as ci.yml does for the test "
+                   f"tool), or reference it from a test project.")
+            print(msg)
+            github("error", msg)
 
     in_scope = lambda key: any(key[0].startswith(s) for s in scanned)
     sites = Listing("allowlist.txt", ["path", "member", "owner", "consumption", "source line"], "site")
     known = Listing("binding-errors.txt", ["path", "id", "message"], "binding error")
-    required_sites, required_errors = most(found_sites), most(found_errors)
+    required_sites, required_errors = occurrences(found_sites), occurrences(found_errors)
 
     def compare(listing, required):
         new = {k: n - listing.entries[k] for k, n in required.items() if n > listing.entries[k]}
@@ -290,7 +314,7 @@ def main():
               + (" (stale entries kept, since a binding error is new)" if new_errors else ""))
         return 0
 
-    failed = False
+    failed = bool(unscanned)
     for listing in (sites, known):
         for n, problem in listing.problems:
             failed = True
@@ -314,11 +338,11 @@ def main():
               f"only another target references), add the line below to {known.rel} under a `# reason` line.\n")
         for k in sorted(new_errors):
             path, eid, message = k
-            print(f"{path}({lines[k]}): {eid}: {message}")
+            print(f"{path}({', '.join(map(str, sorted(lines[k])))}): {eid}: {message}")
             print(f"    {SEP.join(k)}")
             github("error", f"span-lifetime-scan cannot bind this ({eid}: {message}), so it may miss span sites "
                             f"here. Fix the reference, or add this line to {known.rel} with a reason:\n"
-                            f"{SEP.join(k)}", path if not path.endswith(">") else None, lines[k])
+                            f"{SEP.join(k)}", path if not path.endswith(">") else None, min(lines[k]))
 
     if new_sites:
         failed = True
@@ -331,11 +355,11 @@ def main():
               f"saying which.\n")
         for k in sorted(new_sites):
             path, member, owner, consumption, text = k
-            print(f"{path}({lines[k]}): {member}: {owner} | {consumption} | {text}")
+            print(f"{path}({', '.join(map(str, sorted(lines[k])))}): {member}: {owner} | {consumption} | {text}")
             print(f"    {SEP.join(k)}")
             github("error", f"Span read off an Arrow array ({owner}, {consumption}) in {member} after the array's "
                             f"last use. Root it with GC.KeepAlive (see {DOC}) or add this line to {sites.rel} "
-                            f"with a reason:\n{SEP.join(k)}", path, lines[k])
+                            f"with a reason:\n{SEP.join(k)}", path, max(lines[k]))
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
