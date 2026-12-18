@@ -2080,10 +2080,14 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             ColumnPageMap.ReleaseDictionaries(pageMaps);
         }
 
-        // Each batch holds its own reference to the decoded buffers; this one is let go at the end, or
-        // when the caller stops early, so they are freed once the last batch is disposed. Every view but the last
-        // says the next one shares its buffers, so a scan's budget charges the decode once (#1210). The spans are
-        // never empty, so a view is the last exactly when it ends the last span.
+        // Each batch holds its own reference to the decoded buffers; this one is let go with the last view, before it
+        // is yielded, or when the caller stops early, so they are freed once the last batch is disposed. Every view but
+        // the last says the next one shares its buffers, so a scan's budget charges the decode once (#1210); and once
+        // the last view is handed on, nothing but the views holds the decode: a step that lets the last view's buffers
+        // go (a gather) frees it then, not when the caller next asks for a batch, which a scan whose queue is full may
+        // not do for a while, with no item charged for the decode (#1211 review). The spans are never empty, so a view
+        // is the last exactly when it ends the last span.
+        bool released = false;
         try
         {
             for (int s = 0; s < spans.Length; s++)
@@ -2098,15 +2102,22 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                         pageMaps, rowsEmitted, end, batchSize, maxBytes);
 
                     rowsEmitted += actualBatchRows;
-                    yield return new DecodedBatch(
-                        SliceRecordBatch(full, rowsEmitted - actualBatchRows, actualBatchRows),
-                        SharesWithNext: rowsEmitted < end || s < spans.Length - 1);
+                    bool sharesWithNext = rowsEmitted < end || s < spans.Length - 1;
+                    var view = SliceRecordBatch(full, rowsEmitted - actualBatchRows, actualBatchRows);
+                    if (!sharesWithNext)
+                    {
+                        released = true;
+                        full.Dispose();
+                    }
+
+                    yield return new DecodedBatch(view, sharesWithNext);
                 }
             }
         }
         finally
         {
-            full.Dispose();
+            if (!released)
+                full.Dispose();
         }
     }
 
