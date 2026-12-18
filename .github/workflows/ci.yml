@@ -255,6 +255,15 @@ jobs:
           "pyiceberg[sql-sqlite,pyarrow]==0.12.0"
           pylance==14.0.3
 
+      # DuckDB's iceberg extension, installed once here rather than by the tests. The Iceberg and UniForm suites run
+      # in parallel, and each one's DuckDB tier (Interop/DuckDbIceberg.cs) runs INSTALL iceberg in its first probe. On
+      # a cold runner the two installs raced on Windows: the second's move of its download over the first's failed with
+      # "Access is denied", its probe failed, and with EW_REQUIRE_ICEBERG_DUCKDB_INTEROP=1 every DuckDB test of that
+      # suite failed (20 UniForm tests on #1225's net10.0 leg). With the extension in place, INSTALL is a no-op.
+      - name: Install DuckDB's iceberg extension
+        if: steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none'
+        run: python -c "import duckdb; c = duckdb.connect(); c.execute('SET enable_progress_bar=false'); c.execute('INSTALL iceberg'); c.execute('LOAD iceberg')"
+
       # The iceberg-go tier (test/EngineeredWood.Iceberg.Tests/Interop/IcebergGo.cs) needs its Go
       # driver, in the Iceberg suite and in the UniForm suite, which links the same reader tiers
       # (test/EngineeredWood.DeltaLake.UniForm.Iceberg.Tests/Interop/UniFormReaderInteropTests.cs).
