@@ -14385,7 +14385,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         IDataFileReader seam, string relativePath, IReadOnlyList<string>? physicalColumns,
         ScanReservation reservation, CancellationToken cancellationToken) =>
         Reserving(SeamBatches(seam, relativePath, physicalColumns, cancellationToken),
-            reservation, cancellationToken, sharedViews: true);
+            reservation, cancellationToken, sharedViews: true, sizedByScan: true);
 
     /// <summary>
     /// <paramref name="source"/>'s batches, a batch that says the next shares its buffers held back until the next comes
@@ -15539,13 +15539,16 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// (<see cref="PositionedRecordBatch.SharesBuffersWithNext"/>) is reserved as what it adds, as the built-in reader's
     /// later views of a decode are (<see cref="ScanReservation.ReserveNextAsync(bool, long, long, CancellationToken)"/>,
     /// #1213). The source says nothing of a decode's rows ahead, so the bound on a view's rows, and on the decode's, is
-    /// the most rows a batch of it has held.
+    /// the most rows a batch of it has held. With <paramref name="sizedByScan"/>, the source has no estimate of its first
+    /// decode (the codec seam has no footer): each reservation is at least the largest decode any unit of the scan has
+    /// measured, and until one has been, only the front unit reads (<see cref="ScanReservation.SizedByScan"/>, #1217).
     /// </summary>
     internal static async IAsyncEnumerable<PositionedRecordBatch> Reserving(
         IAsyncEnumerable<PositionedRecordBatch> source,
         ScanReservation reservation,
         [EnumeratorCancellation] CancellationToken cancellationToken,
-        bool sharedViews = false)
+        bool sharedViews = false,
+        bool sizedByScan = false)
     {
         if (reservation == ScanReservation.None)
         {
@@ -15553,6 +15556,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 yield return item;
             yield break;
         }
+
+        // A source with no footer to estimate its first decode by reserves the largest the scan has measured, and
+        // before one has been, waits for the front unit's (#1217).
+        if (sizedByScan)
+            reservation.SizedByScan = true;
 
         var e = source.GetAsyncEnumerator(cancellationToken);
         bool shared = false;
@@ -15569,7 +15577,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     break;
                 // The raw batch, before a deletion vector or a selection shrinks it, is what the NEXT decode
                 // will produce, so it is what the next reservation should cover.
-                reservation.Observe(RollingDataFileWriter.EstimatedBytes(e.Current.Batch));
+                long raw = RollingDataFileWriter.EstimatedBytes(e.Current.Batch);
+                if (sizedByScan)
+                    reservation.MeasureDecode(raw, laterView: sharedViews && shared);
+                else
+                    reservation.Observe(raw);
                 shared = e.Current.SharesBuffersWithNext;
                 rows = Math.Max(rows, e.Current.Batch.Length);
                 yield return e.Current;

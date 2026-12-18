@@ -253,6 +253,11 @@ If your reader hands a decoded row group on as several views that share its buff
 the built-in reader's views. Without it, each view is charged the whole decode: memory stays within the budget,
 but fewer reads run at once.
 
+A parallel scan reserves room in its budget before each decode. Your reader has no footer for it to size a file's
+first decode by, so each file's first reservation is the largest decode the scan has measured so far. Until one has
+been measured, only the first file in the window reads, and the others wait for its first decode (#1217). This
+costs a scan one decode's latency at its start, not one per file.
+
 ### The write path is value-blind
 
 Between your batch and your `IDataFileWriter`, the library moves and renames columns but never inspects

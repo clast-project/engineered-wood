@@ -88,12 +88,102 @@ public class CodecSeamSharedViewsTests : IDisposable
         Assert.True(host.ViewReads > 0);
         var budget = parallel.LastScanBudget;
         Assert.NotNull(budget);
-        // A seam's unit is a whole file, read with no footer to estimate its first decode by: each file's first
-        // reservation is nothing, so the three units each decode a row group at once (measured: 3 decodes, for a plain
-        // reader too). Were the views charged a decode each, or their shared reservations left unsettled by a step
-        // that lost their flag, it would be several times that (measured: 15 decodes on the selected path).
-        Assert.InRange(budget!.Peak, 1, 4 * largest);
+        // A seam's unit is a whole file, read with no footer to estimate its first decode by: only the front file reads
+        // until a decode is measured, and the others reserve that (#1217; before, each reserved nothing and the three
+        // decoded at once: 3 decodes). Were the views charged a decode each, or their shared reservations left
+        // unsettled by a step that lost their flag, it would be several times that (measured: 15 decodes on the
+        // selected path).
+        Assert.InRange(budget!.Peak, 1, 3 * largest / 2);
         AssertReturned(parallel);
+    }
+
+    /// <summary>
+    /// #1217: through the codec seam a file has no footer to size its first decode by. Its first reservation was
+    /// nothing, which never waits, so under a budget that admits one unit every file of the window decoded at once
+    /// (measured: 3 decodes for 3 files, against about 1.2 for the built-in reader). Now only the front file reads
+    /// until a decode has been measured, and the others reserve that: the peak falls to the built-in reader's, for a
+    /// plain <see cref="IDataFileReader"/> and an <see cref="IDataFileViewReader"/> alike.
+    /// </summary>
+    [Theory]
+    [InlineData("plain", "scan")]
+    [InlineData("plain", "selected")]
+    [InlineData("views", "scan")]
+    [InlineData("views", "selected")]
+    public async Task ASeamReadsFirstDecodes_AreHeldToItsBudget_AsTheBuiltInReadersAre(string reader, string path)
+    {
+        var fs = await CreateAsync(files: 3);
+        var (expected, largest) = await ReadAllAsync(fs, new PlainHost(fs), window: 1, path);
+
+        var (builtInRows, builtIn) = await TightPeakAsync(fs, host: null, path);
+        IDataFileReader host = reader == "plain" ? new PlainHost(fs) : new ViewHost(fs);
+        var (rows, seam) = await TightPeakAsync(fs, host, path);
+
+        Assert.Equal(expected, builtInRows);
+        Assert.Equal(expected, rows);
+        // Measured: the built-in reader 1.2-1.3 decodes, the seam 1.0 (before #1217: 2.0 for a selected read, 3.0 for a
+        // scan, whichever the host).
+        Assert.InRange(builtIn, 1, 3 * largest / 2);
+        Assert.InRange(seam, 1, 3 * largest / 2);
+    }
+
+    /// <summary>
+    /// Waiting for the first decode to be measured costs a scan that one decode, once: under a budget with room for
+    /// every file, the files after the first still read at once, a decode reserved for each.
+    /// </summary>
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("views")]
+    public async Task UnderARoomyBudget_ASeamsFilesStillReadAtOnce(string reader)
+    {
+        var fs = await CreateAsync(files: 3);
+        var host = new SlowHost(fs);
+        await using var table = await DeltaTable.OpenAsync(
+            fs, Options(reader == "views" ? host : new PlainOf(host), window: 4));
+        long rows = 0;
+        await foreach (var b in table.ReadAsync())
+        {
+            using (b)
+                rows += b.Length;
+        }
+
+        Assert.Equal(3 * FileRows, rows);
+        Assert.Equal(3, host.MostAtOnce);
+        Assert.NotNull(table.LastScanBudget!.LargestDecode);
+        AssertReturned(table);
+    }
+
+    /// <summary>
+    /// #1217: compaction reads its source files through the seam as a scan does, so its first decodes are held to its
+    /// budget too. Measured on the table's own <see cref="DeltaTableOptions.MemoryBudget"/>, which the compaction's read
+    /// charges as it charges its own.
+    /// </summary>
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("views")]
+    public async Task ACompactionsFirstDecodesThroughTheSeam_AreHeldToItsBudget(string reader)
+    {
+        var fs = await CreateAsync(files: 3);
+        var (expected, largest) = await ReadAllAsync(fs, new PlainHost(fs), window: 1, "scan");
+
+        IDataFileReader host = reader == "plain" ? new PlainHost(fs) : new ViewHost(fs);
+        var memory = new EngineeredWood.Memory.MemoryBudget(long.MaxValue);
+        await using (var compacting = await DeltaTable.OpenAsync(
+                         fs, Options(host, window: 4) with { MaxBufferedReadBytes = 1, MemoryBudget = memory }))
+        {
+            var compacted = await compacting.CompactAsync(new CompactionOptions
+            {
+                MinFileSize = long.MaxValue,
+                TargetFileSize = long.MaxValue,
+            });
+            Assert.NotNull(compacted);
+            Assert.Equal(1, compacting.CurrentSnapshot.FileCount);
+        }
+
+        var (after, _) = await ReadAllAsync(fs, new PlainHost(fs), window: 1, "scan");
+        Assert.Equal(expected.OrderBy(r => r, StringComparer.Ordinal), after.OrderBy(r => r, StringComparer.Ordinal));
+        // Before #1217: 3 decodes.
+        Assert.InRange(memory.PeakBytes, 1, 3 * largest / 2);
+        Assert.Equal(0, memory.UsedBytes);
     }
 
     public static IEnumerable<object[]> Cases() =>
@@ -320,6 +410,63 @@ public class CodecSeamSharedViewsTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// <see cref="ViewHost"/>'s batches, a pause before each decode so that the files' reads overlap, counting the most
+    /// files read at once.
+    /// </summary>
+    private sealed class SlowHost(ITableFileSystem fs) : IDataFileViewReader
+    {
+        private int _now;
+        private int _most;
+
+        public int MostAtOnce => Volatile.Read(ref _most);
+
+        public async IAsyncEnumerable<DataFileBatch> ReadBatchesAsync(
+            string relativePath, IReadOnlyList<string>? physicalColumns,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            int now = Interlocked.Increment(ref _now);
+            try
+            {
+                int most;
+                while (now > (most = Volatile.Read(ref _most)) && Interlocked.CompareExchange(ref _most, now, most) != most)
+                {
+                }
+
+                bool firstView = true;
+                await foreach (var b in ViewsAsync(fs, relativePath, physicalColumns, copy: false, claim: false,
+                                   cancellationToken))
+                {
+                    // A decode's first view is where the host decodes.
+                    if (firstView)
+                        await Task.Delay(100, cancellationToken);
+                    firstView = !b.SharesBuffersWithNext;
+                    yield return b;
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _now);
+            }
+        }
+
+        public async IAsyncEnumerable<RecordBatch> ReadAsync(
+            string relativePath, IReadOnlyList<string>? physicalColumns,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await foreach (var b in ReadBatchesAsync(relativePath, physicalColumns, cancellationToken))
+                yield return b.Batch;
+        }
+    }
+
+    /// <summary>A host's batches through the plain contract only.</summary>
+    private sealed class PlainOf(IDataFileReader inner) : IDataFileReader
+    {
+        public IAsyncEnumerable<RecordBatch> ReadAsync(
+            string relativePath, IReadOnlyList<string>? physicalColumns, CancellationToken cancellationToken) =>
+            inner.ReadAsync(relativePath, physicalColumns, cancellationToken);
+    }
+
     /// <summary>The same batches through the plain contract, which cannot say that they share: before #1213.</summary>
     private sealed class PlainHost(ITableFileSystem fs, bool copy = false) : IDataFileReader
     {
@@ -349,6 +496,24 @@ public class CodecSeamSharedViewsTests : IDisposable
 
     private static HashSet<long> Deleted(string c, int files) =>
         [.. Enumerable.Range(0, files).SelectMany(f => DeletedInFile(c).Select(r => (long)f * FileRows + r))];
+
+    /// <summary>A slow consumer's read with 4 files at once under a budget that admits one unit: its rows, and the most
+    /// its budget held.</summary>
+    private static async Task<(List<string> Rows, long Peak)> TightPeakAsync(
+        LocalTableFileSystem fs, IDataFileReader? host, string path)
+    {
+        await using var table = await DeltaTable.OpenAsync(fs, Options(host, window: 4) with { MaxBufferedReadBytes = 1 });
+        var rows = new List<string>();
+        await foreach (var b in Read(table, path))
+        {
+            using (b)
+                rows.AddRange(Render(b));
+            await Task.Delay(1);
+        }
+
+        AssertReturned(table);
+        return (rows, table.LastScanBudget!.Peak);
+    }
 
     /// <summary>What the budget holds once a read whose consumer took one batch has queued all it can.</summary>
     private static async Task<long> StalledUsedAsync(LocalTableFileSystem fs, IDataFileReader host, string path = "scan")
@@ -404,7 +569,7 @@ public class CodecSeamSharedViewsTests : IDisposable
         }
     }
 
-    private static DeltaTableOptions Options(IDataFileReader host, int window) => new()
+    private static DeltaTableOptions Options(IDataFileReader? host, int window) => new()
     {
         MaxConcurrentReads = window,
         CheckpointInterval = 0,
