@@ -58,6 +58,12 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     // Buffered column state — one per leaf column
     private BufferedColumnState[]? _columnStates;
 
+    /// <summary>
+    /// Whether a column's dictionary refusals are remembered across row groups, as <see cref="ParquetFileWriter"/>
+    /// remembers them (#1222, #1224): false for tests and benchmarks to compare against.
+    /// </summary>
+    internal bool RemembersDictionaryRefusals { get; set; } = true;
+
     // The index in _columnStates of each Arrow column's first leaf; a nested column's leaves follow it.
     private int[]? _firstLeaf;
     private int _bufferedRows;
@@ -235,8 +241,20 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
         ResetBuffers();
     }
 
-    /// <summary>One column's buffered row group, encoded: its dictionary decided, or its values rebuilt and written.</summary>
+    /// <summary>
+    /// One column's buffered row group, encoded, and the outcome of its dictionary trial remembered for the row groups
+    /// that follow (#1224).
+    /// </summary>
     private ColumnChunkWriter.ColumnChunkResult EncodeColumn(BufferedColumnState s)
+    {
+        var result = EncodeColumnChunk(s);
+        if (RemembersDictionaryRefusals)
+            s.RecordDictionaryTrial(kept: result.DictionaryPageSize > 0);
+        return result;
+    }
+
+    /// <summary>One column's buffered row group, encoded: its dictionary decided, or its values rebuilt and written.</summary>
+    private ColumnChunkWriter.ColumnChunkResult EncodeColumnChunk(BufferedColumnState s)
     {
         int[]? defLevels = s.DefLevels?.ToArray(s.LevelCount);
         int[]? repLevels = s.RepLevels?.ToArray(s.LevelCount);
@@ -249,8 +267,8 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
 
         if (s.Plain)
         {
-            // Held as values (no dictionary, or one its first-page test declined): written in the column's own
-            // encoding, as ParquetFileWriter writes a column whose dictionary it declined.
+            // Held as values (no dictionary, one its first-page test declined, or a row group the backoff skipped):
+            // written in the column's own encoding, as ParquetFileWriter writes a column whose dictionary it declined.
             using var values = s.BuildPlainArray(PresenceLevels(s, defLevels));
             return WriteLeaf(s, values, defLevels, repLevels, _options with
             {
@@ -1206,10 +1224,35 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
 
         // ───── Plain values ─────
 
-        // Declined by the first-page test (or never tried): values are held as Arrow lays them out, a slot per level,
+        // Declined by the first-page test, or not tried (no dictionary, or a row group the backoff skips): values are held as Arrow lays them out, a slot per level,
         // with no lookup, and at flush handed to ParquetFileWriter's path as an array with no rebuild. For a fixed
         // width, _plainValues holds the slots; for BYTE_ARRAY, the values' bytes, and _plainOffsets their offsets.
         private bool _declined;
+
+        // The column's dictionary trial memory across row groups (#1224), as ParquetFileWriter keeps one per leaf
+        // (#1222): opened by the first trial recorded. A row group it skips starts declined, so its values are held
+        // plain from the first append, with no lookups and no rebuild, and written as a declined column is.
+        private DictionaryBackoff? _backoff;
+        private bool _trialSkipped;
+
+        /// <summary>
+        /// Whether this row group tries a dictionary that can be declined: the column has one enabled and can be held
+        /// plain, and the backoff did not skip the trial. A wide FIXED_LEN_BYTE_ARRAY (see <see cref="CanHoldPlain"/>)
+        /// is buffered as its deduplicated entries whatever the outcome, so it tries every row group, as do booleans,
+        /// which have no dictionary.
+        /// </summary>
+        private bool TriesDictionary => DictionaryEnabled && CanHoldPlain && !_trialSkipped;
+
+        /// <summary>
+        /// Records this row group's trial, at its flush: kept if a dictionary page was written, a dictionary that
+        /// filled partway included. A row group with no values gave its dictionary nothing to be judged on.
+        /// </summary>
+        public void RecordDictionaryTrial(bool kept)
+        {
+            if (TriesDictionary && NonNullCount > 0)
+                (_backoff ??= new DictionaryBackoff()).Record(kept);
+        }
+
         private byte[] _plainValues = [];
         private long _plainLength;
         private byte[]? _plainOffsets;
@@ -2011,7 +2054,10 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
             // large as the column, so they are released too.
             if (_fixedPage.Length > DictionaryLimit)
                 _fixedPage = [];
-            _declined = false;
+            // Asked once per row group, as it opens. The first row group asks nothing: a column with no refusal
+            // recorded tries.
+            _trialSkipped = _backoff is not null && !_backoff.TryNextChunk();
+            _declined = _trialSkipped;
             _plainValues = [];
             _plainOffsets = null;
             _plainLength = 0;
