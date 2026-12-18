@@ -15,12 +15,15 @@ namespace EngineeredWood.DeltaLake.Table;
 /// <param name="Batch">The rows, handed over as <see cref="IDataFileReader.ReadAsync"/>'s batches are.</param>
 /// <param name="SharesBuffersWithNext">
 /// Whether the next batch of the same read holds buffers this one holds: for example, both are views (slices taking
-/// their own reference) of one row group decoded whole. A scan's memory budget then charges the buffers the run of
-/// such batches shares once, with its first batch, and each later batch only what it holds beyond the batches before it
-/// in the run, compared by buffer. Say false when unsure: a false <c>false</c> only charges a shared buffer more than
-/// once, as a plain <see cref="IDataFileReader"/> is charged; a false <c>true</c> charges no batch less than it holds,
-/// but keeps the run's first charge until the run ends, and lets the next batch reserve less before it is read.
-/// The last batch of a read ends its run whatever it says.
+/// their own reference) of one row group decoded whole. A scan's memory budget then charges the run of such batches
+/// once: the buffers the run's first batch holds are charged with it until the run's last batch is taken, and each
+/// later batch is charged what it holds beyond them, compared by buffer.
+/// <para>If unsure, say <c>false</c>. A wrong <c>false</c> costs concurrency, not safety: a shared buffer is charged
+/// once per batch, as for a plain <see cref="IDataFileReader"/>. A wrong <c>true</c> costs safety: no batch is charged
+/// less than it holds once it is measured, but the next batch is reserved, before it is read, as only what it adds to
+/// this one. If it is in fact a new decode, the scan's memory can exceed its budget by up to that decode until it is
+/// measured.</para>
+/// <para>The last batch of a read ends its run, whatever it says.</para>
 /// </param>
 [Experimental("EWDELTA0001")]
 public readonly record struct DataFileBatch(RecordBatch Batch, bool SharesBuffersWithNext = false);
