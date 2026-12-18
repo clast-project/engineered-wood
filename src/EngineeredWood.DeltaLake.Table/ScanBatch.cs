@@ -19,8 +19,18 @@ internal readonly record struct ScanBatch(RecordBatch Batch, bool SharesWithNext
 
     internal static bool SameView(ScanBatch item) => item.SameViewAsNext;
 
-    /// <summary>The first batch of a sharing run, or one that shares nothing: every buffer it holds.</summary>
-    internal static long SizeOf(ScanBatch item) => ArrowSizes.EstimatedBytes(item.Batch);
+    /// <summary>When the batch starts a sharing run, what the decode the run's later views read holds beyond it: a
+    /// gather or a reshaping let its view's buffers go, but the decode stays allocated (#1211 review).</summary>
+    internal long HeldBytes { get; init; }
+
+    /// <summary>How many views of the batch's decode were dropped whole since the batch before it (#1211 review).</summary>
+    internal int ViewsDroppedBefore { get; init; }
+
+    internal static int DroppedBefore(ScanBatch item) => item.ViewsDroppedBefore;
+
+    /// <summary>The first batch of a sharing run, or one that shares nothing: every buffer it holds, and the decode
+    /// the run's later views read.</summary>
+    internal static long SizeOf(ScanBatch item) => ArrowSizes.EstimatedBytes(item.Batch) + item.HeldBytes;
 
     internal static bool Shares(ScanBatch item) => item.SharesWithNext;
 
@@ -37,6 +47,19 @@ internal sealed class ScanBatchMarker(bool measure)
 {
     private readonly SharedRunMarker _marker = new(measure);
 
-    internal ScanBatch Next(RecordBatch batch, bool sharesWithNext, bool sameViewAsNext = false) =>
-        new(batch, sharesWithNext, _marker.Next(batch, sharesWithNext)) { SameViewAsNext = sharesWithNext && sameViewAsNext };
+    /// <summary>The batch, marked: <paramref name="decode"/> is the buffers of the view it came from, when the next view
+    /// goes on reading its decode; <paramref name="viewsDroppedBefore"/>, the views of that decode dropped whole since
+    /// the batch before it.</summary>
+    internal ScanBatch Next(
+        RecordBatch batch, bool sharesWithNext, bool sameViewAsNext = false,
+        IReadOnlyList<ReadOnlyMemory<byte>>? decode = null, int viewsDroppedBefore = 0)
+    {
+        var (own, held) = _marker.Mark(batch, sharesWithNext, decode);
+        return new(batch, sharesWithNext, own)
+        {
+            SameViewAsNext = sharesWithNext && sameViewAsNext,
+            HeldBytes = held,
+            ViewsDroppedBefore = viewsDroppedBefore,
+        };
+    }
 }

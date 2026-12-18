@@ -61,6 +61,9 @@ internal static class OrderedScan
     /// same view as it (a deletion vector's runs of one view of a decode, #1211 review): what the view holds of its own
     /// is measured with its first slice, which its other slices hold too, so it is released with the view's last
     /// slice; and the view's reservation is settled once, by its first slice.
+    /// <paramref name="viewsDroppedBefore"/>, when given, says how many views of the item's decode were dropped whole
+    /// since the item before it was handed on (<see cref="DroppedViews"/>, #1211 review): their reservations, which no
+    /// item settles, are released before the item is settled.
     /// </summary>
     public static async IAsyncEnumerable<TItem> RunAsync<TUnit, TItem>(
         IAsyncEnumerable<TUnit> units,
@@ -73,6 +76,7 @@ internal static class OrderedScan
         Func<TItem, bool>? sharesWithNext = null,
         Func<TItem, long>? sharedSizeOf = null,
         Func<TItem, bool>? sameViewAsNext = null,
+        Func<TItem, int>? viewsDroppedBefore = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         if (maxConcurrent < 1)
@@ -80,7 +84,7 @@ internal static class OrderedScan
 
         var run = new Run<TUnit, TItem>(
             units, readUnit, sizeOf, dispose, releaseUnit, maxConcurrent, budget, cancellationToken, sharesWithNext,
-            sharedSizeOf, sameViewAsNext);
+            sharedSizeOf, sameViewAsNext, viewsDroppedBefore);
         run.Start();
         try
         {
@@ -133,6 +137,7 @@ internal static class OrderedScan
         private readonly Func<TItem, bool>? _sharesWithNext;
         private readonly Func<TItem, long>? _sharedSizeOf;
         private readonly Func<TItem, bool>? _sameViewAsNext;
+        private readonly Func<TItem, int>? _viewsDroppedBefore;
         private readonly Action<TItem> _dispose;
         private readonly Action<TUnit>? _releaseUnit;
         private readonly ScanMemoryBudget _budget;
@@ -167,7 +172,8 @@ internal static class OrderedScan
             CancellationToken cancellationToken,
             Func<TItem, bool>? sharesWithNext = null,
             Func<TItem, long>? sharedSizeOf = null,
-            Func<TItem, bool>? sameViewAsNext = null)
+            Func<TItem, bool>? sameViewAsNext = null,
+            Func<TItem, int>? viewsDroppedBefore = null)
         {
             _units = units;
             _readUnit = readUnit;
@@ -175,6 +181,7 @@ internal static class OrderedScan
             _sharesWithNext = sharesWithNext;
             _sharedSizeOf = sharedSizeOf;
             _sameViewAsNext = sameViewAsNext;
+            _viewsDroppedBefore = viewsDroppedBefore;
             _dispose = dispose;
             _releaseUnit = releaseUnit;
             _budget = budget;
@@ -347,11 +354,13 @@ internal static class OrderedScan
                     long measured;
                     bool sharesNext;
                     bool viewNext;
+                    int dropped;
                     try
                     {
                         measured = !shared ? _sizeOf(item) : _sharedSizeOf is null ? 0 : _sharedSizeOf(item);
                         sharesNext = _sharesWithNext?.Invoke(item) == true;
                         viewNext = sharesNext && _sameViewAsNext?.Invoke(item) == true;
+                        dropped = _viewsDroppedBefore?.Invoke(item) ?? 0;
                     }
                     catch
                     {
@@ -359,6 +368,8 @@ internal static class OrderedScan
                         throw;
                     }
 
+                    if (dropped > 0)
+                        reservation.ReleaseDropped(dropped); // views dropped before this one: nothing settles them
                     if (!shared)
                         reservation.Settle(measured);
                     else if (!sameView)

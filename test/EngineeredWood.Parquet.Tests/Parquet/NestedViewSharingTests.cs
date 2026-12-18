@@ -96,6 +96,52 @@ public class NestedViewSharingTests : IDisposable
     }
 
     /// <summary>
+    /// A later view of a decode reserves what the host adds to as many rows as any batch of the read holds, not as the
+    /// view before it held (#1211 review): a short view ending a planned range comes before a full one. Both reads that
+    /// reserve: a planned row group's, and a whole file's read ahead.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALaterView_ReservesWhatTheHostAddsToAFullBatch(bool readAhead)
+    {
+        const long perRow = 1_000;
+        using var reader = await OpenAsync(1);
+        var budget = new ScanMemoryBudget(1L << 30);
+        var reservation = new ScanReservation(budget, 0) { ChargesSharedRunsOnce = true, AddedBytesPerRow = perRow };
+        var plan = new ParquetFileReader.RowGroupPlan(0, 0, [new RowRange(0, 250), new RowRange(500, 1000)], null);
+        var read = readAhead
+            ? reader.ReadFileReservingAsync(ColumnSelection.FromNames(Nested), null, reservation, 1, CancellationToken.None)
+            : reader.ReadPlannedAsync(
+                plan, ColumnSelection.FromNames(Nested), reservation, new ParquetFileReader.DecodedGrowth(),
+                CancellationToken.None);
+        long settled = 0;
+        bool first = true;
+        int laterViews = 0;
+        await foreach (var positioned in read)
+        {
+            if (!first)
+            {
+                long reserved = budget.Used - settled;
+                Assert.True(reserved >= positioned.Batch.Length * perRow,
+                    $"the view at {positioned.FirstRow} of {positioned.Batch.Length} rows reserved {reserved} bytes");
+                laterViews++;
+                reservation.SettleShared(0);
+            }
+            else
+            {
+                reservation.Settle(ArrowSizes.EstimatedBytes(positioned.Batch));
+            }
+
+            settled = budget.Used;
+            first = !positioned.SharesBuffersWithNext;
+            positioned.Batch.Dispose();
+        }
+
+        Assert.True(laterViews >= 2);
+    }
+
+    /// <summary>
     /// A parallel read whose consumer waits holds every row group's views queued: each decode is charged once, not
     /// once per view.
     /// </summary>
@@ -196,29 +242,78 @@ public class NestedViewSharingTests : IDisposable
     public async Task ASelectedReadsItems_CarryTheirViewsFlag(int concurrency)
     {
         using var reader = await OpenAsync(concurrency);
-        var seen = new List<(long FirstId, int Length, bool Shares, bool SameView)>();
+        var seen = new List<(long FirstId, int Length, bool Shares, bool SameView, bool Decode, int Dropped)>();
         await foreach (var selected in reader.ReadSelectedAsync(Scan()))
         {
             using (selected)
             {
                 var ids = (Int64Array)selected.Batch.Column(0);
                 seen.Add((ids.GetValue(0)!.Value, selected.Batch.Length, selected.SharesBuffersWithNext,
-                    selected.SameViewAsNext));
+                    selected.SameViewAsNext, selected.DecodeBuffers is not null, selected.ViewsDroppedBefore));
             }
         }
 
-        // SameView: the next item is cut from the same view (#1211 review).
+        // SameView: the next item is cut from the same view. Decode: the first item of a view the decode goes on past
+        // carries the view's buffers as read; Dropped, the views of its decode dropped since the item before (#1211 review).
         Assert.Equal(
             [
-                (0, 10, true, true), (11, 289, true, false), // view 0's two slices
-                (301, 200, true, false), // view 1, gathered
-                (600, 300, false, false), // view 2, whole: the last item of its decode, as view 3 is dropped
-                (1000, 300, true, false), // view 1 dropped: the run goes on
-                (1600, 300, true, false),
-                (1900, 99, false, false), // view 3's one slice
-                (2000, 250, false, false),
+                (0, 10, true, true, true, 0), (11, 289, true, false, false, 0), // view 0's two slices
+                (301, 200, true, false, true, 0), // view 1, gathered
+                (600, 300, false, false, true, 0), // view 2, whole: the last item of its decode, as view 3 is dropped
+                (1000, 300, true, false, true, 0), // view 1 dropped: the run goes on
+                (1600, 300, true, false, true, 1),
+                (1900, 99, false, false, false, 0), // view 3's one slice: the decode's last view
+                (2000, 250, false, false, false, 0),
             ],
             seen);
+    }
+
+    /// <summary>
+    /// A selected batch's equality is the batch, its positions and whether it shares its buffers with the next, as it
+    /// was before the scan's later bookkeeping was added (#1211 review): that is no part of it.
+    /// </summary>
+    [Fact]
+    public void ASelectedBatchsEquality_IgnoresTheScansBookkeeping()
+    {
+        using var batch = new RecordBatch(
+            new Apache.Arrow.Schema([new Field("id", Int64Type.Default, false)], null),
+            [new Int64Array.Builder().Append(1).Build()], 1);
+        var plain = new SelectedRecordBatch(batch, new RowPositions(5, null)) { SharesBuffersWithNext = true };
+        var marked = plain with { SameViewAsNext = true, DecodeBuffers = [], ViewsDroppedBefore = 2 };
+
+        Assert.Equal(plain, marked);
+        Assert.Equal(plain.GetHashCode(), marked.GetHashCode());
+        Assert.NotEqual(plain, plain with { SharesBuffersWithNext = false });
+    }
+
+    /// <summary>
+    /// A parallel selected read in which every view is gathered (#1211 review): the gathers let the views' buffers go,
+    /// but each decode stays allocated until its last view, and is charged with its run's first item. A stalled read
+    /// holds at least what it holds when no row is excluded, and every item is a view of its decode.
+    /// </summary>
+    [Fact]
+    public async Task AParallelSelectedReadOfGatheredViews_ChargesTheirDecodes()
+    {
+        long whole = await StalledAsync([Rows - 1]); // one row of the file's last view, so that the read selects
+        long gathered = await StalledAsync(Enumerable.Range(0, Rows).Where(r => r % 3 == 0).Select(r => (long)r));
+        Assert.True(gathered >= whole, $"gathered views hold {gathered}, the whole views {whole}");
+
+        async Task<long> StalledAsync(IEnumerable<long> excluded)
+        {
+            using var reader = await OpenAsync(3);
+            long stalled = 0;
+            int items = 0;
+            await foreach (var selected in reader.ReadSelectedAsync(
+                               new ParquetScan { Columns = Nested, ExcludedRows = new Exclusions(excluded) }))
+            {
+                if (items++ == 0)
+                    stalled = await SettledUsedAsync(reader.LastScanBudget!);
+                selected.Dispose();
+            }
+
+            Assert.Equal(0, reader.LastScanBudget!.LeftAtClose);
+            return stalled;
+        }
     }
 
     /// <summary>
@@ -253,6 +348,10 @@ public class NestedViewSharingTests : IDisposable
                 Assert.Equal(expected, await SettledUsedAsync(reader.LastScanBudget!));
             selected.Dispose();
         }
+
+        // The second row group's view 1, dropped in the middle of its decode, was reserved, and released before view 2
+        // was settled (#1211 review).
+        Assert.Equal(1, reader.LastScanBudget!.DroppedViewsReleased);
 
         Assert.Equal(8, items);
         AssertReturned(reader.LastScanBudget);

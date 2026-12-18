@@ -7210,6 +7210,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                            sharesWithNext: ScanBatch.Shares,
                            sharedSizeOf: ScanBatch.OwnBytesOf,
                            sameViewAsNext: ScanBatch.SameView,
+                           viewsDroppedBefore: ScanBatch.DroppedBefore,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return batch.Batch;
@@ -7515,7 +7516,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                                .ConfigureAwait(false))
             {
-                yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext);
+                yield return marker.Next(
+                WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext, fb.DecodeBuffers,
+                fb.ViewsDroppedBefore);
             }
 
             yield break;
@@ -7527,7 +7530,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                                cancellationToken)
                            .ConfigureAwait(false))
         {
-            yield return marker.Next(WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext);
+            yield return marker.Next(
+                WithMetadataColumns(fb, scan, ordinal, pathBytes), fb.SharesWithNext, fb.SameViewAsNext, fb.DecodeBuffers,
+                fb.ViewsDroppedBefore);
         }
     }
 
@@ -7647,6 +7652,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     {
         /// <summary>Whether the next batch is cut from the same view of a decode as this one (#1211 review).</summary>
         public bool SameViewAsNext { get; init; }
+
+        /// <summary>The buffers of the view of a decode this batch came from, as read, when the next view goes on
+        /// reading the decode; on the first batch of a view only (#1211 review).</summary>
+        public ReadOnlyMemory<byte>[]? DecodeBuffers { get; init; }
+
+        /// <summary>How many views of the batch's decode were dropped whole since the batch before it (#1211 review).</summary>
+        public int ViewsDroppedBefore { get; init; }
 
         /// <summary>Disposes the batch and its metadata arrays.</summary>
         public void Dispose()
@@ -14789,6 +14801,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             yield return new FileBatch(shaped, positions, rowIds, versions, selected.SharesBuffersWithNext)
             {
                 SameViewAsNext = selected.SameViewAsNext,
+                DecodeBuffers = selected.DecodeBuffers,
+                ViewsDroppedBefore = selected.ViewsDroppedBefore,
             };
         }
     }
@@ -15063,6 +15077,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // The last batch handed on while it says the next shares its memory, until that is so: a raw batch the
         // deletion vector deletes whole that was the last view of its decode ends the run of the views before it (#1210).
         var tail = new SharedRunTail<FileBatch>();
+        var dropped = new DroppedViews();
         int next = 0;
         try
         {
@@ -15070,6 +15085,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             {
                 cut.Clear();
                 next = 0;
+                dropped.Next(positioned.SharesBuffersWithNext);
+                // The decode the next view goes on reading, before a step lets this view's buffers go (#1211 review).
+                var decode = positioned.SharesBuffersWithNext ? ArrowSizes.BuffersOf(positioned.Batch) : null;
                 if (ProcessFileBatch(
                         positioned.Batch, positioned.FirstRow, positioned.SharesBuffersWithNext, addFile, snapshot, columns,
                         mappingMode, physicalToLogical, logicalToPhysical,
@@ -15078,6 +15096,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 {
                     cut.Add(whole);
                 }
+
+                if (cut.Count == 0)
+                    dropped.Dropped();
+                else
+                    cut[0] = cut[0] with { DecodeBuffers = decode, ViewsDroppedBefore = dropped.HandedOn() };
 
                 while (next < cut.Count)
                 {

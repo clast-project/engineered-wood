@@ -151,6 +151,7 @@ internal static class CdfReader
                 sharesWithNext: ScanBatch.Shares,
                 sharedSizeOf: ScanBatch.OwnBytesOf,
                 sameViewAsNext: ScanBatch.SameView,
+                viewsDroppedBefore: ScanBatch.DroppedBefore,
                 cancellationToken: cancellationToken);
         }
 
@@ -555,6 +556,8 @@ internal static class CdfReader
         {
             var batch = positioned.Batch;
             var raw = RawBatchBuffers.Of(batch); // what the output drops is released once it is built (#855)
+            // The decode the next view goes on reading, before reshaping lets this view's buffers go (#1211 review).
+            var decode = positioned.SharesBuffersWithNext ? ArrowSizes.BuffersOf(batch) : null;
 
             // The file already carries _change_type (per-row); split it off so the physical data columns can be
             // mapped to logical + interleaved with the re-materialized partition columns, then re-attach it.
@@ -591,7 +594,7 @@ internal static class CdfReader
                     ctx.EmittedRowIdName, ctx.EmittedRowVersionName)
                 : withMetadata;
             raw.ReleaseAllBut(output);
-            yield return marker.Next(output, positioned.SharesBuffersWithNext);
+            yield return marker.Next(output, positioned.SharesBuffersWithNext, decode: decode);
         }
     }
 
@@ -885,6 +888,9 @@ internal static class CdfReader
         // Marked as it goes out, when its flag is final.
         var tail = new SharedRunTail<RecordBatch>();
         bool heldSameView = false; // the item held back is cut from the same view as the next
+        ReadOnlyMemory<byte>[]? heldDecode = null; // and the decode its view was read from (#1211 review)
+        int heldDropped = 0; // and the views dropped before it
+        var dropped = new DroppedViews();
         bool shares = false;
         int next = 0;
         try
@@ -898,6 +904,9 @@ internal static class CdfReader
                 cut.Clear();
                 next = 0;
                 var raw = RawBatchBuffers.Of(rawBatch); // what the output drops is released once it is built (#855)
+                dropped.Next(shares);
+                // The decode the next view goes on reading, before a step lets this view's buffers go (#1211 review).
+                var decode = shares ? ArrowSizes.BuffersOf(rawBatch) : null;
 
                 // Hidden row-tracking columns off first — a data file carries them for every row a rewrite moved,
                 // and they are indexed by RAW position, so they must be captured before the DV filter renumbers.
@@ -922,10 +931,11 @@ internal static class CdfReader
                     if (survivorSrc.Length == 0)
                     {
                         raw.ReleaseAllBut(null);
+                        dropped.Dropped();
                         // No row of this batch is part of the change; if it was its decode's last view, the run of
                         // the views before it ends with the last of them handed on.
                         if (!shares && tail.TryTake(out var ended))
-                            yield return marker.Next(ended, sharesWithNext: false);
+                            yield return marker.Next(ended, sharesWithNext: false, decode: heldDecode, viewsDroppedBefore: heldDropped);
                         continue;
                     }
 
@@ -963,22 +973,26 @@ internal static class CdfReader
                     cut.Add(output);
                 }
 
+                int droppedBefore = dropped.HandedOn();
                 while (next < cut.Count)
                 {
                     if (tail.TryTake(out var before))
-                        yield return marker.Next(before, sharesWithNext: true, heldSameView);
+                        yield return marker.Next(before, sharesWithNext: true, heldSameView, heldDecode, heldDropped);
+                    bool first = next == 0;
                     var item = cut[next++];
                     bool itemShares = next < cut.Count || shares;
                     bool itemSameView = next < cut.Count; // a slice of this batch follows it (#1211 review)
+                    var itemDecode = first ? decode : null;
+                    int itemDropped = first ? droppedBefore : 0;
                     if (tail.Hold(item, itemShares))
-                        yield return marker.Next(item, itemShares, itemSameView);
+                        yield return marker.Next(item, itemShares, itemSameView, itemDecode, itemDropped);
                     else
-                        heldSameView = itemSameView;
+                        (heldSameView, heldDecode, heldDropped) = (itemSameView, itemDecode, itemDropped);
                 }
             }
 
             if (tail.TryTake(out var end))
-                yield return marker.Next(end, sharesWithNext: false);
+                yield return marker.Next(end, sharesWithNext: false, decode: heldDecode, viewsDroppedBefore: heldDropped);
         }
         finally
         {

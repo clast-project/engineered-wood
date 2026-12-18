@@ -316,6 +316,28 @@ internal sealed class ScanReservation
         _held -= bytes;
     }
 
+    /// <summary>
+    /// Releases the oldest <paramref name="views"/> reservations of later views of a decode
+    /// (<see cref="ReserveNextAsync(bool, long, long, CancellationToken)"/>), which no item will settle (#1211 review):
+    /// views a step between the read and the scan dropped whole (every row of them deleted). A run's first item that is
+    /// not its decode's first view counts its own too, as it settles the decode's reservation instead
+    /// (<see cref="Settle"/>). Called before the item after them is settled, so that the reservations of dropped views
+    /// do not add up until the decode's last view.
+    /// </summary>
+    internal void ReleaseDropped(int views)
+    {
+        if (_budget is null)
+            return;
+        long released = 0;
+        int dequeued = 0;
+        for (; views > 0 && _sharedPending is { Count: > 0 }; views--, dequeued++)
+            released += _sharedPending.Dequeue();
+        if (dequeued != 0)
+            _budget.CountDroppedViews(dequeued);
+        if (released != 0)
+            _budget.Adjust(-released);
+    }
+
     internal void ReleasePending()
     {
         if (_budget is null)
@@ -543,6 +565,14 @@ internal sealed class ScanMemoryBudget
     /// <summary>What <see cref="Close"/> found still charged and handed back: for tests that every unit let go of what
     /// it charged, which <see cref="Used"/> after the scan cannot show, since Close zeroes it either way (#903).</summary>
     internal long LeftAtClose { get; private set; }
+
+    private long _droppedViewsReleased;
+
+    /// <summary>How many reservations of views dropped whole the scan has released before the view after them was
+    /// settled (<see cref="ScanReservation.ReleaseDropped"/>), for tests.</summary>
+    internal long DroppedViewsReleased => Interlocked.Read(ref _droppedViewsReleased);
+
+    internal void CountDroppedViews(int views) => Interlocked.Add(ref _droppedViewsReleased, views);
 
     private int QueuedLocked(int unit) => _queued.TryGetValue(unit, out int n) ? n : 0;
 

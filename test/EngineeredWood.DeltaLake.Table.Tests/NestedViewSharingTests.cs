@@ -45,6 +45,8 @@ public class NestedViewSharingTests : IDisposable
         "spread" => [37, 400, 1_234, 2_999],
         // A third of one view's rows: that view is gathered.
         "gathered view" => Enumerable.Range(BatchRows, BatchRows).Where(r => r % 3 == 0),
+        // Every third row: every view is gathered, so no item holds the decode its later views read (#1211 review).
+        "every view gathered" => Enumerable.Range(0, FileRows).Where(r => r % 3 == 0),
         // The first view of every decode: the first item of each run is the second view.
         "head views" => Enumerable.Range(0, FileRows).Where(r => r % RowGroupRows < BatchRows),
         _ => throw new ArgumentOutOfRangeException(nameof(c)),
@@ -162,6 +164,80 @@ public class NestedViewSharingTests : IDisposable
         // or 3 file units with their reservations and compressed chunks; charged per view, 17 to 31 times.
         Assert.InRange(stalled, largest, 12 * largest);
         AssertReturned(table);
+    }
+
+    /// <summary>
+    /// A view a deletion vector deletes whole was reserved by the read, and nothing settles it (#1211 review): the view
+    /// after it in its decode says so, and the scan releases its reservation before settling that one. A decode's first
+    /// view dropped counts the next view's own reservation too, as that one settles the decode's instead. A decode's
+    /// last view dropped has none after it: the read releases what is left when it starts the next decode.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(DroppedCases))]
+    public async Task ADroppedViewsReservation_IsReleased_BeforeTheNextView(string path, string c, int perFile)
+    {
+        var (fs, _) = await CreateAsync(changeDataFeed: path == "change feed");
+        await using var table = await DeltaTable.OpenAsync(fs, Options(2));
+        await DeleteAsync(table, Deleted(c));
+        long version = table.CurrentSnapshot.Version;
+        if (path == "change feed")
+        {
+            await table.WriteAsync([SparseDeleteSliceTests.Data(0, 1)], DeltaWriteMode.Overwrite);
+            version = table.CurrentSnapshot.Version;
+        }
+
+        await foreach (var b in Read(table, path, version))
+            b.Dispose();
+
+        Assert.Equal(Files * perFile, table.LastScanBudget!.DroppedViewsReleased);
+        AssertReturned(table);
+    }
+
+    public static IEnumerable<object[]> DroppedCases() =>
+        from path in new[] { "scan", "selected", "change feed" }
+        from c in new (string Case, int PerFile)[] { ("middle view", 1), ("head views", 3), ("tail views", 0), ("none", 0) }
+        select new object[] { path, c.Case, c.PerFile };
+
+    /// <summary>
+    /// Every view of every decode gathered (#1211 review): each copy is charged, and so is the decode the later views of
+    /// it read, which the gathers let go of but which stays allocated until its last view. A stalled read holds at
+    /// least what it holds of the same table read whole, where every item is a view of its decode.
+    /// </summary>
+    [Theory]
+    [InlineData("scan")]
+    [InlineData("selected")]
+    [InlineData("change feed")]
+    public async Task AStalledReadOfGatheredViews_HoldsTheirDecodes(string path)
+    {
+        long whole = await StalledAsync("none");
+        long gathered = await StalledAsync("every view gathered");
+        Assert.True(gathered >= whole, $"gathered views hold {gathered}, the whole views {whole}");
+
+        async Task<long> StalledAsync(string c)
+        {
+            var (fs, _) = await CreateAsync(changeDataFeed: path == "change feed");
+            await using var table = await DeltaTable.OpenAsync(fs, Options(2));
+            await DeleteAsync(table, Deleted(c));
+            long version = table.CurrentSnapshot.Version;
+            if (path == "change feed")
+            {
+                await table.WriteAsync([SparseDeleteSliceTests.Data(0, 1)], DeltaWriteMode.Overwrite);
+                version = table.CurrentSnapshot.Version;
+            }
+
+            bool first = true;
+            long stalled = 0;
+            await foreach (var b in Read(table, path, version))
+            {
+                if (first)
+                    stalled = await SettledUsedAsync(table.LastScanBudget!);
+                first = false;
+                b.Dispose();
+            }
+
+            AssertReturned(table);
+            return stalled;
+        }
     }
 
     /// <summary>

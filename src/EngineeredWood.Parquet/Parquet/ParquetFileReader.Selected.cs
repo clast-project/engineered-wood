@@ -67,7 +67,8 @@ public sealed partial class ParquetFileReader
                            plans,
                            (plan, reservation, token) => Marked(selected.ReadAsync(plan, reservation, growth, token)),
                            // The positions count too: a positions-only read (no columns) holds nothing else.
-                           static b => SelectedBytes(b.Batch),
+                           // With the decode a gathered view's later views still read (#1211 review).
+                           static b => SelectedBytes(b.Batch) + b.HeldBytes,
                            static b => b.Batch.Dispose(),
                            concurrency,
                            budget,
@@ -76,6 +77,7 @@ public sealed partial class ParquetFileReader
                            sharesWithNext: static b => b.Batch.SharesBuffersWithNext,
                            sharedSizeOf: static b => b.OwnBytes,
                            sameViewAsNext: static b => b.Batch.SameViewAsNext,
+                           viewsDroppedBefore: static b => b.Batch.ViewsDroppedBefore,
                            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             yield return marked.Batch;
@@ -84,7 +86,7 @@ public sealed partial class ParquetFileReader
 
     /// <summary>A selected batch of a parallel read, with what it holds beyond the batches before it that share
     /// its buffers (<see cref="SharedRunMarker"/>): for the budget to charge a run of them once (#1210).</summary>
-    private readonly record struct MarkedBatch(SelectedRecordBatch Batch, long OwnBytes);
+    private readonly record struct MarkedBatch(SelectedRecordBatch Batch, long OwnBytes, long HeldBytes);
 
     /// <summary>Each of one row group's selected batches with what it holds beyond the run it continues: the buffers
     /// none of the batches before it in their run holds, and its positions.</summary>
@@ -93,9 +95,9 @@ public sealed partial class ParquetFileReader
         var marker = new SharedRunMarker(measure: true);
         await foreach (var batch in batches.ConfigureAwait(false))
         {
-            long own = marker.Next(batch.Batch, batch.SharesBuffersWithNext)
-                + (batch.Positions.Explicit is { } positions ? positions.Length * (long)sizeof(long) : 0);
-            yield return new MarkedBatch(batch, own);
+            var (own, held) = marker.Mark(batch.Batch, batch.SharesBuffersWithNext, batch.DecodeBuffers);
+            own += batch.Positions.Explicit is { } positions ? positions.Length * (long)sizeof(long) : 0;
+            yield return new MarkedBatch(batch, own, held);
         }
     }
 

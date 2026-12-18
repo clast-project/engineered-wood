@@ -123,6 +123,7 @@ internal sealed class BatchSelector(
     {
         var selected = new List<SelectedRecordBatch>();
         var tail = new SharedRunTail<SelectedRecordBatch>();
+        var dropped = new DroppedViews();
         int next = 0;
         try
         {
@@ -130,7 +131,14 @@ internal sealed class BatchSelector(
             {
                 selected.Clear();
                 next = 0;
+                dropped.Next(positioned.SharesBuffersWithNext);
+                // The decode the next view goes on reading, before a gather lets this view's buffers go (#1211 review).
+                var decode = positioned.SharesBuffersWithNext ? ArrowSizes.BuffersOf(positioned.Batch) : null;
                 Select(positioned, selected);
+                if (selected.Count == 0)
+                    dropped.Dropped();
+                else
+                    selected[0] = selected[0] with { DecodeBuffers = decode, ViewsDroppedBefore = dropped.HandedOn() };
                 while (next < selected.Count)
                 {
                     if (tail.TryTake(out var before))

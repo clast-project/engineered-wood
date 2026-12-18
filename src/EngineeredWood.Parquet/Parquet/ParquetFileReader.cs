@@ -738,11 +738,13 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
             e = ReadPlannedAsync(plan, columnNames, cancellationToken, answers, prefetched)
                 .GetAsyncEnumerator(cancellationToken);
             bool shared = false; // the last batch shares its buffers with the next: decoding it decodes nothing new
-            int lastRows = 0;
+            // The most rows a view can hold, for what the host adds to it (#1211 review): not the last view's, as a
+            // short view at the end of a planned range may come before a full one.
+            long viewRows = FirstBatchRowBound(metadata.RowGroups[plan.Index], plan.Ranges);
             while (true)
             {
                 await reservation.ReserveNextAsync(
-                    shared, lastRows, metadata.RowGroups[plan.Index].NumRows, cancellationToken).ConfigureAwait(false);
+                    shared, viewRows, metadata.RowGroups[plan.Index].NumRows, cancellationToken).ConfigureAwait(false);
                 bool more = await e.MoveNextAsync().ConfigureAwait(false);
                 // The read builds its page maps before its first batch and never reads the indexes again, so the
                 // bytes read for the estimate, which the budget does not count, are let go (#847 review).
@@ -761,7 +763,6 @@ public sealed partial class ParquetFileReader : IAsyncDisposable, IDisposable
                     growth.Observe(estimate.Baseline, decoded);
                 batches++;
                 shared = e.Current.SharesBuffersWithNext;
-                lastRows = e.Current.Batch.Length;
                 yield return e.Current;
             }
         }
