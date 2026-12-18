@@ -281,6 +281,15 @@ positions, row ids and commit versions are preserved for free, with no materiali
    would hold two decodes at each row-group boundary, which every host pays for, sharing or not. The
    scan still compares a later batch's buffers with its run's, so a host that claims sharing wrongly is
    charged no less than its batches hold.
+9. **A host's first decode of each file was not reserved.** **Closed (2026-12-18, #1217)** with no
+   contract change. The built-in reader sizes a unit's first reservation from the footer; through the
+   seam there is none, so each file's first reservation was nothing, which never waits, and every file in
+   the window decoded at once whatever the budget (3 decodes for 3 files under a budget that admits one,
+   against about 1.2 for the built-in reader). A seam unit now reserves at least the largest decode the
+   scan has measured, and until one has been, only the front unit reads. Sizing from the log
+   (`AddFile.size` times a guessed ratio) and an estimate from the host were considered: the first spans
+   every row group and column of a file and guesses its ratio until a decode is measured; the second
+   needs a fallback for hosts that do not give one anyway.
 
 ## 6. Why the seam is codec-shaped
 

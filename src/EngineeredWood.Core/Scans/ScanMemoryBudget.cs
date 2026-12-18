@@ -163,8 +163,40 @@ internal sealed class ScanReservation
 
     private async ValueTask ReserveCoreAsync(CancellationToken cancellationToken)
     {
+        if (SizedByScan)
+        {
+            _pending = await _budget!.ReserveSizedByScanAsync(_unit, _estimate, cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await _budget!.ReserveAsync(_unit, _estimate, cancellationToken).ConfigureAwait(false);
         _pending = _estimate;
+    }
+
+    /// <summary>
+    /// Whether this unit's read has no estimate of its own before its first decode (a file read through the codec seam,
+    /// which has no footer to size one by, #1217): then each reservation is at least the largest decode any unit of the
+    /// scan has measured (<see cref="MeasureDecode"/>), and until one has been measured, a unit other than the front one
+    /// waits for it (<see cref="ScanMemoryBudget.ReserveSizedByScanAsync"/>). Reserving nothing, every unit of the
+    /// window would decode at once, whatever the budget. Set by the read before its first reservation.
+    /// </summary>
+    internal bool SizedByScan { get; set; }
+
+    /// <summary>
+    /// A raw decoded batch of a unit <see cref="SizedByScan"/> measured <paramref name="bytes"/>: as
+    /// <see cref="Observe"/>, and also charged at once, without waiting, past what was reserved for it
+    /// (<see cref="Cover"/>), unless it is a later view of a decode (<paramref name="laterView"/>) reserved as what it
+    /// adds; then told to the scan, for the units that have yet to measure a decode of their own. Charged before it is
+    /// told: a unit that waited for the first measurement is woken by it, and must find the decode in the budget, not an
+    /// empty budget that admits anything.
+    /// </summary>
+    internal void MeasureDecode(long bytes, bool laterView)
+    {
+        Observe(bytes);
+        if (_budget is null || !SizedByScan)
+            return;
+        if (!laterView || !ChargesSharedRunsOnce)
+            Cover(bytes);
+        _budget.ObserveDecode(bytes);
     }
 
     /// <summary>
@@ -378,6 +410,10 @@ internal sealed class ScanReservation
 /// from the Parquet footer, which UNDERestimates dictionary-encoded strings — or on an item larger than any
 /// before it. The peak is therefore about the budget, plus one item, plus each in-flight unit's shortfall on
 /// its first item: up to the window's worth of first batches when every footer estimate is badly low.</para>
+/// <para><b>No estimate.</b> A unit with no footer (<see cref="ScanReservation.SizedByScan"/>, a file read through the
+/// codec seam) reserves at least the largest decode the scan has measured (<see cref="ObserveDecode"/>). Before any
+/// has been, only the front unit reads; the others wait for its first decode, so a scan's first window is not
+/// decoded all at once, unreserved (#1217).</para>
 /// </summary>
 internal sealed class ScanMemoryBudget
 {
@@ -408,7 +444,55 @@ internal sealed class ScanMemoryBudget
     /// <summary>The most bytes ever reserved or queued at once.</summary>
     internal long Peak => _memory.PeakBytes;
 
-    internal async ValueTask ReserveAsync(int unit, long bytes, CancellationToken cancellationToken)
+    internal async ValueTask ReserveAsync(int unit, long bytes, CancellationToken cancellationToken) =>
+        await ReserveCoreAsync(unit, bytes, sizedByScan: false, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// <see cref="ReserveAsync"/> for a unit with no estimate of its own before its first decode
+    /// (<see cref="ScanReservation.SizedByScan"/>): reserves the larger of <paramref name="bytes"/>, the unit's own
+    /// estimate, and the largest decode the scan has measured (<see cref="ObserveDecode"/>), read again each time the
+    /// unit wakes, and returns what it reserved. While neither is known (<paramref name="bytes"/> is 0 and the scan has
+    /// measured nothing), only the front unit is admitted, reserving nothing: the others wait for its first decode to
+    /// be measured, or to become the front themselves (#1217).
+    /// </summary>
+    internal ValueTask<long> ReserveSizedByScanAsync(int unit, long bytes, CancellationToken cancellationToken) =>
+        ReserveCoreAsync(unit, bytes, sizedByScan: true, cancellationToken);
+
+    // The largest raw decode a unit sized by the scan has measured; -1 until one has. Under _gate.
+    private long _largestDecode = -1;
+
+    /// <summary>The largest decode measured for units with no estimate of their own (<see cref="ObserveDecode"/>), or
+    /// null before one has been: for tests.</summary>
+    internal long? LargestDecode
+    {
+        get
+        {
+            lock (_gate)
+                return _largestDecode < 0 ? null : _largestDecode;
+        }
+    }
+
+    /// <summary>
+    /// A unit with no estimate of its own (<see cref="ScanReservation.SizedByScan"/>) measured a raw decode of
+    /// <paramref name="bytes"/>: the least the scan's other such units reserve from now on. The first wakes the units
+    /// waiting for it (<see cref="ReserveSizedByScanAsync"/>).
+    /// </summary>
+    internal void ObserveDecode(long bytes)
+    {
+        bytes = Math.Min(Math.Max(bytes, 0), MemoryBudget.MaxCharge); // as in ScanReservation.Observe
+        lock (_gate)
+        {
+            if (bytes <= _largestDecode)
+                return;
+            bool first = _largestDecode < 0;
+            _largestDecode = bytes;
+            if (first)
+                _memory.SignalLocked();
+        }
+    }
+
+    private async ValueTask<long> ReserveCoreAsync(
+        int unit, long bytes, bool sizedByScan, CancellationToken cancellationToken)
     {
         bool waiting = false;
         try
@@ -425,15 +509,26 @@ internal sealed class ScanMemoryBudget
                     // one's (#829). Taking it would decode this unit's item early, to sit in the budget until the
                     // consumer gets this far, while the units in between wait for room to read at all.
                     MemoryBudget? blocking = _memory;
-                    if ((front || !EarlierWaiterLocked(unit))
-                        && _memory.TryReserveLocked(bytes, force: front, out blocking))
+                    long amount = bytes;
+                    // Sized by the scan: no estimate yet unless one has been measured, which a waiting unit reads
+                    // again each time it wakes. With none, only the front unit reads (#1217).
+                    bool unknown = false;
+                    if (sizedByScan)
+                    {
+                        if (_largestDecode >= 0)
+                            amount = Math.Max(bytes, _largestDecode);
+                        else
+                            unknown = bytes == 0;
+                    }
+                    if ((front || (!unknown && !EarlierWaiterLocked(unit)))
+                        && _memory.TryReserveLocked(amount, force: front, out blocking))
                     {
                         if (waiting)
                         {
                             StopWaitingLocked(unit);
                             waiting = false;
                         }
-                        return;
+                        return amount;
                     }
                     if (!waiting)
                     {
