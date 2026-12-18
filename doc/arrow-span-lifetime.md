@@ -146,6 +146,11 @@ Its limits, so that a clean run is not read as proof:
   but left alone. No call runs between taking it and reading it, so a collection would have to land
   in that instant.
 
+**Checked in CI.** Each sweep found sites added since the last, because nothing ran the scan. CI now fails a pull
+request on any site in `src/` that is not on `build/span-lifetime-scan/allowlist.txt`. Its baseline is every
+site the scan reported at the #1212 sweep. A new site is either rooted, or allowlisted with a line saying what
+keeps its array alive. The scanner's README says how to run the check and update the allowlist.
+
 **Swept so far (#834):** every test project. Spans read off an array that nothing used afterwards now
 end with `GC.KeepAlive(owner)`. The shared renderers (`ArrowValues.Render` in the Parquet and Vortex
 tests, and the helpers like them) root their array once, at the entry point.

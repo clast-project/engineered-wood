@@ -98,7 +98,10 @@ if (Directory.Exists(generatedDir))
 var compilation = CSharpCompilation.Create(projectName, trees.Concat(generated), refs, options);
 
 var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
-Console.Error.WriteLine($"{projectName}: {files.Count} files, {errors.Count} compile errors (unresolved symbols are skipped)");
+// The count that says whether sites were missed leaves out the errors that bind nothing: a native DLL in the runtime
+// directory (CS0009) and an [Experimental] API's diagnostic, whose id is the library's own (EWDELTA0001).
+int binding = errors.Count(d => d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id != "CS0009");
+Console.Error.WriteLine($"{projectName}: {files.Count} files, {errors.Count} compile errors, {binding} binding (unresolved symbols are skipped)");
 if (Environment.GetEnvironmentVariable("SPANSCAN_ERRORS") == "1")
 {
     foreach (var g in errors.GroupBy(d => d.Id).OrderByDescending(g => g.Count()).Take(6))
@@ -107,6 +110,10 @@ if (Environment.GetEnvironmentVariable("SPANSCAN_ERRORS") == "1")
 
 int reported = 0;
 bool fix = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
+// Tab-separated output, for check.py: path, line, enclosing member, owner, consumption, source line.
+bool tsv = Environment.GetEnvironmentVariable("SPANSCAN_TSV") == "1";
+if (tsv)
+    Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 foreach (var tree in trees)
 {
     var model = compilation.GetSemanticModel(tree);
@@ -188,7 +195,16 @@ foreach (var tree in trees)
         var line = tree.GetLineSpan(site.Span).StartLinePosition.Line + 1;
         string text = tree.GetText().Lines[line - 1].ToString().Trim();
         string consumption = Consumption(site);
-        Console.WriteLine($"{tree.FilePath}({line}): {ownerKind} {ownerName} | {consumption} | {text}");
+        if (tsv)
+        {
+            // For check.py's allowlist: fields that survive unrelated edits (no line number), whitespace collapsed.
+            Console.WriteLine(string.Join('\t', tree.FilePath, line, Member(model, site), $"{ownerKind} {Collapse(ownerName)}",
+                consumption, Collapse(text)));
+        }
+        else
+        {
+            Console.WriteLine($"{tree.FilePath}({line}): {ownerKind} {ownerName} | {consumption} | {text}");
+        }
         reported++;
 
         // Indexed or measured where taken: no call between taking the span and reading it. Left alone.
@@ -355,6 +371,34 @@ static int LastRead(ExpressionSyntax site, SyntaxNode body, SemanticModel model)
 
     return end;
 }
+
+// The member holding the site, as Type.Member: nested types joined by '.', no namespace (the path says where it is). A
+// local function adds its name; a lambda adds nothing, since it has none. An accessor is named by its property.
+static string Member(SemanticModel model, SyntaxNode site)
+{
+    var locals = new List<string>();
+    ISymbol? symbol = model.GetEnclosingSymbol(site.SpanStart);
+    while (symbol is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction } m)
+    {
+        if (m.MethodKind == MethodKind.LocalFunction)
+            locals.Insert(0, m.Name);
+        symbol = m.ContainingSymbol;
+    }
+
+    if (symbol is IMethodSymbol { AssociatedSymbol: { } associated })
+        symbol = associated;
+    if (symbol is null)
+        return "?";
+
+    var parts = new List<string> { symbol is INamedTypeSymbol ? "" : symbol.Name };
+    for (var t = symbol as INamedTypeSymbol ?? symbol.ContainingType; t is not null; t = t.ContainingType)
+        parts.Insert(0, t.Name);
+    parts.RemoveAll(p => p.Length == 0);
+    parts.AddRange(locals);
+    return string.Join('.', parts);
+}
+
+static string Collapse(string s) => string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
 static bool IsKeepAliveOf(ExpressionStatementSyntax statement, string name) =>
     statement.Expression is InvocationExpressionSyntax

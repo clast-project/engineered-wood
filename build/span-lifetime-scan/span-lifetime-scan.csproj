@@ -2,7 +2,7 @@
 
   <!--
     A Roslyn scan for spans read off Apache Arrow arrays after the array's last use (#834,
-    doc/arrow-span-lifetime.md). Not part of engineered-wood.slnx, so CI never builds it; see README.md.
+    doc/arrow-span-lifetime.md). Not part of engineered-wood.slnx: CI builds it for check.py, in its own step; see README.md.
     The Directory.Build.props and Directory.Packages.props beside it keep the repository's build settings out.
   -->
   <PropertyGroup>

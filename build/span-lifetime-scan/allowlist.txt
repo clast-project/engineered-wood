@@ -1,0 +1,440 @@
+# Sites span-lifetime-scan reports in src/ that are known to be safe. check.py fails CI on any other site.
+# See doc/arrow-span-lifetime.md for the hazard, and README.md here for the check.
+#
+# One site per line: path | member | owner | consumption | source line (whitespace collapsed). No line numbers,
+# so an entry survives edits elsewhere in the file. A site that appears twice in a member is listed twice.
+# Entries are grouped: a group is a run of lines with no blank line in it, and the `#` lines at its head say
+# why its sites are safe. Every entry needs one. `check.py --update` adds new sites under a TODO reason, which
+# the check rejects until it is replaced, and removes entries no longer reported.
+
+# Baseline at 8da32a17, reviewed in the #837 and #1212 sweeps: each array is kept alive by a caller or a long-lived owner, or the report is a scanner false positive.
+src/EngineeredWood.Avro/Data/RecordBatchEncoder.cs | RecordBatchEncoder.EncodeDecimalBytes | local fixedArray | stored | var leBytes = fixedArray.GetBytes(row); // 16-byte little-endian
+src/EngineeredWood.Avro/Data/RecordBatchEncoder.cs | RecordBatchEncoder.EncodeDecimalFixed | local fixedArray | stored | var leBytes = fixedArray.GetBytes(row); // 16-byte little-endian
+src/EngineeredWood.Avro/Data/RecordBatchEncoder.cs | RecordBatchEncoder.EncodeFixed | local fixedArray | argument | writer.WriteFixed(fixedArray.GetBytes(row));
+src/EngineeredWood.Avro/Data/RecordBatchEncoder.cs | RecordBatchEncoder.EncodePrimitive | parameter array | argument | writer.WriteBytes(((BinaryArray)array).GetBytes(row));
+src/EngineeredWood.Core/Arrow/ArrowCompute.cs | ArrowCompute.SelectedIndicesCore | parameter mask | ConditionalExpression | var validity = mask.NullCount != 0 ? mask.NullBitmapBuffer.Span : default;
+src/EngineeredWood.Core/Arrow/ArrowCompute.cs | ArrowCompute.SelectedIndicesCore | parameter mask | stored | var values = mask.ValueBuffer.Span;
+src/EngineeredWood.Core/Arrow/ZeroOffsetView.cs | ZeroOffsetView.Bits | parameter buffer | stored | var source = buffer.Span;
+src/EngineeredWood.Core/Arrow/ZeroOffsetView.cs | ZeroOffsetView.IsZeroOffset | parameter data | argument | return data.Length == 0 || MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span)[0] == 0;
+src/EngineeredWood.Core/Arrow/ZeroOffsetView.cs | ZeroOffsetView.IsZeroOffset | parameter data | argument | return data.Length == 0 || MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span)[0] == 0;
+src/EngineeredWood.DeltaLake.Table/ByteArrayRepresentation.cs | ByteArrayRepresentation.Bytes | local a | SwitchExpressionArm | BinaryArray a => a.GetBytes(index), // StringArray derives from it
+src/EngineeredWood.DeltaLake.Table/ByteArrayRepresentation.cs | ByteArrayRepresentation.Bytes | local a | SwitchExpressionArm | BinaryViewArray a => a.GetBytes(index), // StringViewArray too
+src/EngineeredWood.DeltaLake.Table/ByteArrayRepresentation.cs | ByteArrayRepresentation.Bytes | local a | SwitchExpressionArm | LargeBinaryArray a => a.GetBytes(index), // LargeStringArray too
+src/EngineeredWood.DeltaLake.Table/DeltaNotNullEnforcer.cs | DeltaNotNullEnforcer.Check | local list | argument | ListSlots(list, slots, list.ValueOffsets), path + ".element");
+src/EngineeredWood.DeltaLake.Table/DeltaTable.Merge.cs | DeltaTable.ConformToTable.ToBinary | parameter large | argument | builder.Append(large.GetBytes(i));
+src/EngineeredWood.DeltaLake.Table/NestedWindow.cs | NestedWindow.Offsets | parameter data | argument | var source = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span).Slice(data.Offset, data.Length + 1);
+src/EngineeredWood.DeltaLake.Table/NestedWindow.cs | NestedWindow.Offsets | parameter data | argument | var source = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span).Slice(data.Offset, data.Length + 1);
+src/EngineeredWood.DeltaLake.Table/NestedWindow.cs | NestedWindow.Validity | parameter data | stored | var source = data.Buffers[0].Span;
+src/EngineeredWood.DeltaLake.Table/Stats/StatsBounds.cs | StatsBounds.ExpandValidity | parameter array | stored | ReadOnlySpan<byte> bitmap = array.Data.Buffers[0].Span;
+src/EngineeredWood.DeltaLake.Table/Stats/StatsCollector.cs | StatsCollector.CollectWideDecimalMinMax | parameter valueBuffer | .Slice | BigInteger u = ToBigInteger(valueBuffer.Span.Slice((offset + i) * width, width));
+src/EngineeredWood.DeltaLake.Table/Stats/StatsCollector.cs | StatsCollector.CollectWideDecimalMinMax | parameter valueBuffer | .Slice | max = ToBigInteger(valueBuffer.Span.Slice((offset + hi) * width, width));
+src/EngineeredWood.DeltaLake.Table/TableNullability.cs | TableNullability.LargeListChildSlots | parameter parent | stored | var offsets = parent.ValueOffsets;
+src/EngineeredWood.DeltaLake.Table/TableNullability.cs | TableNullability.ListChildSlots | parameter parent | stored | var offsets = parent.ValueOffsets;
+src/EngineeredWood.DeltaLake.Table/WriteTypeNormalization.cs | WriteTypeNormalization.ListChildVisibility | parameter parent | stored | var offsets = parent.Buffers[1].Span;
+src/EngineeredWood.DeltaLake.Table/WriteTypeNormalization.cs | WriteTypeNormalization.RebaseBitmap | parameter bitmap | stored | var source = bitmap.Span;
+src/EngineeredWood.DeltaLake.Table/WriteTypeNormalization.cs | WriteTypeNormalization.ViewToOffsets | local views | stored | var value = views.GetBytes(i);
+src/EngineeredWood.DeltaLake/Checkpoint/CheckpointStatsView.cs | CheckpointStatsView.TryVariantBytes | local metadataArray | .ToArray | metadata = metadataArray.GetBytes(row).ToArray();
+src/EngineeredWood.DeltaLake/Checkpoint/CheckpointStatsView.cs | CheckpointStatsView.TryVariantBytes | local valueArray | .ToArray | value = valueArray.GetBytes(row).ToArray();
+src/EngineeredWood.DeltaLake/Schema/DeltaLiteralDecoder.cs | DeltaLiteralDecoder.FromArrowDecimal | local buffer | .Slice | var bytes = buffer.Span.Slice((row + array.Data.Offset) * width, width);
+src/EngineeredWood.DeltaLake/Schema/DeltaLiteralDecoder.cs | DeltaLiteralDecoder.VariantDecimal | parameter reader | stored | var bytes = reader.Value;
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Answer | parameter column | stored | var bitmap = column.Data.Buffers[0].Span;
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Date32Array a => CompareInstants(a, a.Values, TimeSpan.TicksPerDay, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Date64Array a => CompareInstants(a, a.Values, TimeSpan.TicksPerMillisecond, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | DoubleArray a => CompareFloating(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | FloatArray a => CompareFloating(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Int16Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Int32Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Int64Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | Int8Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | UInt16Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | UInt32Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.Kernel | local a | argument | UInt8Array a => CompareIntegers(a, a.Values, op, constant),
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.ColumnComparison.cs | ArrowRowEvaluator.OutOfLine | parameter buffers | ConditionalExpression | var data = buffers.Length == 3 ? single : buffers[2 + index].Span;
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.cs | ArrowRowEvaluator.ArrowToLiteralValues | local a | .ToArray | else result[i] = LiteralValue.Of(a.GetBytes(i).ToArray());
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.cs | ArrowRowEvaluator.ArrowToLiteralValues | local a | .ToArray | else result[i] = LiteralValue.Of(a.GetBytes(i).ToArray());
+src/EngineeredWood.Expressions.Arrow/ArrowRowEvaluator.cs | ArrowRowEvaluator.ArrowToLiteralValues | local a | .ToArray | else result[i] = LiteralValue.Of(a.GetBytes(i).ToArray());
+src/EngineeredWood.Expressions.Arrow/ByteArrayOffsets.cs | ByteArrayOffsets.Value | local large | SwitchExpressionArm | LargeBinaryArray large => large.GetBytes(index),
+src/EngineeredWood.Expressions.Arrow/ByteArrayOffsets.cs | ByteArrayOffsets.Value | local view | SwitchExpressionArm | BinaryViewArray view => view.GetBytes(index),
+src/EngineeredWood.Expressions.Arrow/Spark/SparkArrays.cs | SparkArrays.Render | local a | argument | BinaryArray a => DecodeUtf8(a.GetBytes(index)),
+src/EngineeredWood.Expressions.Arrow/Spark/SparkVariants.cs | SparkVariants.TryNavigate | parameter variants | argument | var reader = new VariantReader(variants.GetMetadataBytes(row), variants.GetValueBytes(row));
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.ClearDeletedRows | local array | .Slice | var data = array.Data.Buffers[1].Span.Slice(offset * _width);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.ClearDeletedRows | local array | ConditionalExpression | var validity = hasNulls ? array.Data.Buffers[0].Span : default;
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.ClearDeletedRows | local binary | stored | var bytes = binary.ValueBuffer.Span;
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.ClearDeletedRows | local binary | stored | var starts = binary.ValueOffsets; // from the array's offset on
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.Value | local binary | ConditionalExpression | return _width == Variable ? binary.GetBytes(i) : throw Mismatch($"{_width}-byte", array);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | BytesDeleteSet.Value | local fixedBytes | returned | return fixedBytes.GetBytes(i);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | KeyDeleteSet.KeyWriter.Append | local binary | stored | var bytes = binary.GetBytes(row);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | KeyDeleteSet.KeyWriter.Append | local fixedBytes | stored | var bytes = fixedBytes.GetBytes(row);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | LongDeleteSet.AddRows | local array | ConditionalExpression | var validity = array.NullCount > 0 ? array.Data.Buffers[0].Span : default;
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | LongDeleteSet.Booleans | parameter array | ConditionalExpression | array is BooleanArray ? array.Data.Buffers[1].Span : throw Mismatch(_kind.ToString(), array);
+src/EngineeredWood.Iceberg.Table/EqualityDeleteSets.cs | LongDeleteSet.ClearDeletedRows | local array | ConditionalExpression | var validity = hasNulls ? array.Data.Buffers[0].Span : default;
+src/EngineeredWood.Iceberg.Table/MergeOperation.cs | MergeOperation.KeyRange.BigEndian | parameter array | .ToArray | ((Apache.Arrow.Arrays.FixedSizeBinaryArray)array).GetBytes(row).ToArray()).ToByteArray();
+src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case BinaryType: return ((BinaryArray)array).GetBytes(index).ToArray();
+src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case FixedType: return ((Apache.Arrow.Arrays.FixedSizeBinaryArray)array).GetBytes(index).ToArray();
+src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case UuidType: return IcebergAvroTypes.GuidFromBigEndian(((Apache.Arrow.Arrays.FixedSizeBinaryArray)array).GetBytes(index).ToArray());
+src/EngineeredWood.Iceberg.Table/PositionDeletes.cs | PositionDeletes.ReadAsync | local paths | .SequenceEqual | if (!paths.GetBytes(i).SequenceEqual(wanted))
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | .Slice | var bytes = array.ValueBuffer.Span.Slice(array.Offset * 16, length * 16);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | SimpleLambdaExpression | return BytesKeys.From(length, nulls, i => array.GetBytes(i));
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | SimpleLambdaExpression | return BytesKeys.From(length, nulls, i => array.GetBytes(i));
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | SimpleLambdaExpression | return BytesKeys.From(length, nulls, i => array.GetBytes(i));
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | .Slice | return new DoubleKeys(((DoubleArray)leaf).Values.Slice(0, length).ToArray(), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | .Slice | return new LongKeys(((Int64Array)leaf).Values.Slice(0, length).ToArray(), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | .Slice | return new LongKeys(((Time64Array)leaf).Values.Slice(0, length).ToArray(), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | .Slice | return new LongKeys(((TimestampArray)leaf).Values.Slice(0, length).ToArray(), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | argument | return new LongKeys(Widen(((Date32Array)leaf).Values, length), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | argument | return new LongKeys(Widen(((Int32Array)leaf).Values, length), nulls);
+src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | parameter leaf | stored | var source = ((FloatArray)leaf).Values;
+src/EngineeredWood.Iceberg.Table/Writing/SourceColumns.cs | SourceColumns.Read | local leaf | .ToArray | BinaryType => LiteralValue.Of(((BinaryArray)leaf).GetBytes(row).ToArray()),
+src/EngineeredWood.Iceberg.Table/Writing/SourceColumns.cs | SourceColumns.Read | local leaf | .ToArray | FixedType => LiteralValue.Of(((Apache.Arrow.Arrays.FixedSizeBinaryArray)leaf).GetBytes(row).ToArray()),
+src/EngineeredWood.Iceberg.Table/Writing/SourceColumns.cs | SourceColumns.Read | local leaf | argument | UuidType => LiteralValue.Of(SingleValueBinary.ReadUuid(((Apache.Arrow.Arrays.FixedSizeBinaryArray)leaf).GetBytes(row))),
+src/EngineeredWood.Iceberg.Table/Writing/SourceColumns.cs | SourceColumns.Unscaled | parameter array | .Slice | var bytes = array.ValueBuffer.Span.Slice((array.Offset + row) * 16, 16);
+src/EngineeredWood.Iceberg.Table/Writing/WriteSchema.cs | WriteSchema.EntriesPresent | parameter lists | stored | var offsets = lists.ValueOffsets;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | argument | TruncateOrFill(array.GetBytes(start + r), output.AsSpan(r * stored, stored));
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | argument | TruncateOrFill(array.GetBytes(start + r), output.AsSpan(r * stored, stored));
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | argument | Utf8Prefix(array.GetBytes(start + r), contribution, output.AsSpan(r * stored, stored));
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | argument | UuidText(array.GetBytes(start + r), text);
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Iceberg.Table/Writing/ZOrder.cs | ZOrder.Encode | local array | stored | var values = array.Values;
+src/EngineeredWood.Lance.Table/Indices/BitmapIndex.cs | BitmapIndex.QueryEqualAsync | local bitmaps | argument | return ParseBitmapBlob(bitmaps.GetBytes(i));
+src/EngineeredWood.Lance/Encodings/V20/DictionaryDecoder.cs | DictionaryDecoder.MaterializeFixedWidth | parameter items | stored | ReadOnlySpan<byte> itemBytes = items.Data.Buffers[1].Span;
+src/EngineeredWood.Lance/Encodings/V20/DictionaryDecoder.cs | DictionaryDecoder.MaterializeVariable | parameter items | stored | ReadOnlySpan<byte> itemOffsetsBytes = items.Data.Buffers[1].Span;
+src/EngineeredWood.Lance/Encodings/V20/DictionaryDecoder.cs | DictionaryDecoder.MaterializeVariable | parameter items | stored | ReadOnlySpan<byte> itemValueBytes = items.Data.Buffers[2].Span;
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | .ToArray | UInt8Array a => ("uint8", 1, a.Values.ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Date32Array a => ("date32:day", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Date64Array a => ("date64:ms", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | DoubleArray a => ("double", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | FloatArray a => ("float", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Int16Array a => ("int16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Int32Array a => ("int32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Int64Array a => ("int64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | Int8Array a => ("int8", 1, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | UInt16Array a => ("uint16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | UInt32Array a => ("uint32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildPrimitiveFlatLeaf | local a | argument | UInt64Array a => ("uint64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildVariableChunkValueBuffer | parameter array | stored | var rowBytes = array.GetBytes(itemStart + i);
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.BuildVariableLeafSingleChunk | parameter array | stored | var rowBytes = array.GetBytes(i);
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | .ToArray | UInt8Array a => ("uint8", 1, a.Values.ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Date32Array a => ("date32:day", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Date64Array a => ("date64:ms", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | DoubleArray a => ("double", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | FloatArray a => ("float", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Int16Array a => ("int16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Int32Array a => ("int32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Int64Array a => ("int64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | Int8Array a => ("int8", 1, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | UInt16Array a => ("uint16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | UInt32Array a => ("uint32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.ExtractPrimitiveBytes | local a | argument | UInt64Array a => ("uint64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | .ToArray | UInt8Array a => ("uint8", 1, a.Values.ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Date32Array a => ("date32:day", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Date64Array a => ("date64:ms", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | DoubleArray a => ("double", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | FloatArray a => ("float", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Int16Array a => ("int16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Int32Array a => ("int32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Int64Array a => ("int64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | Int8Array a => ("int8", 1, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | UInt16Array a => ("uint16", 2, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | UInt32Array a => ("uint32", 4, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteColumnCoreAsync | local a | argument | UInt64Array a => ("uint64", 8, MemoryMarshal.AsBytes(a.Values).ToArray()),
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteFixedSizeListColumnAsync | local innerValuesBuf | .Slice | innerValuesBuf.Span.Slice(0, totalBytes).CopyTo(valueBytes);
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteListColumnCommonAsync | local binArr | stored | var rowBytes = binArr.GetBytes(k);
+src/EngineeredWood.Lance/LanceFileWriter.cs | LanceFileWriter.WriteListColumnCommonAsync | local innerValuesBuf | .Slice | innerValuesBuf.Span.Slice(start * innerBytesPerItem, byteCount)
+src/EngineeredWood.Orc/ColumnWriters/BinaryColumnWriter.cs | BinaryColumnWriter.Write | local a | stored | var bytes = a.GetBytes(i);
+src/EngineeredWood.Orc/ColumnWriters/ListColumnWriter.cs | ListColumnWriter.Write | local listArray | argument | WriteParts(_elementWriter, listArray.Values, ValidChildRanges(listArray, listArray.ValueOffsets));
+src/EngineeredWood.Orc/ColumnWriters/MapColumnWriter.cs | MapColumnWriter.Write | local mapArray | argument | var ranges = ValidChildRanges(mapArray, mapArray.ValueOffsets);
+src/EngineeredWood.Orc/ColumnWriters/StringColumnWriter.cs | StringColumnWriter.WriteDirectFrom | parameter array | stored | var bytes = array.GetBytes(i);
+src/EngineeredWood.Parquet.TestTool/FsstTestData.cs | FsstTestData.Compare | local a | argument | (r.IsNull(i) || r.GetBytes(i).SequenceEqual(a.GetBytes(i))),
+src/EngineeredWood.Parquet.TestTool/FsstTestData.cs | FsstTestData.Compare | local r | .SequenceEqual | (r.IsNull(i) || r.GetBytes(i).SequenceEqual(a.GetBytes(i))),
+src/EngineeredWood.Parquet.TestTool/Program.cs | Program.<Main>$.ValidateBatch | local col | stored | var span = col.GetBytes(i);
+src/EngineeredWood.Parquet.TestTool/Program.cs | Program.<Main>$.ValidateBatch | local col | stored | var span = col.GetBytes(i);
+src/EngineeredWood.Parquet/Parquet/BloomFilter/BloomFilterArrowEncoder.cs | BloomFilterArrowEncoder.AddFixedWidthValues | local data | stored | var values = data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/BloomFilter/BloomFilterArrowEncoder.cs | BloomFilterArrowEncoder.AddLargeVariableLengthValues | local data | stored | var offsets = data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/BloomFilter/BloomFilterArrowEncoder.cs | BloomFilterArrowEncoder.AddLargeVariableLengthValues | local data | stored | var values = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/BloomFilter/BloomFilterArrowEncoder.cs | BloomFilterArrowEncoder.AddVariableLengthValues | local typed | argument | builder.Add(typed.GetBytes(i));
+src/EngineeredWood.Parquet/Parquet/BloomFilter/BloomFilterArrowEncoder.cs | BloomFilterArrowEncoder.AddVariableLengthValues | local typed | argument | builder.Add(typed.GetBytes(i));
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendArray | local data | stored | var validity = data.Buffers[0].Span;
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendBooleanBits | parameter data | stored | var source = data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendBooleanBits | parameter data | stored | var validity = data.Buffers[0].Span;
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendPlain | parameter data | .Slice | var source = data.Buffers[1].Span.Slice(data.Offset * width, levelCount * width);
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendPlain | parameter data | argument | var sourceOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span).Slice(data.Offset, levelCount + 1);
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendPlain | parameter data | stored | var sourceData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.AppendPlainValueByValue | parameter data | ConditionalExpression | var validity = data.NullCount == 0 ? default : data.Buffers[0].Span;
+src/EngineeredWood.Parquet/Parquet/BufferedParquetWriter.cs | BufferedParquetWriter.BufferedColumnState.HasNullPayload | parameter data | stored | var validity = data.Buffers[0].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ByteArrayLayoutNormalizer.cs | ByteArrayLayoutNormalizer.Value | local large | SwitchExpressionArm | LargeBinaryArray large => large.GetBytes(index),
+src/EngineeredWood.Parquet/Parquet/Data/ByteArrayLayoutNormalizer.cs | ByteArrayLayoutNormalizer.Value | local view | SwitchExpressionArm | BinaryViewArray view => view.GetBytes(index),
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.ByteArrayDataBytes | parameter array | argument | ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(array.Data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeBssDoubleToBuffer | parameter array | argument | var span = MemoryMarshal.Cast<byte, double>(array.Data.Buffers[1].Span).Slice(offset, numValues);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeBssDoubleToBuffer | parameter array | argument | var valueBuffer = MemoryMarshal.Cast<byte, double>(array.Data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeBssSingleToBuffer | parameter array | argument | var span = MemoryMarshal.Cast<byte, float>(array.Data.Buffers[1].Span).Slice(offset, numValues);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeBssSingleToBuffer | parameter array | argument | var valueBuffer = MemoryMarshal.Cast<byte, float>(array.Data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeByteArrayValues | local data | argument | arrowOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeByteArrayValues | local data | stored | arrowData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDbaByteArrayToBuffer | local data | argument | ReadOnlySpan<int> arrowOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDbaByteArrayToBuffer | local data | stored | ReadOnlySpan<byte> arrowData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDbaFlbaToBuffer | parameter array | stored | var valueBuffer = array.Data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDeltaInt32ToBuffer | parameter array | argument | MemoryMarshal.Cast<byte, int>(array.Data.Buffers[1].Span).Slice(offset, numValues),
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDeltaInt64ToBuffer | parameter array | argument | MemoryMarshal.Cast<byte, long>(array.Data.Buffers[1].Span).Slice(offset, numValues),
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDlbaToBuffer | local data | argument | ReadOnlySpan<int> arrowOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeDlbaToBuffer | local data | stored | ReadOnlySpan<byte> arrowData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeFixedLenByteArrayValues | local data | stored | var valueBuffer = data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EncodeFixedValues | parameter array | argument | MemoryMarshal.Cast<byte, T>(array.Data.Buffers[1].Span).Slice(offset, numValues),
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.EstimateAvgByteArraySize | local data | argument | var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.ExtractDenseByteArrays | local data | argument | ReadOnlySpan<int> arrowOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.ExtractDenseByteArrays | local data | stored | ReadOnlySpan<byte> arrowData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/ColumnChunkWriter.cs | ColumnChunkWriter.ExtractNonNullValues | parameter array | argument | var valueBuffer = MemoryMarshal.Cast<byte, T>(array.Data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.DictionaryBuilder.FeedByteArray | local data | argument | ReadOnlySpan<int> arrowOffsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.DictionaryBuilder.FeedByteArray | local data | stored | ReadOnlySpan<byte> arrowData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.DictionaryBuilder.FeedFixed | parameter array | stored | var buffer = array.Data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.DictionaryBuilder.FeedFixedLenByteArray | parameter array | stored | var valueBuffer = array.Data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.RunValueBytes | local data | .Slice | return data.Buffers[2].Span.Slice(start, offsets[slot + 1] - start);
+src/EngineeredWood.Parquet/Parquet/Data/DictionaryEncoder.cs | DictionaryEncoder.RunValueBytes | local data | argument | var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/ExtendedTimestamp.cs | ExtendedTimestamp.ShiftValidity | local source | stored | var bits = source.Span;
+src/EngineeredWood.Parquet/Parquet/Data/NestedLevelWriter.cs | NestedLevelWriter.DecomposeList | local listArray | stored | var offsets = listArray.ValueOffsets;
+src/EngineeredWood.Parquet/Parquet/Data/NestedLevelWriter.cs | NestedLevelWriter.DecomposeMap | local mapArray | stored | var offsets = mapArray.ValueOffsets;
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeByteArrayMinMaxTruncated | local data | argument | ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeByteArrayMinMaxTruncated | local data | stored | ReadOnlySpan<byte> rawData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeDoubleMinMax | parameter array | argument | var values = MemoryMarshal.Cast<byte, double>(array.Data.Buffers[1].Span).Slice(start, end - start);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeFlbaMinMax | parameter array | stored | var valueBuffer = array.Data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeFloat16MinMax | parameter array | argument | var bitsBuffer = MemoryMarshal.Cast<byte, ushort>(array.Data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeFloatMinMax | parameter array | argument | var values = MemoryMarshal.Cast<byte, float>(array.Data.Buffers[1].Span).Slice(start, end - start);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeInt32MinMax | parameter array | argument | var values = MemoryMarshal.Cast<byte, int>(array.Data.Buffers[1].Span).Slice(start, end - start);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputeInt64MinMax | parameter array | argument | var values = MemoryMarshal.Cast<byte, long>(array.Data.Buffers[1].Span).Slice(start, end - start);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputePageBounds | local data | argument | ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.ComputePageBounds | local data | stored | ReadOnlySpan<byte> rawData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.FindByteArrayMinMax | local data | argument | ReadOnlySpan<int> offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+src/EngineeredWood.Parquet/Parquet/Data/StatisticsCollector.cs | StatisticsCollector.FindByteArrayMinMax | local data | stored | ReadOnlySpan<byte> rawData = data.Buffers[2].Span;
+src/EngineeredWood.Parquet/Parquet/HeldRows.cs | HeldRows.Column.Append | local data | .Slice | var source = data.Buffers[1].Span.Slice(offset * _width, length * _width);
+src/EngineeredWood.Parquet/Parquet/HeldRows.cs | HeldRows.Column.Append | local data | .Slice | var source = data.Buffers[2].Span.Slice(first, offsets[length] - first);
+src/EngineeredWood.Parquet/Parquet/HeldRows.cs | HeldRows.Column.Append | local data | argument | CopyBits(data.Buffers[1].Span, offset, _values, rows, length);
+src/EngineeredWood.Parquet/Parquet/HeldRows.cs | HeldRows.Column.Append | local data | argument | var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span).Slice(offset, length + 1);
+src/EngineeredWood.Parquet/Parquet/HeldRows.cs | HeldRows.Column.BinaryBytes | local data | argument | var offsets = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span).Slice(data.Offset, array.Length + 1);
+src/EngineeredWood.Parquet/Parquet/ParquetFileReader.cs | ParquetFileReader.DecodedRows.Concatenate | local piece | argument | builder.Append(piece.GetBytes(i));
+src/EngineeredWood.Parquet/Parquet/ParquetFileWriter.cs | ParquetFileWriter.CopyArray | parameter data | .Slice | var src = data.Buffers[1].Span.Slice(srcOffset * byteWidth, length * byteWidth);
+src/EngineeredWood.Parquet/Parquet/ParquetFileWriter.cs | ParquetFileWriter.CopyArray | parameter data | .Slice | var src = data.Buffers[1].Span.Slice(srcOffset * byteWidth, length * byteWidth);
+src/EngineeredWood.Parquet/Parquet/ParquetFileWriter.cs | ParquetFileWriter.CopyArray | parameter data | .Slice | var srcData = data.Buffers[2].Span.Slice(dataStart, dataEnd - dataStart);
+src/EngineeredWood.Parquet/Parquet/ParquetFileWriter.cs | ParquetFileWriter.CopyArray | parameter data | stored | var srcValues = data.Buffers[1].Span;
+src/EngineeredWood.Parquet/Parquet/RowGroupSchemaCheck.cs | RowGroupSchemaCheck.LargeListChildSlots | parameter parent | stored | var offsets = parent.ValueOffsets;
+src/EngineeredWood.Parquet/Parquet/RowGroupSchemaCheck.cs | RowGroupSchemaCheck.ListChildSlots | parameter parent | stored | var offsets = parent.ValueOffsets;
+src/EngineeredWood.Parquet/Parquet/VariantShredding.cs | VariantShredding.MaskedBy | parameter group | stored | var groupValidity = group.Buffers[0].Span;
+src/EngineeredWood.TableFormat/MergeKeyRange.cs | MergeKeyRange.DecimalExtremes | parameter buffer | .Slice | var data = buffer.Span.Slice(a.Data.Offset * width, a.Length * width);
+src/EngineeredWood.TableFormat/MergeKeyRange.cs | MergeKeyRange.PrimitiveExtremes | parameter a | stored | var values = a.Values;
+src/EngineeredWood.TableFormat/MergeKeys.cs | MergeKeys.Value | local binary | returned | return binary.GetBytes(row);
+src/EngineeredWood.TableFormat/MergeKeys.cs | MergeKeys.Value | local dec | .ToArray | var value = new System.Numerics.BigInteger(dec.GetBytes(row).ToArray());
+src/EngineeredWood.TableFormat/MergeKeys.cs | MergeKeys.Value | local fixedSize | returned | return fixedSize.GetBytes(row);
+src/EngineeredWood.TableFormat/MergeKeys.cs | MergeKeys.Value | local large | returned | return large.GetBytes(row);
+src/EngineeredWood.TableFormat/MergeKeys.cs | MergeKeys.Value | local view | returned | return view.GetBytes(row);
+src/EngineeredWood.Vortex/Encodings/AlpArrayDecoder.cs | AlpArrayDecoder.DecodeF32 | local encodedData | argument | var rawInts = MemoryMarshal.Cast<byte, int>(encodedData.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/AlpArrayDecoder.cs | AlpArrayDecoder.DecodeF64 | local encodedData | argument | var rawInts = MemoryMarshal.Cast<byte, long>(encodedData.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/AlpRdArrayDecoder.cs | AlpRdArrayDecoder.Decode | local rightParts | argument | ((Apache.Arrow.Array)rightParts).Data.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/AlpRdArrayDecoder.cs | AlpRdArrayDecoder.Decode | local rightParts | argument | ((Apache.Arrow.Array)rightParts).Data.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/AlpRdArrayDecoder.cs | AlpRdArrayDecoder.ResolveLeftBits | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Encodings/DateTimePartsArrayDecoder.cs | DateTimePartsArrayDecoder.GetLongAtIndex | local data | stored | var span = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local a | stored | var v = a.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local a | stored | var v = a.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local a | stored | var v = a.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local a | stored | var v = a.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local u | stored | var v = u.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local u | stored | var v = u.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local u | stored | var v = u.Values;
+src/EngineeredWood.Vortex/Encodings/DecimalBytePartsArrayDecoder.cs | DecimalBytePartsArrayDecoder.WidenToWide | local u | stored | var v = u.Values;
+src/EngineeredWood.Vortex/Encodings/DeltaArrayDecoder.cs | DeltaArrayDecoder.UndeltaTo | local basesData | argument | var basesSpan = MemoryMarshal.Cast<byte, T>(basesData.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/DeltaArrayDecoder.cs | DeltaArrayDecoder.UndeltaTo | local deltasData | argument | var deltasSpan = MemoryMarshal.Cast<byte, T>(deltasData.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftSigned16 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, short>(encData.Buffers[1].Span.Slice(0, rowCount * 2));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftSigned32 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, int>(encData.Buffers[1].Span.Slice(0, rowCount * 4));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftSigned64 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, long>(encData.Buffers[1].Span.Slice(0, rowCount * 8));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftSigned8 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, sbyte>(encData.Buffers[1].Span.Slice(0, rowCount));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftUnsigned16 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, ushort>(encData.Buffers[1].Span.Slice(0, rowCount * 2));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftUnsigned32 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, uint>(encData.Buffers[1].Span.Slice(0, rowCount * 4));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftUnsigned64 | parameter encData | .Slice | var src = MemoryMarshal.Cast<byte, ulong>(encData.Buffers[1].Span.Slice(0, rowCount * 8));
+src/EngineeredWood.Vortex/Encodings/ForArrayDecoder.cs | ForArrayDecoder.ShiftUnsigned8 | parameter encData | .Slice | var src = encData.Buffers[1].Span.Slice(0, rowCount);
+src/EngineeredWood.Vortex/Encodings/ManagedArrays.cs | ManagedArrays.ToManaged | local buffer | .ToArray | buffers[i] = IsManaged(buffer) ? buffer : new ArrowBuffer(buffer.Span.ToArray());
+src/EngineeredWood.Vortex/Encodings/OnPairArrayDecoder.cs | OnPairArrayDecoder.CodeWindow | local u16 | .Slice | var src = u16.Values.Slice(start, end - start);
+src/EngineeredWood.Vortex/Encodings/OnPairArrayDecoder.cs | OnPairArrayDecoder.CodeWindow | local u8 | .Slice | var src = u8.Values.Slice(start, end - start);
+src/EngineeredWood.Vortex/Encodings/RleArrayDecoder.cs | RleArrayDecoder.GatherTo | local indicesData | stored | var indicesBitmap = indicesData.Buffers[0].Span; // empty if non-nullable
+src/EngineeredWood.Vortex/Encodings/RleArrayDecoder.cs | RleArrayDecoder.GatherTo | local indicesData | stored | var indicesValueBytes = indicesData.Buffers[1].Span;
+src/EngineeredWood.Vortex/Encodings/RleArrayDecoder.cs | RleArrayDecoder.GatherTo | local valuesData | argument | var valuesSpan = MemoryMarshal.Cast<byte, TValue>(valuesData.Buffers[1].Span);
+src/EngineeredWood.Vortex/Encodings/RunEndArrayDecoder.cs | RunEndArrayDecoder.ExpandPrimitive | local valuesData | ConditionalExpression | var valuesValidity = valuesHaveNulls ? valuesData.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Encodings/SparseArrayDecoder.cs | SparseArrayDecoder.Build | local valuesData | ConditionalExpression | var valuesValidity = valuesHaveNulls ? valuesData.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Encodings/ZigZagArrayDecoder.cs | ZigZagArrayDecoder.Decode | local u16 | stored | var src = u16.Values;
+src/EngineeredWood.Vortex/Encodings/ZigZagArrayDecoder.cs | ZigZagArrayDecoder.Decode | local u32 | stored | var src = u32.Values;
+src/EngineeredWood.Vortex/Encodings/ZigZagArrayDecoder.cs | ZigZagArrayDecoder.Decode | local u64 | stored | var src = u64.Values;
+src/EngineeredWood.Vortex/Encodings/ZigZagArrayDecoder.cs | ZigZagArrayDecoder.Decode | local u8 | stored | var src = u8.Values;
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyInt16 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 2, a.Length * 2));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyInt32 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 4, a.Length * 4));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyInt64 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 8, a.Length * 8));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyInt8 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset, a.Length));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyUInt16 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 2, a.Length * 2));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyUInt32 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 4, a.Length * 4));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyUInt64 | parameter a | .Slice | a.Data.Buffers[1].Span.Slice(a.Offset * 8, a.Length * 8));
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.CopyUInt8 | parameter a | .Slice | var src = a.Data.Buffers[1].Span.Slice(a.Offset, a.Length);
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ReconstructString | local dict | stored | var bytes = dict.GetBytes(idx);
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | Int16Array i16 => CopyInt16(i16, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | Int32Array i32 => CopyInt32(i32, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | Int64Array i64 => CopyInt64(i64, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | Int8Array i8 => CopyInt8(i8, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | UInt16Array u16 => CopyUInt16(u16, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | UInt32Array u32 => CopyUInt32(u32, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | UInt64Array u64 => CopyUInt64(u64, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/Layouts/DictReconstructor.cs | DictReconstructor.ResolveCodes | local validityBuf | argument | UInt8Array u8 => CopyUInt8(u8, validityBuf.Span, nullCount),
+src/EngineeredWood.Vortex/VortexZoneStatsAccessor.cs | VortexZoneStatsAccessor.ReadCell | local a | .ToArray | return a.IsValid(zoneIndex) ? (LiteralValue?)LiteralValue.Of(a.GetBytes(zoneIndex).ToArray()) : null;
+src/EngineeredWood.Vortex/VortexZoneStatsAccessor.cs | VortexZoneStatsAccessor.ReadDecimalBigInteger | parameter array | .Slice | var span = array.Data.Buffers[1].Span.Slice(
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.EncodeAtF32 | local data | .Slice | var src = MemoryMarshal.Cast<byte, float>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.EncodeAtF32 | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.EncodeAtF64 | local data | .Slice | var src = MemoryMarshal.Cast<byte, double>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.EncodeAtF64 | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.FindBestF32 | local data | .Slice | var src = MemoryMarshal.Cast<byte, float>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.FindBestF32 | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.FindBestF64 | local data | .Slice | var src = MemoryMarshal.Cast<byte, double>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpArrayEncoder.cs | AlpArrayEncoder.FindBestF64 | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.Emit | local data | .Slice | var src = MemoryMarshal.Cast<byte, double>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.Emit | local data | .Slice | var src = MemoryMarshal.Cast<byte, float>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.Emit | local data | ConditionalExpression | var validityBitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.IsApplicable | local data | .Slice | var src = MemoryMarshal.Cast<byte, double>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.IsApplicable | local data | .Slice | var src = MemoryMarshal.Cast<byte, float>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.IsApplicable | local data | argument | ? FindBestDictionary(BuildDenseDoubles(src, data.Buffers[0].Span, off, n, validCount))
+src/EngineeredWood.Vortex/Writer/Encodings/AlpRdArrayEncoder.cs | AlpRdArrayEncoder.IsApplicable | local data | argument | ? FindBestDictionaryF32(BuildDenseFloats(src, data.Buffers[0].Span, off, n, validCount))
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.Compute | local data | .Slice | var span = data.Buffers[1].Span.Slice(byteOffset, array.Length * sz);
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.CountNaN | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxBool | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxBool | local data | stored | var bits = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxFloat32 | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxFloat64 | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxSigned | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxUnsigned | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxVarBin | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxVarBin | local data | stored | var bytesAll = data.Buffers[2].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.MinMaxVarBin | local data | stored | var offsetsAll = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.SumFloat32 | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.SumFloat64 | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.SumSigned | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ArrayStatsComputer.cs | ArrayStatsComputer.SumUnsigned | parameter data | ConditionalExpression | var bitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.BuildBitWidthHistogram | local data | .Slice | var src = MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.BuildBitWidthHistogram | local data | .Slice | var src = MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.BuildBitWidthHistogram | local data | .Slice | var src = MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.BuildBitWidthHistogram | local data | .Slice | var src = data.Buffers[1].Span.Slice(off, n);
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.BuildBitWidthHistogram | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.ComputeMaxBits | local data | .Slice | MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4))),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.ComputeMaxBits | local data | .Slice | MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8))),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.ComputeMaxBits | local data | .Slice | MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2))),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.ComputeMaxBits | local data | .Slice | data.Buffers[1].Span.Slice(off, n)),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.HasNegative | local data | .Slice | var span = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.HasNegative | local data | .Slice | var span = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.HasNegative | local data | .Slice | var span = MemoryMarshal.Cast<byte, sbyte>(data.Buffers[1].Span.Slice(off, n));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.HasNegative | local data | .Slice | var span = MemoryMarshal.Cast<byte, short>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.HasNegative | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.MaxBitsCleaned | parameter data | .Slice | var src = MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.MaxBitsCleaned | parameter data | .Slice | var src = MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.MaxBitsCleaned | parameter data | .Slice | var src = MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.MaxBitsCleaned | parameter data | .Slice | var src = data.Buffers[1].Span.Slice(off, n);
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.MaxBitsCleaned | parameter data | stored | var validity = data.Buffers[0].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.PackToBytes | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.PackToBytes | local data | argument | data.Buffers[1].Span, off, validity, hasNulls, rowCount, bitWidth, numChunks),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.PackToBytes | local data | argument | data.Buffers[1].Span, off, validity, hasNulls, rowCount, bitWidth, numChunks),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.PackToBytes | local data | argument | data.Buffers[1].Span, off, validity, hasNulls, rowCount, bitWidth, numChunks),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.PackToBytes | local data | argument | data.Buffers[1].Span, off, validity, hasNulls, rowCount, bitWidth, numChunks),
+src/EngineeredWood.Vortex/Writer/Encodings/BitPackedArrayEncoder.cs | BitPackedArrayEncoder.ReadValueAsULong | parameter data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.AllPrimitiveEqual | parameter data | .Slice | var span = data.Buffers[1].Span.Slice(data.Offset * elemSize, n * elemSize);
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | DoubleArray => ScalarValueSerializer.FromFloat64(MemoryMarshal.Read<double>(data.Buffers[1].Span.Slice(off * 8))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | FloatArray => ScalarValueSerializer.FromFloat32(MemoryMarshal.Read<float>(data.Buffers[1].Span.Slice(off * 4))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | Int16Array => ScalarValueSerializer.FromSignedInt(MemoryMarshal.Read<short>(data.Buffers[1].Span.Slice(off * 2))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | Int32Array => ScalarValueSerializer.FromSignedInt(MemoryMarshal.Read<int>(data.Buffers[1].Span.Slice(off * 4))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | Int64Array => ScalarValueSerializer.FromSignedInt(MemoryMarshal.Read<long>(data.Buffers[1].Span.Slice(off * 8))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | UInt16Array => ScalarValueSerializer.FromUnsignedInt(MemoryMarshal.Read<ushort>(data.Buffers[1].Span.Slice(off * 2))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | UInt32Array => ScalarValueSerializer.FromUnsignedInt(MemoryMarshal.Read<uint>(data.Buffers[1].Span.Slice(off * 4))),
+src/EngineeredWood.Vortex/Writer/Encodings/ConstantArrayEncoder.cs | ConstantArrayEncoder.SerializeFirstValue | local data | .Slice | UInt64Array => ScalarValueSerializer.FromUnsignedInt(MemoryMarshal.Read<ulong>(data.Buffers[1].Span.Slice(off * 8))),
+src/EngineeredWood.Vortex/Writer/Encodings/DateTimePartsArrayEncoder.cs | DateTimePartsArrayEncoder.Emit | local data | .Slice | data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/DateTimePartsArrayEncoder.cs | DateTimePartsArrayEncoder.Emit | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/DeltaArrayEncoder.cs | DeltaArrayEncoder.ProbeDeltaMaxBits | local data | .Slice | UInt16Array => ProbeMaxBitsTyped<ushort>(MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2)),
+src/EngineeredWood.Vortex/Writer/Encodings/DeltaArrayEncoder.cs | DeltaArrayEncoder.ProbeDeltaMaxBits | local data | .Slice | UInt32Array => ProbeMaxBitsTyped<uint>(MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4)),
+src/EngineeredWood.Vortex/Writer/Encodings/DeltaArrayEncoder.cs | DeltaArrayEncoder.ProbeDeltaMaxBits | local data | .Slice | UInt64Array => ProbeMaxBitsTyped<ulong>(MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8)),
+src/EngineeredWood.Vortex/Writer/Encodings/DeltaArrayEncoder.cs | DeltaArrayEncoder.ProbeDeltaMaxBits | local data | .Slice | UInt8Array => ProbeMaxBitsTyped<byte>(data.Buffers[1].Span.Slice(off, n),
+src/EngineeredWood.Vortex/Writer/Encodings/DeltaArrayEncoder.cs | DeltaArrayEncoder.RunTyped | local data | .Slice | var srcBytes = data.Buffers[1].Span.Slice(data.Offset * elemSize, n * elemSize);
+src/EngineeredWood.Vortex/Writer/Encodings/DictArrayEncoder.cs | DictArrayEncoder.Emit | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/DictArrayEncoder.cs | DictArrayEncoder.IsApplicable | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, sbyte>(data.Buffers[1].Span.Slice(off, n));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, short>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | .Slice | var src = data.Buffers[1].Span.Slice(off, n);
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.BuildResidualsAndMetadata | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, sbyte>(data.Buffers[1].Span.Slice(off, n));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, short>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | .Slice | var s = data.Buffers[1].Span.Slice(off, n);
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeMinSignedOrUnsigned | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, sbyte>(data.Buffers[1].Span.Slice(off, n));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, short>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, uint>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, ulong>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = MemoryMarshal.Cast<byte, ushort>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | .Slice | var s = data.Buffers[1].Span.Slice(off, n);
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.ComputeResidualBits | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.HasNegative | local data | .Slice | var s = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span.Slice(off * 4, n * 4));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.HasNegative | local data | .Slice | var s = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span.Slice(off * 8, n * 8));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.HasNegative | local data | .Slice | var s = MemoryMarshal.Cast<byte, sbyte>(data.Buffers[1].Span.Slice(off, n));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.HasNegative | local data | .Slice | var s = MemoryMarshal.Cast<byte, short>(data.Buffers[1].Span.Slice(off * 2, n * 2));
+src/EngineeredWood.Vortex/Writer/Encodings/ForArrayEncoder.cs | ForArrayEncoder.HasNegative | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/FsstArrayEncoder.cs | FsstArrayEncoder.ExtractRowBytes | parameter s | .ToArray | rows[i] = s.GetBytes(i).ToArray();
+src/EngineeredWood.Vortex/Writer/Encodings/PcoArrayEncoder.cs | PcoArrayEncoder.GetDense | local data | .Slice | var raw = MemoryMarshal.Cast<byte, T>(data.Buffers[1].Span.Slice(off * elemSize, n * elemSize));
+src/EngineeredWood.Vortex/Writer/Encodings/PcoArrayEncoder.cs | PcoArrayEncoder.GetDense | local data | stored | var validity = data.Buffers[0].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Date32Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 4, rowCount * 4), (byte)2),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Date64Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | DoubleArray => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | FloatArray => (CopyBytes(data.Buffers[1].Span, byteOffset * 4, rowCount * 4), (byte)2),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Int16Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 2, rowCount * 2), (byte)1),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Int32Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 4, rowCount * 4), (byte)2),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Int64Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Int8Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 1, rowCount * 1), (byte)0),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Time32Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 4, rowCount * 4), (byte)2),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | Time64Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | TimestampArray => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | UInt16Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 2, rowCount * 2), (byte)1),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | UInt32Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 4, rowCount * 4), (byte)2),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | UInt64Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 8, rowCount * 8), (byte)3),
+src/EngineeredWood.Vortex/Writer/Encodings/PrimitiveArrayEncoder.cs | PrimitiveArrayEncoder.ExtractValueBytes | local data | argument | UInt8Array => (CopyBytes(data.Buffers[1].Span, byteOffset * 1, rowCount * 1), (byte)0),
+src/EngineeredWood.Vortex/Writer/Encodings/RleArrayEncoder.cs | RleArrayEncoder.IsApplicable | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/RleArrayEncoder.cs | RleArrayEncoder.RunPipeline | local data | ConditionalExpression | var validityBitmap = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/RleArrayEncoder.cs | RleArrayEncoder.RunPipeline | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/RunEndArrayEncoder.cs | RunEndArrayEncoder.BuildRunEnds | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/RunEndArrayEncoder.cs | RunEndArrayEncoder.BuildRunEnds | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/RunEndArrayEncoder.cs | RunEndArrayEncoder.CountRuns | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/RunEndArrayEncoder.cs | RunEndArrayEncoder.CountRuns | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/SparseArrayEncoder.cs | SparseArrayEncoder.Emit | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/SparseArrayEncoder.cs | SparseArrayEncoder.Emit | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/SparseArrayEncoder.cs | SparseArrayEncoder.FindMode | local data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/Encodings/SparseArrayEncoder.cs | SparseArrayEncoder.FindMode | local data | stored | var src = data.Buffers[1].Span;
+src/EngineeredWood.Vortex/Writer/Encodings/StructArrayEncoder.cs | StructArrayEncoder.Emit | local data | argument | data.Buffers[0].Span, srcBitOffset: parentOffset, rowCount: rowCount);
+src/EngineeredWood.Vortex/Writer/Encodings/VarBinViewArrayEncoder.cs | VarBinViewArrayEncoder.Emit | local s | stored | var bytes = s.GetBytes(i);
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeFloatStats | parameter data | .Slice | var src = data.Buffers[1].Span.Slice(off * byteWidth, n * byteWidth);
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeFloatStats | parameter data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeIntStats | parameter data | .Slice | var src = data.Buffers[1].Span.Slice(off * byteWidth, n * byteWidth);
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeIntStats | parameter data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeStringStats | local b | stored | v = b.GetBytes(i);
+src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeStringStats | local s | stored | v = s.GetBytes(i);

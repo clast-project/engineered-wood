@@ -376,6 +376,7 @@ jobs:
         run: dotnet restore "${{ steps.target.outputs.path }}" -p:EwTestTargetFrameworks=${{ matrix.tfm }}
 
       - name: Build
+        id: build
         if: steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none' && steps.target.outputs.path != 'none'
         run: dotnet build "${{ steps.target.outputs.path }}" --no-restore --configuration Release -p:EwTestTargetFrameworks=${{ matrix.tfm }}
 
@@ -412,6 +413,32 @@ jobs:
         # artifact held one framework per project. The prefix gets the framework and a
         # timestamp appended.
         run: dotnet test "${{ steps.target.outputs.path }}" --no-build --configuration Release -p:EwTestTargetFrameworks=${{ matrix.tfm }} --logger "trx;LogFilePrefix=test-results"
+
+      # The Arrow span-lifetime hazard (doc/arrow-span-lifetime.md): a span read off an Arrow array after the
+      # array's last use, which lets a GC free native memory under the span. It failed CI three times, each as a
+      # rare flake on one runtime, and between the #837 sweep and #1212 76 new sites built up unnoticed. This
+      # fails on any site build/span-lifetime-scan reports in src/ that build/span-lifetime-scan/allowlist.txt
+      # does not list. Its README says how to fix or allowlist one.
+      #
+      # In the net10.0 leg because the scan compiles each src project against a test project's net10.0 output,
+      # which this leg has just built; both symbol sets (net10.0, and net472's #else branches) scan that same
+      # output. A selective run scans the libraries its test projects hold. The test tool is referenced by no
+      # test project, so it is built here, after Parquet. On the runner (#1215) the step took 1m45s: 24 s for the two
+      # builds, 81 s for 20 libraries x 2 symbol sets. This leg still finished first, minutes before net472.
+      #
+      # After Test, and run whether or not the tests passed, so that neither failure hides the other.
+      #
+      # Verified to fail, not just to pass: an unrooted `array.Values` read added to Core made this exit 1 naming
+      # the site, locally and on #1215's runner; rooting it with GC.KeepAlive made it pass.
+      - name: Check Arrow span lifetimes
+        if: matrix.tfm == 'net10.0' && !cancelled() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          dotnet build build/span-lifetime-scan --configuration Release -nologo -v quiet
+          if [ -f test/EngineeredWood.Parquet.Tests/bin/Release/net10.0/EngineeredWood.Parquet.dll ]; then
+            dotnet build src/EngineeredWood.Parquet.TestTool --configuration Release --framework net10.0 -nologo -v quiet
+          fi
+          python build/span-lifetime-scan/check.py
 
       - name: Pack
         if: matrix.primary && steps.changes.outputs.code == 'true' && steps.select.outputs.scope != 'none'
