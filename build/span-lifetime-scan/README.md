@@ -67,12 +67,13 @@ compiles it from `obj/Release/net10.0`, without scanning it, so the project must
 first. Otherwise every use of those types is unresolved.
 
 Sites go to stdout as `path(line): owner kind and name | consumption | source line`. `SPANSCAN_TSV=1` writes
-them tab-separated instead, with the enclosing member: path, line, member, owner, consumption, source line.
+them tab-separated instead, with the enclosing member: path, line, member, owner, consumption, source line. It
+also writes each binding error, as `ERROR`, path, line, id and message.
 A summary per project goes to stderr, with two error counts. The first is all compile errors. About a dozen are
 normal: native DLLs that can't be referenced, and an `[Experimental]` API's diagnostic. The second, `binding`,
-leaves those out. Up to 5 is normal: source-generated JSON contexts the scan cannot see, the scan's own
-`global using Xunit` in a project without xunit, and a branch whose package is not in the output (Brotli on net472). `SPANSCAN_ERRORS=1` lists the most common ones. A large binding count means
-unresolved symbols, and with them, sites missed.
+leaves those out. Up to 5 is normal: code a source generator writes at build time, which the scan cannot see, and
+a package only another target references (Brotli, on netstandard2.0). `SPANSCAN_ERRORS=1` lists the most common
+ones. Any other binding error means unresolved symbols, and with them, sites possibly missed.
 
 ## The CI check
 
@@ -80,9 +81,13 @@ unresolved symbols, and with them, sites missed.
 when it reports a site that [`allowlist.txt`](allowlist.txt) does not list. For a target newer than .NET 10, it
 passes that runtime's directory as `SPANSCAN_REFDIR`. An older target compiles against .NET 10's assemblies, because
 the test output's packages are their net10.0 builds. CI runs it in the net10.0 test leg (`.github/workflows/ci.yml`),
-against the test projects that leg has built. Sites `indexed` or `length` are left out, as above. It also fails when
-a project's binding count is over 10, since sites would then be missed, and prints the most common errors. `--update`
-refuses to run then, since it would drop the missed sites' entries as stale.
+against the test projects that leg has built. Sites `indexed` or `length` are left out, as above. A target newer
+than .NET 10 whose runtime is not installed is an error, not a fallback.
+
+It also fails on a binding error that [`binding-errors.txt`](binding-errors.txt) does not list, since the scan cannot
+see sites in code it cannot bind. Fix the cause, usually a reference missing from the output the project is scanned
+against. Or, for code the scan cannot see (a source generator's output, a package only another target references),
+list the error there, in the same format as the allowlist below: `path | id | message`, under a reason.
 
 ```bash
 dotnet build -c Release -p:EwTestTargetFrameworks=net10.0   # what the CI leg builds
@@ -105,7 +110,9 @@ When it fails, it prints each new site, and the allowlist line for it. For each 
 An entry is `path | member | owner | consumption | source line`, with no line number, so it survives edits
 elsewhere in the file. Changing the line itself, renaming its method or moving it to another file reports it again
 as new: read it again, and update its entry. An entry the scan no longer reports is a warning, not a failure;
-`--update` removes such entries, and keeps every reason line that still has entries under it.
+`--update` removes such entries, and keeps every reason line that still has entries under it. It updates both lists. While
+a binding error is new, it keeps the allowlist's stale entries, since a site in code the scan could not bind would
+otherwise be dropped.
 
 ## Fix mode (tests)
 

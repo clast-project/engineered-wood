@@ -44,9 +44,10 @@ const string globals = """
     global using global::System.Net.Http;
     global using global::System.Threading;
     global using global::System.Threading.Tasks;
-    global using global::Xunit;
     """;
-trees.Add(CSharpSyntaxTree.ParseText(globals, parse, "globals.cs"));
+// Xunit only where the output holds it (a test project's), or it is an unresolved name in every other compilation.
+string xunitGlobal = File.Exists(Path.Combine(binDir, "xunit.assert.dll")) ? "global using global::Xunit;\n" : "";
+trees.Add(CSharpSyntaxTree.ParseText(globals + xunitGlobal, parse, "globals.cs"));
 
 var refs = new List<MetadataReference>();
 // The runtime's assemblies are the framework references: this tool's own runtime, unless SPANSCAN_REFDIR names another
@@ -70,7 +71,11 @@ foreach (var dll in Directory.EnumerateFiles(binDir, "*.dll"))
 
 // Signed with the repo's key, so InternalsVisibleTo grants resolve and the tests' use of internals binds.
 string? snk = Environment.GetEnvironmentVariable("SPANSCAN_SNK");
-var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true,
+// An executable's top-level statements are an error in a library.
+var kind = trees.Any(t => t.GetRoot().ChildNodes().OfType<GlobalStatementSyntax>().Any())
+    ? OutputKind.ConsoleApplication
+    : OutputKind.DynamicallyLinkedLibrary;
+var options = new CSharpCompilationOptions(kind, allowUnsafe: true,
     nullableContextOptions: NullableContextOptions.Enable);
 if (snk is not null)
     options = options.WithCryptoKeyFile(snk).WithStrongNameProvider(new DesktopStrongNameProvider());
@@ -97,7 +102,8 @@ var compilation = CSharpCompilation.Create(projectName, trees.Concat(generated),
 var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
 // The count that says whether sites were missed leaves out the errors that bind nothing: a native DLL in the runtime
 // directory (CS0009) and an [Experimental] API's diagnostic, whose id is the library's own (EWDELTA0001).
-int binding = errors.Count(d => d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id != "CS0009");
+var bindingErrors = errors.Where(d => d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id != "CS0009").ToList();
+int binding = bindingErrors.Count;
 Console.Error.WriteLine($"{projectName}: {files.Count} files, {errors.Count} compile errors, {binding} binding (unresolved symbols are skipped)");
 if (Environment.GetEnvironmentVariable("SPANSCAN_ERRORS") == "1")
 {
@@ -111,6 +117,19 @@ bool fix = Environment.GetEnvironmentVariable("SPANSCAN_FIX") == "1";
 bool tsv = Environment.GetEnvironmentVariable("SPANSCAN_TSV") == "1";
 if (tsv)
     Console.OutputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+// Each binding error too, for check.py's baseline of them: code the scan cannot bind may hide sites, so a new one
+// fails the check. `ERROR`, path (empty without one), line, id, message.
+if (tsv)
+{
+    foreach (var d in bindingErrors)
+    {
+        var span = d.Location.GetLineSpan();
+        string path = d.Location.IsInSource ? span.Path : "";
+        int line = d.Location.IsInSource ? span.StartLinePosition.Line + 1 : 0;
+        Console.WriteLine(string.Join('\t', "ERROR", path, line, d.Id, Collapse(d.GetMessage())));
+    }
+}
 foreach (var tree in trees)
 {
     var model = compilation.GetSemanticModel(tree);

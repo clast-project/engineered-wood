@@ -1,4 +1,5 @@
-# Sites span-lifetime-scan reports in src/ that are known to be safe. check.py fails CI on any other site.
+# Sites span-lifetime-scan reports in src/ that are known to be safe. check.py fails CI on any other site, and on
+# a binding error not in binding-errors.txt.
 # See doc/arrow-span-lifetime.md for the hazard, and README.md here for the check.
 #
 # One site per line: path | member | owner | consumption | source line (whitespace collapsed). No line numbers,

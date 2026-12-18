@@ -2,12 +2,13 @@
 """CI check for the Arrow span-lifetime hazard (doc/arrow-span-lifetime.md).
 
 Runs span-lifetime-scan over every src/ project that has a built bin to scan against, once per target framework
-in its <TargetFrameworks> (each its own #if branches: net11.0, net10.0, net8.0, netstandard2.0, net472), and fails
-when it reports a site that allowlist.txt does not list. Sites indexed or measured where the span is taken (`indexed`, `length`) are left out, as the scan's README
-explains.
+in its <TargetFrameworks> (each its own #if branches: net11.0, net10.0, net8.0, netstandard2.0, net472). It fails
+when the scan reports a site that allowlist.txt does not list, or a binding error that binding-errors.txt does not
+list: code the scan cannot bind may hide sites. Sites indexed or measured where the span is taken (`indexed`,
+`length`) are left out, as the scan's README explains.
 
     python build/span-lifetime-scan/check.py            # check
-    python build/span-lifetime-scan/check.py --update   # add new sites under a TODO reason, drop stale ones
+    python build/span-lifetime-scan/check.py --update   # add new entries under a TODO reason, drop stale ones
 
 Needs a Release build first (test projects for net10.0) and the scanner built in Release; see README.md.
 """
@@ -23,18 +24,88 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-ALLOWLIST = HERE / "allowlist.txt"
 SCANNER = HERE / "bin" / "Release" / "net10.0" / "span-lifetime-scan.dll"
 SKIPPED_CONSUMPTION = ("indexed", "length")
 TODO = "TODO"
 SEP = " | "
 DOC = "doc/arrow-span-lifetime.md"
-REL_ALLOWLIST = "build/span-lifetime-scan/allowlist.txt"
+CHECK = "python build/span-lifetime-scan/check.py"
 
-# More binding errors than this (compile errors other than native DLLs and [Experimental] diagnostics) means the bin
-# directory lacked references, so sites were missed. At 8da32a17 the most is 5: Iceberg's source-generated JSON
-# context, which the scan cannot see; net472 Core's Brotli branch has 3.
-MAX_COMPILE_ERRORS = 10
+
+class Listing:
+    """A file of known entries, one per line as fields joined by SEP, the last field free text. Entries are grouped:
+    a group is a run of non-blank lines, and its `#` lines are the reason for the entries in it."""
+
+    def __init__(self, name, fields, what):
+        self.path = HERE / name
+        self.rel = f"build/span-lifetime-scan/{name}"
+        self.fields = fields
+        self.what = what
+        self.entries = collections.Counter()
+        self.groups = []
+        self.problems = []
+        if self.path.exists():
+            self._parse()
+
+    def _parse(self):
+        current = None
+        for n, raw in enumerate(self.path.read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.rstrip()
+            if not line:
+                current = None
+                continue
+            if current is None:
+                current = {"comments": [], "entries": [], "had_entries": False}
+                self.groups.append(current)
+            if line.startswith("#"):
+                current["comments"].append(line)
+                continue
+            parts = line.split(SEP, len(self.fields) - 1)
+            if len(parts) != len(self.fields):
+                self.problems.append((n, f"not `{SEP.join(self.fields)}`: {line}"))
+                continue
+            key = tuple(parts)
+            reason = [c for c in current["comments"] if c.lstrip("# ").strip()]
+            if not reason:
+                self.problems.append((n, f"no reason: put a `# why this {self.what} is safe` line above it: {line}"))
+            elif any(TODO in c for c in reason):
+                self.problems.append((n, f"its reason is still {TODO}: say why the {self.what} is safe: {line}"))
+            self.entries[key] += 1
+            current["entries"].append(key)
+            current["had_entries"] = True
+
+    def update(self, required, in_scope, reason, keep_stale=False):
+        """Drops entries no longer reported (unless keep_stale) and appends new ones under `reason`. Entries outside
+        the projects scanned here are kept as they are. Returns (added, removed)."""
+        remaining = collections.Counter(required)
+        removed = 0
+        for g in self.groups:
+            kept = []
+            for k in g["entries"]:
+                if not in_scope(k):
+                    kept.append(k)
+                elif remaining[k] > 0:
+                    kept.append(k)
+                    remaining[k] -= 1
+                elif keep_stale:
+                    kept.append(k)
+                else:
+                    removed += 1
+            g["entries"] = kept
+        added = [k for k, n in remaining.items() for _ in range(n)]
+        if added:
+            self.groups.append({"comments": [f"# {reason}"], "entries": added, "had_entries": True})
+        if added or removed:
+            out = []
+            for g in self.groups:
+                # A reason whose entries were all removed goes with them; a group that never had any is commentary.
+                if not g["entries"] and g["had_entries"]:
+                    continue
+                out.extend(g["comments"])
+                out.extend(SEP.join(k) for k in sorted(g["entries"]))
+                out.append("")
+            self.path.write_text("\n".join(out), encoding="utf-8", newline="\n")
+        return len(added), removed
 
 
 def github(kind, message, path=None, line=None):
@@ -76,7 +147,8 @@ _runtimes = None
 
 def runtime_dir(tfm):
     """For a target newer than the scanner's own runtime (.NET 10), the newest installed Microsoft.NETCore.App of its
-    major version, whose assemblies hold the APIs its #if branches use. Otherwise None: the scanner's runtime.
+    major version, whose assemblies hold the APIs its #if branches use; an error if there is none, since its branches
+    would not be compiled as that target builds them. Otherwise None: the scanner's runtime.
 
     Older targets (net8.0, netstandard2.0, net472) compile against .NET 10's assemblies too, which hold what their
     branches use (the libraries' polyfills stand in for the rest). Their own runtime would not do: the test output's
@@ -90,12 +162,14 @@ def runtime_dir(tfm):
         _runtimes = re.findall(r"^Microsoft\.NETCore\.App (\d+)\.(\d+)\.(\d+)(\S*) \[(.+)\]$", out, re.M)
     matches = [(int(a), int(b), int(c), Path(d) / f"{a}.{b}.{c}{pre}")
                for a, b, c, pre, d in _runtimes if int(a) == int(m.group(1)) and not pre]
-    return str(max(matches)[3]) if matches else None
+    if not matches:
+        raise RuntimeError(f"Scanning {tfm} needs the Microsoft.NETCore.App {m.group(1)}.x runtime for its framework "
+                           f"references, and none is installed (dotnet --list-runtimes).")
+    return str(max(matches)[3])
 
 
 def scan(project, bin_dir, symbols):
-    # SPANSCAN_ERRORS lists the most common compile errors, shown when a project has too many binding errors.
-    env = dict(os.environ, SPANSCAN_TSV="1", SPANSCAN_ERRORS="1", SPANSCAN_SNK=str(ROOT / "Clast.snk"))
+    env = dict(os.environ, SPANSCAN_TSV="1", SPANSCAN_SNK=str(ROOT / "Clast.snk"))
     env.pop("SPANSCAN_FIX", None)
     env.pop("SPANSCAN_REFDIR", None)
     if refs := runtime_dir(symbols):
@@ -104,16 +178,19 @@ def scan(project, bin_dir, symbols):
                        cwd=ROOT, env=env, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError(f"span-lifetime-scan failed on {project.name} ({symbols}):\n{r.stderr}")
-    errors = None
-    for line in r.stderr.splitlines():
-        if " compile errors, " in line:
-            errors = int(line.split(" compile errors, ")[1].split(" ")[0])
-    if errors is None:
-        raise RuntimeError(f"span-lifetime-scan printed no error count for {project.name} ({symbols}):\n{r.stderr}")
-    detail = [line for line in r.stderr.splitlines() if line.startswith("  ")]
-    sites = []
+    sites, errors = [], []
     for line in r.stdout.splitlines():
         if not line.strip():
+            continue
+        if line.startswith("ERROR\t"):
+            _, path, lineno, eid, message = line.split("\t", 4)
+            # A file outside the repository (the scanner's own globals) is keyed under the project.
+            p = Path(path).resolve() if path else None
+            if p and p.is_relative_to(ROOT):
+                rel = p.relative_to(ROOT).as_posix()
+            else:
+                rel = f"src/{project.name}/<{path or 'no location'}>"
+            errors.append(((rel, eid, message), int(lineno)))
             continue
         path, lineno, member, owner, consumption, text = line.split("\t", 5)
         if consumption in SKIPPED_CONSUMPTION:
@@ -122,67 +199,22 @@ def scan(project, bin_dir, symbols):
         # The source line comes last in an allowlist entry, so only it may hold the separator.
         member, owner = (f.replace(SEP, " ¦ ") for f in (member, owner))
         sites.append(((rel, member, owner, consumption, text), int(lineno)))
-    return project, symbols, errors, detail, sites
+    return project, symbols, sites, errors
 
 
-def format_key(key):
-    return SEP.join(key)
-
-
-def parse_allowlist():
-    """Entries (key -> count), and the file as groups: a group is a run of non-blank lines, its `#` lines the
-    reason for the entries in it. Returns (entries, groups, problems)."""
-    entries = collections.Counter()
-    groups = []
-    problems = []
-    if not ALLOWLIST.exists():
-        return entries, groups, problems
-    current = None
-    for n, raw in enumerate(ALLOWLIST.read_text(encoding="utf-8").splitlines(), 1):
-        line = raw.rstrip()
-        if not line:
-            current = None
-            continue
-        if current is None:
-            current = {"comments": [], "entries": []}
-            groups.append(current)
-        if line.startswith("#"):
-            current["comments"].append(line)
-            continue
-        parts = line.split(SEP, 4)
-        if len(parts) != 5:
-            problems.append((n, f"not `path{SEP}member{SEP}owner{SEP}consumption{SEP}source line`: {line}"))
-            continue
-        key = tuple(parts)
-        reason = [c for c in current["comments"] if c.lstrip("# ").strip()]
-        if not reason:
-            problems.append((n, f"no reason: put a `# why this site is safe` line above it: {line}"))
-        elif any(TODO in c for c in reason):
-            problems.append((n, f"its reason is still {TODO}: say why the site is safe, or root the array: {line}"))
-        entries[key] += 1
-        current["entries"].append(key)
-        current["had_entries"] = True
-    return entries, groups, problems
-
-
-def write_allowlist(groups):
-    out = []
-    for g in groups:
-        # A reason whose entries were all removed goes with them; a group that never had entries is commentary.
-        if not g["entries"] and g.get("had_entries"):
-            continue
-        out.extend(g["comments"])
-        out.extend(format_key(k) for k in sorted(g["entries"]))
-        out.append("")
-    ALLOWLIST.write_text("\n".join(out), encoding="utf-8", newline="\n")
+def most(found):
+    """Each key's count: the most any one symbol set reports, since each set compiles its own branches."""
+    required = collections.Counter()
+    for counts in found.values():
+        for key, n in counts.items():
+            required[key] = max(required[key], n)
+    return required
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--update", action="store_true",
-                    help="rewrite the allowlist: drop entries no longer reported, add new sites under a TODO reason")
-    ap.add_argument("--reason", default=f"{TODO}: say why each site below is safe, or root the array instead",
-                    help="with --update, the reason line for the sites it adds")
+                    help="rewrite the lists: drop entries no longer reported, add new ones under a TODO reason")
     args = ap.parse_args()
 
     if not SCANNER.exists():
@@ -197,110 +229,113 @@ def main():
             continue
         jobs.extend((p, b, s) for s in target_frameworks(p))
 
-    found = collections.defaultdict(collections.Counter)
+    found_sites = collections.defaultdict(collections.Counter)
+    found_errors = collections.defaultdict(collections.Counter)
     lines = {}
     scanned = set()
-    failed = False
-    incomplete = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
-        for project, symbols, errors, detail, sites in pool.map(lambda j: scan(*j), jobs):
+        for project, symbols, sites, errors in pool.map(lambda j: scan(*j), jobs):
             scanned.add(f"src/{project.name}/")
-            print(f"{project.name} ({symbols}): {len(sites)} sites, {errors} binding errors")
-            if errors > MAX_COMPILE_ERRORS:
-                failed = incomplete = True
-                msg = (f"span-lifetime-scan: {project.name} ({symbols}) has {errors} binding errors, more than "
-                       f"{MAX_COMPILE_ERRORS}: its references are incomplete, so sites would be missed. The most "
-                       f"common compile errors:\n" + "\n".join(detail))
-                print(msg)
-                github("error", msg)
+            print(f"{project.name} ({symbols}): {len(sites)} sites, {len(errors)} binding errors")
             for key, lineno in sites:
-                found[symbols][key] += 1
+                found_sites[symbols][key] += 1
+                lines.setdefault(key, lineno)
+            for key, lineno in errors:
+                found_errors[symbols][key] += 1
                 lines.setdefault(key, lineno)
     if skipped:
         print(f"Not scanned (no net10.0 build holds them here): {', '.join(skipped)}")
 
-    # A site must be listed as often as any symbol set reports it.
-    required = collections.Counter()
-    for counts in found.values():
-        for key, n in counts.items():
-            required[key] = max(required[key], n)
-
-    allowed, groups, problems = parse_allowlist()
     in_scope = lambda key: any(key[0].startswith(s) for s in scanned)
+    sites = Listing("allowlist.txt", ["path", "member", "owner", "consumption", "source line"], "site")
+    known = Listing("binding-errors.txt", ["path", "id", "message"], "binding error")
+    required_sites, required_errors = most(found_sites), most(found_errors)
 
-    new = {k: n - allowed[k] for k, n in required.items() if n > allowed[k]}
-    stale = {k: n - required[k] for k, n in allowed.items() if in_scope(k) and n > required[k]}
+    def compare(listing, required):
+        new = {k: n - listing.entries[k] for k, n in required.items() if n > listing.entries[k]}
+        stale = {k: n - required[k] for k, n in listing.entries.items() if in_scope(k) and n > required[k]}
+        return new, stale
+
+    new_sites, stale_sites = compare(sites, required_sites)
+    new_errors, stale_errors = compare(known, required_errors)
 
     if args.update:
-        # Sites the incomplete scan missed would be removed as stale.
-        if incomplete:
-            print(f"Not updating {REL_ALLOWLIST}: a scan was incomplete (above).")
-            return 1
-        # Entries outside the projects scanned here are kept as they are.
-        remaining = collections.Counter(required)
-        for g in groups:
-            kept = []
-            for k in g["entries"]:
-                if not in_scope(k):
-                    kept.append(k)
-                elif remaining[k] > 0:
-                    kept.append(k)
-                    remaining[k] -= 1
-            g["entries"] = kept
-        added = [k for k, n in remaining.items() for _ in range(n)]
-        if added:
-            groups.append({"comments": [f"# {args.reason}"], "entries": added})
-        write_allowlist(groups)
-        print(f"{REL_ALLOWLIST}: {len(added)} added, {sum(stale.values())} removed")
+        added, removed = known.update(required_errors, in_scope,
+                                      f"{TODO}: say why the scan cannot bind this, or fix its references")
+        print(f"{known.rel}: {added} added, {removed} removed")
+        # While a binding error is new, sites in code the scan could not bind would be dropped as stale: keep them.
+        added, removed = sites.update(required_sites, in_scope,
+                                      f"{TODO}: say why each site below is safe, or root the array instead",
+                                      keep_stale=bool(new_errors))
+        print(f"{sites.rel}: {added} added, {removed} removed"
+              + (" (stale entries kept, since a binding error is new)" if new_errors else ""))
         return 0
 
-    for n, problem in problems:
-        failed = True
-        print(f"{REL_ALLOWLIST}({n}): {problem}")
-        github("error", problem, REL_ALLOWLIST, n)
+    failed = False
+    for listing in (sites, known):
+        for n, problem in listing.problems:
+            failed = True
+            print(f"{listing.rel}({n}): {problem}")
+            github("error", problem, listing.rel, n)
 
-    if stale:
-        print(f"\n{sum(stale.values())} allowlist entries are no longer reported. Remove them, or run "
-              f"`python build/span-lifetime-scan/check.py --update`:")
-        for k in sorted(stale):
-            print(f"  {format_key(k)}")
-            github("warning", f"No longer reported by span-lifetime-scan; remove it from {REL_ALLOWLIST}: "
-                              f"{format_key(k)}", REL_ALLOWLIST)
+    for listing, stale in ((sites, stale_sites), (known, stale_errors)):
+        if stale:
+            print(f"\n{sum(stale.values())} entries in {listing.rel} are no longer reported. Remove them, or run "
+                  f"`{CHECK} --update`:")
+            for k in sorted(stale):
+                print(f"  {SEP.join(k)}")
+                github("warning", f"No longer reported by span-lifetime-scan; remove it from {listing.rel}: "
+                                  f"{SEP.join(k)}", listing.rel)
 
-    if new:
+    if new_errors:
         failed = True
-        total = sum(new.values())
-        print(f"\nspan-lifetime-scan: {total} site(s) read a span off an Apache Arrow array after nothing else in the "
-              f"method uses the array. If the array's buffers are native, a GC can free them under the span "
-              f"({DOC}). For each one, either:\n"
+        print(f"\nspan-lifetime-scan: {sum(new_errors.values())} new binding error(s). The scan cannot bind this code, "
+              f"so it may miss span sites in it. Fix the cause (usually a reference the output the project is "
+              f"scanned against lacks), or, for code the scan cannot see (a source generator's output, a package "
+              f"only another target references), add the line below to {known.rel} under a `# reason` line.\n")
+        for k in sorted(new_errors):
+            path, eid, message = k
+            print(f"{path}({lines[k]}): {eid}: {message}")
+            print(f"    {SEP.join(k)}")
+            github("error", f"span-lifetime-scan cannot bind this ({eid}: {message}), so it may miss span sites "
+                            f"here. Fix the reference, or add this line to {known.rel} with a reason:\n"
+                            f"{SEP.join(k)}", path if not path.endswith(">") else None, lines[k])
+
+    if new_sites:
+        failed = True
+        print(f"\nspan-lifetime-scan: {sum(new_sites.values())} site(s) read a span off an Apache Arrow array after "
+              f"nothing else in the method uses the array. If the array's buffers are native, a GC can free them "
+              f"under the span ({DOC}). For each one, either:\n"
               f"  - root the array: GC.KeepAlive(owner) after the span's last read, at the entry point that receives "
               f"or builds the array; or\n"
-              f"  - if a caller keeps it alive, add the line below to {REL_ALLOWLIST} under a `# reason` line "
+              f"  - if a caller keeps it alive, add the line below to {sites.rel} under a `# reason` line "
               f"saying which.\n")
-        for k in sorted(new):
+        for k in sorted(new_sites):
             path, member, owner, consumption, text = k
             print(f"{path}({lines[k]}): {member}: {owner} | {consumption} | {text}")
-            print(f"    {format_key(k)}")
+            print(f"    {SEP.join(k)}")
             github("error", f"Span read off an Arrow array ({owner}, {consumption}) in {member} after the array's "
-                            f"last use. Root it with GC.KeepAlive (see {DOC}) or add this line to {REL_ALLOWLIST} "
-                            f"with a reason:\n{format_key(k)}", path, lines[k])
+                            f"last use. Root it with GC.KeepAlive (see {DOC}) or add this line to {sites.rel} "
+                            f"with a reason:\n{SEP.join(k)}", path, lines[k])
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write("### Arrow span lifetime\n\n")
-            f.write(f"Scanned {len(scanned)} src projects, once per target framework; "
-                    f"{sum(required.values())} sites, {sum(new.values())} not on the allowlist, "
-                    f"{sum(stale.values())} stale entries.\n")
+            f.write(f"Scanned {len(scanned)} src projects, once per target framework: "
+                    f"{sum(required_sites.values())} sites, {sum(new_sites.values())} not on the allowlist; "
+                    f"{sum(required_errors.values())} binding errors, {sum(new_errors.values())} new.\n")
             if skipped:
                 f.write(f"\nNot built in this run, so not scanned: {', '.join(skipped)}.\n")
-            if new:
-                f.write(f"\nNew sites (see [{DOC}]({DOC})):\n\n```\n")
-                f.write("".join(f"{format_key(k)}\n" for k in sorted(new)))
-                f.write("```\n")
+            for title, new in (("New binding errors", new_errors), ("New sites", new_sites)):
+                if new:
+                    f.write(f"\n{title} (see [{DOC}]({DOC})):\n\n```\n")
+                    f.write("".join(f"{SEP.join(k)}\n" for k in sorted(new)))
+                    f.write("```\n")
 
     if not failed:
-        print(f"\nspan-lifetime-scan: every site is rooted or on {REL_ALLOWLIST}.")
+        print(f"\nspan-lifetime-scan: every site is rooted or on {sites.rel}, and every binding error is on "
+              f"{known.rel}.")
     return 1 if failed else 0
 
 

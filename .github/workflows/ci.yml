@@ -418,7 +418,8 @@ jobs:
       # array's last use, which lets a GC free native memory under the span. It failed CI three times, each as a
       # rare flake on one runtime, and between the #837 sweep and #1212 76 new sites built up unnoticed. This
       # fails on any site build/span-lifetime-scan reports in src/ that build/span-lifetime-scan/allowlist.txt
-      # does not list. Its README says how to fix or allowlist one.
+      # does not list, and on any binding error not in binding-errors.txt beside it: the scan cannot see sites in
+      # code it cannot bind. Its README says how to fix or list either.
       #
       # In the net10.0 leg because the scan compiles each src project against a test project's net10.0 output,
       # which this leg has just built. Each project is scanned once per target framework, against that same
