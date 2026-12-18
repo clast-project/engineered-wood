@@ -23,6 +23,10 @@ namespace EngineeredWood.DeltaLake.Table;
 /// the seam hides the footer, so the table cannot see row-group statistics, and it never passes the predicate on.
 /// Every row of every surviving file is requested.</para>
 ///
+/// <para>A reader whose batches share buffers (views of one decoded row group) implements
+/// <see cref="IDataFileViewReader"/> as well, to say so: a parallel scan then charges what they share once, rather
+/// than once for each batch (#1213).</para>
+///
 /// <para><b>Experimental</b> (shares diagnostic <c>EWDELTA0001</c> with <see cref="IDataFileWriter"/>): the
 /// codec seam has no in-tree implementation and an unsettled contract, and may change or be removed. See
 /// <c>doc/codec-seam-investigation.md</c>.</para>

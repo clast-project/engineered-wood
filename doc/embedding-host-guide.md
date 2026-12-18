@@ -247,6 +247,12 @@ explicitly; setting it above 1 declares your reader safe to call concurrently. B
 whatever Arrow types it produces (the built-in reader returns every decimal as `Decimal128`). To bound memory
 across tables and readers, share one `DeltaTableOptions.MemoryBudget`.
 
+If your reader hands a decoded row group on as several views that share its buffers, implement
+`IDataFileViewReader` too, and say for each batch whether the next one shares its buffers
+(`DataFileBatch.SharesBuffersWithNext`). A parallel scan then charges the shared buffers once, as it does for
+the built-in reader's views. Without it, each view is charged the whole decode: memory stays within the budget,
+but fewer reads run at once.
+
 ### The write path is value-blind
 
 Between your batch and your `IDataFileWriter`, the library moves and renames columns but never inspects

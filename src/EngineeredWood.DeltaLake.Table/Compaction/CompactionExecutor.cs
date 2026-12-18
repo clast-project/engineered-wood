@@ -167,23 +167,10 @@ internal static class CompactionExecutor
         return new CompactionPlan(actions, assignRowIds);
     }
 
-    /// <summary>A pluggable reader's batches, which come whole and in file order, positioned by counting them.</summary>
-    private static async IAsyncEnumerable<PositionedRecordBatch> InFileOrder(
-        IAsyncEnumerable<RecordBatch> source,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        long next = 0;
-        await foreach (var batch in source.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            yield return new PositionedRecordBatch(batch, next);
-            next += batch.Length;
-        }
-    }
-
     /// <summary>One raw batch of a source file, with what the rewrite needs to know about that file.</summary>
     private readonly record struct SourceBatch(
         AddFile File, EngineeredWood.Encodings.RoaringPositionBitmap? DeletedRows, RecordBatch Batch, long FirstRow,
-        bool SharesWithNext = false);
+        bool SharesWithNext = false, long OwnBytes = 0);
 
     /// <summary>
     /// The raw batches of every file of <paramref name="group"/>, in group order then file order. With
@@ -215,8 +202,11 @@ internal static class CompactionExecutor
             static b => b.Batch.Dispose(),
             maxConcurrentReads,
             new ScanMemoryBudget(maxBufferedReadBytes, memoryBudget),
-            // A nested row group's views share its decode, charged once (#1210). A raw view holds nothing of its own.
+            // A nested row group's views share its decode, charged once (#1210), as do a codec seam's batches that say
+            // so (#1213). A later one is charged what it holds beyond the batches before it in its run, compared by
+            // buffer: nothing, for the built-in reader's raw views; whatever a seam's batch does not share, whatever it said.
             sharesWithNext: static b => b.SharesWithNext,
+            sharedSizeOf: static b => b.OwnBytes,
             cancellationToken: cancellationToken);
     }
 
@@ -281,10 +271,10 @@ internal static class CompactionExecutor
             if (dataFileReader is not null)
             {
                 rawBatches = DeltaTable.Reserving(
-                    InFileOrder(dataFileReader.ReadAsync(
+                    DeltaTable.SeamBatches(dataFileReader,
                         files.ResolveInTable(addFile.Path, nameof(DeltaTableOptions.DataFileReader)), null,
-                        cancellationToken), cancellationToken),
-                    reservation, cancellationToken);
+                        cancellationToken),
+                    reservation, cancellationToken, sharedViews: true);
             }
             else
             {
@@ -314,10 +304,14 @@ internal static class CompactionExecutor
                 rawBatches = DeltaTable.ReadFileReserving(reader, skip, reservation, cancellationToken);
             }
 
+            // A seam batch's own bytes are measured, whatever the host said; the built-in reader's raw views hold none.
+            var marker = new EngineeredWood.Arrow.SharedRunMarker(
+                measure: dataFileReader is not null && reservation != ScanReservation.None);
             await foreach (var positioned in rawBatches.ConfigureAwait(false))
             {
                 yield return new SourceBatch(
-                    addFile, deletedRows, positioned.Batch, positioned.FirstRow, positioned.SharesBuffersWithNext);
+                    addFile, deletedRows, positioned.Batch, positioned.FirstRow, positioned.SharesBuffersWithNext,
+                    marker.Next(positioned.Batch, positioned.SharesBuffersWithNext));
             }
         }
         finally
