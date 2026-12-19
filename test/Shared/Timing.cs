@@ -39,6 +39,9 @@ internal static class Timing
     /// <summary>How many timed runs follow the untimed warm-up.</summary>
     public const int Attempts = 3;
 
+    /// <summary>The budget of <see cref="AssertQuick"/>.</summary>
+    private static readonly TimeSpan QuickBudget = TimeSpan.FromSeconds(1);
+
     /// <summary>The fastest of <see cref="Attempts"/> timed runs, after one untimed run.</summary>
     public static TimeSpan Fastest(Action operation)
     {
@@ -68,5 +71,57 @@ internal static class Timing
     }
 
     /// <summary>The usual budget: under a second, at best of several warm runs.</summary>
-    public static void AssertQuick(Action operation) => AssertFasterThan(TimeSpan.FromSeconds(1), operation);
+    public static void AssertQuick(Action operation) => AssertFasterThan(QuickBudget, operation);
+
+    /// <summary>
+    /// As <see cref="AssertQuick"/>, but a run that misses the budget still passes if it took
+    /// fewer than <paramref name="multiple"/> times as long as <paramref name="reference"/>,
+    /// timed on the same machine at the same moment.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For an operation whose healthy cost is too close to the budget for a busy machine. One
+    /// such test failed four times in CI (#1216): it costs 80-170 ms on net472, and a regression
+    /// of the kind it catches 2.2 s, so a runner slowed 20x by its neighbours, which a 4-vCPU
+    /// runner has been measured to do, pushed it past a second. A smaller input does not
+    /// help: the regression's cost then falls under the budget along with it.
+    /// </para>
+    /// <para>
+    /// A reference workload made of the operation's healthy building blocks is slowed down by
+    /// the same contention. So its cost measures how fast the machine is just then, and the
+    /// operation is judged against that as well. The two are timed alternately, and the
+    /// fastest of each is compared, as in <see cref="Fastest"/>. The absolute budget still
+    /// passes on its own, so this only ever fails a run that <see cref="AssertQuick"/> would
+    /// fail too.
+    /// </para>
+    /// </remarks>
+    public static void AssertQuickRelativeTo(Action reference, double multiple, Action operation)
+    {
+        reference();
+        operation();
+
+        var fastestReference = TimeSpan.MaxValue;
+        var fastestOperation = TimeSpan.MaxValue;
+        for (var attempt = 0; attempt < Attempts; attempt++)
+        {
+            var watch = Stopwatch.StartNew();
+            reference();
+            watch.Stop();
+            if (watch.Elapsed < fastestReference)
+                fastestReference = watch.Elapsed;
+
+            watch.Restart();
+            operation();
+            watch.Stop();
+            if (watch.Elapsed < fastestOperation)
+                fastestOperation = watch.Elapsed;
+        }
+
+        var ratio = fastestOperation.TotalMilliseconds / Math.Max(fastestReference.TotalMilliseconds, 0.001);
+        Assert.True(
+            fastestOperation < QuickBudget || ratio < multiple,
+            $"took {fastestOperation.TotalMilliseconds:F0} ms at best of {Attempts} warm runs, against "
+            + $"{QuickBudget.TotalMilliseconds:F0} ms, and {ratio:F1} times its reference "
+            + $"({fastestReference.TotalMilliseconds:F1} ms), against {multiple}");
+    }
 }

@@ -28,7 +28,23 @@ internal static class Pylance
 
     public const string InterpreterOverrideEnvVar = "EW_LANCE_PYTHON";
 
-    private const int TimeoutMs = 120_000;
+    /// <summary>
+    /// How long one script may run: interpreter start, the pyarrow and lance imports, and the work. It guards
+    /// against a hang, not against slowness. At 120 s it failed seven CI runs in ten days, always on net472 and
+    /// always while Iceberg.Tests ran alongside (#1216). Pylance tests there routinely take
+    /// 40-174 s each, against at most 55 s on net10.0, so 120 s was little more than their normal time.
+    /// </summary>
+    private const int TimeoutMs = 300_000;
+
+    /// <summary>
+    /// When a still-running script prints every thread's Python stack to stderr, which a timeout reports. Early
+    /// enough that the dump is written before the kill, so a timeout says where the script was: still
+    /// importing, inside a lance call, or waiting on a lock.
+    /// </summary>
+    private const int TracebackAfterSeconds = (TimeoutMs / 1000) - 15;
+
+    /// <summary>How long to wait for a script's pipes to reach their end once it has exited or been killed.</summary>
+    private const int DrainMs = 10_000;
 
     private static readonly InteropDriver Driver = new(
         scriptName: "pylance",
@@ -59,7 +75,11 @@ internal static class Pylance
         string scriptPath = Path.Combine(dir, "check.py");
         try
         {
-            File.WriteAllText(scriptPath, script, new UTF8Encoding(false));
+            // Prepended, so the script's own line numbers in a traceback are one higher than in the test.
+            File.WriteAllText(
+                scriptPath,
+                $"import faulthandler; faulthandler.dump_traceback_later({TracebackAfterSeconds}, exit=False)\n" + script,
+                new UTF8Encoding(false));
             var arguments = new StringBuilder().Append('"').Append(scriptPath).Append('"');
             foreach (string arg in args)
                 arguments.Append(" \"").Append(arg).Append('"');
@@ -73,22 +93,49 @@ internal static class Pylance
                 StandardErrorEncoding = Encoding.UTF8,
             };
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            var watch = Stopwatch.StartNew();
             using var proc = Process.Start(psi)!;
-            // Both pipes at once: reading one to its end first can deadlock on a full other.
-            Task<string> stdout = proc.StandardOutput.ReadToEndAsync();
-            Task<string> stderr = proc.StandardError.ReadToEndAsync();
-            if (!await Task.Run(() => proc.WaitForExit(TimeoutMs)).ConfigureAwait(false))
+
+            // Both pipes at once: reading one to its end first can deadlock on a full other. On dedicated
+            // threads, as in InteropDriver: xUnit runs test classes in parallel and each of these blocks a
+            // thread for as long as the script runs, and on .NET Framework the pool adds threads only about
+            // twice a second, so pool-scheduled readers and waits can go unscheduled for a long time.
+            Task<string> stdout = StartLongRunning(() => proc.StandardOutput.ReadToEnd());
+            Task<string> stderr = StartLongRunning(() => proc.StandardError.ReadToEnd());
+            bool exited = await StartLongRunning(() => proc.WaitForExit(TimeoutMs)).ConfigureAwait(false);
+            if (!exited)
             {
                 try { proc.Kill(); } catch { }
-                throw new TimeoutException($"pylance script timed out after {TimeoutMs / 1000}s.");
+                throw new TimeoutException(
+                    $"pylance script timed out after {TimeoutMs / 1000}s. "
+                    + $"stdout tail: {Tail(Drain(stdout), 500)} stderr tail: {Tail(Drain(stderr), 4000)}");
             }
-            return new PylanceRun(proc.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
+
+            // Bounded too: on .NET Framework a child started by a parallel test can inherit this one's pipe
+            // handles and hold them open after this script has exited.
+            if (!Task.WaitAll(new Task[] { stdout, stderr }, DrainMs))
+            {
+                throw new InvalidOperationException(
+                    $"pylance script exited {proc.ExitCode} after {watch.Elapsed.TotalSeconds:F0}s, but its output "
+                    + $"did not reach its end within {DrainMs / 1000}s.");
+            }
+
+            return new PylanceRun(proc.ExitCode, stdout.Result, stderr.Result);
         }
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    private static Task<T> StartLongRunning<T>(Func<T> work) =>
+        Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static string Drain(Task<string> reader) =>
+        reader.Wait(DrainMs) ? reader.GetAwaiter().GetResult() : "(pipe reader did not finish)";
+
+    private static string Tail(string s, int max) =>
+        string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(s.Length - max);
 
     /// <summary><see cref="RunAsync"/>, asserting that the script succeeded; returns its stdout.</summary>
     public static async Task<string> RunCheckedAsync(string script, params string[] args)
