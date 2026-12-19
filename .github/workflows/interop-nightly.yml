@@ -149,8 +149,15 @@ jobs:
       # resolve the same jars and share one entry. Every Spark 4.x lane puts its Ivy
       # cache in ~/.ivy2.5.2. Released versions never change, so the key needs no
       # date; a pin bump makes a new key.
-      - name: Cache the Delta jars
-        uses: actions/cache@v4
+      #
+      # Restore and save are separate steps, not one actions/cache: its combined form
+      # saves in a post step that runs only if the whole job succeeds, so a cold job
+      # that resolved the jars and then failed in Build or the tests would throw them
+      # away — leaving the next night exposed to the same fetch. The save step below
+      # runs as soon as the warm step has succeeded.
+      - name: Restore the Delta jars
+        id: ivy-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ivy2.5.2
           key: ivy-pyspark-${{ matrix.pyspark }}-delta-${{ matrix.delta-spark }}
@@ -185,6 +192,16 @@ jobs:
           done
           echo "::error::Delta jars could not be resolved after 3 attempts"
           exit 1
+
+      # Saved here rather than at the end of the job (see the restore step). Skipped on
+      # a hit: the entry for this key already exists and cannot be overwritten. When
+      # both spark-4.2 jobs start cold, one save wins and the other only warns.
+      - name: Save the Delta jars
+        if: steps.ivy-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ivy2.5.2
+          key: ${{ steps.ivy-cache.outputs.cache-primary-key }}
 
       - name: Build
         run: dotnet build test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj -f ${{ matrix.tfm }} --configuration Release
