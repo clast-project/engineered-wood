@@ -15,6 +15,9 @@ namespace EngineeredWood.Parquet.Data;
 /// <para>The window is 1, 2, 4, then <see cref="MaxSkip"/> chunks: a column that never pays is tried in one chunk of
 /// nine, and one whose values turn dictionary-friendly partway through a file goes at most <see cref="MaxSkip"/>
 /// chunks without a dictionary. A kept dictionary resets the window. parquet-mr and arrow-cpp try in every row group.</para>
+/// <para>It also keeps the last tried chunk's trial (<see cref="LastTrial"/>, #1227): the next chunk's dictionary
+/// takes its test early when that trial was decided on less than a first page, and sizes its table to a kept
+/// dictionary's entries rather than growing to them again.</para>
 /// <para>Each instance belongs to one leaf column, whose chunks are opened and finished on one thread at a time.</para>
 /// </remarks>
 internal sealed class DictionaryBackoff
@@ -37,9 +40,14 @@ internal sealed class DictionaryBackoff
         return false;
     }
 
-    /// <summary>Records a tried chunk's outcome: whether it kept its dictionary.</summary>
-    public void Record(bool kept)
+    /// <summary>The last tried chunk's trial, or null before the first or when it was recorded without one.</summary>
+    public DictionaryTrial? LastTrial { get; private set; }
+
+    /// <summary>Records a tried chunk's outcome: whether it kept its dictionary, and how its trial went.</summary>
+    public void Record(bool kept, DictionaryTrial? trial = null)
     {
+        LastTrial = trial;
+
         if (kept)
         {
             _window = 0;
@@ -51,3 +59,16 @@ internal sealed class DictionaryBackoff
         _skipping = _window;
     }
 }
+
+/// <summary>
+/// How a chunk's dictionary trial went, for the next chunk of the same leaf column (#1227).
+/// </summary>
+/// <param name="Kept">Whether the chunk kept its dictionary.</param>
+/// <param name="SampledShort">
+/// Whether the verdict was taken on less than <see cref="DictionaryEncoder.FirstPageBytes"/> of values: the chunk
+/// was smaller than a first page, or an early test agreed with the trial before it.
+/// </param>
+/// <param name="Values">The chunk's non-null values.</param>
+/// <param name="Entries">A kept dictionary's entries, else 0.</param>
+/// <param name="PageBytes">A kept dictionary's page bytes, else 0.</param>
+internal readonly record struct DictionaryTrial(bool Kept, bool SampledShort, long Values, int Entries, long PageBytes);

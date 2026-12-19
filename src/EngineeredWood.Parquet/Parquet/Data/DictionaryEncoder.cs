@@ -263,16 +263,65 @@ internal static class DictionaryEncoder
         /// <summary>The entries once the dictionary is full: the one that overflowed is not among them.</summary>
         private int? _frozenCount;
 
-        private DictionaryBuilder(PhysicalType physicalType, int typeLength, int elementSize, int pageSizeLimit)
+        // ───── What the column's last trial says (#1227) ─────
+        //
+        // A chunk smaller than a first page took its test at Finish, over all of it, so until then the writer held
+        // every append and copied it on each Detach. When the last trial of the column was decided on such a short
+        // sample, this one takes the test at checkpoints instead: at a quarter of that chunk's values, then every
+        // eighth. A checkpoint decides only when its verdict agrees with the last trial's; otherwise the test waits
+        // for the next checkpoint, and at the latest for the first page or Finish, as before. A column whose values
+        // keep their character is decided early; one whose values change is decided where it always was.
+        //
+        // A kept dictionary's table is sized from the last kept one's entries and page bytes, with an eighth more,
+        // rather than grown from 16 again: the doublings were large object heap temporaries of a new size each time.
+        //
+        // MEASURED (#1227's 4M-row, 14-column harness, 100K-row batches, 8 MiB row groups, where ten dictionary columns'
+        // chunks are under a first page and six of those keep it): library allocation 2.45 GiB -> 1.66, peak
+        // heap 282-354 MiB -> 211-261 with the caller's buffers reused and 346-466 -> 291-333 with fresh ones (three
+        // rounds, median of 3 each), and the same files. With 128 MiB row groups every chunk reaches a first page, so
+        // only the table sizing applies: no peak heap change beyond run-to-run noise.
+
+        /// <summary>The last trial's verdict, when it was taken on less than a first page; else null.</summary>
+        private readonly bool? _earlyVerdict;
+
+        /// <summary>The values at which the test is taken next, short of a first page.</summary>
+        private long _checkpoint = long.MaxValue;
+
+        private readonly long _checkpointStep;
+
+        /// <summary>The entries a kept dictionary had last chunk, plus headroom: the table is sized to them.</summary>
+        private readonly int _expectedEntries;
+
+        private readonly long _expectedPageBytes;
+
+        private DictionaryBuilder(
+            PhysicalType physicalType, int typeLength, int elementSize, int pageSizeLimit, DictionaryTrial? lastTrial)
         {
             _physicalType = physicalType;
             _typeLength = typeLength;
             _elementSize = elementSize;
             _pageSizeLimit = pageSizeLimit;
+
+            if (lastTrial is { } trial)
+            {
+                if (trial.SampledShort && trial.Values >= 8)
+                {
+                    _earlyVerdict = trial.Kept;
+                    _checkpoint = trial.Values / 4;
+                    _checkpointStep = trial.Values / 8;
+                }
+                if (trial.Kept && trial.Entries > 0)
+                {
+                    _expectedEntries = trial.Entries + trial.Entries / 8;
+                    _expectedPageBytes = Math.Min(pageSizeLimit, trial.PageBytes + trial.PageBytes / 8);
+                }
+            }
         }
 
         /// <summary>A builder for a column chunk, or null when the column gets no dictionary at all.</summary>
-        public static DictionaryBuilder? Create(PhysicalType physicalType, int typeLength, ParquetWriteOptions options)
+        /// <param name="lastTrial">How the column's last tried chunk went, if it was recorded (#1227).</param>
+        public static DictionaryBuilder? Create(
+            PhysicalType physicalType, int typeLength, ParquetWriteOptions options, DictionaryTrial? lastTrial = null)
         {
             if (!options.DictionaryEnabled)
                 return null;
@@ -287,11 +336,17 @@ internal static class DictionaryEncoder
             };
             return elementSize < 0
                 ? null
-                : new DictionaryBuilder(physicalType, typeLength, elementSize, options.DictionaryPageSizeLimit);
+                : new DictionaryBuilder(physicalType, typeLength, elementSize, options.DictionaryPageSizeLimit, lastTrial);
         }
 
         /// <summary>Whether the dictionary has passed its first-page test.</summary>
         public bool Decided { get; private set; }
+
+        /// <summary>
+        /// Whether the verdict was taken on less than <see cref="FirstPageBytes"/> of values: by <see cref="Decide"/>
+        /// over a short chunk, or at a checkpoint. False while undecided, and for any other verdict.
+        /// </summary>
+        public bool SampledShort { get; private set; }
 
         /// <summary>Whether the dictionary was declined; it takes nothing more.</summary>
         public bool Declined { get; private set; }
@@ -335,6 +390,7 @@ internal static class DictionaryEncoder
                     Decided = true;
                 else
                     Declined = true;
+                SampledShort = _plainBytes < FirstPageBytes;
             }
             return Decided;
         }
@@ -385,7 +441,7 @@ internal static class DictionaryEncoder
         private FeedResult FeedFixed<TBits>(IArrowArray array, int[]? defLevels, int nonNullCount)
             where TBits : unmanaged, IEquatable<TBits>
         {
-            var table = (FixedTable<TBits>)(_table ??= new FixedTable<TBits>());
+            var table = (FixedTable<TBits>)(_table ??= NewTable(_expectedEntries, _expectedPageBytes));
             int rowCount = array.Length;
             int elementSize = _elementSize;
             var buffer = array.Data.Buffers[1].Span;
@@ -414,11 +470,13 @@ internal static class DictionaryEncoder
                 if (!decided)
                 {
                     plainBytes += elementSize;
-                    if (plainBytes >= FirstPageBytes)
+                    if (plainBytes >= FirstPageBytes || values >= _checkpoint)
                     {
-                        if (!Pays(table.ByteCount, values, table.Count, plainBytes))
+                        int verdict = Test(table.ByteCount, values, table.Count, plainBytes);
+                        if (verdict < 0)
                             return Decline();
-                        decided = Decided = true;
+                        if (verdict > 0)
+                            decided = Decided = true;
                     }
                 }
             }
@@ -428,7 +486,7 @@ internal static class DictionaryEncoder
 
         private FeedResult FeedByteArray(IArrowArray array, int[]? defLevels, int nonNullCount)
         {
-            var table = (BytesTable)(_table ??= new BytesTable(lengthPrefixed: true));
+            var table = (BytesTable)(_table ??= NewTable(_expectedEntries, _expectedPageBytes));
             int rowCount = array.Length;
 
             var data = array.Data;
@@ -468,11 +526,13 @@ internal static class DictionaryEncoder
                 {
                     // The first page: the values up to its size written plain.
                     plainBytes += 4 + valueBytes.Length;
-                    if (plainBytes >= FirstPageBytes)
+                    if (plainBytes >= FirstPageBytes || values >= _checkpoint)
                     {
-                        if (!Pays(table.ByteCount, values, table.Count, plainBytes))
+                        int verdict = Test(table.ByteCount, values, table.Count, plainBytes);
+                        if (verdict < 0)
                             return Decline();
-                        decided = Decided = true;
+                        if (verdict > 0)
+                            decided = Decided = true;
                     }
                 }
             }
@@ -484,7 +544,7 @@ internal static class DictionaryEncoder
         {
             int typeLength = _typeLength;
             // The page is the values concatenated (PLAIN for FLBA has no length prefix), which the table holds.
-            var table = (BytesTable)(_table ??= new BytesTable(lengthPrefixed: false));
+            var table = (BytesTable)(_table ??= NewTable(_expectedEntries, _expectedPageBytes));
             int rowCount = array.Length;
             var valueBuffer = array.Data.Buffers[1].Span;
 
@@ -506,11 +566,13 @@ internal static class DictionaryEncoder
                 if (!decided)
                 {
                     plainBytes += typeLength;
-                    if (plainBytes >= FirstPageBytes)
+                    if (plainBytes >= FirstPageBytes || values >= _checkpoint)
                     {
-                        if (!Pays(table.ByteCount, values, table.Count, plainBytes))
+                        int verdict = Test(table.ByteCount, values, table.Count, plainBytes);
+                        if (verdict < 0)
                             return Decline();
-                        decided = Decided = true;
+                        if (verdict > 0)
+                            decided = Decided = true;
                     }
                 }
             }
@@ -682,15 +744,35 @@ internal static class DictionaryEncoder
             Lengths = lengths.ToArray(),
         };
 
-        private EntryTable NewTable(int expectedEntries) => _physicalType switch
+        private EntryTable NewTable(int expectedEntries, long expectedPageBytes = 0) => _physicalType switch
         {
             PhysicalType.Int32 => new FixedTable<int>(expectedEntries),
             PhysicalType.Int64 => new FixedTable<long>(expectedEntries),
             PhysicalType.Float => new FixedTable<uint>(expectedEntries),
             PhysicalType.Double => new FixedTable<ulong>(expectedEntries),
-            PhysicalType.ByteArray => new BytesTable(lengthPrefixed: true, expectedEntries),
-            _ => new BytesTable(lengthPrefixed: false, expectedEntries),
+            PhysicalType.ByteArray => new BytesTable(lengthPrefixed: true, expectedEntries, expectedPageBytes),
+            _ => new BytesTable(lengthPrefixed: false, expectedEntries, expectedPageBytes),
         };
+
+        /// <summary>
+        /// The first-page test, taken at <see cref="FirstPageBytes"/> or at a checkpoint short of it: 1 when the
+        /// dictionary is kept, -1 when it is declined, and 0 when a checkpoint's verdict disagrees with the last
+        /// trial's, which leaves it undecided until the next checkpoint.
+        /// </summary>
+        private int Test(long dictionaryBytes, long values, int entries, long plainBytes)
+        {
+            bool pays = Pays(dictionaryBytes, values, entries, plainBytes);
+            if (plainBytes < FirstPageBytes)
+            {
+                if (pays != _earlyVerdict)
+                {
+                    _checkpoint = values + _checkpointStep;
+                    return 0;
+                }
+                SampledShort = true;
+            }
+            return pays ? 1 : -1;
+        }
 
         /// <summary>A value overflowed the page: declined before the test, full after it.</summary>
         private FeedResult Overflow(int[] indices, int taken, int levelPosition, long values, long plainBytes)
@@ -747,7 +829,7 @@ internal static class DictionaryEncoder
         where TBits : unmanaged, IEquatable<TBits>
     {
         private readonly Dictionary<TBits, int> _map = new(capacity);
-        private TBits[] _entries = new TBits[16];
+        private TBits[] _entries = new TBits[Math.Max(16, capacity)];
         private int _count;
 
         public override int Count => _count;
@@ -782,9 +864,9 @@ internal static class DictionaryEncoder
     }
 
     /// <summary>Byte entries in a <see cref="BytesHashTable"/>, which holds them as the page itself.</summary>
-    private sealed class BytesTable(bool lengthPrefixed, int expectedEntries = 0) : EntryTable
+    private sealed class BytesTable(bool lengthPrefixed, int expectedEntries = 0, long expectedPageBytes = 0) : EntryTable
     {
-        private readonly BytesHashTable _table = new(lengthPrefixed, expectedEntries);
+        private readonly BytesHashTable _table = new(lengthPrefixed, expectedEntries, expectedPageBytes);
 
         public override int Count => _table.Count;
 
@@ -1036,7 +1118,10 @@ internal static class DictionaryEncoder
         /// run cannot hold two distinct values. Sizing to it means an exact bound never rehashes. Zero starts at
         /// the minimum and grows.
         /// </param>
-        public BytesHashTable(bool lengthPrefixed, int expectedEntries = 0)
+        /// <param name="expectedPageBytes">
+        /// The page bytes the entries are expected to take, to size the page to; zero starts it small and grows it.
+        /// </param>
+        public BytesHashTable(bool lengthPrefixed, int expectedEntries = 0, long expectedPageBytes = 0)
         {
             _lengthPrefixed = lengthPrefixed;
             int size = MinimumSize;
@@ -1046,6 +1131,10 @@ internal static class DictionaryEncoder
                 size <<= 1;
 
             Allocate(size);
+            if (expectedEntries > MinimumSize)
+                _starts = new int[expectedEntries];
+            if (expectedPageBytes > _page.Length)
+                _page = new byte[(int)Math.Min(MaxArrayLength, expectedPageBytes)];
         }
 
         /// <summary>The distinct values so far.</summary>
