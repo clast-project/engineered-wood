@@ -182,6 +182,15 @@ internal sealed class ColumnChunkWriter
     /// <summary>Whether this chunk built a dictionary to try: the builder was created.</summary>
     private bool _dictionaryTried;
 
+    /// <summary>
+    /// <see cref="DictionaryEncoder.DictionaryBuilder.GivesEarlyVerdict"/> of a dictionary let go before
+    /// <see cref="Finish"/>, for its trial: only the flag is kept, so that the builder's table goes with it (#1228 review).
+    /// </summary>
+    private bool _droppedGivesEarlyVerdict;
+
+    /// <summary>The plain bytes of the values fed to the dictionary, which confirms an early keep at <see cref="Finish"/>.</summary>
+    private long _dictionaryPlainBytes;
+
     /// <summary>A whole chunk's dictionary handed over already built (<see cref="AppendDictionaryEncoded"/>).</summary>
     private DictionaryEncoder.DictionaryResult? _prebuiltDictionary;
 
@@ -712,7 +721,8 @@ internal sealed class ColumnChunkWriter
                 ? NewPageIndexCollector(physicalType, typeLength, _statisticsOrder, _utf8, _pathInSchema, options)
                 : null;
             BeginStatistics();
-            _dictionary = DictionaryEncoder.DictionaryBuilder.Create(physicalType, typeLength, options);
+            _dictionary = DictionaryEncoder.DictionaryBuilder.Create(
+                physicalType, typeLength, options, _dictionaryBackoff?.LastTrial);
             _dictionaryTried = _dictionary is not null;
         }
 
@@ -783,6 +793,11 @@ internal sealed class ColumnChunkWriter
 
         segment.Indices = feed.Indices;
         segment.Runs = feed.Runs;
+        // Run-end encoded appends are left out: they take no checkpoint, and undercounting only withholds an early verdict.
+        long plainBytes = segment.Array is RunEndEncodedArray
+            ? 0
+            : PlainValueBytes(segment.Array!, segment.NonNull, _physicalType, _typeLength);
+        _dictionaryPlainBytes += plainBytes;
 
         switch (feed.Outcome)
         {
@@ -790,7 +805,9 @@ internal sealed class ColumnChunkWriter
                 (_held ??= new()).Add(segment);
                 _heldLevels += segment.Levels;
                 _heldValues += segment.NonNull;
-                _heldPlainBytes += PlainValueBytes(segment.Array!, segment.NonNull, _physicalType, _typeLength);
+                _heldPlainBytes += segment.Array is RunEndEncodedArray
+                    ? PlainValueBytes(segment.Array, segment.NonNull, _physicalType, _typeLength)
+                    : plainBytes;
                 break;
 
             case DictionaryEncoder.DictionaryFeed.Accepted:
@@ -803,11 +820,18 @@ internal sealed class ColumnChunkWriter
                 break;
 
             default: // Declined
-                _dictionary = null;
+                DropDictionary();
                 WriteHeld(dictionary: false);
                 WritePlainSegment(segment);
                 break;
         }
+    }
+
+    /// <summary>Lets go of the dictionary being tried, keeping only what its trial records.</summary>
+    private void DropDictionary()
+    {
+        _droppedGivesEarlyVerdict = _dictionary!.GivesEarlyVerdict(_dictionaryPlainBytes);
+        _dictionary = null;
     }
 
     /// <summary>
@@ -827,7 +851,7 @@ internal sealed class ColumnChunkWriter
         // dictionary pages have been written: the cut stands, and the tail takes the column's own encoding without FSST.
         if (_appendCount == 1 && (cut == 0 || UsesFsst(_physicalType, _options)))
         {
-            _dictionary = null;
+            DropDictionary();
             if (segment.Array is RunEndEncodedArray)
                 segment.Array = RunEndEncoding.Expand((RunEndEncodedArray)segment.Array);
             WritePlainSegment(segment);
@@ -1102,7 +1126,7 @@ internal sealed class ColumnChunkWriter
         {
             bool kept = _dictionary!.Decide();
             if (!kept)
-                _dictionary = null;
+                DropDictionary();
             WriteHeld(kept);
         }
 
@@ -1216,7 +1240,7 @@ internal sealed class ColumnChunkWriter
         {
             bool kept = _dictionary!.Decide();
             if (!kept)
-                _dictionary = null;
+                DropDictionary();
             WriteHeld(kept);
         }
 
@@ -1226,7 +1250,17 @@ internal sealed class ColumnChunkWriter
         // Kept is any dictionary page at all, a dictionary that filled partway included. A chunk with no values gave
         // its dictionary nothing to be judged on.
         if (_dictionaryTried && _nonNullCount > 0)
-            _dictionaryBackoff?.Record(kept: _dictionaryPagesStarted);
+        {
+            var kept = _dictionaryPagesStarted ? _dictionary : null;
+            _dictionaryBackoff?.Record(
+                kept: _dictionaryPagesStarted,
+                new DictionaryTrial(
+                    _dictionaryPagesStarted,
+                    _dictionary?.GivesEarlyVerdict(_dictionaryPlainBytes) ?? _droppedGivesEarlyVerdict,
+                    _nonNullCount,
+                    kept?.Count ?? 0,
+                    kept?.ByteCount ?? 0));
+        }
 
         var options = _options;
         var physicalType = _physicalType;
