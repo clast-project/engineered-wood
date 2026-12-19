@@ -179,6 +179,50 @@ public class DictionaryTrialTests : IDisposable
         return File.ReadAllBytes(path);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlyRefusal_LeavesTheNextTrialTheWholeChunk(bool streamed)
+    {
+        // #1228 review. Group 0's values are distinct: refused over the whole chunk, short of a first page. From group
+        // 1 the values cycle through 1,000, four times each: the dictionary pays over a chunk (8,000 + 4,000 indices
+        // of 10 bits against 32,000 plain) but not at the first checkpoint, 1,000 values all distinct. Group 2, the
+        // next trial, refuses there, early. Were that refusal a verdict to refuse early on, every later trial would
+        // refuse at its checkpoint too and the column would never get its dictionary back; instead group 5, the trial
+        // after the backoff's two skips, samples the whole chunk and keeps it, and the groups after keep it early.
+        const int rows = 4_000;
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(f => f.Name("v").DataType(Int64Type.Default).Nullable(false))
+            .Build();
+        string path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".parquet");
+        var options = ParquetWriteOptions.Default with { RowGroupMaxRows = rows };
+        await using (var writer = new ParquetFileWriter(new LocalSequentialFile(path), ownsFile: true, options))
+        {
+            for (int g = 0; g < 9; g++)
+            {
+                int group = g;
+                var batch = new RecordBatch(schema, [Longs(rows, i => group == 0 ? Distinct(i) : i % 1_000)], rows);
+                if (streamed)
+                {
+                    await writer.WriteBatchAsync(batch.Slice(0, rows / 2));
+                    await writer.WriteBatchAsync(batch.Slice(rows / 2, rows / 2));
+                }
+                else
+                {
+                    await writer.WriteRowGroupAsync(batch);
+                }
+            }
+            await writer.CloseAsync();
+        }
+
+        await using var file = new LocalRandomAccessFile(path);
+        await using var reader = new EngineeredWood.Parquet.ParquetFileReader(file, ownsFile: false);
+        var metadata = await reader.ReadMetadataAsync();
+        Assert.Equal(
+            new[] { false, false, false, false, false, true, true, true, true },
+            metadata.RowGroups.Select(g => g.Columns[0].MetaData!.DictionaryPageOffset is not null).ToArray());
+    }
+
     [Fact]
     public async Task DecidingEarly_WritesTheSameFile()
     {

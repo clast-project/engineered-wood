@@ -270,7 +270,9 @@ internal static class DictionaryEncoder
         // sample, this one takes the test at checkpoints instead: at a quarter of that chunk's values, then every
         // eighth. A checkpoint decides only when its verdict agrees with the last trial's; otherwise the test waits
         // for the next checkpoint, and at the latest for the first page or Finish, as before. A column whose values
-        // keep their character is decided early; one whose values change is decided where it always was.
+        // keep their character is decided early; one whose values change is decided where it always was. A refusal
+        // at a checkpoint is not itself a verdict to refuse early on (GivesEarlyVerdict): the trial after it samples
+        // the whole chunk, so a column whose values start to repeat past the first checkpoint still gets its dictionary.
         //
         // A kept dictionary's table is sized from the last kept one's entries and page bytes, with an eighth more,
         // rather than grown from 16 again: the doublings were large object heap temporaries of a new size each time.
@@ -348,6 +350,16 @@ internal static class DictionaryEncoder
         /// </summary>
         public bool SampledShort { get; private set; }
 
+        /// <summary>
+        /// Whether the next chunk of the column may take its test early on this verdict: it was taken on less than a
+        /// first page, and is not a refusal at a checkpoint. A checkpoint's sample may be too small to see values
+        /// repeat, so a refusal there gives the next trial the whole sample again; otherwise early refusals would
+        /// beget each other, and a column whose values turned dictionary-friendly would never keep one (#1228 review).
+        /// </summary>
+        public bool GivesEarlyVerdict => SampledShort && !_refusedAtCheckpoint;
+
+        private bool _refusedAtCheckpoint;
+
         /// <summary>Whether the dictionary was declined; it takes nothing more.</summary>
         public bool Declined { get; private set; }
 
@@ -389,7 +401,10 @@ internal static class DictionaryEncoder
                 if ((_constantOnly && Count == 1) || Pays(ByteCount, _values, Count, _plainBytes))
                     Decided = true;
                 else
+                {
                     Declined = true;
+                    _table = null; // nothing reads it once declined; the writer may hold the builder a while yet
+                }
                 SampledShort = _plainBytes < FirstPageBytes;
             }
             return Decided;
@@ -770,6 +785,7 @@ internal static class DictionaryEncoder
                     return 0;
                 }
                 SampledShort = true;
+                _refusedAtCheckpoint = !pays;
             }
             return pays ? 1 : -1;
         }

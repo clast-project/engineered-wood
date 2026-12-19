@@ -65,8 +65,9 @@ internal sealed class DictionaryBackoff
 /// </summary>
 /// <param name="Kept">Whether the chunk kept its dictionary.</param>
 /// <param name="SampledShort">
-/// Whether the verdict was taken on less than <see cref="DictionaryEncoder.FirstPageBytes"/> of values: the chunk
-/// was smaller than a first page, or an early test agreed with the trial before it.
+/// Whether the next chunk may take its test early on this verdict
+/// (<see cref="DictionaryEncoder.DictionaryBuilder.GivesEarlyVerdict"/>): it was taken on less than
+/// <see cref="DictionaryEncoder.FirstPageBytes"/> of values, and is not a refusal at a checkpoint.
 /// </param>
 /// <param name="Values">The chunk's non-null values.</param>
 /// <param name="Entries">A kept dictionary's entries, else 0.</param>

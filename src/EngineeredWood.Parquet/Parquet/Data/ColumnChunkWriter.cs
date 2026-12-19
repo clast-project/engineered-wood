@@ -179,11 +179,14 @@ internal sealed class ColumnChunkWriter
     /// </summary>
     private readonly DictionaryBackoff? _dictionaryBackoff;
 
+    /// <summary>Whether this chunk built a dictionary to try: the builder was created.</summary>
+    private bool _dictionaryTried;
+
     /// <summary>
-    /// The dictionary this chunk built to try, kept after <see cref="_dictionary"/> lets go of a declined one: its
-    /// trial is recorded at <see cref="Finish"/>. Null when the chunk tried none.
+    /// <see cref="DictionaryEncoder.DictionaryBuilder.GivesEarlyVerdict"/> of a dictionary let go before
+    /// <see cref="Finish"/>, for its trial: only the flag is kept, so that the builder's table goes with it (#1228 review).
     /// </summary>
-    private DictionaryEncoder.DictionaryBuilder? _dictionaryTrial;
+    private bool _droppedGivesEarlyVerdict;
 
     /// <summary>A whole chunk's dictionary handed over already built (<see cref="AppendDictionaryEncoded"/>).</summary>
     private DictionaryEncoder.DictionaryResult? _prebuiltDictionary;
@@ -717,7 +720,7 @@ internal sealed class ColumnChunkWriter
             BeginStatistics();
             _dictionary = DictionaryEncoder.DictionaryBuilder.Create(
                 physicalType, typeLength, options, _dictionaryBackoff?.LastTrial);
-            _dictionaryTrial = _dictionary;
+            _dictionaryTried = _dictionary is not null;
         }
 
         // Only when the values are still timestamps. The buffered writer encodes at accumulation time --
@@ -807,11 +810,18 @@ internal sealed class ColumnChunkWriter
                 break;
 
             default: // Declined
-                _dictionary = null;
+                DropDictionary();
                 WriteHeld(dictionary: false);
                 WritePlainSegment(segment);
                 break;
         }
+    }
+
+    /// <summary>Lets go of the dictionary being tried, keeping only what its trial records.</summary>
+    private void DropDictionary()
+    {
+        _droppedGivesEarlyVerdict = _dictionary!.GivesEarlyVerdict;
+        _dictionary = null;
     }
 
     /// <summary>
@@ -831,7 +841,7 @@ internal sealed class ColumnChunkWriter
         // dictionary pages have been written: the cut stands, and the tail takes the column's own encoding without FSST.
         if (_appendCount == 1 && (cut == 0 || UsesFsst(_physicalType, _options)))
         {
-            _dictionary = null;
+            DropDictionary();
             if (segment.Array is RunEndEncodedArray)
                 segment.Array = RunEndEncoding.Expand((RunEndEncodedArray)segment.Array);
             WritePlainSegment(segment);
@@ -1106,7 +1116,7 @@ internal sealed class ColumnChunkWriter
         {
             bool kept = _dictionary!.Decide();
             if (!kept)
-                _dictionary = null;
+                DropDictionary();
             WriteHeld(kept);
         }
 
@@ -1220,7 +1230,7 @@ internal sealed class ColumnChunkWriter
         {
             bool kept = _dictionary!.Decide();
             if (!kept)
-                _dictionary = null;
+                DropDictionary();
             WriteHeld(kept);
         }
 
@@ -1229,13 +1239,17 @@ internal sealed class ColumnChunkWriter
 
         // Kept is any dictionary page at all, a dictionary that filled partway included. A chunk with no values gave
         // its dictionary nothing to be judged on.
-        if (_dictionaryTrial is { } trial && _nonNullCount > 0)
+        if (_dictionaryTried && _nonNullCount > 0)
         {
             var kept = _dictionaryPagesStarted ? _dictionary : null;
             _dictionaryBackoff?.Record(
                 kept: _dictionaryPagesStarted,
                 new DictionaryTrial(
-                    _dictionaryPagesStarted, trial.SampledShort, _nonNullCount, kept?.Count ?? 0, kept?.ByteCount ?? 0));
+                    _dictionaryPagesStarted,
+                    _dictionary?.GivesEarlyVerdict ?? _droppedGivesEarlyVerdict,
+                    _nonNullCount,
+                    kept?.Count ?? 0,
+                    kept?.ByteCount ?? 0));
         }
 
         var options = _options;
@@ -1353,7 +1367,6 @@ internal sealed class ColumnChunkWriter
         _output = null;
         _prefix = null;
         _dictionary = null;
-        _dictionaryTrial = null;
         _prebuiltDictionary = null;
         _prebuiltEntries = null;
         _dictionaryBounds = null;
