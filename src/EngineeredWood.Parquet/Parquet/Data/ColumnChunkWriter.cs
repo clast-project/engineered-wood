@@ -188,6 +188,9 @@ internal sealed class ColumnChunkWriter
     /// </summary>
     private bool _droppedGivesEarlyVerdict;
 
+    /// <summary>The plain bytes of the values fed to the dictionary, which confirms an early keep at <see cref="Finish"/>.</summary>
+    private long _dictionaryPlainBytes;
+
     /// <summary>A whole chunk's dictionary handed over already built (<see cref="AppendDictionaryEncoded"/>).</summary>
     private DictionaryEncoder.DictionaryResult? _prebuiltDictionary;
 
@@ -790,6 +793,11 @@ internal sealed class ColumnChunkWriter
 
         segment.Indices = feed.Indices;
         segment.Runs = feed.Runs;
+        // Run-end encoded appends are left out: they take no checkpoint, and undercounting only withholds an early verdict.
+        long plainBytes = segment.Array is RunEndEncodedArray
+            ? 0
+            : PlainValueBytes(segment.Array!, segment.NonNull, _physicalType, _typeLength);
+        _dictionaryPlainBytes += plainBytes;
 
         switch (feed.Outcome)
         {
@@ -797,7 +805,9 @@ internal sealed class ColumnChunkWriter
                 (_held ??= new()).Add(segment);
                 _heldLevels += segment.Levels;
                 _heldValues += segment.NonNull;
-                _heldPlainBytes += PlainValueBytes(segment.Array!, segment.NonNull, _physicalType, _typeLength);
+                _heldPlainBytes += segment.Array is RunEndEncodedArray
+                    ? PlainValueBytes(segment.Array, segment.NonNull, _physicalType, _typeLength)
+                    : plainBytes;
                 break;
 
             case DictionaryEncoder.DictionaryFeed.Accepted:
@@ -820,7 +830,7 @@ internal sealed class ColumnChunkWriter
     /// <summary>Lets go of the dictionary being tried, keeping only what its trial records.</summary>
     private void DropDictionary()
     {
-        _droppedGivesEarlyVerdict = _dictionary!.GivesEarlyVerdict;
+        _droppedGivesEarlyVerdict = _dictionary!.GivesEarlyVerdict(_dictionaryPlainBytes);
         _dictionary = null;
     }
 
@@ -1246,7 +1256,7 @@ internal sealed class ColumnChunkWriter
                 kept: _dictionaryPagesStarted,
                 new DictionaryTrial(
                     _dictionaryPagesStarted,
-                    _dictionary?.GivesEarlyVerdict ?? _droppedGivesEarlyVerdict,
+                    _dictionary?.GivesEarlyVerdict(_dictionaryPlainBytes) ?? _droppedGivesEarlyVerdict,
                     _nonNullCount,
                     kept?.Count ?? 0,
                     kept?.ByteCount ?? 0));

@@ -223,6 +223,61 @@ public class DictionaryTrialTests : IDisposable
             metadata.RowGroups.Select(g => g.Columns[0].MetaData!.DictionaryPageOffset is not null).ToArray());
     }
 
+    /// <summary>Writes one INT64 column, a row group of <paramref name="rows"/> per group; returns which have a dictionary.</summary>
+    private async Task<bool[]> DictionariesAsync(int groups, int rows, Func<int, int, long> value, bool streamed, bool remember = true)
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(f => f.Name("v").DataType(Int64Type.Default).Nullable(false))
+            .Build();
+        string path = Path.Combine(_dir, Guid.NewGuid().ToString("N") + ".parquet");
+        var options = ParquetWriteOptions.Default with { RowGroupMaxRows = rows };
+        await using (var writer = new ParquetFileWriter(new LocalSequentialFile(path), ownsFile: true, options))
+        {
+            writer.RemembersDictionaryRefusals = remember;
+            for (int g = 0; g < groups; g++)
+            {
+                int group = g;
+                var batch = new RecordBatch(schema, [Longs(rows, i => value(group, i))], rows);
+                if (streamed)
+                {
+                    await writer.WriteBatchAsync(batch.Slice(0, rows / 2));
+                    await writer.WriteBatchAsync(batch.Slice(rows / 2, rows / 2));
+                }
+                else
+                {
+                    await writer.WriteRowGroupAsync(batch);
+                }
+            }
+            await writer.CloseAsync();
+        }
+
+        await using var file = new LocalRandomAccessFile(path);
+        await using var reader = new EngineeredWood.Parquet.ParquetFileReader(file, ownsFile: false);
+        var metadata = await reader.ReadMetadataAsync();
+        return metadata.RowGroups.Select(g => g.Columns[0].MetaData!.DictionaryPageOffset is not null).ToArray();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEarlyKeepTheWholeChunkWouldRefuse_IsNotReliedOn(bool streamed)
+    {
+        // #1228 review. Groups 0 and 1 cycle through ten values: kept, 1 early. From group 2 each chunk opens with
+        // 1,000 values of 600 distinct, which pay at the checkpoint, and goes on with 3,000 distinct, so over the whole
+        // chunk the dictionary does not pay (3,600 entries: 28,800 + 6,000 bytes against 32,000 plain). Group 2 keeps
+        // it early, the one chunk the whole-chunk test would have written plain. Unconfirmed, that keep gives group 3
+        // no early verdict: it samples the whole chunk and refuses, and the column is decided as before from then on.
+        // Were an unconfirmed keep relied on, every group from 2 would keep its dictionary at the checkpoint.
+        static long Value(int group, int i) =>
+            group < 2 ? i % 10 : i < 1_000 ? i % 600 : 1_000_000L * group + i;
+
+        Assert.Equal(new[] { true, true, true, false, false, false },
+            await DictionariesAsync(6, 4_000, Value, streamed));
+        // The whole-chunk test, for comparison: only group 2 differs.
+        Assert.Equal(new[] { true, true, false, false, false, false },
+            await DictionariesAsync(6, 4_000, Value, streamed, remember: false));
+    }
+
     [Fact]
     public async Task DecidingEarly_WritesTheSameFile()
     {
