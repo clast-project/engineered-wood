@@ -139,12 +139,40 @@ jobs:
           python -m pip install --disable-pip-version-check --no-deps \
             delta-spark==${{ matrix.delta-spark }}
 
+      # Keeps the Delta jars between runs so most nights never ask Maven Central for
+      # them. Central has twice answered "not found" for delta-spark_4.2_2.13:4.4.1
+      # (2026-12-16, 2026-12-19) seconds after serving the same jar to the sibling
+      # spark-4.2 job; Ivy cannot tell a throttled or failed request from a missing
+      # module, so a flaky fetch turned the whole nightly red.
+      #
+      # Keyed on the Spark pin and the Delta pin, NOT the TFM: both spark-4.2 jobs
+      # resolve the same jars and share one entry. Every Spark 4.x lane puts its Ivy
+      # cache in ~/.ivy2.5.2. Released versions never change, so the key needs no
+      # date; a pin bump makes a new key.
+      #
+      # Restore and save are separate steps, not one actions/cache: its combined form
+      # saves in a post step that runs only if the whole job succeeds, so a cold job
+      # that resolved the jars and then failed in Build or the tests would throw them
+      # away — leaving the next night exposed to the same fetch. The save step below
+      # runs as soon as the warm step has succeeded.
+      - name: Restore the Delta jars
+        id: ivy-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ivy2.5.2
+          key: ivy-pyspark-${{ matrix.pyspark }}-delta-${{ matrix.delta-spark }}
+
       # Warms the Ivy cache so the first test does not pay jar resolution inside its
       # own timeout, and fails here — with a readable error — rather than deep inside
       # a test if the Delta jars cannot be resolved at all.
+      #
+      # Retried because a cold cache still depends on Maven Central answering (see the
+      # cache step above). A module that is really missing fails all three attempts,
+      # and the last attempt's Ivy report is what the log ends with.
       - name: Warm the Delta jar cache
         run: |
-          python - <<'PY'
+          warm() {
+            python - <<'PY'
           from pyspark.sql import SparkSession
           from delta import configure_spark_with_delta_pip
           builder = (SparkSession.builder.master("local[1]").appName("warm")
@@ -154,6 +182,26 @@ jobs:
                              "org.apache.spark.sql.delta.catalog.DeltaCatalog"))
           configure_spark_with_delta_pip(builder).getOrCreate().stop()
           PY
+          }
+          for attempt in 1 2 3; do
+            if warm; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Delta jar resolution failed (attempt $attempt of 3); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            fi
+          done
+          echo "::error::Delta jars could not be resolved after 3 attempts"
+          exit 1
+
+      # Saved here rather than at the end of the job (see the restore step). Skipped on
+      # a hit: the entry for this key already exists and cannot be overwritten. When
+      # both spark-4.2 jobs start cold, one save wins and the other only warns.
+      - name: Save the Delta jars
+        if: steps.ivy-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ivy2.5.2
+          key: ${{ steps.ivy-cache.outputs.cache-primary-key }}
 
       - name: Build
         run: dotnet build test/EngineeredWood.DeltaLake.Table.Tests/EngineeredWood.DeltaLake.Table.Tests.csproj -f ${{ matrix.tfm }} --configuration Release
