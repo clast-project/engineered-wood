@@ -55,12 +55,25 @@ public sealed partial class DeltaTable
         private readonly IReadOnlyList<Field> _physicalTableFields;
         private readonly DeltaGeneratedColumns? _generated;
         private readonly DeltaConstraintEnforcer? _enforcer;
+        // The identity columns, with their marks as the append started; and each one's mark after the values written,
+        // which is past every one of them, as a committing write's would be (IdentityColumnWriter.ProcessBatch).
+        private readonly Dictionary<string, IdentityColumnConfig> _identity = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, long> _marks = new(StringComparer.Ordinal);
 
         internal StreamedAppend(DeltaTable table, Snapshot.Snapshot snapshot, bool identityValuesPreGenerated)
         {
             _table = table;
             _snapshot = snapshot;
             IdentityValuesPreGenerated = identityValuesPreGenerated;
+            foreach (var field in snapshot.Schema.Fields)
+            {
+                if (IdentityColumn.GetConfig(field) is { } config)
+                {
+                    _identity[field.Name] = config;
+                    if (config.HighWaterMark is { } mark)
+                        _marks[field.Name] = mark;
+                }
+            }
             _mappingMode = ColumnMapping.GetMode(snapshot.Metadata.Configuration);
             _physicalTableFields = PhysicalArrowFields(snapshot.Schema, _mappingMode);
             // One instant for both, read when each is created and kept for every batch: read apart, a generated
@@ -76,29 +89,39 @@ public sealed partial class DeltaTable
         /// <summary>Whether the caller supplies identity-column values, so the adds are staged as such.</summary>
         public bool IdentityValuesPreGenerated { get; }
 
-        /// <summary>Whether the table has identity columns, whose marks the values written must advance.</summary>
-        public bool HasIdentityColumns => _snapshot.Schema.Fields.Any(f => IdentityColumn.GetConfig(f) is not null);
-
-        /// <summary>Refuses a name that is not one of the table's identity columns.</summary>
-        public void ThrowIfNotIdentityColumns(IEnumerable<string> names, string paramName)
+        /// <summary>
+        /// Advances the identity marks past the values of a batch now written: <see cref="Prepare"/>'s
+        /// <c>IdentityExtremes</c> for it.
+        /// </summary>
+        public void AdvanceIdentityMarks(IReadOnlyDictionary<string, long>? extremes)
         {
-            foreach (string name in names)
+            if (extremes is null)
+                return;
+            foreach (var kv in extremes)
             {
-                if (!_snapshot.Schema.Fields.Any(f =>
-                        string.Equals(f.Name, name, StringComparison.Ordinal) && IdentityColumn.GetConfig(f) is not null))
-                {
-                    throw new ArgumentException($"'{name}' is not an identity column of the table.", paramName);
-                }
+                var config = _identity[kv.Key];
+                _marks[kv.Key] = _marks.TryGetValue(kv.Key, out long mark)
+                    ? (config.Step > 0 ? Math.Max(mark, kv.Value) : Math.Min(mark, kv.Value))
+                    : kv.Value;
             }
         }
 
         /// <summary>
-        /// The <c>metaData</c> action that records <paramref name="highWaterMarks"/>, on the metadata this append was
-        /// started against: which carries what the transaction staged before it (a merged schema, earlier marks), so
-        /// it supersedes that action rather than dropping it.
+        /// The <c>metaData</c> action recording the identity marks the values written leave, or null when they leave
+        /// every mark where it was. Built on the metadata this append was started against, which carries what the
+        /// transaction staged before it (a merged schema, earlier marks), so it supersedes that action rather than
+        /// dropping it.
         /// </summary>
-        public Actions.MetadataAction IdentityMetadata(IReadOnlyDictionary<string, long> highWaterMarks) =>
-            _table.BuildIdentityMetadataAction(highWaterMarks, _snapshot.Metadata);
+        public Actions.MetadataAction? IdentityMetadata()
+        {
+            var advanced = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach (var kv in _marks)
+            {
+                if (_identity[kv.Key].HighWaterMark != kv.Value)
+                    advanced[kv.Key] = kv.Value;
+            }
+            return advanced.Count == 0 ? null : _table.BuildIdentityMetadataAction(advanced, _snapshot.Metadata);
+        }
 
         /// <summary>A writer of this append's data files, recording each into <paramref name="written"/> before its first
         /// byte.</summary>
@@ -115,9 +138,11 @@ public sealed partial class DeltaTable
 
         /// <summary>
         /// Checks <paramref name="batch"/> and converts it to the rows a data file holds (<c>Write</c>) and the same rows
-        /// as their statistics describe them (<c>Stats</c>). Null for an empty batch, which is still checked.
+        /// as their statistics describe them (<c>Stats</c>), with the furthest value along its step each identity
+        /// column holds (<c>IdentityExtremes</c>, null when none). Null for an empty batch, which is still checked.
         /// </summary>
-        public (RecordBatch Write, RecordBatch Stats)? Prepare(RecordBatch batch)
+        public (RecordBatch Write, RecordBatch Stats, IReadOnlyDictionary<string, long>? IdentityExtremes)? Prepare(
+            RecordBatch batch)
         {
             var schema = _snapshot.Schema;
             // Names and types against the batch as the caller built it, then conversion: the order of the committing
@@ -149,7 +174,23 @@ public sealed partial class DeltaTable
             var writeBatch = _table._options.EmitVariantLogicalType
                 ? physicalBatch
                 : VariantColumnCoercion.StripAnnotation(physicalBatch);
-            return (writeBatch, physicalBatch);
+            return (writeBatch, physicalBatch, IdentityExtremes(batch));
+        }
+
+        // Per identity column the batch holds, its furthest non-null value along the column's step.
+        private Dictionary<string, long>? IdentityExtremes(RecordBatch batch)
+        {
+            Dictionary<string, long>? extremes = null;
+            foreach (var kv in _identity)
+            {
+                int index = batch.Schema.GetFieldIndex(kv.Key);
+                if (index >= 0 && batch.Column(index) is Int64Array values
+                    && IdentityColumn.FindExplicitHighWaterMark(values, kv.Value.Step) is { } extreme)
+                {
+                    (extremes ??= new Dictionary<string, long>(StringComparer.Ordinal))[kv.Key] = extreme;
+                }
+            }
+            return extremes;
         }
 
         /// <summary>Deletes the files <paramref name="written"/> names, best-effort, and forgets them.</summary>

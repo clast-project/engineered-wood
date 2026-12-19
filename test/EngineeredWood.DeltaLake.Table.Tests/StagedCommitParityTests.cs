@@ -417,8 +417,9 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
-    /// A streamed append's pre-generated identity values (#1234 review): the writer stages the marks they leave, so
-    /// the next write continues from them, and an append later on the same transaction does too.
+    /// A streamed append's pre-generated identity values (#1234 review): the writer advances the marks past the values
+    /// it wrote and stages them, so the next write continues from them, and an append later on the same transaction does
+    /// too. The caller hands over no marks, so it cannot hand over too few.
     /// </summary>
     [Fact]
     public async Task IdentityTable_StreamedAppend_StagesTheMarks()
@@ -430,9 +431,10 @@ public class StagedCommitParityTests : IDisposable
         var txn = table.StartTransaction();
         await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
         {
-            await writer.AddAsync(gen1.Batches[0]);
+            // Out of order: the mark is the furthest value written, not the last.
             await writer.AddAsync(gen2.Batches[0]);
-            await writer.CompleteAsync(gen2.HighWaterMarks);
+            await writer.AddAsync(gen1.Batches[0]);
+            await writer.CompleteAsync();
         }
         // Continues from the streamed marks, in the same commit.
         var valueOnly = new Apache.Arrow.Schema.Builder().Field(new Field("value", StringType.Default, true)).Build();
@@ -441,28 +443,30 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(new long[] { 1, 2, 3, 4 }, await ReadIdsFreshAsync());
 
         await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(4, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
         await check.WriteAsync([new RecordBatch(valueOnly, [new StringArray.Builder().Append("e").Build()], 1)]);
         Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, await ReadIdsFreshAsync());
     }
 
-    /// <summary>Completing a streamed identity append without its marks is refused, before anything is staged.</summary>
+    /// <summary>A streamed identity append alone commits its marks too.</summary>
     [Fact]
-    public async Task IdentityTable_StreamedAppend_WithoutMarks_IsRefused()
+    public async Task IdentityTable_StreamedAppend_Alone_PersistsTheMarks()
     {
         await using var table = await CreateIdentityTableAsync();
-        var gen = table.GenerateIdentityValues([InsertBatch("a")]);
+        var gen = table.GenerateIdentityValues([InsertBatch("a", "b", "c")]);
 
-        await using var txn = table.StartTransaction();
-        await using var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true);
-        await writer.AddAsync(gen.Batches[0]);
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer.CompleteAsync());
-        await Assert.ThrowsAsync<ArgumentException>(async () =>
-            await writer.CompleteAsync(new Dictionary<string, long> { ["value"] = 1 }));
+        await using (var txn = table.StartTransaction())
+        {
+            await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
+            {
+                await writer.AddAsync(gen.Batches[0]);
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
+        }
 
-        // Still usable: the refusals staged nothing.
-        await writer.CompleteAsync(gen.HighWaterMarks);
-        await txn.CommitAsync();
-        Assert.Equal(new long[] { 1 }, await ReadIdsFreshAsync());
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(3, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
     }
 
     [Fact]

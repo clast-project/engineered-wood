@@ -385,8 +385,8 @@ await txn.CommitAsync();
   deletes its files and stages nothing. While a writer is open the transaction stages nothing else and does
   not commit.
 - Unpartitioned tables only, not IcebergCompat. On a table with identity columns, generate the values with
-  `GenerateIdentityValues`, open with `identityValuesPreGenerated: true`, and pass the last marks it returned to
-  `CompleteAsync(highWaterMarks)`, which stages them; `CompleteAsync()` without them is refused.
+  `GenerateIdentityValues` and open with `identityValuesPreGenerated: true`. `CompleteAsync` advances each
+  identity column's high-water mark past the values written and stages it, so later writes do not reuse them.
 
 ### Abandoning a transaction
 

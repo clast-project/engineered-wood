@@ -34,7 +34,7 @@ public readonly record struct DataFilePlacement(string RelativePath, long FirstR
 /// generated columns computed. A batch refused there writes nothing and leaves the writer usable. A failure while
 /// writing ends the writer: every later call but <see cref="DisposeAsync"/> throws.</para>
 ///
-/// <para>The files are the transaction's. <see cref="CompleteAsync(CancellationToken)"/> closes the last one and stages the adds of all of
+/// <para>The files are the transaction's. <see cref="CompleteAsync"/> closes the last one and stages the adds of all of
 /// them, and the transaction commits them or, aborted or disposed, deletes them, as it does
 /// <see cref="DeltaTransaction.WriteAsync"/>'s. Disposing the writer without completing it deletes the files it wrote
 /// and stages nothing, and the transaction can go on. While the writer is open the transaction stages nothing else and
@@ -42,9 +42,8 @@ public readonly record struct DataFilePlacement(string RelativePath, long FirstR
 ///
 /// <para>Only an unpartitioned table, and not one with IcebergCompat. On a table with identity columns the caller
 /// supplies their values (<see cref="DeltaTable.GenerateIdentityValues"/>), as for
-/// <see cref="DeltaTable.WriteDataFilesAsync"/>, and hands the marks they leave to
-/// <see cref="CompleteAsync(IReadOnlyDictionary{string, long}, CancellationToken)"/>, which stages them. Not
-/// thread-safe: one caller adds at a time.</para>
+/// <see cref="DeltaTable.WriteDataFilesAsync"/>; the writer advances their high-water marks past the values written.
+/// Not thread-safe: one caller adds at a time.</para>
 /// </summary>
 public sealed class DeltaDataFileWriter : IAsyncDisposable
 {
@@ -101,6 +100,8 @@ public sealed class DeltaDataFileWriter : IAsyncDisposable
             _fault = e;
             throw;
         }
+        // Only once written: a refused batch must not advance them.
+        _append.AdvanceIdentityMarks(rows.IdentityExtremes);
         _rows += batch.Length;
         return placements;
     }
@@ -108,53 +109,16 @@ public sealed class DeltaDataFileWriter : IAsyncDisposable
     /// <summary>
     /// Closes the last file and stages the adds of every file written, on the transaction that opened this writer,
     /// which can then stage more or commit. Returns the files, in the order written.
+    ///
+    /// <para>On a table with identity columns this also stages the high-water marks the values written leave, as
+    /// the <c>metaData</c> action a committing write would: each column's mark is advanced past every value written
+    /// to it, so a later write, or a later append on the same transaction, continues from there.</para>
     /// </summary>
     /// <exception cref="InvalidOperationException">The writer was completed already, an earlier write failed, or the
-    /// transaction is no longer open; or the table has identity columns and rows were written, whose high-water marks
-    /// must be given to the other overload.</exception>
-    public ValueTask<IReadOnlyList<WrittenDataFile>> CompleteAsync(CancellationToken cancellationToken = default)
+    /// transaction is no longer open.</exception>
+    public async ValueTask<IReadOnlyList<WrittenDataFile>> CompleteAsync(CancellationToken cancellationToken = default)
     {
         EnsureUsable();
-        if (_append.HasIdentityColumns && _rows > 0)
-        {
-            throw new InvalidOperationException(
-                "The table has identity columns, and the values written must advance their high-water marks or a "
-                + "later write reuses them. Pass the marks GenerateIdentityValues returned to "
-                + "CompleteAsync(identityHighWaterMarks).");
-        }
-        return CompleteCoreAsync(identityHighWaterMarks: null, cancellationToken);
-    }
-
-    /// <summary>
-    /// As <see cref="CompleteAsync(CancellationToken)"/>, for a table with identity columns whose values the caller
-    /// generated (<see cref="DeltaTable.GenerateIdentityValues"/>): also stages the marks those values leave, as the
-    /// <c>metaData</c> action a committing write would, so a later write continues from them. A later append on the
-    /// same transaction continues from them too.
-    /// </summary>
-    /// <param name="identityHighWaterMarks">Each identity column's high-water mark after the values written, by column
-    /// name: the last marks <see cref="DeltaTable.GenerateIdentityValues"/> returned for them.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <exception cref="ArgumentException">A mark names a column that is not an identity column, or the writer was
-    /// not opened with <c>identityValuesPreGenerated</c>.</exception>
-    public ValueTask<IReadOnlyList<WrittenDataFile>> CompleteAsync(
-        IReadOnlyDictionary<string, long> identityHighWaterMarks, CancellationToken cancellationToken = default)
-    {
-        EnsureUsable();
-        if (identityHighWaterMarks is null)
-            throw new ArgumentNullException(nameof(identityHighWaterMarks));
-        if (!_append.IdentityValuesPreGenerated)
-        {
-            throw new ArgumentException(
-                "Identity high-water marks are for a writer opened with identityValuesPreGenerated.",
-                nameof(identityHighWaterMarks));
-        }
-        _append.ThrowIfNotIdentityColumns(identityHighWaterMarks.Keys, nameof(identityHighWaterMarks));
-        return CompleteCoreAsync(identityHighWaterMarks, cancellationToken);
-    }
-
-    private async ValueTask<IReadOnlyList<WrittenDataFile>> CompleteCoreAsync(
-        IReadOnlyDictionary<string, long>? identityHighWaterMarks, CancellationToken cancellationToken)
-    {
         IReadOnlyList<RolledDataFile> rolled;
         try
         {
@@ -171,14 +135,14 @@ public sealed class DeltaDataFileWriter : IAsyncDisposable
             files.Add(new WrittenDataFile(file.FileName, file.Size, file.Rows, PartitionValues: null, file.Stats));
 
         // Refused staging leaves the files this writer's, which DisposeAsync then deletes.
-        await _transaction.StageDataFileWriterAsync(this, _append, files, _written, identityHighWaterMarks, cancellationToken)
+        await _transaction.StageDataFileWriterAsync(this, _append, files, _written, cancellationToken)
             .ConfigureAwait(false);
         _completed = true;
         return files;
     }
 
     /// <summary>
-    /// Ends the writer. Without <see cref="CompleteAsync(CancellationToken)"/> its files are deleted, the open one abandoned unpublished,
+    /// Ends the writer. Without <see cref="CompleteAsync"/> its files are deleted, the open one abandoned unpublished,
     /// and nothing is staged; after it, this does nothing. Best-effort, like <see cref="DeltaTransaction.AbortAsync"/>:
     /// a delete that fails is not reported, and the file is left for VACUUM.
     /// </summary>
