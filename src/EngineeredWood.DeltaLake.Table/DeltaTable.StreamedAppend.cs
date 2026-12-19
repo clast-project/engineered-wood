@@ -63,9 +63,14 @@ public sealed partial class DeltaTable
             IdentityValuesPreGenerated = identityValuesPreGenerated;
             _mappingMode = ColumnMapping.GetMode(snapshot.Metadata.Configuration);
             _physicalTableFields = PhysicalArrowFields(snapshot.Schema, _mappingMode);
-            _generated = DeltaGeneratedColumns.Create(snapshot);
-            // Create parses, so a rule this writer cannot evaluate refuses the writer before any batch.
-            _enforcer = DeltaConstraintEnforcer.Create(snapshot);
+            // One instant for both, read when each is created and kept for every batch: read apart, a generated
+            // g = CAST('now' AS TIMESTAMP) could fail CHECK (g = CAST('now' AS TIMESTAMP)) (#828 review).
+            using (OperationClock.Begin())
+            {
+                _generated = DeltaGeneratedColumns.Create(snapshot);
+                // Create parses, so a rule this writer cannot evaluate refuses the writer before any batch.
+                _enforcer = DeltaConstraintEnforcer.Create(snapshot);
+            }
         }
 
         /// <summary>Whether the caller supplies identity-column values, so the adds are staged as such.</summary>

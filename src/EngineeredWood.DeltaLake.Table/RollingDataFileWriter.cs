@@ -268,10 +268,24 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         return builder.Build();
     }
 
-    // Reports a run of rows going into the open file, after those already in it.
+    // Reports a run of rows going into the open file, after those already in it. The built-in writer reports a batch
+    // a row group's worth at a time, so a run continuing the last in the same file extends it: one run per file.
     private void Place(List<DataFilePlacement>? placements, int rows)
     {
-        placements?.Add(new DataFilePlacement(_openFileName!, _openFileRows, rows));
+        if (placements is not null)
+        {
+            if (placements.Count > 0
+                && placements[placements.Count - 1] is var last
+                && string.Equals(last.RelativePath, _openFileName, StringComparison.Ordinal)
+                && last.FirstRowPosition + last.RowCount == _openFileRows)
+            {
+                placements[placements.Count - 1] = last with { RowCount = last.RowCount + rows };
+            }
+            else
+            {
+                placements.Add(new DataFilePlacement(_openFileName!, _openFileRows, rows));
+            }
+        }
         _openFileRows += rows;
     }
 

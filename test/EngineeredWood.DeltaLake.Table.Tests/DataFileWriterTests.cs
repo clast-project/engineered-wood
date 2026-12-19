@@ -124,6 +124,28 @@ public class DataFileWriterTests : IDisposable
         Assert.Equal(Enumerable.Range(0, 1000).Select(i => (long)i), await ReadIds(table));
     }
 
+    /// <summary>A batch spanning several row groups of one file is one run, not one per row group (#1234 review).</summary>
+    [Fact]
+    public async Task Placements_AreOneRunPerFile_AcrossRowGroups()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        await using var table = await DeltaTable.CreateAsync(fs, IdSchema, new DeltaTableOptions
+        {
+            ParquetWriteOptions = ParquetWriteOptions.Default with { RowGroupMaxRows = 100 },
+        });
+
+        await using var txn = table.StartTransaction();
+        await using var writer = txn.OpenDataFileWriter();
+        var first = Assert.Single(await writer.AddAsync(Ids(0, 250)));
+        Assert.Equal((0L, 250), (first.FirstRowPosition, first.RowCount));
+        var second = Assert.Single(await writer.AddAsync(Ids(250, 250)));
+        Assert.Equal((first.RelativePath, 250L, 250), (second.RelativePath, second.FirstRowPosition, second.RowCount));
+        Assert.Single(await writer.CompleteAsync());
+        await txn.CommitAsync();
+
+        Assert.Equal(Enumerable.Range(0, 500).Select(i => (long)i), await FileIds(fs, first.RelativePath));
+    }
+
     /// <summary>The use the writer exists for: a later transaction deletes rows by the positions it reported.</summary>
     [Fact]
     public async Task Placements_AddressRowsForADeletionVectorDelete()

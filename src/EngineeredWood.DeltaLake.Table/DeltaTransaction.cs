@@ -1769,9 +1769,19 @@ public sealed class DeltaTransaction : IAsyncDisposable
 
         _aborted = true;
         _completed = true;
-        // First, so its open file is closed before it is deleted, and its files are deleted with the rest.
+        // First, so its open file is closed before it is deleted, and its files are deleted with the rest. A failure
+        // there must not skip the rest of the cleanup: this never throws, and _aborted forbids a second try.
         if (_dataFileWriter is { } writer)
-            await writer.DisposeAsync().ConfigureAwait(false);
+        {
+            try
+            {
+                await writer.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // As a failed delete is: the writer's files are left for VACUUM.
+            }
+        }
         // An already-cancelled token still cleans up — the guard lives in DeleteWrittenFilesAsync, since every
         // caller of it reaches it from a failure path and can arrive holding one.
         await _table.DeleteWrittenFilesAsync(_written, cancellationToken).ConfigureAwait(false);
