@@ -304,6 +304,9 @@ internal sealed class ColumnChunkWriter
         return levels;
     }
 
+    /// <summary>Whether the writer holds dictionary-index scratch now: for tests.</summary>
+    internal bool HoldsIndexScratch => _indexScratch is not null;
+
     private int[]? IndexScratch(int count) =>
         _appendDetached && count > 0 ? Grow(ref _indexScratch, count) : null;
 
@@ -832,6 +835,9 @@ internal sealed class ColumnChunkWriter
     {
         _droppedGivesEarlyVerdict = _dictionary!.GivesEarlyVerdict(_dictionaryPlainBytes);
         _dictionary = null;
+        // Only a dictionary takes indices: the rest of the chunk needs no index scratch (#1227). A segment still
+        // pointing at it keeps it for as long as it is read.
+        _indexScratch = null;
     }
 
     /// <summary>
