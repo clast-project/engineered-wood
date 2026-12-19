@@ -136,6 +136,18 @@ if (args.Length > 0 && args[0] == "dictpruning-ab")
     Environment.ExitCode = await DictionaryPruningAb.RunAsync(args);
     return;
 }
+
+if (args.Length > 0 && args[0] == "write-memory")
+{
+    Environment.ExitCode = await WriteMemoryProfile.RunAsync(args);
+    return;
+}
+
+if (args.Length > 0 && args[0] == "write-memory-grid")
+{
+    Environment.ExitCode = await WriteMemoryProfile.RunGridAsync(args);
+    return;
+}
 #endif
 
 BenchmarkSwitcher.FromTypes([
