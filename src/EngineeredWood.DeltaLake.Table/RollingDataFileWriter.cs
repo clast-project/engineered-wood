@@ -109,7 +109,9 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     // The stats of the file being filled, under either writer.
     private Stats.StatsCollector.Accumulator? _fileStats;
 
-    // Under a host writer, the file being filled: its layout, rows and batches, which it is handed whole.
+    // Under a host writer, the file being filled: its path, layout, rows and batches, which it is handed whole. The path
+    // is chosen by the file's first batch, so where its rows go can be reported before the file is written.
+    private string? _hostFileName;
     private Apache.Arrow.Schema? _fileSchema;
     private long _fileRows;
     private readonly List<RecordBatch> _pending = new();
@@ -118,6 +120,10 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     // Leases of the batches given under one (#860): under the built-in writer released once a batch is written, which
     // encodes it; under a host writer held until the file is.
     private readonly List<BatchLease> _leases = new();
+
+    // The open file's path and the rows written to it so far, for placements: set when the file is named.
+    private string? _openFileName;
+    private long _openFileRows;
 
     /// <param name="partitionDirectory">The file's Hive-style directory relative to the table root, or empty.</param>
     /// <param name="collectStats">Whether to collect per-file stats, over the batches <see cref="AddAsync"/> is
@@ -158,8 +164,12 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
     /// <param name="lease">The buffers of both batches, when the caller hands them over: the writer holds the lease
     /// until every row of the batch is written (or the write is abandoned), then lets go of it. Without one the batches
     /// stay the caller's, and the writer only reads them.</param>
+    /// <param name="placements">Given the runs of the batch's rows, in order: each run's file and its first row's
+    /// position in that file. Under the built-in writer a run is reported as it is encoded, under a host writer as the
+    /// batch is taken, its file's path chosen already.</param>
     public async ValueTask AddAsync(
-        RecordBatch writeBatch, RecordBatch statsBatch, CancellationToken cancellationToken, BatchLease? lease = null)
+        RecordBatch writeBatch, RecordBatch statsBatch, CancellationToken cancellationToken, BatchLease? lease = null,
+        List<DataFilePlacement>? placements = null)
     {
         if (writeBatch.Length == 0)
             return;
@@ -171,12 +181,17 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         {
             if (lease is not null)
                 _leases.Add(lease.Acquire());
-            await _rolling.WriteAsync(
-                writeBatch,
-                _collectStats
-                    ? (offset, rows) => AccountStats(rows == statsBatch.Length ? statsBatch : statsBatch.Slice(offset, rows))
-                    : null,
-                cancellationToken).ConfigureAwait(false);
+            Action<int, int>? rowsWritten = null;
+            if (_collectStats || placements is not null)
+            {
+                rowsWritten = (offset, rows) =>
+                {
+                    if (_collectStats)
+                        AccountStats(rows == statsBatch.Length ? statsBatch : statsBatch.Slice(offset, rows));
+                    Place(placements, rows);
+                };
+            }
+            await _rolling.WriteAsync(writeBatch, rowsWritten, cancellationToken).ConfigureAwait(false);
             // Every row is encoded, and the Parquet writer keeps nothing of the batch. A failed write keeps the lease
             // until DisposeAsync, which abandons the file.
             ReleaseLeases();
@@ -192,6 +207,8 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
             _leases.Add(lease.Acquire());
 
         long batchBytes = EstimatedBytes(writeBatch);
+        _hostFileName ??= NewFileName();
+        Place(placements, writeBatch.Length);
         _fileSchema ??= writeBatch.Schema;
         _fileRows += writeBatch.Length;
         if (_collectStats)
@@ -251,6 +268,13 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         return builder.Build();
     }
 
+    // Reports a run of rows going into the open file, after those already in it.
+    private void Place(List<DataFilePlacement>? placements, int rows)
+    {
+        placements?.Add(new DataFilePlacement(_openFileName!, _openFileRows, rows));
+        _openFileRows += rows;
+    }
+
     // Counts rows into the stats of the file being filled.
     private void AccountStats(RecordBatch statsBatch) =>
         (_fileStats ??= new Stats.StatsCollector.Accumulator(_statsSelection)).Add(statsBatch);
@@ -296,6 +320,8 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         // Recorded BEFORE the write: a write that fails part-way leaves bytes at this path, and they are as
         // orphaned as a complete file's.
         _written?.Record(fileName);
+        _openFileName = fileName;
+        _openFileRows = 0;
         return fileName;
     }
 
@@ -320,7 +346,8 @@ internal sealed class RollingDataFileWriter : IAsyncDisposable
         if (_fileRows == 0)
             return;
 
-        string fileName = NewFileName();
+        string fileName = _hostFileName!;
+        _hostFileName = null;
         var batches = _pending.ToArray();
         _pending.Clear();
         _pendingBytes = 0;

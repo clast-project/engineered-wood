@@ -147,6 +147,9 @@ public sealed class DeltaTransaction : IAsyncDisposable
     // Whether the files have already been collected, so a second abort — or the dispose that follows one —
     // does no I/O and reports nothing.
     private bool _aborted;
+    // The streamed append open on this transaction, if any: while it is, nothing else is staged and the commit
+    // waits, since its files are not staged until it completes.
+    private DeltaDataFileWriter? _dataFileWriter;
 
     internal DeltaTransaction(
         DeltaTable table, Snapshot.Snapshot baseSnapshot, IsolationLevel isolationLevel)
@@ -876,6 +879,75 @@ public sealed class DeltaTransaction : IAsyncDisposable
             rows += batch.Length;
         _replaceWhereRows += rows;
         return (delete.TotalDeleted, rows);
+    }
+
+    /// <summary>
+    /// Opens a writer that streams an append into this transaction one batch at a time, reporting where each batch's
+    /// rows were written: for a large append that should not be held in memory whole, and whose rows the caller will
+    /// later address by file and position (to delete them by deletion vector, say). See
+    /// <see cref="DeltaDataFileWriter"/>.
+    ///
+    /// <para>The files roll at <see cref="DeltaTableOptions.TargetFileSize"/> as <see cref="WriteAsync"/>'s do, and
+    /// they are this transaction's: <see cref="DeltaDataFileWriter.CompleteAsync"/> stages their adds, and
+    /// <see cref="AbortAsync"/> or disposal deletes them. Until the writer is completed or disposed, this transaction
+    /// stages nothing else and does not commit.</para>
+    /// </summary>
+    /// <param name="identityValuesPreGenerated">The caller generated the identity-column values itself (see
+    /// <see cref="DeltaTable.GenerateIdentityValues"/>). Without this a table with identity columns is
+    /// refused.</param>
+    /// <exception cref="NotSupportedException">The table is partitioned, declares IcebergCompat, or has identity
+    /// columns whose values were not pre-generated.</exception>
+    /// <exception cref="InvalidOperationException">A writer is already open on this transaction, or the transaction
+    /// is no longer open.</exception>
+    public DeltaDataFileWriter OpenDataFileWriter(bool identityValuesPreGenerated = false)
+    {
+        EnsureOpen();
+        var snapshot = _schemaMerged ? PendingWriteSnapshot() : _baseSnapshot;
+        _dataFileWriter = new DeltaDataFileWriter(this, _table.StartStreamedAppend(snapshot, identityValuesPreGenerated));
+        return _dataFileWriter;
+    }
+
+    /// <summary>Throws unless <paramref name="writer"/> is this transaction's open writer and the transaction is open.</summary>
+    internal void EnsureDataFileWriterUsable(DeltaDataFileWriter writer)
+    {
+        EnsureOpenIgnoringWriter();
+        if (!ReferenceEquals(_dataFileWriter, writer))
+            throw new InvalidOperationException("This data-file writer is no longer open on its transaction.");
+    }
+
+    /// <summary>
+    /// Stages the files <paramref name="writer"/> wrote, taking them into this transaction's ledger, and closes the
+    /// writer. A refused staging leaves them in <paramref name="writerFiles"/>, the writer's to delete.
+    /// </summary>
+    internal async ValueTask StageDataFileWriterAsync(
+        DeltaDataFileWriter writer, IReadOnlyList<WrittenDataFile> files, WrittenFileLedger writerFiles,
+        bool identityValuesPreGenerated, CancellationToken cancellationToken)
+    {
+        EnsureDataFileWriterUsable(writer);
+        if (files.Count > 0)
+        {
+            // The batches were checked as they were written, constraints included; no footer is read, since the
+            // writer's stats already carry the variant bounds.
+            var (actions, nextRowId, _) = await _table.BuildStagedAppendActionsAsync(
+                    _baseSnapshot, files, bornDeleted: null, identityValuesPreGenerated, _nextRowId,
+                    cancellationToken, written: null, footerVariantBounds: false)
+                .ConfigureAwait(false);
+            _nextRowId = nextRowId;
+            StageInternal(actions);
+            RecordUncoveredAppends(actions);
+            _operations.Add("WRITE");
+        }
+        foreach (string path in writerFiles.Paths)
+            _written.Record(path);
+        writerFiles.Clear();
+        _dataFileWriter = null;
+    }
+
+    /// <summary>Forgets <paramref name="writer"/> as this transaction's open writer, once it is disposed.</summary>
+    internal void DataFileWriterClosed(DeltaDataFileWriter writer)
+    {
+        if (ReferenceEquals(_dataFileWriter, writer))
+            _dataFileWriter = null;
     }
 
     // ── Host-staged work ───────────────────────────────────────────────────────────────────────────────
@@ -1697,6 +1769,9 @@ public sealed class DeltaTransaction : IAsyncDisposable
 
         _aborted = true;
         _completed = true;
+        // First, so its open file is closed before it is deleted, and its files are deleted with the rest.
+        if (_dataFileWriter is { } writer)
+            await writer.DisposeAsync().ConfigureAwait(false);
         // An already-cancelled token still cleans up — the guard lives in DeleteWrittenFilesAsync, since every
         // caller of it reaches it from a failure path and can arrive holding one.
         await _table.DeleteWrittenFilesAsync(_written, cancellationToken).ConfigureAwait(false);
@@ -1719,6 +1794,17 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// aborted. The three closed states are reported apart because the remedies differ.
     /// </summary>
     private void EnsureOpen()
+    {
+        EnsureOpenIgnoringWriter();
+        if (_dataFileWriter is not null)
+        {
+            throw new InvalidOperationException(
+                "A data-file writer is open on this transaction (OpenDataFileWriter), and its files are not staged "
+                + "until it completes. Complete or dispose it first.");
+        }
+    }
+
+    private void EnsureOpenIgnoringWriter()
     {
         if (_aborted)
         {
