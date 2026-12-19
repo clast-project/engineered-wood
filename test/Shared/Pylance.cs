@@ -106,9 +106,12 @@ internal static class Pylance
             if (!exited)
             {
                 try { proc.Kill(); } catch { }
+
+                // One deadline for both readers, so a timeout is reported at most DrainMs late.
+                Task.WaitAll(new Task[] { stdout, stderr }, DrainMs);
                 throw new TimeoutException(
                     $"pylance script timed out after {TimeoutMs / 1000}s. "
-                    + $"stdout tail: {Tail(Drain(stdout), 500)} stderr tail: {Tail(Drain(stderr), 4000)}");
+                    + $"stdout tail: {Tail(Finished(stdout), 500)} stderr tail: {Tail(Finished(stderr), 4000)}");
             }
 
             // Bounded too: on .NET Framework a child started by a parallel test can inherit this one's pipe
@@ -131,8 +134,8 @@ internal static class Pylance
     private static Task<T> StartLongRunning<T>(Func<T> work) =>
         Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private static string Drain(Task<string> reader) =>
-        reader.Wait(DrainMs) ? reader.GetAwaiter().GetResult() : "(pipe reader did not finish)";
+    private static string Finished(Task<string> reader) =>
+        reader.Status == TaskStatus.RanToCompletion ? reader.Result : "(pipe reader did not finish)";
 
     private static string Tail(string s, int max) =>
         string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(s.Length - max);
