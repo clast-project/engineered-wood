@@ -811,7 +811,20 @@ public class StatisticsEvaluatorTests
         var justPastMin = LiteralValue.HighPrecisionDecimalOf((125 * tail) + 1, 20_002);
         var below = LiteralValue.HighPrecisionDecimalOf(5 * tail, 20_001); // 0.5
 
-        Timing.AssertQuick(() =>
+        // The check is a few divisions by a power of ten as long as the literal, and costs 2-5
+        // times this reference on net472, .NET 10 and .NET 11. The pre-#902 check counted digits
+        // one division by ten at a time, and cost over 200 times it (2.2 s against 9 ms on
+        // net472). A busy CI runner slows both alike, which the 1 s budget alone did not allow
+        // for (#1216).
+        var dividend = 55 * tail;
+        Timing.AssertQuickRelativeTo(
+            () =>
+            {
+                for (var i = 0; i < 10; i++)
+                    System.Numerics.BigInteger.DivRem(dividend, System.Numerics.BigInteger.Pow(10, 20_000), out _);
+            },
+            multiple: 25,
+            () =>
         {
             // Far from both bounds, so rounding cannot reach them and the answer is exact.
             Assert.Equal(FilterResult.AlwaysFalse, Eval(Compare("d", ComparisonOperator.LessThan, below), stats));
