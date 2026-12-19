@@ -15,7 +15,7 @@ namespace EngineeredWood.Benchmarks;
 /// <summary>
 /// The memory <see cref="ParquetFileWriter.WriteBatchAsync"/> needs, from the repro in #1227: 4M rows
 /// of 14 columns written in 100K-row batches. <c>write-memory</c> runs one write and reports peak
-/// working set, peak GC heap, the open row group's peak size, allocation and file size.
+/// working set, peak GC heap, the largest open row group between calls, allocation and file size.
 /// <c>write-memory-grid</c> runs it repeatedly in child processes under <c>DOTNET_GCHeapHardLimit</c>
 /// and counts the passes at each limit: the smallest heap the write completes under.
 /// </summary>
@@ -50,7 +50,7 @@ internal static class WriteMemoryProfile
         GC.Collect();
         proc.Refresh();
         long baseline = proc.WorkingSet64;
-        long peakWorkingSet = baseline, peakHeap = 0, peakOpen = 0, peakLive = 0, openAtPeakLive = 0, callerAlloc = 0;
+        long peakWorkingSet = baseline, peakHeap = 0, peakOpen = 0, peakLive = 0, openAtPeakLive = 0, callerAlloc = 0, samplerAlloc = 0;
         bool done = false;
         var sampler = new Thread(() =>
         {
@@ -62,6 +62,8 @@ internal static class WriteMemoryProfile
                 peakHeap = Math.Max(peakHeap, GC.GetGCMemoryInfo().HeapSizeBytes);
                 Thread.Sleep(5);
             }
+
+            samplerAlloc = GC.GetAllocatedBytesForCurrentThread();
         }) { IsBackground = true };
         sampler.Start();
 
@@ -71,6 +73,7 @@ internal static class WriteMemoryProfile
             RowGroupMaxRows = o.RowGroupMaxRows,
             DictionaryEnabled = o.Dictionary,
         };
+        long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
         var sw = Stopwatch.StartNew();
         try
         {
@@ -83,6 +86,9 @@ internal static class WriteMemoryProfile
                     using var batch = o.Generator == "lean" ? data.MakeLean(start, n) : data.MakeOld(start, n);
                     callerAlloc += GC.GetAllocatedBytesForCurrentThread() - before;
                     await writer.WriteBatchAsync(batch);
+
+                    // Between calls only: a row group that fills inside a call is flushed before it returns,
+                    // so this is the most the writer keeps across calls, not the peak within one.
                     peakOpen = Math.Max(peakOpen, writer.OpenRowGroupBytes);
                     if (o.Live)
                     {
@@ -101,16 +107,16 @@ internal static class WriteMemoryProfile
             sw.Stop();
             Volatile.Write(ref done, true);
             sampler.Join();
+            long total = GC.GetTotalAllocatedBytes(precise: true) - allocBefore - samplerAlloc;
 
             int rowGroups;
             using (var reader = new ParquetFileReader(new LocalRandomAccessFile(path)))
                 rowGroups = (await reader.ReadMetadataAsync()).RowGroups.Count;
-            long total = GC.GetTotalAllocatedBytes();
             Console.WriteLine(
                 $"rowgroups={rowGroups} rg={o.RowGroupMiB}MiB dict={o.Dictionary} gen={o.Generator}{(o.Reuse ? "+reuse" : "")} " +
                 $"server={System.Runtime.GCSettings.IsServerGC} file={new FileInfo(path).Length / MiB:F1}MiB " +
                 $"peakRSSdelta={(peakWorkingSet - baseline) / MiB:F0}MiB peakHeap={peakHeap / MiB:F0}MiB " +
-                $"peakOpenRG={peakOpen / MiB:F1}MiB time={sw.Elapsed.TotalSeconds:F1}s " +
+                $"openRGBetweenCalls={peakOpen / MiB:F1}MiB time={sw.Elapsed.TotalSeconds:F1}s " +
                 $"alloc={total / MiB:F0}MiB callerAlloc={callerAlloc / MiB:F0}MiB libAlloc={(total - callerAlloc) / MiB:F0}MiB " +
                 $"gen2={GC.CollectionCount(2)} gen0={GC.CollectionCount(0)}" +
                 (o.Live ? $" peakLive={peakLive / MiB:F0}MiB (open={openAtPeakLive / MiB:F0}MiB)" : ""));
@@ -141,7 +147,7 @@ internal static class WriteMemoryProfile
                 throw new ArgumentException($"Unknown argument '{arg}'.");
         }
 
-        string exe = Environment.ProcessPath ?? throw new InvalidOperationException("No process path.");
+        string host = Environment.ProcessPath ?? throw new InvalidOperationException("No process path.");
         string conserve = Environment.GetEnvironmentVariable("DOTNET_GCConserveMemory") ?? "unset";
         Console.WriteLine($"Passes out of {tries} per cell; DOTNET_GCConserveMemory={conserve}.");
         Console.WriteLine($"| Configuration | {string.Join(" | ", limits.Select(l => l + " MiB"))} |");
@@ -159,12 +165,20 @@ internal static class WriteMemoryProfile
                 int passes = 0;
                 for (int i = 0; i < tries; i++)
                 {
-                    var psi = new ProcessStartInfo(exe, "write-memory " + config)
+                    var psi = new ProcessStartInfo(host)
                     {
                         UseShellExecute = false,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
                     };
+
+                    // Started as `dotnet app.dll` (or with no apphost), this process is the dotnet host, not the
+                    // app; the child has to be told which app to run.
+                    if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                        psi.ArgumentList.Add(typeof(WriteMemoryProfile).Assembly.Location);
+                    psi.ArgumentList.Add("write-memory");
+                    foreach (string arg in config.Split(' '))
+                        psi.ArgumentList.Add(arg);
                     psi.Environment["DOTNET_GCHeapHardLimit"] = (limit * 1024L * 1024).ToString("X", CultureInfo.InvariantCulture);
                     using var child = Process.Start(psi)!;
                     var stdout = child.StandardOutput.ReadToEndAsync();
@@ -209,6 +223,8 @@ internal static class WriteMemoryProfile
                 };
             }
 
+            if (o.RowGroupMiB <= 0 || o.BatchRows <= 0 || o.TotalRows < 0 || o.RowGroupMaxRows <= 0)
+                throw new ArgumentException("rg, batch and rgrows must be positive, and rows must not be negative.");
             return o;
         }
     }
