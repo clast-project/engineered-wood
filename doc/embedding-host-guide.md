@@ -384,8 +384,9 @@ await txn.CommitAsync();
 - The files are the transaction's: abort or dispose deletes them. Disposing the writer without completing it
   deletes its files and stages nothing. While a writer is open the transaction stages nothing else and does
   not commit.
-- Unpartitioned tables only, not IcebergCompat; on a table with identity columns, generate the values first
-  and pass `identityValuesPreGenerated: true`.
+- Unpartitioned tables only, not IcebergCompat. On a table with identity columns, generate the values with
+  `GenerateIdentityValues`, open with `identityValuesPreGenerated: true`, and pass the last marks it returned to
+  `CompleteAsync(highWaterMarks)`, which stages them; `CompleteAsync()` without them is refused.
 
 ### Abandoning a transaction
 

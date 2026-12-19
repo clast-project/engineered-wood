@@ -888,7 +888,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// <see cref="DeltaDataFileWriter"/>.
     ///
     /// <para>The files roll at <see cref="DeltaTableOptions.TargetFileSize"/> as <see cref="WriteAsync"/>'s do, and
-    /// they are this transaction's: <see cref="DeltaDataFileWriter.CompleteAsync"/> stages their adds, and
+    /// they are this transaction's: <see cref="DeltaDataFileWriter.CompleteAsync(CancellationToken)"/> stages their adds, and
     /// <see cref="AbortAsync"/> or disposal deletes them. Until the writer is completed or disposed, this transaction
     /// stages nothing else and does not commit.</para>
     /// </summary>
@@ -919,21 +919,28 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// Stages the files <paramref name="writer"/> wrote, taking them into this transaction's ledger, and closes the
     /// writer. A refused staging leaves them in <paramref name="writerFiles"/>, the writer's to delete.
     /// </summary>
+    /// <param name="identityHighWaterMarks">The marks the caller's identity values leave, staged as a
+    /// <c>metaData</c> action and chained for later appends, as <see cref="WriteAsync"/> stages its own.</param>
     internal async ValueTask StageDataFileWriterAsync(
-        DeltaDataFileWriter writer, IReadOnlyList<WrittenDataFile> files, WrittenFileLedger writerFiles,
-        bool identityValuesPreGenerated, CancellationToken cancellationToken)
+        DeltaDataFileWriter writer, DeltaTable.StreamedAppend append, IReadOnlyList<WrittenDataFile> files,
+        WrittenFileLedger writerFiles, IReadOnlyDictionary<string, long>? identityHighWaterMarks,
+        CancellationToken cancellationToken)
     {
         EnsureDataFileWriterUsable(writer);
         if (files.Count > 0)
         {
             // The batches were checked as they were written, constraints included; no footer is read, since the
             // writer's stats already carry the variant bounds.
-            var (actions, nextRowId, _) = await _table.BuildStagedAppendActionsAsync(
-                    _baseSnapshot, files, bornDeleted: null, identityValuesPreGenerated, _nextRowId,
+            var (staged, nextRowId, _) = await _table.BuildStagedAppendActionsAsync(
+                    _baseSnapshot, files, bornDeleted: null, append.IdentityValuesPreGenerated, _nextRowId,
                     cancellationToken, written: null, footerVariantBounds: false)
                 .ConfigureAwait(false);
+            IReadOnlyList<DeltaAction> actions = staged;
+            if (identityHighWaterMarks is { Count: > 0 })
+                actions = [.. staged, append.IdentityMetadata(identityHighWaterMarks)];
             _nextRowId = nextRowId;
             StageInternal(actions);
+            ChainIdentityMarks(actions);
             RecordUncoveredAppends(actions);
             _operations.Add("WRITE");
         }

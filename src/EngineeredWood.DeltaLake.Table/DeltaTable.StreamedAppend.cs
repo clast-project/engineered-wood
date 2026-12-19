@@ -76,6 +76,30 @@ public sealed partial class DeltaTable
         /// <summary>Whether the caller supplies identity-column values, so the adds are staged as such.</summary>
         public bool IdentityValuesPreGenerated { get; }
 
+        /// <summary>Whether the table has identity columns, whose marks the values written must advance.</summary>
+        public bool HasIdentityColumns => _snapshot.Schema.Fields.Any(f => IdentityColumn.GetConfig(f) is not null);
+
+        /// <summary>Refuses a name that is not one of the table's identity columns.</summary>
+        public void ThrowIfNotIdentityColumns(IEnumerable<string> names, string paramName)
+        {
+            foreach (string name in names)
+            {
+                if (!_snapshot.Schema.Fields.Any(f =>
+                        string.Equals(f.Name, name, StringComparison.Ordinal) && IdentityColumn.GetConfig(f) is not null))
+                {
+                    throw new ArgumentException($"'{name}' is not an identity column of the table.", paramName);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The <c>metaData</c> action that records <paramref name="highWaterMarks"/>, on the metadata this append was
+        /// started against: which carries what the transaction staged before it (a merged schema, earlier marks), so
+        /// it supersedes that action rather than dropping it.
+        /// </summary>
+        public Actions.MetadataAction IdentityMetadata(IReadOnlyDictionary<string, long> highWaterMarks) =>
+            _table.BuildIdentityMetadataAction(highWaterMarks, _snapshot.Metadata);
+
         /// <summary>A writer of this append's data files, recording each into <paramref name="written"/> before its first
         /// byte.</summary>
         public RollingDataFileWriter NewFileWriter(WrittenFileLedger written)

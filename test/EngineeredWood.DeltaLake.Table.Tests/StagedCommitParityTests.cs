@@ -416,6 +416,55 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(new long[] { 1, 2, 3, 4, 5, 6 }, await ReadIdsFreshAsync());
     }
 
+    /// <summary>
+    /// A streamed append's pre-generated identity values (#1234 review): the writer stages the marks they leave, so
+    /// the next write continues from them, and an append later on the same transaction does too.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_StreamedAppend_StagesTheMarks()
+    {
+        await using var table = await CreateIdentityTableAsync();
+
+        var gen1 = table.GenerateIdentityValues([InsertBatch("a", "b")]);
+        var gen2 = table.GenerateIdentityValues([InsertBatch("c")], gen1.HighWaterMarks);
+        var txn = table.StartTransaction();
+        await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
+        {
+            await writer.AddAsync(gen1.Batches[0]);
+            await writer.AddAsync(gen2.Batches[0]);
+            await writer.CompleteAsync(gen2.HighWaterMarks);
+        }
+        // Continues from the streamed marks, in the same commit.
+        var valueOnly = new Apache.Arrow.Schema.Builder().Field(new Field("value", StringType.Default, true)).Build();
+        await txn.WriteAsync([new RecordBatch(valueOnly, [new StringArray.Builder().Append("d").Build()], 1)]);
+        await txn.CommitAsync();
+        Assert.Equal(new long[] { 1, 2, 3, 4 }, await ReadIdsFreshAsync());
+
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        await check.WriteAsync([new RecordBatch(valueOnly, [new StringArray.Builder().Append("e").Build()], 1)]);
+        Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, await ReadIdsFreshAsync());
+    }
+
+    /// <summary>Completing a streamed identity append without its marks is refused, before anything is staged.</summary>
+    [Fact]
+    public async Task IdentityTable_StreamedAppend_WithoutMarks_IsRefused()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        var gen = table.GenerateIdentityValues([InsertBatch("a")]);
+
+        await using var txn = table.StartTransaction();
+        await using var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true);
+        await writer.AddAsync(gen.Batches[0]);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await writer.CompleteAsync());
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await writer.CompleteAsync(new Dictionary<string, long> { ["value"] = 1 }));
+
+        // Still usable: the refusals staged nothing.
+        await writer.CompleteAsync(gen.HighWaterMarks);
+        await txn.CommitAsync();
+        Assert.Equal(new long[] { 1 }, await ReadIdsFreshAsync());
+    }
+
     [Fact]
     public async Task IdentityTable_WithoutThePreGeneratedFlag_IsStillRefused()
     {
