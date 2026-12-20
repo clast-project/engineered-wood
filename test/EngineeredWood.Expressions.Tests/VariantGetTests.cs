@@ -130,6 +130,21 @@ public sealed class VariantGetTests
     public void ANestedColumn_IsTheReference() =>
         Assert.Equal(["s", "v"], Match("s.v:a::int").Column.NameParts);
 
+    [Fact]
+    public void ABoundColumn_IsItsNameAsOnePart()
+    {
+        // As the statistics evaluator reads a bound column: Iceberg binds before it prunes, and keys a field on its
+        // full dotted name.
+        var call = new FunctionCall("try_variant_get", new Expression[]
+        {
+            new BoundReference(7, "s.v"), new LiteralExpression(LiteralValue.Of("$.a")), new LiteralExpression(LiteralValue.Of("int")),
+        });
+        Assert.True(VariantGetCall.TryMatch(call, out var matched));
+        Assert.Equal(["s.v"], matched.Column.NameParts);
+        Assert.Equal("int", matched.TargetType);
+        Assert.False(matched.FailOnError);
+    }
+
     [Theory]
     [InlineData("v:[\"a.b\"]")]
     [InlineData("v:['q''x']")]

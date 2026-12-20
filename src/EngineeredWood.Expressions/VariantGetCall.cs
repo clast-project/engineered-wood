@@ -27,6 +27,7 @@ public sealed record VariantGetCall(
     /// <summary>
     /// Reads <paramref name="expression"/> as a variant extraction, or false when it is not one this
     /// recognizes: the variant must be a column, and the path and type must be string literals that parse.
+    /// A bound column reads as an unbound reference of one part, its <see cref="BoundReference.Name"/>.
     /// </summary>
     /// <remarks>
     /// An extraction from an extraction that yields a variant, <c>v:a:b</c>, reads as one extraction of the
@@ -77,6 +78,11 @@ public sealed record VariantGetCall(
         {
             case UnboundReference column:
                 call = new VariantGetCall(column, path, type, !isTry);
+                return true;
+            case BoundReference bound:
+                // A format that binds (Iceberg) keys statistics on the bound name, as the statistics evaluator
+                // reads a bound column: one name part, never split at its dots.
+                call = new VariantGetCall(UnboundReference.FromParts([bound.Name]), path, type, !isTry);
                 return true;
             case FunctionCall when TryMatch(fn.Arguments[0], out var outer) && outer.TargetType == VariantTypeName:
                 // Extracting a variant never fails, so only this call decides.

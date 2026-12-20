@@ -38,6 +38,8 @@ internal sealed record DataFileMetrics(
 /// compares the type in (a UUID by its two signed 64-bit halves). A string or binary bound is then truncated to N code
 /// points or bytes; no other type is. A float's or double's bounds leave NaN out.</item>
 /// </list>
+/// <para>A <c>variant</c> column's counts and its path-keyed bounds come from its shredded columns, as
+/// <see cref="VariantFileMetrics"/> describes.</para>
 /// <para>Checked against every data file of the Spark corpus (<c>SparkWriterMetricsCorpusTests</c>).</para>
 /// </remarks>
 internal sealed class FileMetrics
@@ -182,6 +184,24 @@ internal sealed class FileMetrics
 
         foreach (int id in unknownNulls)
             nulls.Remove(id);
+
+        foreach (var (id, type) in _types)
+        {
+            if (type is not VariantType || !_names.TryGetValue(id, out string? variantName))
+                continue;
+            var mode = _config.ModeOf(variantName);
+            if (!mode.RecordsCounts
+                || VariantFileMetrics.Compute(footer, id, mode.RecordsBounds ? mode.BoundLength : 0) is not { } variant)
+                continue;
+            values[id] = variant.ValueCount;
+            if (variant.NullCount is long variantNulls)
+                nulls[id] = variantNulls;
+            if (variant.Lower is { } variantLower && variant.Upper is { } variantUpper)
+            {
+                lower[id] = variantLower;
+                upper[id] = variantUpper;
+            }
+        }
 
         foreach (var column in BoundedValueColumns)
         {

@@ -4,6 +4,7 @@
 using System.Globalization;
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Data.Writing;
 using EngineeredWood.Iceberg.Manifest;
 using EngineeredWood.Iceberg.Tests.Corpus;
 using EngineeredWood.IO;
@@ -85,6 +86,53 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
         }
 
         Assert.Equal(expectedFiles, compared);
+    }
+
+    /// <summary>
+    /// The variant metrics oracle (#1240). EW does not write variant columns yet, so the file is not rewritten: the
+    /// metrics are derived from the footer of Spark's own file, and must be the counts and the path-keyed bounds Spark's
+    /// manifest entry carries, byte for byte. <c>variant</c> is unshredded (counts only); <c>variant_shred</c> shreds
+    /// an int8, a decimal, a string field that is an int in one row (so it gets no bound) and an array (none either).
+    /// </summary>
+    [Theory]
+    [InlineData("variant", 1, false)]
+    [InlineData("variant_shred", 1, true)]
+    public async Task VariantMetricsFromSparksFooterAreSparks(string table, int expectedFiles, bool bounded)
+    {
+        var md = Corpus.Metadata(table);
+        var schema = md.Schemas.Single(s => s.SchemaId == md.CurrentSchemaId);
+        int variantId = schema.Fields.Single(f => f.Type is VariantType).Id;
+        var current = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
+        var metrics = new FileMetrics(schema, MetricsConfig.From(md.Properties, schema, md.SortOrders.SingleOrDefault(o => o.OrderId == md.DefaultSortOrderId)));
+
+        int compared = 0;
+        foreach (var mle in await ManifestIO.ReadSnapshotManifestListAsync(Corpus.FileSystem, md, current, default))
+        {
+            if (mle.Content != ManifestContent.Data)
+                continue;
+            foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(Corpus.FileSystem, md, current, mle, default))
+            {
+                if (entry.Status == ManifestEntryStatus.Deleted)
+                    continue;
+                var spark = entry.DataFile;
+                string where = $"{table} {Path.GetFileName(spark.FilePath)}";
+                var (footer, _) = await ReadAsync(Corpus.LocalPath(spark.FilePath));
+                var ew = metrics.Compute(footer, new ValueBounds(metrics.BoundedValueColumns));
+
+                Assert.Equal(spark.ValueCounts![variantId], ew.ValueCounts[variantId]);
+                Assert.Equal(spark.NullValueCounts![variantId], ew.NullValueCounts[variantId]);
+                AssertBounds(Only(spark.LowerBounds, variantId), Only(ew.LowerBounds, variantId), where + " lower_bounds");
+                AssertBounds(Only(spark.UpperBounds, variantId), Only(ew.UpperBounds, variantId), where + " upper_bounds");
+                Assert.Equal(bounded, ew.LowerBounds.ContainsKey(variantId));
+                Assert.False(ew.ColumnSizes.ContainsKey(variantId), $"{where}: Java records no size for a variant");
+                compared++;
+            }
+        }
+
+        Assert.Equal(expectedFiles, compared);
+
+        static Dictionary<int, byte[]> Only(IReadOnlyDictionary<int, byte[]>? bounds, int id) =>
+            bounds is not null && bounds.TryGetValue(id, out byte[]? b) ? new Dictionary<int, byte[]> { [id] = b } : [];
     }
 
     private async Task<bool> CompareAsync(string table, TableMetadata md, int specId, DataFile spark, int ordinal)

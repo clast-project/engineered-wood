@@ -325,7 +325,12 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
   `commit.manifest.min-count-to-merge`), so a busy table's manifest list stays bounded without maintenance.
 - Write partition stats files (including `dv_count`), and keep table statistics. Partition stats: #1170. Table
   statistics (Puffin theta NDV sketches) are written too: `ComputeTableStatistics` (#1239).
-- Variant bounds.
+- Variant bounds. *Done (#1240), short of writing variants:* planning decodes a `variant` column's bounds (an object
+  keyed by normalized path, `$['a']['b']`) and prunes `variant_get(v, path, type)`, its `try_` form and the
+  `v:a::type` cast, where the bound's Variant type converts to the target type exactly (the rules Delta's variant
+  pruning shares). `FileMetrics` derives the counts and bounds from a footer as Java 1.12's `ParquetMetrics` does:
+  checked byte for byte against Spark's `variant` and `variant_shred` files. EW's writer still refuses variant
+  columns, so nothing EW writes carries them yet.
 - ORC and Avro data files on read. *Done (#1241):* `IcebergTableReader` reads both as Iceberg Java writes them,
   matched by field id (Avro's `field-id`/`element-id`/`key-id`/`value-id`, ORC's `iceberg.id`) or the name mapping,
   with ORC's type attributes (`iceberg.long-type`, `iceberg.binary-type`, `iceberg.timestamp-unit`,

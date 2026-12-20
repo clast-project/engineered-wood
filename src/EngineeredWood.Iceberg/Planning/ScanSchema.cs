@@ -270,7 +270,8 @@ internal sealed class ScanSchema
 /// Adapts a <see cref="DataFile"/>'s metrics for the shared <see cref="StatisticsEvaluator"/>, which hands
 /// it a bound reference's name; <see cref="ScanSchema"/> gives each field a name of its own.
 /// </summary>
-internal sealed class IcebergStatisticsAccessor : IStatisticsAccessor<DataFile>, INanCountAccessor<DataFile>
+internal sealed class IcebergStatisticsAccessor
+    : IStatisticsAccessor<DataFile>, INanCountAccessor<DataFile>, IVariantStatisticsAccessor<DataFile>
 {
     private readonly ScanSchema _schema;
 
@@ -316,4 +317,62 @@ internal sealed class IcebergStatisticsAccessor : IStatisticsAccessor<DataFile>,
 
     private bool MayBeTruncated(IReadOnlyList<string> column) =>
         !_schema.TryGetField(column, out _, out var type) || type is StringType or BinaryType or FixedType;
+
+    /// <summary>
+    /// Statistics for <c>variant_get(v, path, type)</c> on a <c>variant</c> column, from the column's bounds: objects
+    /// keyed by normalized path (<c>$['a']['b']</c>, <c>$</c> for the root), each value the path's bound (see
+    /// <see cref="VariantBounds"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>Sound because of what the spec lets a writer bound: a path's bounds hold for every non-null value at the
+    /// path, and a path holding values of more than one Variant type gets none (Java 1.12 bounds a shredded path only
+    /// when its residual <c>value</c> column is null throughout). Every other row is one where the path is missing, a
+    /// value on the way is not an object, or the variant is null, and <c>variant_get</c> answers NULL for all of them.
+    /// So the bounds hold for every row whose result is not NULL, provided the bound's type converts to the target
+    /// type exactly (<see cref="VariantBound.ToLiteral"/>), which also means no row between them fails to
+    /// convert.</para>
+    /// <para>A path through an array element has no key (a fields-only path is needed), and the target types
+    /// <c>variant</c> and <c>binary</c> get nothing. A string bound may be truncated, as a string column's is, so it
+    /// is never exact. A float or double bound may leave out a NaN (parquet-mr ignores one after a chunk's first value),
+    /// and there is no NaN count for a path; this accessor gives none, so the evaluator keeps only the answers a NaN row
+    /// would not change.</para>
+    /// </remarks>
+    public IStatisticsAccessor<DataFile>? ForVariantGet(VariantGetCall call)
+    {
+        if (!_schema.TryGetField(call.Column.NameParts, out int fieldId, out var type) || type is not VariantType
+            || !call.Path.IsFieldsOnly || call.TargetType is VariantGetCall.VariantTypeName or "binary"
+            || VariantBounds.NormalizedPath(call.Path.Segments.Select(s => s.Key!)) is not { } key)
+        {
+            return null;
+        }
+
+        return new VariantPathStatisticsAccessor(fieldId, key, call.TargetType);
+    }
+}
+
+/// <summary>The statistics of one <c>variant_get</c> result (see <see cref="IcebergStatisticsAccessor.ForVariantGet"/>).</summary>
+internal sealed class VariantPathStatisticsAccessor(int fieldId, string key, string targetType) : IStatisticsAccessor<DataFile>
+{
+    public LiteralValue? GetMinValue(DataFile stats, IReadOnlyList<string> column) => Bound(stats.LowerBounds);
+
+    public LiteralValue? GetMaxValue(DataFile stats, IReadOnlyList<string> column) => Bound(stats.UpperBounds);
+
+    private LiteralValue? Bound(IReadOnlyDictionary<int, byte[]>? bounds) =>
+        bounds is not null && bounds.TryGetValue(fieldId, out byte[]? bytes) && VariantBounds.TryGetBound(bytes, key, out var bound)
+            ? bound.ToLiteral(targetType)
+            : null;
+
+    // The result is NULL in at least the rows where the variant is, and in an unknown number more (a missing path),
+    // so the count is known only when the column is null throughout.
+    public long? GetNullCount(DataFile stats, IReadOnlyList<string> column) =>
+        stats.NullValueCounts is { } nulls && nulls.TryGetValue(fieldId, out long n) && n == GetValueCount(stats, column)
+            ? n
+            : null;
+
+    public long? GetValueCount(DataFile stats, IReadOnlyList<string> column) =>
+        stats.ValueCounts is { } c && c.TryGetValue(fieldId, out long n) ? n : stats.RecordCount;
+
+    public bool IsMinExact(DataFile stats, IReadOnlyList<string> column) => targetType != "string";
+
+    public bool IsMaxExact(DataFile stats, IReadOnlyList<string> column) => targetType != "string";
 }
