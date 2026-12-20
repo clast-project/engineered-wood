@@ -354,6 +354,40 @@ operation (`StageDataFiles`, `StageDataFilesAsync`, or `StageRowDeletesAsync(sel
 changeDataStagedByCaller: true)`), or the rows appear twice. Actions staged with `StageActions` are yours to
 cover.
 
+### Streaming an append into a transaction
+
+`WriteAsync` and `WriteDataFilesAsync` take every batch at once. To write a large append one batch at a time,
+and learn where each row went, open a writer on the transaction:
+
+```csharp
+await using var txn = table.StartTransaction();
+await txn.DeleteAsync(Expressions.True);
+await using (var writer = txn.OpenDataFileWriter())
+{
+    await foreach (var batch in results)
+    {
+        IReadOnlyList<DataFilePlacement> placed = await writer.AddAsync(batch);
+        // placed: runs of (RelativePath, FirstRowPosition, RowCount) covering the batch's rows, in order
+    }
+    await writer.CompleteAsync();   // closes the last file and stages the adds
+}
+await txn.CommitAsync();
+```
+
+- The files roll at `TargetFileSize` and row groups span batches, as `WriteAsync`'s do. With the built-in
+  writer a batch is encoded as it is added; a host `IDataFileWriter` is handed each file's batches whole, so
+  they must stay readable until their file is written.
+- A placement's `RelativePath` and `FirstRowPosition` are what `RowSelection.ByPath` takes once the files are
+  committed, to delete those rows by deletion vector later.
+- Each batch is checked before any of it is written (schema, NOT NULL, CHECK constraints, generated columns).
+  A refused batch leaves the writer usable; a failure while writing ends it.
+- The files are the transaction's: abort or dispose deletes them. Disposing the writer without completing it
+  deletes its files and stages nothing. While a writer is open the transaction stages nothing else and does
+  not commit.
+- Unpartitioned tables only, not IcebergCompat. On a table with identity columns, generate the values with
+  `GenerateIdentityValues` and open with `identityValuesPreGenerated: true`. `CompleteAsync` advances each
+  identity column's high-water mark past the values written and stages it, so later writes do not reuse them.
+
 ### Abandoning a transaction
 
 Staging writes files (appended Parquet, rewrite post-images, deletion vectors, change files) before

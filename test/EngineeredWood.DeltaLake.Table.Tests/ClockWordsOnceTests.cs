@@ -240,11 +240,21 @@ public class ClockWordsOnceTests : IDisposable
                 WhenMatched = [MergeAction.UpdateColumns("ts").When(SparkSqlParser.ParsePredicate("target.ts < CAST('now' AS TIMESTAMP)"))],
                 WhenNotMatched = [MergeAction.InsertColumns("id", "ts")],
             });
+
+            // A streamed append (#1232 review), over two batches.
+            await using var txn = table.StartTransaction();
+            await using (var writer = txn.OpenDataFileWriter())
+            {
+                await writer.AddAsync(Rows(writeSchema, 6, 1));
+                await writer.AddAsync(Rows(writeSchema, 7, 1));
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
         }
 
         // The clock was read, and moved, many times; each operation still read one instant.
         Assert.True(reads >= 4, $"{reads} reads");
-        Assert.Equal([0L, 1, 2, 3, 4, 5], await IdsAsync(table));
+        Assert.Equal([0L, 1, 2, 3, 4, 5, 6, 7], await IdsAsync(table));
     }
 
     /// <summary>A generated column defined by a clock word takes the value it names at the write's one instant.</summary>
