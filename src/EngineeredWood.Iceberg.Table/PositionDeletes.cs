@@ -121,6 +121,8 @@ internal static class PositionDeletes
                         $"{what} deletes position {position}; a position must be in [0, {RoaringPositionBitmap.MaxPosition}].");
                 positions.Add(position);
             }
+            // GetBytes reads paths' buffer: keep the array alive past the last read (doc/arrow-span-lifetime.md).
+            GC.KeepAlive(paths);
         }
     }
 
