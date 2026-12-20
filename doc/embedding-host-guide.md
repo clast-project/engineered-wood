@@ -311,6 +311,14 @@ commit together with the change. Staged after an identity append, the change kee
 `OverwriteWhereAsync` runs against the base schema, so it refuses to stage identity marks after a schema
 change.
 
+Several schema changes staged on one transaction all land. A commit carries one `metaData`, so each change
+is applied on top of the ones staged before it. A change computed against the committed table (the
+`Compute*` default) is computed again on the pending schema and protocol. A change that no longer applies
+there, such as a drop of a column an earlier change renamed, is refused. `StageSchemaChange` returns the
+change as staged. Take the schema for files you write (`WriteDataFilesAsync`'s `schemaOverride`) from that
+returned change: under column mapping, a recomputed column gets a new id and physical name. A
+`DeferredSchemaChange` you construct yourself cannot be recomputed, so it is refused after another change.
+
 Use `StageDataFiles` unless you need one of the async form's arguments:
 
 - **`bornDeleted`**: rows this transaction inserted and then deleted, so they appear in no committed

@@ -1009,8 +1009,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// <see cref="DeltaTable.SupportsExternalDataFileCommit"/> first.</para>
     ///
     /// <para>After <see cref="StageSchemaChange"/>, the files are staged under the changed schema. To write rows that
-    /// fill a column the change adds, pass its <see cref="DeltaTable.DeferredSchemaChange.NewSchema"/> as
-    /// <c>schemaOverride</c> to <see cref="DeltaTable.WriteDataFilesAsync"/>; against the committed schema alone that
+    /// fill a column the change adds, pass the <see cref="DeltaTable.DeferredSchemaChange.NewSchema"/> of the change
+    /// <see cref="StageSchemaChange"/> returned (the last one, when it staged several) as <c>schemaOverride</c> to <see cref="DeltaTable.WriteDataFilesAsync"/>; against the committed schema alone that
     /// refuses the column (#1238).</para>
     ///
     /// <para>This overload performs no I/O, so it does not add variant bounds that the files' stats lack; use
@@ -1250,25 +1250,62 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// <summary>
     /// Stages a schema change computed by one of <see cref="DeltaTable"/>'s <c>Compute*</c> methods
     /// (<see cref="DeltaTable.ComputeAddColumn(Schema.StructField, MetadataAction, ProtocolAction)"/>, <see cref="DeltaTable.ComputeRenameColumn"/>, …), so an
-    /// ALTER lands in the SAME version as the data written under it. Compute the change against this
-    /// transaction's <see cref="Snapshot"/>; a concurrent commit that changes metadata or protocol aborts the
-    /// transaction rather than silently overwriting it.
+    /// ALTER lands in the SAME version as the data written under it. A concurrent commit that changes metadata or
+    /// protocol aborts the transaction rather than silently overwriting it.
     ///
     /// <para>The appends and MERGEs staged after it run against the changed schema, so they may write a column it
     /// adds, and the <c>metaData</c> an identity append stages for its marks carries the change (#1235). Staged after
     /// an identity append, the change takes on the marks that append left pending, keyed by physical name so a
-    /// renamed column keeps its own. The commit carries one <c>metaData</c> and one <c>protocol</c>: a later schema
-    /// change supersedes an earlier one, so compute it against the earlier one's metadata and protocol when both should
-    /// land.</para>
+    /// renamed column keeps its own.</para>
+    ///
+    /// <para>Changes staged one after another all land (#1237). The commit carries one <c>metaData</c> and one
+    /// <c>protocol</c>, so a change staged after another is applied on top of it: one computed against the committed
+    /// table (the <c>Compute*</c> default) is computed again on the schema and protocol this transaction has pending,
+    /// and one that no longer applies there, such as a DROP of a column an earlier change renamed, is refused. A
+    /// change computed with the earlier one's <see cref="DeltaTable.DeferredSchemaChange.Metadata"/> and
+    /// <see cref="DeltaTable.DeferredSchemaChange.ProtocolUpgrade"/> as its base is staged as it is. A change not
+    /// made by a <c>Compute*</c> method cannot be computed again, so it is refused after another.</para>
     /// </summary>
-    public void StageSchemaChange(DeltaTable.DeferredSchemaChange change)
+    /// <returns>The change as staged: <paramref name="change"/>, or the change computed again on the pending schema.
+    /// Take a schema from this one (to write data files with, for instance) rather than from
+    /// <paramref name="change"/>: computed again under column mapping, an added column gets a new column id and
+    /// physical name.</returns>
+    public DeltaTable.DeferredSchemaChange StageSchemaChange(DeltaTable.DeferredSchemaChange change)
     {
         EnsureOpen();
         RefuseBaseSchemaMetadataAfterMerge(change.Actions, "StageSchemaChange");
+        change = OnPendingSchema(change);
         StageInternal(TakeInSchemaChange(change.Actions));
         foreach (var domain in change.ReadDomains ?? [])
             _readDomains.Add(domain);
         _operations.Add("ALTER");
+        return change;
+    }
+
+    /// <summary>
+    /// <paramref name="change"/> applied on top of the schema change this transaction already stages: as it is, when
+    /// it was computed on the pending <c>metaData</c> and protocol, or else computed again on them, since the commit
+    /// can carry only one <c>metaData</c> and the earlier change would otherwise be lost (#1237).
+    /// </summary>
+    private DeltaTable.DeferredSchemaChange OnPendingSchema(DeltaTable.DeferredSchemaChange change)
+    {
+        if (!_schemaChangeStaged)
+            return change;
+        var pending = PendingWriteSnapshot();
+        if (change.BaseMetadata is { } baseMetadata && Equals(baseMetadata, pending.Metadata)
+            && (change.BaseProtocol is null || Equals(change.BaseProtocol, pending.Protocol)))
+        {
+            return change;
+        }
+        if (change.Recompute is not { } recompute)
+        {
+            throw new InvalidOperationException(
+                "StageSchemaChange: this transaction already stages a schema change, and this one was not made by a "
+                + "DeltaTable Compute* method, so it cannot be applied on top of it; the commit carries one metaData "
+                + "and would drop the earlier change. Compute it with a Compute* method, or stage it on a transaction "
+                + "of its own.");
+        }
+        return recompute(pending.Metadata, pending.Protocol);
     }
 
     /// <summary>
