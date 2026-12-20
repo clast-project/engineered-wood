@@ -84,6 +84,16 @@ internal static class IcebergSpark
         string warehouse, string table, IReadOnlyList<string> statements, bool compute, IEnumerable<long> read) =>
         Driver.Invoke("partition_stats", new { warehouse, table, statements, compute, read = read.ToArray() });
 
+    /// <summary>Table statistics (#1239): runs <paramref name="statements"/> against <paramref name="table"/>
+    /// (<c>{t}</c> stands for its name), then, when <paramref name="compute"/>, Spark's
+    /// <c>CALL system.compute_table_stats</c> (of <paramref name="columns"/> when given). Returns main's
+    /// <c>snapshot_id</c> and the registered statistics <c>files</c> as Java reads them: each one's metadata
+    /// <c>entries</c>, and its Puffin <c>blobs</c> with their codec, sketch estimate and re-serialized sketch (hex)
+    /// (<c>_statistics_files</c> in the driver).</summary>
+    public static JsonElement TableStats(
+        string warehouse, string table, IReadOnlyList<string> statements, bool compute, IReadOnlyList<string>? columns = null) =>
+        Driver.Invoke("table_stats", new { warehouse, table, statements, compute, columns });
+
     /// <summary>What Spark reads of the target table now.</summary>
     public static JsonElement Describe(string warehouse, string scenario) =>
         Driver.Invoke("describe", new { warehouse, scenario });

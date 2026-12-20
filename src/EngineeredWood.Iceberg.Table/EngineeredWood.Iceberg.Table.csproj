@@ -24,6 +24,8 @@
 
   <ItemGroup>
     <PackageReference Include="Apache.Arrow" />
+    <!-- Theta sketches for table statistics (apache-datasketches-theta-v1 Puffin blobs). -->
+    <PackageReference Include="Clast.Sketches" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">

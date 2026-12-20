@@ -706,6 +706,61 @@ def cmd_partition_stats(args):
             "reads": {str(s): _partition_stats_rows(t, int(s)) for s in args.get("read", [])}}
 
 
+def _statistics_files(t):
+    """`t`'s registered table-statistics files as Java reads them: each file's metadata entry, and each blob of its
+    Puffin footer with the codec it is stored with and its theta sketch as datasketches-java (the runtime's shaded
+    copy) wraps it: the estimate and the compact image re-serialized (hex)."""
+    spark = _spark()
+    jvm = spark._jvm
+    table = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, t)
+    sketches = jvm.org.apache.iceberg.shaded.org.apache.datasketches
+    files = []
+    for f in table.statisticsFiles():
+        entries = [{"type": b.type(), "fields": list(b.fields()), "snapshot_id": b.sourceSnapshotId(),
+                    "sequence_number": b.sourceSnapshotSequenceNumber(), "properties": dict(b.properties())}
+                   for b in f.blobMetadata()]
+        reader = (jvm.org.apache.iceberg.puffin.Puffin.read(table.io().newInputFile(f.path()))
+                  .withFileSize(f.fileSizeInBytes()).withFooterSize(f.fileFooterSizeInBytes()).build())
+        try:
+            footer = reader.fileMetadata()
+            blobs = []
+            it = reader.readAll(footer.blobs()).iterator()
+            while it.hasNext():
+                pair = it.next()
+                b = pair.first()
+                data = jvm.org.apache.iceberg.util.ByteBuffers.toByteArray(pair.second())
+                sketch = sketches.theta.CompactSketch.wrap(sketches.memory.Memory.wrap(data))
+                codec = b.compressionCodec()
+                blobs.append({"type": b.type(), "fields": list(b.inputFields()), "codec": None if codec is None else str(codec),
+                              "estimate": sketch.getEstimate(), "sketch": bytes(sketch.toByteArray()).hex()})
+            created_by = footer.properties().get("created-by")
+        finally:
+            reader.close()
+        files.append({"snapshot_id": f.snapshotId(), "path": f.path(), "entries": entries, "blobs": blobs,
+                      "created_by": created_by})
+    return files
+
+
+def cmd_table_stats(args):
+    """Table statistics (#1239): runs `statements` against `table` (each with {t} for its name), then, when `compute`,
+    Spark's CALL system.compute_table_stats on main's current snapshot (of `columns`, when given); and returns main's
+    snapshot and the registered statistics files as Java reads them (`_statistics_files`)."""
+    table = _plain(args["table"])
+    catalog = _catalog(args["warehouse"])
+    t = f"{catalog}.{NS}.{table}"
+    for statement in args.get("statements", []):
+        _sql(statement.replace("{t}", t))
+    computed = None
+    if args.get("compute"):
+        columns = args.get("columns")
+        extra = "" if not columns else ", columns => array(" + ", ".join(_sql_string(c) for c in columns) + ")"
+        computed = _sql(f"CALL {catalog}.system.compute_table_stats(table => '{NS}.{table}'{extra})").collect()[0][0]
+    spark = _spark()
+    current = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, t).currentSnapshot()
+    return {"snapshot_id": None if current is None else current.snapshotId(), "computed": computed,
+            "files": _statistics_files(t)}
+
+
 FUZZ_COLUMNS = "id, s, part, n"
 
 
@@ -871,6 +926,7 @@ def cmd_scan_path(args):
 
 COMMANDS = {
     "partition_stats": cmd_partition_stats,
+    "table_stats": cmd_table_stats,
     "create": cmd_create,
     "build": cmd_build,
     "files_in_order": cmd_files_in_order,

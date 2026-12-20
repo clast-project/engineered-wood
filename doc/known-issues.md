@@ -1251,6 +1251,38 @@ manifest EW rewrote. Remaining gaps:
       expiry that lands between the two leaves the file registered for a snapshot the table no longer has: an entry no
       reader matches, which `UpdatePartitionStatistics.Remove` drops. Java checks nothing, so its registration can
       always do this.
+  - **Table statistics files follow Java 1.12's `ComputeTableStats` (#1239).** `ComputeTableStatistics` (in
+    `EngineeredWood.Iceberg.Table`, also `IcebergTable.ComputeTableStatisticsAsync`) sketches the distinct values of a
+    snapshot's columns, writes the sketches to a Puffin file and registers it. `TableStatisticsFiles.ReadAsync` reads
+    the sketches back. `UpdateStatistics` (in `EngineeredWood.Iceberg`) sets and removes the metadata entries. The
+    sketches are `Clast.Sketches` theta sketches. The Spark tier checks that Java reads EW's files, that EW reads
+    Spark's, and that every exact sketch EW writes is the one Spark's `compute_table_stats` writes for the same rows.
+
+    As in Java:
+    - **The columns** are the snapshot schema's top-level primitive columns, or those named (case-sensitively; a nested
+      one by its dotted name through structs). A name that is missing or not primitive is refused with Java's message.
+      Each column's sketch counts the snapshot's live rows, with every delete applied, and skips nulls (also a value
+      under a null struct).
+    - **The sketch** is Spark's `ThetaSketchAgg`'s: an Alpha-family update sketch per task (a data file here), with
+      the default seed and 4096 nominal entries, merged through a default union into an ordered compact sketch. Each
+      value is fed its Iceberg single-value serialization, as the type Spark reads the column as. For a `uuid` that
+      is its lowercase text, not its 16 bytes. Floats are fed by their bits, so `-0.0` and `0.0` count twice, and an
+      empty string or binary is not counted, as DataSketches skips empty input.
+    - **The file** holds one `apache-datasketches-theta-v1` blob per column, zstd-compressed, with the snapshot's id
+      and sequence number and an `ndv` property (the estimate, truncated). It is named `<snapshot>-<uuid>.stats`, in
+      the table's metadata directory (or `write.metadata.path`), and replaces the snapshot's earlier file in the
+      metadata, leaving it on disk. A table with no snapshot gets nothing.
+
+    Where EW differs from Java:
+    - An exact sketch (fewer than 4096 distinct values) matches Spark's except for bytes 12-15, the unused sampling
+      probability. datasketches-java 6 writes 1.0 there and `Clast.Sketches`, like current DataSketches, writes 0.0.
+      Readers ignore it. A larger sketch depends on how the rows were split into tasks, in Spark as here.
+    - Spark reads no table with a `time` column, and cannot sketch `timestamp_ns`. EW sketches both, fed their spec
+      serialization (8 little-endian bytes). `variant`, `geometry` and `geography` columns are left out of the
+      default columns and refused when named. Java's default list includes `geometry` and `geography`.
+    - The registration retries and checks for an expired snapshot, and a failed registration deletes the file, as for
+      partition statistics above. `created-by` is `EngineeredWood <version>`.
+    - Scan planning does not use the NDVs.
   - **Not yet used by EW's catalogs.** `FileSystemCatalog` and `InMemoryCatalog` still commit whole metadata with
     their own checks; moving them onto `Apply` is #1026. The REST client (#1069) sends `Diff`'s `TableCommit`s.
 - **The REST catalog client follows Iceberg Java 1.12's `RESTCatalog` (#1069).**

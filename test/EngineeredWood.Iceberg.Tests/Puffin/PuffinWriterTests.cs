@@ -68,6 +68,39 @@ public sealed class PuffinWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task ZstdBlobsReadBack_AsJavasCompressedSampleDoes()
+    {
+        // TestPuffinWriter.testWriteMetricZstd's blobs, zstd-compressed. Java's zstd-jni and ZstdSharp need not emit the
+        // same frames, so the file is compared by what it holds, against Java's own.
+        var second = Encoding.UTF8.GetBytes("some blob \0 binary data \U0001F92F that is not very very very very very very long, is it?");
+        await using (var writer = new PuffinWriter(await _fs.CreateAsync("zstd.bin")))
+        {
+            var blob = await writer.WriteBlobAsync("some-blob", [1], Encoding.UTF8.GetBytes("abcdefghi"), PuffinCompressionCodec.Zstd,
+                snapshotId: 2, sequenceNumber: 1);
+            Assert.Equal("zstd", blob.CompressionCodec);
+            await writer.WriteBlobAsync("some-other-blob", [2], second, PuffinCompressionCodec.Zstd, snapshotId: 2, sequenceNumber: 1);
+            await writer.CompleteAsync(new Dictionary<string, string> { ["created-by"] = "Test 1234" });
+        }
+
+        var java = new LocalTableFileSystem(Vectors);
+        await using var ours = new PuffinReader(await _fs.OpenReadAsync("zstd.bin"));
+        await using var theirs = new PuffinReader(await java.OpenReadAsync("sample-metric-data-compressed-zstd.bin"));
+        var ourFooter = await ours.ReadFileMetadataAsync();
+        var theirFooter = await theirs.ReadFileMetadataAsync();
+        Assert.Equal(theirFooter.Blobs.Select(b => (b.Type, b.CompressionCodec)), ourFooter.Blobs.Select(b => (b.Type, b.CompressionCodec)));
+        for (int i = 0; i < 2; i++)
+            Assert.Equal(await theirs.ReadBlobAsync(theirFooter.Blobs[i]), await ours.ReadBlobAsync(ourFooter.Blobs[i]));
+    }
+
+    [Fact]
+    public async Task ADeletionVector_IsNeverCompressed()
+    {
+        await using var writer = new PuffinWriter(await _fs.CreateAsync("dv.bin"));
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await writer.WriteBlobAsync("deletion-vector-v1", [1], new byte[] { 1 }, PuffinCompressionCodec.Zstd));
+    }
+
+    [Fact]
     public async Task BlobPropertiesAndNonAsciiPathsReadBack()
     {
         const string path = "s3://bucket/t/data/café \"quoted\"/a.parquet";
