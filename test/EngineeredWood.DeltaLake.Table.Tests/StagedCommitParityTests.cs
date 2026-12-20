@@ -735,6 +735,28 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
+    /// A MERGE runs against the transaction's pending snapshot, so that is the one its writability gate checks (#1236
+    /// review): a staged protocol declaring a writer feature this library cannot honour refuses it, as it refuses an
+    /// append, before any file is written.
+    /// </summary>
+    [Fact]
+    public async Task StagedUnsupportedWriterFeature_RefusesMergeAndWrite()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        var protocol = table.CurrentSnapshot.Protocol;
+        await using var txn = table.StartTransaction();
+        txn.StageActions([protocol with { WriterFeatures = [.. protocol.WriterFeatures!, "madeUpWriterFeature"] }]);
+
+        var merge = await Assert.ThrowsAnyAsync<Exception>(() => txn.MergeAsync([ValueOnly("a")], new MergeOptions
+        {
+            Keys = ["value"], WhenNotMatched = [MergeAction.InsertColumns("value")],
+        }).AsTask());
+        var write = await Assert.ThrowsAnyAsync<Exception>(() => txn.WriteAsync([ValueOnly("a")]).AsTask());
+        Assert.Equal(write.GetType(), merge.GetType());
+        Assert.Contains("madeUpWriterFeature", merge.Message);
+    }
+
+    /// <summary>
     /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
     /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
     /// </summary>

@@ -735,24 +735,24 @@ public sealed class DeltaTransaction : IAsyncDisposable
         using var operationClock = OperationClock.Begin();   // one instant for the operation (#801, #828 review)
         EnsureOpen();
 
+        // A MERGE after a staged schema merge or schema change runs against that schema, as a write does: its reads,
+        // `*`, rewrites and inserts agree with the schema the commit carries, and the metaData its inserts' identity
+        // marks need carries the change rather than dropping it (#1235). Its own evolution builds on that schema too,
+        // and the MERGE then runs against the evolved one, its conditions and values bound to the schema before it.
+        var mergeSnapshot = PendingWriteSnapshot();
+
         // The rewrite re-validates the post-image and the insert goes through the append path, so a
         // constrained table is writable here. An append-only table is refused only when a row is updated or
         // deleted, before any file is rewritten: as Spark, whose MERGE fails on such a table only if it removes
-        // a file, so one that only inserts lands.
+        // a file, so one that only inserts lands. Against the snapshot the MERGE runs on, not the base (#1236 review).
         _table.ValidateWritable(
-            _baseSnapshot, isAppend: false,
+            mergeSnapshot, isAppend: false,
             handling: WriteTimeExpressionHandling.ValidatedHere, appendOnlyCheckedLater: true);
 
         if (source is null)
             throw new ArgumentNullException(nameof(source));
         if (options is null)
             throw new ArgumentNullException(nameof(options));
-
-        // A MERGE after a staged schema merge or schema change runs against that schema, as a write does: its reads,
-        // `*`, rewrites and inserts agree with the schema the commit carries, and the metaData its inserts' identity
-        // marks need carries the change rather than dropping it (#1235). Its own evolution builds on that schema too,
-        // and the MERGE then runs against the evolved one, its conditions and values bound to the schema before it.
-        var mergeSnapshot = PendingWriteSnapshot();
         DeltaTable.DeferredSchemaChange? evolution = null;
         Apache.Arrow.Schema? boundSchema = null;
         if (options.MergeSchema)
