@@ -8813,9 +8813,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     // DiscardDataFilesAsync is the third verb: reclaim the bytes of a write the host has decided not to commit.
 
     /// <summary>True when the table declares IcebergCompat (requires engineered-wood's committing write path).</summary>
-    public bool IsIcebergCompat =>
-        Schema.IcebergCompat.GetVersion(CurrentSnapshot.Metadata.Configuration)
-        != Schema.IcebergCompatVersion.None;
+    public bool IsIcebergCompat => IsIcebergCompatOn(CurrentSnapshot);
 
     /// <summary>True when any column carries identity metadata (its values need write-time generation).</summary>
     public bool HasIdentityColumns
@@ -8858,20 +8856,24 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// Narrower than <see cref="SupportsExternalDataFileCommit"/> on purpose: identity values and IcebergCompat
     /// cannot be supplied by a caller's assertion, while constraint enforcement can.
     /// </remarks>
-    private bool RequiresOwnWriterForPerRowProcessing
+    private bool RequiresOwnWriterForPerRowProcessing => RequiresOwnWriterForPerRowProcessingOn(CurrentSnapshot);
+
+    /// <summary>As <see cref="RequiresOwnWriterForPerRowProcessing"/>, for <paramref name="snapshot"/>: a
+    /// transaction's staging runs against its own, which may carry a staged schema change (#1236 review).</summary>
+    private static bool RequiresOwnWriterForPerRowProcessingOn(Snapshot.Snapshot snapshot)
     {
-        get
+        if (IsIcebergCompatOn(snapshot))
+            return true;
+        foreach (var f in snapshot.Schema.Fields)
         {
-            if (IsIcebergCompat)
+            if (IdentityColumn.GetConfig(f) is not null)
                 return true;
-            foreach (var f in CurrentSnapshot.Schema.Fields)
-            {
-                if (IdentityColumn.GetConfig(f) is not null)
-                    return true;
-            }
-            return false;
         }
+        return false;
     }
+
+    private static bool IsIcebergCompatOn(Snapshot.Snapshot snapshot) =>
+        Schema.IcebergCompat.GetVersion(snapshot.Metadata.Configuration) != Schema.IcebergCompatVersion.None;
 
     /// <summary>
     /// Generates identity-column values for a buffered transaction's eagerly-written appends: the configs seed
@@ -10652,8 +10654,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // Mirrors CommitDataFilesAsync' gate exactly: identity columns need write-time per-row processing an
         // outside writer did not do, UNLESS the caller generated the values itself (GenerateIdentityValues) —
         // which is what makes an identity table's appends stageable at all. IcebergCompat has no such escape.
-        if (files.Count > 0 && RequiresOwnWriterForPerRowProcessing
-            && !(identityValuesPreGenerated && !IsIcebergCompat))
+        // Against the snapshot the files are staged on, not the table's current one: a transaction's carries the schema
+        // change it staged, which may have dropped the identity columns (#1236 review).
+        if (files.Count > 0 && RequiresOwnWriterForPerRowProcessingOn(snapshot)
+            && !(identityValuesPreGenerated && !IsIcebergCompatOn(snapshot)))
         {
             throw new NotSupportedException(
                 "StageDataFiles: table has identity columns or IcebergCompat — these require engineered-wood's "

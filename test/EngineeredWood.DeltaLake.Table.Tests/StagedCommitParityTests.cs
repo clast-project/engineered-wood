@@ -707,6 +707,34 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
+    /// A streamed append opened after a staged drop of the only identity column is checked against the schema it was
+    /// opened on when its files are staged too (#1236 review): it needs no pre-generated values, so completing it must
+    /// not refuse it for the column the change dropped.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_DropIdentityColumnThenStreamedAppend_Completes()
+    {
+        await using var table = await CreateMappedIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeDropColumn("id"));
+            await using (var writer = txn.OpenDataFileWriter())
+            {
+                await writer.AddAsync(ValueOnly("a", "b"));
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
+        }
+
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(["value"], check.CurrentSnapshot.Schema.Fields.Select(f => f.Name).ToArray());
+        long rows = 0;
+        await foreach (var batch in check.ReadAllAsync())
+            rows += batch.Length;
+        Assert.Equal(2, rows);
+    }
+
+    /// <summary>
     /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
     /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
     /// </summary>
