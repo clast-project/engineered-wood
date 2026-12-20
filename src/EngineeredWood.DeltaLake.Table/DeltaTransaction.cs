@@ -902,7 +902,10 @@ public sealed class DeltaTransaction : IAsyncDisposable
     public DeltaDataFileWriter OpenDataFileWriter(bool identityValuesPreGenerated = false)
     {
         EnsureOpen();
-        var snapshot = _schemaMerged ? PendingWriteSnapshot() : _baseSnapshot;
+        // Always the pending one: WriteAsync is handed the chained identity marks apart from its snapshot, and this
+        // writer takes them from its snapshot's schema, so seeded from the base one it would supersede a staged
+        // append's marks with lower ones (#1234 review). With nothing staged it is the base snapshot.
+        var snapshot = PendingWriteSnapshot();
         _dataFileWriter = new DeltaDataFileWriter(this, _table.StartStreamedAppend(snapshot, identityValuesPreGenerated));
         return _dataFileWriter;
     }

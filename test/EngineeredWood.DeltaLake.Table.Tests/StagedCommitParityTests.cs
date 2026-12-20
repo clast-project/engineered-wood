@@ -448,6 +448,35 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(new long[] { 1, 2, 3, 4, 5 }, await ReadIdsFreshAsync());
     }
 
+    /// <summary>
+    /// After an identity append staged on the same transaction, a streamed append starts from that append's marks, not
+    /// the committed ones (#1234 review): values it writes below them must not take the mark back, or a later write
+    /// reissues the staged append's ids.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_StreamedAppend_AfterAStagedAppend_KeepsItsMarks()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        var valueOnly = new Apache.Arrow.Schema.Builder().Field(new Field("value", StringType.Default, true)).Build();
+        var three = new StringArray.Builder().Append("a").Append("b").Append("c").Build();
+
+        await using (var txn = table.StartTransaction())
+        {
+            await txn.WriteAsync([new RecordBatch(valueOnly, [three], 3)]); // ids 1-3, mark 3 pending
+            // Generated against the committed marks, so below the pending one.
+            var low = table.GenerateIdentityValues([InsertBatch("d")]);
+            await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
+            {
+                await writer.AddAsync(low.Batches[0]);
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
+        }
+
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(3, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
+    }
+
     /// <summary>A streamed identity append alone commits its marks too.</summary>
     [Fact]
     public async Task IdentityTable_StreamedAppend_Alone_PersistsTheMarks()
