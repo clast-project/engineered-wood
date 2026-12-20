@@ -9323,6 +9323,31 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
+    /// <paramref name="snapshot"/>'s partition columns, named as <paramref name="schemaOverride"/> names them. A
+    /// partition column can be renamed only under column mapping, which keeps its physical name, so each is found in
+    /// the override by that. Without an override, or without column mapping, the committed names.
+    /// </summary>
+    private static IReadOnlyList<string> PartitionColumnsUnder(
+        Snapshot.Snapshot snapshot, Schema.StructType? schemaOverride)
+    {
+        var committed = snapshot.Metadata.PartitionColumns;
+        var mode = ColumnMapping.GetMode(snapshot.Metadata.Configuration);
+        if (schemaOverride is null || committed.Count == 0 || mode == ColumnMappingMode.None)
+            return committed;
+
+        var names = new List<string>(committed.Count);
+        foreach (string name in committed)
+        {
+            var field = snapshot.Schema.Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.Ordinal));
+            string? physical = field is null ? null : ColumnMapping.GetPhysicalName(field, mode);
+            var renamed = physical is null ? null : schemaOverride.Fields.FirstOrDefault(
+                f => string.Equals(ColumnMapping.GetPhysicalName(f, mode), physical, StringComparison.Ordinal));
+            names.Add(renamed?.Name ?? name);
+        }
+        return names;
+    }
+
+    /// <summary>
     /// Writes <paramref name="batches"/> to append-shaped parquet data files WITHOUT committing, returning the
     /// descriptors to hand to <see cref="CommitDataFilesAsync"/>. Partition split, recursive column-mapping
     /// physical rename + field-id stamping, the variant logical-type policy, the <see cref="IDataFileWriter"/>
@@ -9342,7 +9367,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <see cref="DeltaTransaction"/>, the <see cref="DeferredSchemaChange.NewSchema"/> it staged — the batches carry columns
     /// the committed snapshot doesn't know yet; the pending schema (whose added columns already carry their
     /// column-mapping ids / physical names) drives the physical rename + stats keying, and the paired commit
-    /// includes the matching metaData action.</param>
+    /// includes the matching metaData action. A partition column the pending schema renames is split on by its new
+    /// name, found by its physical name.</param>
     /// <param name="materializedRowIds">The rows' ORIGINAL stable row ids, flat and aligned with
     /// <paramref name="batches"/> (one entry per row, batches concatenated in order) — for a host's own
     /// copy-on-write rewrite, an UPDATE's post-images most of all, where the rows are MOVED to a new file and
@@ -9380,7 +9406,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             ThrowIfMistypedColumns(batches, writeSchema, nameof(WriteDataFilesAsync));
         // Same order and rules as the committing write path, which this entry point bypasses: names and types
         // against the caller's batch first, then conversion and the unwritable-type refusal.
-        batches = NormalizeUnlessHostOwnsBytes(batches, CurrentSnapshot.Metadata.PartitionColumns);
+        // The partition columns by their names in the schema written under: a staged rename of one (column mapping
+        // only) is in the override, not yet in the committed metadata (#1245 review).
+        var partitionColumns = PartitionColumnsUnder(snapshot, schemaOverride);
+        batches = NormalizeUnlessHostOwnsBytes(batches, partitionColumns);
         foreach (var b in batches)
             SchemaConverter.ThrowIfUnwritableType(b.Schema, convertibleTypesAllowed: HostOwnsBytes);
         // Nullability from the pending schema, but never looser than the committed one: no schema change here
@@ -9388,7 +9417,6 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var notNullSchema = schemaOverride is null
             ? writeSchema
             : DeltaNotNullEnforcer.NoLooserThan(schemaOverride, snapshot.Schema);
-        var partitionColumns = snapshot.Metadata.PartitionColumns;
         batches = batches
             .Select(b => Partitioning.PartitionUtils.NormalizePartitionValues(
                 b, partitionColumns, notNullSchema, refuseNulls: true))

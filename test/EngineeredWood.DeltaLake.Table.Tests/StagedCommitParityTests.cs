@@ -1070,6 +1070,50 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
+    /// A staged rename of a partition column is in the schema a host writes under but not yet in the committed metadata,
+    /// so the writer finds the partition column by its physical name and splits on the new name. Before, it looked for
+    /// the old name and refused the batch (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task SchemaChangeRenamingPartition_ThenHostWrittenFiles_ArePartitioned()
+    {
+        static RecordBatch Rows(string partitionName, long id, string part)
+        {
+            var schema = new Apache.Arrow.Schema.Builder()
+                .Field(new Field("id", Int64Type.Default, false))
+                .Field(new Field(partitionName, StringType.Default, true))
+                .Build();
+            return new RecordBatch(schema,
+                [new Int64Array.Builder().Append(id).Build(), new StringArray.Builder().Append(part).Build()], 1);
+        }
+
+        await using var table = await DeltaTable.CreateAsync(
+            Fs, Rows("p", 0, "x").Schema, partitionColumns: ["p"],
+            configuration: new Dictionary<string, string> { ["delta.columnMapping.mode"] = "name" });
+        await table.WriteAsync([Rows("p", 1, "a")]);
+        await using (var txn = table.StartTransaction())
+        {
+            var change = table.ComputeRenameColumn("p", "q");
+            txn.StageSchemaChange(change);
+            var files = await table.WriteDataFilesAsync([Rows("q", 2, "b")], schemaOverride: change.NewSchema);
+            Assert.Equal("b", Assert.Single(Assert.Single(files).PartitionValues!).Value);
+            txn.StageDataFiles(files);
+            await txn.CommitAsync();
+        }
+
+        await using var reader = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(["q"], reader.CurrentSnapshot.Metadata.PartitionColumns);
+        var rows = new List<string>();
+        await foreach (var batch in reader.ReadAllAsync())
+        {
+            for (int i = 0; i < batch.Length; i++)
+                rows.Add($"{((Int64Array)batch.Column("id")).GetValue(i)}:{((StringArray)batch.Column("q")).GetString(i)}");
+        }
+        rows.Sort(StringComparer.Ordinal);
+        Assert.Equal(["1:a", "2:b"], rows);
+    }
+
+    /// <summary>
     /// Host-written files are staged under the transaction's pending schema: once a staged change drops the identity
     /// column, they need no pre-generated identity values; the committed schema still declared it (#1238).
     /// </summary>
