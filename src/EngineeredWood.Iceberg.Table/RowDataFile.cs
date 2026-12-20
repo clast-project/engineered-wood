@@ -49,6 +49,11 @@ internal static class RowDataFiles
     /// <paramref name="conform"/> (given the column's data, its field and its name). Takes over <paramref name="batch"/>:
     /// a column's buffers move to the result, or are disposed by <paramref name="conform"/> when it replaces them.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="batch"/> is not disposed after: once every column's buffers have moved or been disposed, it
+    /// owns nothing more (the Avro and ORC readers attach no memory owner to a batch), and disposing it would dispose
+    /// the result's buffers a second time.
+    /// </remarks>
     public static RecordBatch Conform(
         RecordBatch batch, Apache.Arrow.Schema schema, Func<ArrayData, Field, string, ArrayData> conform)
     {

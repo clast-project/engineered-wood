@@ -119,7 +119,7 @@ internal sealed class OrcDataFile : IRowDataFile
     /// <summary>The timestamp columns, at any depth, to decode in microseconds: those not marked as nanoseconds.</summary>
     private void CollectMicrosecondTimestamps(OrcSchema node)
     {
-        if (node.Kind is Kind.Timestamp or Kind.TimestampInstant && Attribute(node, TimestampUnitAttribute) != "NANOS")
+        if (node.Kind is (Kind.Timestamp or Kind.TimestampInstant) && Attribute(node, TimestampUnitAttribute) != "NANOS")
             _microsecondTimestamps.Add(node.ColumnId);
         foreach (var child in node.Children)
             CollectMicrosecondTimestamps(child);

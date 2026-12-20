@@ -169,6 +169,28 @@ public sealed class RowFormatDataFileTests : IDisposable
         Assert.Equal([y2300, y1500, -1L], Enumerable.Range(0, 3).Select(i => values.GetValue(i)!.Value));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOrcTimestampMarkedNanosKeepsItsNanoseconds(bool instant)
+    {
+        // Both ORC kinds, TIMESTAMP and TIMESTAMP_INSTANT, marked NANOS: neither may be decoded in microseconds.
+        var type = new A.TimestampType(A.TimeUnit.Nanosecond, instant ? "UTC" : null);
+        var nanos = new TimestampArray(new ArrayData(
+            type, 3, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer.Builder<long>().AppendRange([1_000_000_001L, -1L, 999L]).Build()]));
+        string file = await WriteOrcAsync("ns.orc", Batch((new Field("ts", type, true), nanos)), Attributes(
+            (1, new Dictionary<string, string> { ["iceberg.id"] = "1", ["iceberg.timestamp-unit"] = "NANOS" })));
+        var schema = new Schema(0, [
+            new NestedField(1, "ts", instant ? IcebergType.TimestamptzNs : IcebergType.TimestampNs, false),
+        ]);
+
+        var read = await ReadOneAsync(schema, file, FileFormat.Orc);
+
+        var values = (TimestampArray)read.Column(0);
+        Assert.Equal(A.TimeUnit.Nanosecond, ((A.TimestampType)values.Data.DataType).Unit);
+        Assert.Equal([1_000_000_001L, -1L, 999L], Enumerable.Range(0, 3).Select(i => values.GetValue(i)!.Value));
+    }
+
     [Fact]
     public async Task ADeletedOrcRowsValueIsNotChecked()
     {
