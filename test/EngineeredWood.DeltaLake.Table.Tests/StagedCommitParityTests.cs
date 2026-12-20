@@ -782,6 +782,58 @@ public class StagedCommitParityTests : IDisposable
         Assert.Contains("checkConstraints", check.CurrentSnapshot.Protocol.WriterFeatures!);
     }
 
+    /// <summary>The commit file of <paramref name="version"/>'s lines that carry <paramref name="action"/>.</summary>
+    private int CommitLinesWith(long version, string action) =>
+        File.ReadAllLines(Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json"))
+            .Count(line => line.Contains($"\"{action}\""));
+
+    /// <summary>
+    /// A metaData staged through StageActions is taken in as a schema change's is (#1235): an identity append staged
+    /// after it builds on it, so the commit carries one metaData with both the change and the marks.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_StageActionsMetadataThenWrite_KeepsTheChange()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        long version;
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageActions(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)).Actions);
+            await txn.WriteAsync([ValueOnly("a", "b")]);
+            version = await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(2, mark);
+        Assert.Equal(1, CommitLinesWith(version, "metaData"));
+    }
+
+    /// <summary>
+    /// The reverse order: a metaData staged through StageActions after an identity append was computed from the
+    /// committed marks, so it takes on the pending ones rather than taking them back (#1235). This is the one way
+    /// StageActions does not commit what it is given verbatim.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_WriteThenStageActionsMetadata_KeepsTheMarks()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        long version;
+        await using (var txn = table.StartTransaction())
+        {
+            await txn.WriteAsync([ValueOnly("a", "b", "c")]);
+            txn.StageActions(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)).Actions);
+            await txn.WriteAsync([ValueOnly("d")]);
+            version = await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(4, mark);
+        Assert.Equal(new long[] { 1, 2, 3, 4 }, await ReadIdsFreshAsync());
+        Assert.Equal(1, CommitLinesWith(version, "metaData"));
+    }
+
     /// <summary>
     /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
     /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
