@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using Apache.Arrow;
+using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.IO;
 using A = Apache.Arrow.Types;
 
 namespace EngineeredWood.Iceberg.Data;
@@ -35,6 +37,19 @@ internal interface IRowDataFile : IAsyncDisposable
 /// <summary>Helpers the row-wise formats share.</summary>
 internal static class RowDataFiles
 {
+    /// <summary>
+    /// Opens <paramref name="file"/>, an Avro or ORC file at <paramref name="path"/> (a data or a delete file), which
+    /// the result takes over.
+    /// </summary>
+    public static async Task<IRowDataFile> OpenAsync(
+        IRandomAccessFile file, FileFormat format, string path, CancellationToken cancellationToken) =>
+        format switch
+        {
+            FileFormat.Avro => await AvroDataFile.OpenAsync(file, path, cancellationToken).ConfigureAwait(false),
+            FileFormat.Orc => await OrcDataFile.OpenAsync(file, path, cancellationToken).ConfigureAwait(false),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Only Avro and ORC files are read row by row."),
+        };
+
     /// <summary><paramref name="field"/> with <paramref name="id"/> as its field id, when there is one.</summary>
     public static Field WithId(Field field, int? id) =>
         id is { } value

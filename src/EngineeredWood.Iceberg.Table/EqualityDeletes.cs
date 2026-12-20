@@ -82,7 +82,9 @@ internal sealed class EqualityDeletes
     /// Whether a group of one field gets a typed set (#1057 part 3); false keeps every group's rows as byte keys, for the
     /// tests to compare the two.
     /// </param>
-    /// <exception cref="NotSupportedException">A delete file is not Parquet or lacks field ids, or a field is not supported.</exception>
+    /// <exception cref="NotSupportedException">
+    /// A delete file is not Parquet, Avro or ORC, or lacks field ids, or a field is not supported.
+    /// </exception>
     /// <exception cref="UnsupportedTableFeatureException">A delete file is encrypted.</exception>
     /// <exception cref="InvalidDataException">A delete file is not a valid equality-delete file.</exception>
     public static async ValueTask<EqualityDeletes?> ReadAsync(
@@ -114,9 +116,9 @@ internal sealed class EqualityDeletes
             if (deleteFile.KeyMetadata is not null)
                 throw new UnsupportedTableFeatureException(
                     $"{what} is encrypted (it has key metadata); table encryption is not supported.");
-            if (deleteFile.FileFormat != FileFormat.Parquet)
+            if (deleteFile.FileFormat is not (FileFormat.Parquet or FileFormat.Avro or FileFormat.Orc))
                 throw new NotSupportedException(
-                    $"{what} is {deleteFile.FileFormat}; only Parquet equality-delete files are read.");
+                    $"{what} is {deleteFile.FileFormat}; only Parquet, Avro and ORC equality-delete files are read.");
 
             string groupKey = string.Join(",", ids);
             if (!groups.TryGetValue(groupKey, out var group))
@@ -219,6 +221,9 @@ internal sealed class EqualityDeletes
         return bits;
     }
 
+    private static NotSupportedException WithoutIds(string what) =>
+        new($"{what} was written without field ids; its columns cannot be matched to the equality fields.");
+
     private static NestedField Field(int id, Func<int, NestedField?> findField, string what)
     {
         var field = findField(id) ?? throw new InvalidDataException(
@@ -239,18 +244,50 @@ internal sealed class EqualityDeletes
         string what = $"Equality-delete file {deleteFile.FilePath} (read for {dataFile})";
         var resolved = resolver.Resolve(deleteFile.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
-        using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
-        var fileSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
-        if (!fileSchema.Root.Children.Any(c => c.FieldId is not null))
-            throw new NotSupportedException(
-                $"{what} was written without field ids; its columns cannot be matched to the equality fields.");
-        var projection = new FileProjection(fields, new Dictionary<int, PartitionValue>(), fileSchema, mapping: null);
 
         void Add(RecordBatch batch)
         {
             using (batch)
                 rows.Add(Enumerable.Range(0, fields.Length).Select(batch.Column).ToArray(), batch.Length);
         }
+
+        if (deleteFile.FileFormat != FileFormat.Parquet)
+        {
+            // Avro and ORC: decoded, conformed to the file's Iceberg types, then projected (and promoted) as Parquet is.
+            var rowFile = await RowDataFiles.OpenAsync(file, deleteFile.FileFormat, deleteFile.FilePath, cancellationToken)
+                .ConfigureAwait(false);
+            await using (rowFile.ConfigureAwait(false))
+            {
+                var rowSchema = DataFileSchema.Of(rowFile.Schema);
+                if (!rowSchema.HasIds)
+                    throw WithoutIds(what);
+                var rowProjection = new FileProjection(fields, new Dictionary<int, PartitionValue>(), rowSchema, mapping: null);
+                if (rowProjection.ReadColumns.Count == 0)
+                {
+                    // As below: one row of the fields' defaults stands for every row, if there is one.
+                    await foreach (var batch in rowFile.ReadAsync([], cancellationToken).ConfigureAwait(false))
+                    {
+                        int length = batch.Length;
+                        batch.Dispose();
+                        if (length > 0)
+                        {
+                            Add(rowProjection.Project(new RecordBatch(new Apache.Arrow.Schema([], metadata: null), [], 1)));
+                            break;
+                        }
+                    }
+                    return;
+                }
+                await foreach (var batch in rowFile.ReadAsync(rowProjection.ReadColumns, cancellationToken).ConfigureAwait(false))
+                    Add(rowProjection.Project(rowFile.Conform(batch)));
+            }
+            return;
+        }
+
+        using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
+        var fileSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
+        if (!fileSchema.Root.Children.Any(c => c.FieldId is not null))
+            throw WithoutIds(what);
+        var projection = new FileProjection(fields, new Dictionary<int, PartitionValue>(), fileSchema, mapping: null);
 
         if (projection.ReadColumns.Count == 0)
         {

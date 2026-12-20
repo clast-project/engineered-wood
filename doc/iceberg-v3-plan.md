@@ -232,7 +232,7 @@ leaves Spark reading identical rows and identical other metadata. Two concurrent
     location` pruning row groups; the positions of all of a task's files go into one bitmap and through the same
     `ExcludedRows` path. A negative or null position is refused, as Java's bitmap refuses it. Spark's `v2_posdel`,
     `v1_v2`, `spec_evo` and `v2_to_v3` (before its upgrade) now read as Spark read them. Avro and ORC delete files
-    are refused.
+    are read too (#1243), scanned whole.
     *Done (equality deletes):* as Java's `DeleteFilter` applies them: files grouped by their `equality_ids`, each
     read by field id at the read type (promotion included, no name mapping), and a row deleted when its values of
     one group's fields equal a delete row's, compared as Java's `StructLikeSet` does (null equals null, NaN equals
@@ -333,8 +333,9 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
   only in case read apart. Neither format has a row index: each is decoded from its start, and deleted rows are dropped
   before any value is converted; equality deletes are applied to the rows read, not pushed down. Spark's `avro_v3`,
   `orc_v3`, `avro_types`, `orc_types`, `avro_variant` and `namemap_avro` (plain Avro added with `add_files`) read as
-  Spark reads them. There is no `orc_variant`: Iceberg 1.12's Spark ORC writer fails on a variant. Still refused: Avro
-  and ORC delete files (#1243).
+  Spark reads them. There is no `orc_variant`: Iceberg 1.12's Spark ORC writer fails on a variant. Avro and ORC delete
+  files, position and equality, read through the same adapters (#1243): Spark's `avro_v2_deletes` and `orc_v2_deletes`
+  (v2 merge-on-read, with equality deletes written through the Java API) read as Spark reads them.
 
 ### Phase 5: niche (G21-G24), #958
 

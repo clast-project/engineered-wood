@@ -35,11 +35,12 @@ namespace EngineeredWood.Iceberg.Data;
 /// rows deleted whole are not read. The vector's blob is read at the offset and size its entry gives, so one stored in a
 /// Delta Lake <c>.bin</c> file reads as one stored in Puffin does. A position-delete file deletes the rows of the task's
 /// file whose <c>file_path</c> is the file's location as its manifest entry spells it, whether the delete file is scoped
-/// to that one file or to its partition; only Parquet position-delete files are read.</para>
+/// to that one file or to its partition. Position-delete files are read in Parquet, Avro or ORC, as Java writes them
+/// in the table's delete format.</para>
 /// <para>A task's equality-delete files remove the rows whose values of a delete file's <c>equality_ids</c> fields
 /// equal one of its rows, as Iceberg Java compares them: a null equals a null, a NaN equals a NaN, and <c>-0.0</c> is
-/// not <c>0.0</c>. The equality fields are read even when the schema to read leaves them out. Only Parquet
-/// equality-delete files with field ids, on top-level primitive fields, are read. A reader keeps the equality-delete
+/// not <c>0.0</c>. The equality fields are read even when the schema to read leaves them out. Only
+/// equality-delete files (Parquet, Avro or ORC) with field ids, on top-level primitive fields, are read. A reader keeps the equality-delete
 /// rows it has read, so that a delete file shared by many data files (a partition-scoped one) is read once rather than
 /// once per task, however many tasks read at once: up to 256 MiB of them, the least recently used let go first, for as
 /// long as the reader is kept.</para>
@@ -210,9 +211,8 @@ public sealed class IcebergTableReader
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
         if (task.File.FileFormat != FileFormat.Parquet)
         {
-            IRowDataFile rowFile = task.File.FileFormat == FileFormat.Avro
-                ? await AvroDataFile.OpenAsync(file, task.File.FilePath, cancellationToken).ConfigureAwait(false)
-                : await OrcDataFile.OpenAsync(file, task.File.FilePath, cancellationToken).ConfigureAwait(false);
+            var rowFile = await RowDataFiles.OpenAsync(file, task.File.FileFormat, task.File.FilePath, cancellationToken)
+                .ConfigureAwait(false);
             await using (rowFile.ConfigureAwait(false))
             {
                 var rowProjection = new FileProjection(
