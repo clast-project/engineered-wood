@@ -671,6 +671,29 @@ public sealed class TableStatisticsTests : IDisposable
         Assert.Same(md, new UpdateStatistics(md).Remove(ids[2]).Apply());
     }
 
+    [Fact]
+    public async Task UpdateStatistics_LeavesTheTableAlone_WhenSetAnEqualFileBuiltElsewhere()
+    {
+        await CreateAsync(3, files: 1);
+        var md = await MetadataAsync();
+        long id = md.CurrentSnapshotId!.Value;
+        StatisticsFile File(string ndv, bool reversed)
+        {
+            var properties = reversed
+                ? new Dictionary<string, string> { ["z"] = "1", ["ndv"] = ndv }
+                : new Dictionary<string, string> { ["ndv"] = ndv, ["z"] = "1" };
+            return new StatisticsFile(id, "s.stats", 10, 5,
+                [new BlobMetadata("apache-datasketches-theta-v1", id, 1, new List<int> { 1 }, properties)]);
+        }
+        var set = new UpdateStatistics(md).Set(File("3", reversed: false)).Apply();
+
+        // Its own lists and its properties in another order: the same file.
+        Assert.Same(set, new UpdateStatistics(set).Set(File("3", reversed: true)).Apply());
+        var changed = new UpdateStatistics(set).Set(File("4", reversed: false)).Apply();
+        Assert.NotSame(set, changed);
+        Assert.Equal("4", Assert.Single(changed.Statistics!).BlobMetadata[0].Properties!["ndv"]);
+    }
+
     [Theory]
     [InlineData("0", "00")]
     [InlineData("-1", "FF")]

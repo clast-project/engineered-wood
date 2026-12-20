@@ -63,7 +63,9 @@ public sealed class UpdateStatistics
         files.RemoveAll(f => _removals.Contains(f.SnapshotId));
 
         var before = metadata.Statistics ?? [];
-        if (files.Count == before.Count && files.Zip(before, (a, b) => ReferenceEquals(a, b)).All(same => same))
+        // Compared by value, as the commit diff compares them: a record's lists (the blobs, their fields and
+        // properties) would compare by reference, so an equal file rebuilt elsewhere would look changed.
+        if (files.Count == before.Count && files.Zip(before, (a, b) => TableCommit.SameJson(a, b)).All(same => same))
             return metadata;
         return metadata with
         {
