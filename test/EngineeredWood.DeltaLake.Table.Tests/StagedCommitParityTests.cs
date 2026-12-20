@@ -834,19 +834,310 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(1, CommitLinesWith(version, "metaData"));
     }
 
+    // ── replaceWhere and host-written files after a staged schema change (#1238) ──
+
+    private static EngineeredWood.Expressions.Predicate Where(string sql) =>
+        EngineeredWood.Expressions.Sql.SparkSqlParser.ParsePredicate(sql);
+
+    private static RecordBatch IdExtra(long id, int extra)
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("extra", Int32Type.Default, true))
+            .Build();
+        return new RecordBatch(schema,
+            [new Int64Array.Builder().Append(id).Build(), new Int32Array.Builder().Append(extra).Build()], 1);
+    }
+
+    /// <summary>Every committed row as <c>id:extra</c>, sorted, with a missing or null <c>extra</c> as <c>null</c>.</summary>
+    private async Task<string[]> IdExtraRowsAsync()
+    {
+        await using var reader = await DeltaTable.OpenAsync(Fs);
+        var rows = new List<string>();
+        await foreach (var batch in reader.ReadAllAsync())
+        {
+            var ids = (Int64Array)batch.Column("id");
+            var extra = batch.Schema.GetFieldIndex("extra") >= 0 ? (Int32Array)batch.Column("extra") : null;
+            for (int i = 0; i < batch.Length; i++)
+                rows.Add($"{ids.GetValue(i)}:{extra?.GetValue(i)?.ToString() ?? "null"}");
+        }
+        rows.Sort(StringComparer.Ordinal);
+        return rows.ToArray();
+    }
+
     /// <summary>
-    /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
-    /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
+    /// A replaceWhere staged after a schema change writes its rows under the change, as WriteAsync does, so they may
+    /// fill the column it adds (#1238). The delete still selects the committed rows.
     /// </summary>
     [Fact]
-    public async Task IdentityTable_SchemaChangeThenReplaceWhere_IsRefused()
+    public async Task SchemaChangeThenReplaceWhere_FillsTheNewColumn()
     {
-        await using var table = await CreateIdentityTableAsync();
+        await using var table = await DeltaTable.CreateAsync(Fs, IdSchema);
+        await table.WriteAsync([Batch(1, 2)]);
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            var (deleted, written) = await txn.OverwriteWhereAsync([IdExtra(1, 7)], Where("id = 1"));
+            Assert.Equal((1, 1), (deleted, written));
+            await txn.CommitAsync();
+        }
+
+        Assert.Equal(["1:7", "2:null"], await IdExtraRowsAsync());
+    }
+
+    /// <summary>The same under column mapping, where the new column is written by the physical name the change gave
+    /// it (#1238).</summary>
+    [Fact]
+    public async Task SchemaChangeThenReplaceWhere_ColumnMapped_FillsTheNewColumn()
+    {
+        await using var table = await DeltaTable.CreateAsync(
+            Fs, IdSchema, configuration: new Dictionary<string, string> { ["delta.columnMapping.mode"] = "name" });
+        await table.WriteAsync([Batch(1, 2)]);
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await txn.OverwriteWhereAsync([IdExtra(2, 9)], Where("id = 2"));
+            await txn.CommitAsync();
+        }
+
+        Assert.Equal(["1:null", "2:9"], await IdExtraRowsAsync());
+    }
+
+    /// <summary>
+    /// The window selects committed rows under the committed schema, so a predicate naming a column the staged change
+    /// adds is refused before anything is written, rather than matching every committed row as NULL (#1238).
+    /// </summary>
+    [Fact]
+    public async Task SchemaChangeThenReplaceWhere_OnTheNewColumn_IsRefused()
+    {
+        await using var table = await DeltaTable.CreateAsync(Fs, IdSchema);
+        await table.WriteAsync([Batch(1, 2)]);
         await using var txn = table.StartTransaction();
         txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => txn.OverwriteWhereAsync(
-            [ValueOnly("a")], EngineeredWood.Expressions.Sql.SparkSqlParser.ParsePredicate("value = 'a'")).AsTask());
-        Assert.Contains("replaceWhere", ex.Message);
+        var ex = await Assert.ThrowsAsync<DeltaFormatException>(
+            () => txn.OverwriteWhereAsync([IdExtra(1, 7)], Where("extra = 7")).AsTask());
+        Assert.Contains("'extra'", ex.Message);
+        Assert.Empty(Directory.EnumerateFiles(_tempDir, "*.parquet").Skip(1));
+    }
+
+    /// <summary>
+    /// An identity replaceWhere staged after a schema change runs against it, so the metaData its marks need carries
+    /// the change rather than dropping it; #1236 refused it instead (#1238).
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenReplaceWhere_KeepsTheChange()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await txn.OverwriteWhereAsync([ValueOnly("a")], Where("value = 'a'"));
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(1, mark);
+    }
+
+    /// <summary>The same after a mergeSchema write: the replaceWhere's metaData carries the merged column and both
+    /// appends' marks (#1238).</summary>
+    [Fact]
+    public async Task IdentityTable_MergeSchemaWriteThenReplaceWhere_KeepsTheMerge()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            var schema = new Apache.Arrow.Schema.Builder()
+                .Field(new Field("value", StringType.Default, true))
+                .Field(new Field("extra", Int32Type.Default, true))
+                .Build();
+            await txn.WriteAsync([new RecordBatch(schema,
+                [new StringArray.Builder().Append("a").Build(), new Int32Array.Builder().Append(7).Build()], 1)],
+                mergeSchema: true);
+            await txn.OverwriteWhereAsync([ValueOnly("b")], Where("value = 'b'"));
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(2, mark);
+    }
+
+    /// <summary>
+    /// Host-written files fill a column a staged change adds when the host writes them under the change's schema
+    /// (<c>schemaOverride</c>), and both staging calls take them (#1238).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SchemaChangeThenHostWrittenFiles_FillTheNewColumn(bool async)
+    {
+        await using var table = await DeltaTable.CreateAsync(Fs, IdSchema);
+        await table.WriteAsync([Batch(1, 1)]);
+        await using (var txn = table.StartTransaction())
+        {
+            var change = table.ComputeAddColumn(new Field("extra", Int32Type.Default, true));
+            txn.StageSchemaChange(change);
+            var files = await table.WriteDataFilesAsync([IdExtra(2, 7)], schemaOverride: change.NewSchema);
+            if (async)
+                await txn.StageDataFilesAsync(files);
+            else
+                txn.StageDataFiles(files);
+            await txn.CommitAsync();
+        }
+
+        Assert.Equal(["1:null", "2:7"], await IdExtraRowsAsync());
+    }
+
+    /// <summary>
+    /// On a column-mapped table, a staged drop and re-add gives a column a new id and physical name under the same
+    /// name. A window naming it would select committed rows by the old column and check the new rows by the new one,
+    /// so it is refused before anything is written (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task ColumnMapped_DropAndReAddThenReplaceWhereOnIt_IsRefused()
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("extra", Int32Type.Default, true))
+            .Build();
+        await using var table = await DeltaTable.CreateAsync(
+            Fs, schema, configuration: new Dictionary<string, string> { ["delta.columnMapping.mode"] = "name" });
+        await table.WriteAsync([IdExtra(1, 7)]);
+        int filesBefore = Directory.EnumerateFiles(_tempDir, "*.parquet").Count();
+
+        await using var txn = table.StartTransaction();
+        var drop = table.ComputeDropColumn("extra");
+        txn.StageSchemaChange(drop);
+        txn.StageSchemaChange(table.ComputeAddColumn(
+            new Field("extra", Int32Type.Default, true), baseMetadata: drop.Metadata));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => txn.OverwriteWhereAsync([IdExtra(2, 7)], Where("extra = 7")).AsTask());
+        Assert.Contains("'extra'", ex.Message);
+        Assert.Equal(filesBefore, Directory.EnumerateFiles(_tempDir, "*.parquet").Count());
+
+        // A window on a column the change left alone is still one window.
+        await txn.OverwriteWhereAsync([IdExtra(1, 8)], Where("id = 1"));
+    }
+
+    /// <summary>
+    /// A staged protocol that adds row tracking makes the replaceWhere's write reserve row ids, while its copy-on-write
+    /// delete, computed against the untracked committed snapshot, reports 0. The next append must still start past the
+    /// write's ids, not reuse them (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task StagedRowTracking_ReplaceWhereThenWrite_DoesNotReuseRowIds()
+    {
+        await using var table = await DeltaTable.CreateAsync(Fs, IdSchema);
+        await table.WriteAsync([Batch(1, 2)]);   // one file: a delete of id 1 rewrites it, keeping id 2
+        var baseProtocol = table.CurrentSnapshot.Protocol;
+
+        long version;
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageActions([new ProtocolAction
+            {
+                MinReaderVersion = baseProtocol.MinReaderVersion,
+                MinWriterVersion = 7,
+                WriterFeatures = ["appendOnly", "invariants", "domainMetadata", "rowTracking"],
+            }]);
+            await txn.OverwriteWhereAsync([Batch(1, 1)], Where("id = 1"));
+            await txn.WriteAsync([Batch(20, 1)]);
+            version = await txn.CommitAsync();
+        }
+
+        // Each add's reserved range [baseRowId, baseRowId + numRecords) must not overlap another's.
+        string commit = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+        var ranges = new List<(long Start, long End)>();
+        foreach (string line in File.ReadAllLines(commit))
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line);
+            if (!doc.RootElement.TryGetProperty("add", out var add)
+                || !add.TryGetProperty("baseRowId", out var baseRowId)
+                || baseRowId.ValueKind == System.Text.Json.JsonValueKind.Null)
+            {
+                continue;
+            }
+            using var stats = System.Text.Json.JsonDocument.Parse(add.GetProperty("stats").GetString()!);
+            long start = baseRowId.GetInt64();
+            ranges.Add((start, start + stats.RootElement.GetProperty("numRecords").GetInt64()));
+        }
+        Assert.True(ranges.Count >= 2, $"expected at least the two appends to reserve ids: {File.ReadAllText(commit)}");
+        ranges.Sort();
+        for (int i = 1; i < ranges.Count; i++)
+            Assert.True(ranges[i].Start >= ranges[i - 1].End, $"row-id ranges overlap: {string.Join(", ", ranges)}");
+    }
+
+    /// <summary>
+    /// A staged rename of a partition column is in the schema a host writes under but not yet in the committed metadata,
+    /// so the writer finds the partition column by its physical name and splits on the new name. Before, it looked for
+    /// the old name and refused the batch (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task SchemaChangeRenamingPartition_ThenHostWrittenFiles_ArePartitioned()
+    {
+        static RecordBatch Rows(string partitionName, long id, string part)
+        {
+            var schema = new Apache.Arrow.Schema.Builder()
+                .Field(new Field("id", Int64Type.Default, false))
+                .Field(new Field(partitionName, StringType.Default, true))
+                .Build();
+            return new RecordBatch(schema,
+                [new Int64Array.Builder().Append(id).Build(), new StringArray.Builder().Append(part).Build()], 1);
+        }
+
+        await using var table = await DeltaTable.CreateAsync(
+            Fs, Rows("p", 0, "x").Schema, partitionColumns: ["p"],
+            configuration: new Dictionary<string, string> { ["delta.columnMapping.mode"] = "name" });
+        await table.WriteAsync([Rows("p", 1, "a")]);
+        await using (var txn = table.StartTransaction())
+        {
+            var change = table.ComputeRenameColumn("p", "q");
+            txn.StageSchemaChange(change);
+            var files = await table.WriteDataFilesAsync([Rows("q", 2, "b")], schemaOverride: change.NewSchema);
+            Assert.Equal("b", Assert.Single(Assert.Single(files).PartitionValues!).Value);
+            txn.StageDataFiles(files);
+            await txn.CommitAsync();
+        }
+
+        await using var reader = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(["q"], reader.CurrentSnapshot.Metadata.PartitionColumns);
+        var rows = new List<string>();
+        await foreach (var batch in reader.ReadAllAsync())
+        {
+            for (int i = 0; i < batch.Length; i++)
+                rows.Add($"{((Int64Array)batch.Column("id")).GetValue(i)}:{((StringArray)batch.Column("q")).GetString(i)}");
+        }
+        rows.Sort(StringComparer.Ordinal);
+        Assert.Equal(["1:a", "2:b"], rows);
+    }
+
+    /// <summary>
+    /// Host-written files are staged under the transaction's pending schema: once a staged change drops the identity
+    /// column, they need no pre-generated identity values; the committed schema still declared it (#1238).
+    /// </summary>
+    [Fact]
+    public async Task SchemaChangeDroppingIdentity_ThenHostWrittenFiles_AreStaged()
+    {
+        await using var table = await CreateMappedIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            var change = table.ComputeDropColumn("id");
+            txn.StageSchemaChange(change);
+            // The table-level writer still sees the committed identity column, so it needs the flag; the staging does not.
+            var files = await table.WriteDataFilesAsync(
+                [ValueOnly("a")], schemaOverride: change.NewSchema, identityValuesPreGenerated: true);
+            txn.StageDataFiles(files);
+            await txn.CommitAsync();
+        }
+
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(["value"], check.CurrentSnapshot.Schema.Fields.Select(f => f.Name).ToArray());
+        long rows = 0;
+        await foreach (var batch in check.ReadAllAsync())
+            rows += batch.Length;
+        Assert.Equal(1, rows);
     }
 
     [Fact]
