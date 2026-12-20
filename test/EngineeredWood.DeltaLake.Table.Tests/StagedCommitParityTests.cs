@@ -8,6 +8,7 @@ using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.Schema;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 
 namespace EngineeredWood.DeltaLake.Table.Tests;
 
@@ -484,27 +485,7 @@ public class StagedCommitParityTests : IDisposable
     [Fact]
     public async Task IdentityTable_StreamedAppend_ColumnUnderItsPhysicalName_AdvancesTheMark()
     {
-        string identity = System.Text.Json.JsonSerializer.Serialize(
-            IdentityColumn.CreateMetadata(start: 1, step: 1, allowExplicitInsert: false));
-        string idMeta = identity.TrimEnd('}') + @",""delta.columnMapping.id"":1,""delta.columnMapping.physicalName"":""col-id""}";
-        string schema = $@"{{""type"":""struct"",""fields"":[{{""name"":""id"",""type"":""long"",""nullable"":true,""metadata"":{idMeta}}},{{""name"":""value"",""type"":""string"",""nullable"":true,""metadata"":{{""delta.columnMapping.id"":2,""delta.columnMapping.physicalName"":""col-value""}}}}]}}";
-        await new TransactionLog(Fs).WriteCommitAsync(0, new List<DeltaAction>
-        {
-            new ProtocolAction
-            {
-                MinReaderVersion = 2, MinWriterVersion = 7, WriterFeatures = ["columnMapping", "identityColumns"],
-            },
-            new MetadataAction
-            {
-                Id = "id-mapped", Format = Format.Parquet, SchemaString = schema, PartitionColumns = [],
-                Configuration = new Dictionary<string, string>
-                {
-                    ["delta.columnMapping.mode"] = "name",
-                    ["delta.columnMapping.maxColumnId"] = "2",
-                },
-            },
-        });
-        await using var table = await DeltaTable.OpenAsync(Fs);
+        await using var table = await CreateMappedIdentityTableAsync();
 
         var generated = table.GenerateIdentityValues([InsertBatch("a", "b", "c")]).Batches[0];
         int idIndex = generated.Schema.GetFieldIndex("id");
@@ -551,6 +532,193 @@ public class StagedCommitParityTests : IDisposable
 
         await using var check = await DeltaTable.OpenAsync(Fs);
         Assert.Equal(3, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
+    }
+
+    /// <summary>The identity table, column-mapped by name: id is stored as col-id, value as col-value.</summary>
+    private async Task<DeltaTable> CreateMappedIdentityTableAsync()
+    {
+        string identity = System.Text.Json.JsonSerializer.Serialize(
+            IdentityColumn.CreateMetadata(start: 1, step: 1, allowExplicitInsert: false));
+        string idMeta = identity.TrimEnd('}') + @",""delta.columnMapping.id"":1,""delta.columnMapping.physicalName"":""col-id""}";
+        string schema = $@"{{""type"":""struct"",""fields"":[{{""name"":""id"",""type"":""long"",""nullable"":true,""metadata"":{idMeta}}},{{""name"":""value"",""type"":""string"",""nullable"":true,""metadata"":{{""delta.columnMapping.id"":2,""delta.columnMapping.physicalName"":""col-value""}}}}]}}";
+        await new TransactionLog(Fs).WriteCommitAsync(0, new List<DeltaAction>
+        {
+            new ProtocolAction
+            {
+                MinReaderVersion = 2, MinWriterVersion = 7, WriterFeatures = ["columnMapping", "identityColumns"],
+            },
+            new MetadataAction
+            {
+                Id = "id-mapped", Format = Format.Parquet, SchemaString = schema, PartitionColumns = [],
+                Configuration = new Dictionary<string, string>
+                {
+                    ["delta.columnMapping.mode"] = "name",
+                    ["delta.columnMapping.maxColumnId"] = "2",
+                },
+            },
+        });
+        return await DeltaTable.OpenAsync(Fs);
+    }
+
+    // ── a staged schema change beside an identity append (#1235) ──
+
+    private static RecordBatch ValueOnly(params string[] values)
+    {
+        var vals = new StringArray.Builder();
+        foreach (var v in values)
+            vals.Append(v);
+        var schema = new Apache.Arrow.Schema.Builder().Field(new Field("value", StringType.Default, true)).Build();
+        return new RecordBatch(schema, [vals.Build()], values.Length);
+    }
+
+    private async Task<(string[] Columns, long? Mark)> CommittedAsync(string identityColumn = "id")
+    {
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        var fields = check.CurrentSnapshot.Schema.Fields;
+        return (fields.Select(f => f.Name).ToArray(),
+            IdentityColumn.GetConfig(fields.Single(f => f.Name == identityColumn))!.HighWaterMark);
+    }
+
+    /// <summary>
+    /// An identity append staged after a schema change carries the change in the metaData it stages for its marks
+    /// (#1235): built from the base schema, it replaced the ALTER and the commit dropped it silently.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenWrite_KeepsTheChange()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await txn.WriteAsync([ValueOnly("a")]);
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(1, mark);
+    }
+
+    /// <summary>An append staged after a schema change is written under it, so it may carry the column just added
+    /// (#1235).</summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenWrite_AcceptsTheNewColumn()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            var schema = new Apache.Arrow.Schema.Builder()
+                .Field(new Field("value", StringType.Default, true))
+                .Field(new Field("extra", Int32Type.Default, true))
+                .Build();
+            await txn.WriteAsync([new RecordBatch(schema,
+                [new StringArray.Builder().Append("a").Build(), new Int32Array.Builder().Append(7).Build()], 1)]);
+            await txn.CommitAsync();
+        }
+
+        Assert.Equal(["id", "value", "extra"], (await CommittedAsync()).Columns);
+        await using var reader = await DeltaTable.OpenAsync(Fs);
+        await foreach (var batch in reader.ReadAllAsync())
+            Assert.Equal(7, ((Int32Array)batch.Column("extra")).GetValue(0));
+    }
+
+    /// <summary>The same for a streamed identity append (#1235).</summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenStreamedAppend_KeepsTheChange()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        var gen = table.GenerateIdentityValues([InsertBatch("a", "b")]);
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
+            {
+                await writer.AddAsync(gen.Batches[0]);
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(2, mark);
+        Assert.Equal(new long[] { 1, 2 }, await ReadIdsFreshAsync());
+    }
+
+    /// <summary>The same for a MERGE that inserts identity rows (#1235).</summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenMergeInsert_KeepsTheChange()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await txn.MergeAsync([ValueOnly("a", "b")], new MergeOptions
+            {
+                Keys = ["value"], WhenNotMatched = [MergeAction.InsertColumns("value")],
+            });
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(2, mark);
+    }
+
+    /// <summary>
+    /// The reverse order (#1235): a schema change staged after an identity append was computed from the committed
+    /// marks, so it takes on the pending ones, or the commit would take the marks back and a later write reissue ids.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_WriteThenSchemaChange_KeepsTheMarks()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            await txn.WriteAsync([ValueOnly("a", "b", "c")]);
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+            await txn.WriteAsync([ValueOnly("d")]);
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync();
+        Assert.Equal(["id", "value", "extra"], columns);
+        Assert.Equal(4, mark);
+        Assert.Equal(new long[] { 1, 2, 3, 4 }, await ReadIdsFreshAsync());
+    }
+
+    /// <summary>A rename of the identity column after an append keeps the column's pending mark (#1235).</summary>
+    [Fact]
+    public async Task IdentityTable_WriteThenRenameIdentityColumn_KeepsTheMark()
+    {
+        await using var table = await CreateMappedIdentityTableAsync();
+        await using (var txn = table.StartTransaction())
+        {
+            await txn.WriteAsync([ValueOnly("a", "b", "c")]);
+            txn.StageSchemaChange(table.ComputeRenameColumn("id", "key"));
+            await txn.WriteAsync([ValueOnly("d")]);
+            await txn.CommitAsync();
+        }
+
+        var (columns, mark) = await CommittedAsync("key");
+        Assert.Equal(["key", "value"], columns);
+        Assert.Equal(4, mark);
+    }
+
+    /// <summary>
+    /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
+    /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_SchemaChangeThenReplaceWhere_IsRefused()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        await using var txn = table.StartTransaction();
+        txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => txn.OverwriteWhereAsync(
+            [ValueOnly("a")], EngineeredWood.Expressions.Sql.SparkSqlParser.ParsePredicate("value = 'a'")).AsTask());
+        Assert.Contains("replaceWhere", ex.Message);
     }
 
     [Fact]

@@ -107,9 +107,17 @@ public sealed class DeltaTransaction : IAsyncDisposable
     // snapshot's (which would repeat values), and its metaData action replaces the earlier one, since a
     // commit must not carry two.
     private Dictionary<string, long>? _identityMarks;
-    // The one metaData action the staged writes carry: an append's identity marks, or a mergeSchema write's merged
-    // schema (which also carries the marks staged before it). Each write that emits one supersedes the last.
-    private MetadataAction? _stagedIdentityMetadata;
+    // The one metaData action the commit carries: an append's identity marks, a mergeSchema write's merged schema, or a
+    // schema change staged through StageSchemaChange or StageActions. Each is built on the one before it (a write runs
+    // against PendingWriteSnapshot, a staged schema change takes on the pending identity marks), so each supersedes
+    // the last, which is taken out of the staged actions (#1235).
+    private MetadataAction? _stagedMetadata;
+    // Set once StageSchemaChange or StageActions staged a metaData or protocol. A mergeSchema write after it is
+    // refused (the merge would be computed without it), as is a replaceWhere that stages identity marks, since it
+    // runs against the base schema.
+    private bool _schemaChangeStaged;
+    // The protocol the last such schema change staged, which the writes after it run against.
+    private ProtocolAction? _stagedSchemaChangeProtocol;
     // Set once a mergeSchema write staged a schema change. Later writes then run against the merged schema
     // (PendingWriteSnapshot), and anything that would stage a metaData or protocol computed from the BASE schema
     // is refused, since it would drop the merge from the commit.
@@ -433,20 +441,26 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// (<see cref="StageSchemaChange"/>, a <c>metaData</c> through <see cref="StageActions"/>), in either order: the
     /// commit carries one <c>metaData</c>, and each was computed without the other. One that changes nothing is a
     /// plain append. Nor with a later replaceWhere that advances identity marks, for the same reason.</para>
+    ///
+    /// <para>An append staged after <see cref="StageSchemaChange"/> is written under the changed schema, and the
+    /// <c>metaData</c> an identity append stages for its marks carries the change (#1235).</para>
     /// </summary>
     public async ValueTask<long> WriteAsync(
         IReadOnlyList<RecordBatch> batches, CancellationToken cancellationToken = default, bool mergeSchema = false)
     {
         EnsureOpen();
 
+        // The base snapshot with what this transaction already staged: a merged schema, a staged schema change, earlier
+        // identity marks. An identity append's metaData is built on it, so it carries them rather than dropping them.
+        var writeSnapshot = PendingWriteSnapshot();
+
         // ComputeWriteActionsAsync below evaluates the table's constraints against these batches,
         // so the gate must not refuse the table first. The staging and DML paths deliberately do
         // not say this: none of them route through that method, so none of them validate.
         _table.ValidateWritable(
-            _baseSnapshot, isAppend: true,
+            writeSnapshot, isAppend: true,
             handling: WriteTimeExpressionHandling.ValidatedHere);
 
-        var writeSnapshot = _schemaMerged || mergeSchema ? PendingWriteSnapshot() : _baseSnapshot;
         DeltaTable.DeferredSchemaChange? merge = null;
         if (mergeSchema)
         {
@@ -734,10 +748,11 @@ public sealed class DeltaTransaction : IAsyncDisposable
         if (options is null)
             throw new ArgumentNullException(nameof(options));
 
-        // A MERGE after a staged schema merge runs against the merged schema, as a write does: its reads, `*`,
-        // rewrites and inserts agree with the schema the commit carries. Its own evolution builds on that schema too,
+        // A MERGE after a staged schema merge or schema change runs against that schema, as a write does: its reads,
+        // `*`, rewrites and inserts agree with the schema the commit carries, and the metaData its inserts' identity
+        // marks need carries the change rather than dropping it (#1235). Its own evolution builds on that schema too,
         // and the MERGE then runs against the evolved one, its conditions and values bound to the schema before it.
-        var mergeSnapshot = _schemaMerged || options.MergeSchema ? PendingWriteSnapshot() : _baseSnapshot;
+        var mergeSnapshot = PendingWriteSnapshot();
         DeltaTable.DeferredSchemaChange? evolution = null;
         Apache.Arrow.Schema? boundSchema = null;
         if (options.MergeSchema)
@@ -859,7 +874,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         await RefuseRestagedFilesAsync(delete.RemovedPaths, mark, "replaceWhere", cancellationToken)
             .ConfigureAwait(false);
 
-        await RefuseBaseSchemaMetadataAfterMergeAsync(write.Actions, mark, "replaceWhere", cancellationToken)
+        await RefuseBaseSchemaMetadataAfterSchemaChangeAsync(write.Actions, mark, "replaceWhere", cancellationToken)
             .ConfigureAwait(false);
         _nextRowId = delete.NextRowId ?? write.NextRowId;
         StageInternal(write.Actions);
@@ -934,7 +949,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             // The batches were checked as they were written, constraints included; no footer is read, since the
             // writer's stats already carry the variant bounds.
             var (staged, nextRowId, _) = await _table.BuildStagedAppendActionsAsync(
-                    _baseSnapshot, files, bornDeleted: null, append.IdentityValuesPreGenerated, _nextRowId,
+                    append.Snapshot, files, bornDeleted: null, append.IdentityValuesPreGenerated, _nextRowId,
                     cancellationToken, written: null, footerVariantBounds: false)
                 .ConfigureAwait(false);
             IReadOnlyList<DeltaAction> actions = staged;
@@ -1213,12 +1228,18 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// ALTER lands in the SAME version as the data written under it. Compute the change against this
     /// transaction's <see cref="Snapshot"/>; a concurrent commit that changes metadata or protocol aborts the
     /// transaction rather than silently overwriting it.
+    ///
+    /// <para>The appends and MERGEs staged after it run against the changed schema, so they may write a column it
+    /// adds, and the <c>metaData</c> an identity append stages for its marks carries the change (#1235). Staged after
+    /// an identity append, the change takes on the marks that append left pending, keyed by physical name so a
+    /// renamed column keeps its own. The commit carries one <c>metaData</c>: a later schema change supersedes an
+    /// earlier one, so compute it against the earlier one's metadata when both should land.</para>
     /// </summary>
     public void StageSchemaChange(DeltaTable.DeferredSchemaChange change)
     {
         EnsureOpen();
         RefuseBaseSchemaMetadataAfterMerge(change.Actions, "StageSchemaChange");
-        StageInternal(change.Actions);
+        StageInternal(TakeInSchemaChange(change.Actions));
         foreach (var domain in change.ReadDomains ?? [])
             _readDomains.Add(domain);
         _operations.Add("ALTER");
@@ -1269,6 +1290,10 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// own). The actions are committed verbatim, so the caller owns their correctness; anything carrying
     /// snapshot-relative state (row-id ranges, deletion-vector positions) belongs in a typed method instead,
     /// which is what lets the commit loop rebase it.
+    ///
+    /// <para>One exception to verbatim: a <c>metaData</c> is taken in as <see cref="StageSchemaChange"/> takes a
+    /// schema change's, so an identity mark an earlier staged append left pending is advanced in it rather than
+    /// taken back, and the writes after it run against it.</para>
     /// </summary>
     public void StageActions(IReadOnlyList<DeltaAction> actions)
     {
@@ -1276,6 +1301,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         if (actions is null)
             throw new ArgumentNullException(nameof(actions));
         RefuseBaseSchemaMetadataAfterMerge(actions, "StageActions");
+        actions = TakeInSchemaChange(actions);
         StageInternal(actions);
         foreach (var action in actions)
         {
@@ -1639,9 +1665,9 @@ public sealed class DeltaTransaction : IAsyncDisposable
     {
         if (actions.OfType<MetadataAction>().LastOrDefault() is not { } metadata)
             return;
-        if (_stagedIdentityMetadata is not null)
-            _dataActions.Remove(_stagedIdentityMetadata);
-        _stagedIdentityMetadata = metadata;
+        if (_stagedMetadata is not null)
+            _dataActions.Remove(_stagedMetadata);
+        _stagedMetadata = metadata;
 
         _identityMarks ??= new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var field in DeltaSchemaSerializer.Parse(metadata.SchemaString).Fields)
@@ -1651,34 +1677,124 @@ public sealed class DeltaTransaction : IAsyncDisposable
         }
     }
 
-    /// <summary>The base snapshot with the metaData and protocol the staged writes carry, which a write after a
-    /// schema merge (or a merge after an identity-advancing write) must build on.</summary>
+    /// <summary>The base snapshot with the metaData and protocol the staged work carries, which a write after a
+    /// schema merge or a staged schema change (or a merge after an identity-advancing write) must build on.</summary>
     private Snapshot.Snapshot PendingWriteSnapshot()
     {
-        var pending = new List<DeltaAction>(2);
+        var pending = new List<DeltaAction>(3);
+        // At most one of the two: a merge after a staged schema change is refused, and so is a schema change after a
+        // merge.
         if (_stagedMergeProtocol is not null)
             pending.Add(_stagedMergeProtocol);
-        if (_stagedIdentityMetadata is not null)
-            pending.Add(_stagedIdentityMetadata);
+        if (_stagedSchemaChangeProtocol is not null)
+            pending.Add(_stagedSchemaChangeProtocol);
+        if (_stagedMetadata is not null)
+            pending.Add(_stagedMetadata);
         return DeltaTable.WithStagedMetadata(_baseSnapshot, pending);
+    }
+
+    /// <summary>
+    /// Takes in a schema change staged through <see cref="StageSchemaChange"/> or <see cref="StageActions"/>: its
+    /// <c>metaData</c> becomes the one the commit carries, superseding the one staged before it, and the writes after it
+    /// run against it (#1235). Returns the actions to stage.
+    /// </summary>
+    /// <remarks>The change was computed against the base snapshot, so it carries the committed identity marks, not
+    /// those the appends staged before it left pending; the commit would take those back, and a later write reissue
+    /// their values. Each identity column therefore takes on its pending mark when that is further along, found by its
+    /// physical name, which a rename keeps.</remarks>
+    private IReadOnlyList<DeltaAction> TakeInSchemaChange(IReadOnlyList<DeltaAction> actions)
+    {
+        var metadata = actions.OfType<MetadataAction>().LastOrDefault();
+        var protocol = actions.OfType<ProtocolAction>().LastOrDefault();
+        if (metadata is null && protocol is null)
+            return actions;
+        _schemaChangeStaged = true;
+        if (protocol is not null)
+            _stagedSchemaChangeProtocol = protocol;
+        if (metadata is null)
+            return actions;
+
+        var composed = WithPendingIdentityMarks(metadata);
+        if (_stagedMetadata is not null)
+            _dataActions.Remove(_stagedMetadata);
+        _stagedMetadata = composed;
+        if (_identityMarks is not null)
+        {
+            // Rekeyed by the names the change leaves, so a renamed column keeps its mark for the appends after it.
+            _identityMarks.Clear();
+            foreach (var field in DeltaSchemaSerializer.Parse(composed.SchemaString).Fields)
+            {
+                if (IdentityColumn.GetConfig(field) is { HighWaterMark: { } mark })
+                    _identityMarks[field.Name] = mark;
+            }
+        }
+        return ReferenceEquals(composed, metadata)
+            ? actions
+            : actions.Select(a => ReferenceEquals(a, metadata) ? composed : a).ToList();
+    }
+
+    /// <summary><paramref name="metadata"/> with each identity column's mark advanced to the pending one, when the
+    /// work staged before it left that one further along.</summary>
+    private MetadataAction WithPendingIdentityMarks(MetadataAction metadata)
+    {
+        if (_stagedMetadata is null)
+            return metadata;   // nothing pending: the base marks are the pending ones
+        var pending = PendingWriteSnapshot();
+        var pendingMode = ColumnMapping.GetMode(pending.Metadata.Configuration);
+        var pendingMarks = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var field in pending.Schema.Fields)
+        {
+            if (IdentityColumn.GetConfig(field) is { HighWaterMark: { } mark })
+                pendingMarks[ColumnMapping.GetPhysicalName(field, pendingMode)] = mark;
+        }
+        if (pendingMarks.Count == 0)
+            return metadata;
+
+        var schema = DeltaSchemaSerializer.Parse(metadata.SchemaString);
+        var mode = ColumnMapping.GetMode(metadata.Configuration);
+        var fields = new List<StructField>(schema.Fields.Count);
+        bool advanced = false;
+        foreach (var field in schema.Fields)
+        {
+            if (IdentityColumn.GetConfig(field) is { } config
+                && pendingMarks.TryGetValue(ColumnMapping.GetPhysicalName(field, mode), out long pendingMark)
+                && (config.HighWaterMark is not { } mark || (config.Step > 0 ? pendingMark > mark : pendingMark < mark)))
+            {
+                fields.Add(IdentityColumn.UpdateHighWaterMark(field, pendingMark));
+                advanced = true;
+            }
+            else
+            {
+                fields.Add(field);
+            }
+        }
+        return advanced
+            ? metadata with { SchemaString = DeltaSchemaSerializer.Serialize(new StructType { Fields = fields }) }
+            : metadata;
     }
 
     /// <summary>Refuses a schema merge on a transaction that already staged a metaData or protocol some other
     /// way: the merge was computed without it, and the commit can carry only one.</summary>
     private void RefuseSchemaMergeAfterOtherMetadata()
     {
+        // A schema change staged through StageSchemaChange or StageActions is no longer among the staged actions once an
+        // identity append's metaData took it in, so it is known by the flag.
+        if (_schemaChangeStaged)
+            throw SchemaMergeAfterOtherMetadata();
         foreach (var action in _dataActions)
         {
-            if ((action is MetadataAction && !ReferenceEquals(action, _stagedIdentityMetadata))
+            if ((action is MetadataAction && !ReferenceEquals(action, _stagedMetadata))
                 || (action is ProtocolAction && !ReferenceEquals(action, _stagedMergeProtocol)))
             {
-                throw new InvalidOperationException(
-                    "mergeSchema: this transaction already stages a schema or protocol change, and a merge "
-                    + "computed without it would replace it in the commit. Stage the merging write on a "
-                    + "transaction of its own, or fold the change into one staged schema change.");
+                throw SchemaMergeAfterOtherMetadata();
             }
         }
     }
+
+    private static InvalidOperationException SchemaMergeAfterOtherMetadata() =>
+        new("mergeSchema: this transaction already stages a schema or protocol change, and a merge "
+            + "computed without it would replace it in the commit. Stage the merging write on a "
+            + "transaction of its own, or fold the change into one staged schema change.");
 
     /// <summary>Refuses, after a schema merge, staging a metaData or protocol computed from the BASE schema: it
     /// would carry the schema as it was before the merge, and replace the merge in the commit.</summary>
@@ -1688,16 +1804,24 @@ public sealed class DeltaTransaction : IAsyncDisposable
             throw BaseSchemaMetadataAfterMerge(operation);
     }
 
-    /// <summary>As <see cref="RefuseBaseSchemaMetadataAfterMerge"/>, for an operation that already wrote its
-    /// files: they are taken back first, as <see cref="RefuseRestagedFilesAsync"/> does, or a caller that catches
-    /// the refusal and commits would leave them orphaned.</summary>
-    private async ValueTask RefuseBaseSchemaMetadataAfterMergeAsync(
+    /// <summary>As <see cref="RefuseBaseSchemaMetadataAfterMerge"/>, for an operation that runs against the base
+    /// schema and already wrote its files, and after a schema change staged any way (#1235). The files are taken back
+    /// first, as <see cref="RefuseRestagedFilesAsync"/> does, or a caller that catches the refusal and commits would
+    /// leave them orphaned.</summary>
+    private async ValueTask RefuseBaseSchemaMetadataAfterSchemaChangeAsync(
         IEnumerable<DeltaAction> actions, int mark, string operation, CancellationToken cancellationToken)
     {
-        if (!StagesBaseSchemaMetadataAfterMerge(actions))
+        bool afterMerge = StagesBaseSchemaMetadataAfterMerge(actions);
+        if (!afterMerge && !(_schemaChangeStaged && actions.Any(a => a is MetadataAction or ProtocolAction)))
             return;
         await TakeBackSinceAsync(mark, cancellationToken).ConfigureAwait(false);
-        throw BaseSchemaMetadataAfterMerge(operation);
+        throw afterMerge
+            ? BaseSchemaMetadataAfterMerge(operation)
+            : new InvalidOperationException(
+                $"{operation}: this transaction already stages a schema change (StageSchemaChange, or a metaData "
+                + "through StageActions), and this operation stages a metaData or protocol of its own, computed from "
+                + "the schema as it was before the change. The commit can carry only one; stage it on a transaction "
+                + "of its own.");
     }
 
     private bool StagesBaseSchemaMetadataAfterMerge(IEnumerable<DeltaAction> actions) =>

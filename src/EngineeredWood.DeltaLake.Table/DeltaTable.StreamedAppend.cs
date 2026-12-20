@@ -89,6 +89,9 @@ public sealed partial class DeltaTable
             }
         }
 
+        /// <summary>The snapshot this append was started against: the transaction's base with what it staged before.</summary>
+        public Snapshot.Snapshot Snapshot => _snapshot;
+
         /// <summary>Whether the caller supplies identity-column values, so the adds are staged as such.</summary>
         public bool IdentityValuesPreGenerated { get; }
 

@@ -305,6 +305,12 @@ predicates. (A `DeltaTransaction` also has computed operations, `WriteAsync`, `D
 | `DeclareFilesRead(paths)` | The files it read (what `PlanFiles` returned) |
 | `DeclareWholeTableRead()` | The same, when the scan had no bound |
 
+A schema change applies to the writes staged after it. `WriteAsync`, `OpenDataFileWriter` and `MergeAsync`
+are written under the changed schema, so they can fill a column it adds. On an identity table their marks
+commit together with the change. Staged after an identity append, the change keeps that append's marks.
+`OverwriteWhereAsync` runs against the base schema, so it refuses to stage identity marks after a schema
+change.
+
 Use `StageDataFiles` unless you need one of the async form's arguments:
 
 - **`bornDeleted`**: rows this transaction inserted and then deleted, so they appear in no committed
