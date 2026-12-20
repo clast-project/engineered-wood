@@ -1985,7 +1985,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         {
             BaseMetadata = baseMeta,
             BaseProtocol = baseProtocol ?? snapshot.Protocol,
-            Recompute = (m, p) => ComputeAddFieldAt(containerPath, newField, m, p),
+            Recompute = RecomputeAddFieldAt(containerPath.ToArray(), newField),
         };
     }
 
@@ -2052,7 +2052,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         return new DeferredSchemaChange(new List<DeltaAction> { metadata }, metadata, null, newSchema)
         {
             BaseMetadata = baseMeta,
-            Recompute = (m, _) => ComputeRenameField(fieldPath, newName, m),
+            Recompute = RecomputeRenameField(fieldPath.ToArray(), newName),
         };
     }
 
@@ -2114,9 +2114,22 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             new List<DeltaAction> { metadata }, metadata, null, newSchema, [ClusteringDomain])
         {
             BaseMetadata = baseMeta,
-            Recompute = (m, _) => ComputeDropField(fieldPath, m),
+            Recompute = RecomputeDropField(fieldPath.ToArray()),
         };
     }
+
+    // The Recompute callbacks of the nested changes hold a COPY of the caller's path, so a caller reusing its list for
+    // the next change does not retarget this one (#1246 review).
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeAddFieldAt(
+        SchemaPathStep[] containerPath, StructField newField) =>
+        (m, p) => ComputeAddFieldAt(containerPath, newField, m, p);
+
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeRenameField(
+        string[] fieldPath, string newName) =>
+        (m, _) => ComputeRenameField(fieldPath, newName, m);
+
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeDropField(string[] fieldPath) =>
+        (m, _) => ComputeDropField(fieldPath, m);
 
     /// <summary>Reconciles a logically-named batch to <paramref name="expectedFields"/> — the public form of the
     /// read path's recursive schema-evolution reconcile: expected columns/struct members the batch lacks

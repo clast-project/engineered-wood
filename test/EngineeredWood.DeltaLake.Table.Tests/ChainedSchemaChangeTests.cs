@@ -228,6 +228,28 @@ public class ChainedSchemaChangeTests : IDisposable
         Assert.Equal(["id", "b"], (await CommittedSchemaAsync()).Fields.Select(f => f.Name));
     }
 
+    /// <summary>A nested change keeps the path it was computed with: a caller reusing its list for another change does
+    /// not retarget it when it is computed again (#1246 review).</summary>
+    [Fact]
+    public async Task NestedRename_CallerReusesThePath_RenamesTheOriginalField()
+    {
+        var s = new Field("s", new Apache.Arrow.Types.StructType(
+            [new Field("x", Int32Type.Default, true), new Field("y", Int32Type.Default, true)]), true);
+        await using var table = await CreateAsync(mapped: true, s);
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageSchemaChange(table.ComputeAddColumn(new Field("a", Int32Type.Default, true)));
+            var path = new List<string> { "s", "x" };
+            var rename = table.ComputeRenameField(path, "z");
+            path[1] = "y";
+            txn.StageSchemaChange(rename);
+            await txn.CommitAsync();
+        }
+
+        var nested = (DeltaStructType)(await CommittedSchemaAsync()).Fields[1].Type;
+        Assert.Equal(["z", "y"], nested.Fields.Select(f => f.Name));
+    }
+
     /// <summary>A nested add computed against the committed table lands beside a top-level add staged before it.</summary>
     [Fact]
     public async Task TopLevelThenNestedAdd_BothLand()

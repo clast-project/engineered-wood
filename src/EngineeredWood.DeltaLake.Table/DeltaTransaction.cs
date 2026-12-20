@@ -1266,7 +1266,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// <see cref="DeltaTable.DeferredSchemaChange.ProtocolUpgrade"/> as its base is staged as it is. A change not
     /// made by a <c>Compute*</c> method cannot be computed again, so it is refused after another.</para>
     /// </summary>
-    /// <returns>The change as staged: <paramref name="change"/>, or the change computed again on the pending schema.
+    /// <returns>The change as staged: <paramref name="change"/>, or the change computed again on the pending schema,
+    /// with the identity marks staged appends left pending.
     /// Take a schema from this one (to write data files with, for instance) rather than from
     /// <paramref name="change"/>: computed again under column mapping, an added column gets a new column id and
     /// physical name.</returns>
@@ -1275,11 +1276,22 @@ public sealed class DeltaTransaction : IAsyncDisposable
         EnsureOpen();
         RefuseBaseSchemaMetadataAfterMerge(change.Actions, "StageSchemaChange");
         change = OnPendingSchema(change);
-        StageInternal(TakeInSchemaChange(change.Actions));
+        var staged = TakeInSchemaChange(change.Actions);
+        StageInternal(staged);
         foreach (var domain in change.ReadDomains ?? [])
             _readDomains.Add(domain);
         _operations.Add("ALTER");
-        return change;
+        if (ReferenceEquals(staged, change.Actions))
+            return change;
+        // An identity append staged before it left marks the change took on: return the metaData and schema staged,
+        // not the ones computed (#1246 review).
+        var metadata = staged.OfType<MetadataAction>().Last();
+        return change with
+        {
+            Actions = staged,
+            Metadata = metadata,
+            NewSchema = DeltaSchemaSerializer.Parse(metadata.SchemaString),
+        };
     }
 
     /// <summary>
