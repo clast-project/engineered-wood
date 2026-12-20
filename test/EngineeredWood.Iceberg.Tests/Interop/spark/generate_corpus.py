@@ -509,6 +509,67 @@ def nested():
             (6, NULL, NULL, NULL)""")
 
 
+def formats(fmt):
+    """Avro or ORC data files (#1241): the typed columns, a struct, a list of structs, a map with string keys and one
+    with int keys (Avro writes that one as an array of key-value records), under an identity partition. v3 and
+    merge-on-read, so the deletes are DVs (Puffin) whatever the data format. Two appends, a DELETE, an UPDATE, then a
+    column added and set by a second UPDATE, so later snapshots mix files with and without it."""
+    t = fq(f"{fmt}_v3")
+    sql(f"""CREATE TABLE {t} ({TYPED_COLUMNS}, part INT, st STRUCT<a: INT, b: STRING>,
+            ls ARRAY<STRUCT<x: INT, y: STRING>>, mp MAP<STRING, INT>, mi MAP<INT, STRING>)
+            USING iceberg PARTITIONED BY (part)
+            TBLPROPERTIES ({tblprops(3, {**MOR, "write.format.default": fmt})})""")
+    names = "id, i, l, d, s, bin, dt, ts, tstz, f, db, flag"  # TYPED_COLUMNS' names
+    for start in (0, 30):
+        sql(f"""INSERT INTO {t} SELECT *, CAST(id % 2 AS INT),
+                IF(id % 5 = 0, NULL, named_struct('a', CAST(id AS INT), 'b', IF(id % 3 = 0, NULL, concat('b', id)))),
+                IF(id % 4 = 0, NULL, array(named_struct('x', CAST(id AS INT), 'y', concat('y', id)),
+                                           named_struct('x', CAST(-id AS INT), 'y', CAST(NULL AS STRING)))),
+                IF(id % 6 = 0, NULL, map('k', CAST(id AS INT), 'j', CAST(NULL AS INT))),
+                IF(id % 7 = 0, NULL, map(CAST(id AS INT), concat('v', id), CAST(id + 1000 AS INT), CAST(NULL AS STRING)))
+                FROM VALUES {typed_rows(start, 30)} AS v({names})""")
+    sql(f"DELETE FROM {t} WHERE id % 7 = 3")
+    sql(f"UPDATE {t} SET s = 'updated' WHERE id % 11 = 0")
+    sql(f"ALTER TABLE {t} ADD COLUMN extra INT")
+    sql(f"UPDATE {t} SET extra = CAST(id AS INT) WHERE id < 5")
+
+
+def avro_v3():
+    formats("avro")
+
+
+def orc_v3():
+    formats("orc")
+
+
+def java_formats(fmt):
+    """uuid and fixed in Avro or ORC data files (#1241): Avro writes both as fixed, ORC as binary with an
+    iceberg.binary-type attribute. Spark SQL has no DDL for them, so the Java API makes the table."""
+    T = jvm.org.apache.iceberg.types.Types
+    fields = jvm.java.util.ArrayList()
+    fields.add(T.NestedField.required(1, "id", T.LongType.get()))
+    fields.add(T.NestedField.optional(2, "u", T.UUIDType.get()))
+    fields.add(T.NestedField.optional(3, "fx", T.FixedType.ofLength(4)))
+    schema = jvm.org.apache.iceberg.Schema(fields)
+    props = jvm.java.util.HashMap()
+    props.put("format-version", "2")
+    props.put("write.format.default", fmt)
+    name = f"{fmt}_types"
+    catalog().createTable(identifier(name), schema, jvm.org.apache.iceberg.PartitionSpec.unpartitioned(), props)
+    sql(f"""INSERT INTO {fq(name)} VALUES
+            (1, 'f79c3e09-677c-4bbd-a479-3f349cb785e7', X'00010203'),
+            (2, '00000000-0000-0000-0000-000000000000', X'ffffffff'),
+            (3, NULL, NULL)""")
+
+
+def avro_types():
+    java_formats("avro")
+
+
+def orc_types():
+    java_formats("orc")
+
+
 def source_dir(table):
     """Where a table's add_files source lands: inside the table's own directory, so it is committed
     with it and its paths stay under the neutral warehouse."""
@@ -565,6 +626,7 @@ TABLES = [
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
     v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges, rewrite_lineage,
+    avro_v3, orc_v3, avro_types, orc_types,
 ]
 
 
@@ -648,6 +710,11 @@ FILTERS = {
     # equality deletes by key range; delete files pruned by their own metrics (the null-id delete cannot
     # match id >= 50, the 100/105 delete cannot match id < 50, the long-string delete cannot match
     # s = 'row5'), or kept for want of any (no delete has k's, the id deletes have no s).
+    # Avro and ORC data files: an identity partition, metrics-only pruning, a string compared, a nested field.
+    "avro_v3": [("eq", "part", 0), ("lt", "id", 10), ("eq", "s", "updated"), ("eq", "st.a", 12)],
+    "orc_v3": [("eq", "part", 0), ("lt", "id", 10), ("eq", "s", "updated"), ("eq", "st.a", 12)],
+    "avro_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
+    "orc_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
     "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5"),
                      ("starts_with", "s", "prefix")],
 }

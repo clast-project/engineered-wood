@@ -395,8 +395,11 @@ public class SparkReaderCorpusTests
                 return SparkRow(st, json);
             case MapType mt:
             {
+                // A JSON object's keys are strings: Spark writes a number key (orc_v3's map<int, string>) as its digits.
                 var entries = json.EnumerateObject()
-                    .Select(p => SparkValue(mt.KeyType, JsonDocument.Parse(JsonSerializer.Serialize(p.Name)).RootElement)
+                    .Select(p => SparkValue(
+                            mt.KeyType,
+                            JsonDocument.Parse(mt.KeyType is IntegerType or LongType ? p.Name : JsonSerializer.Serialize(p.Name)).RootElement)
                         + "=" + SparkValue(mt.ValueType, p.Value))
                     .ToList();
                 entries.Sort(StringComparer.Ordinal);

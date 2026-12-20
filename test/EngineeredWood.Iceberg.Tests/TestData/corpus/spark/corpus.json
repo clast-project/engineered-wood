@@ -6,6 +6,8 @@
  "warehouse_uri": "file:/tmp/ew-iceberg-corpus/spark/wh",
  "namespace": "db",
  "tables": [
+  "avro_types",
+  "avro_v3",
   "branches",
   "compacted",
   "defaults",
@@ -15,6 +17,8 @@
   "hivepart",
   "namemap",
   "nested",
+  "orc_types",
+  "orc_v3",
   "promote",
   "rewrite_lineage",
   "spec_evo",

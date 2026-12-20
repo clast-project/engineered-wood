@@ -12,6 +12,8 @@
   <ItemGroup>
     <ProjectReference Include="..\EngineeredWood.Core\EngineeredWood.Core.csproj" />
     <ProjectReference Include="..\EngineeredWood.Parquet\EngineeredWood.Parquet.csproj" />
+    <ProjectReference Include="..\EngineeredWood.Avro\EngineeredWood.Avro.csproj" />
+    <ProjectReference Include="..\EngineeredWood.Orc\EngineeredWood.Orc.csproj" />
     <ProjectReference Include="..\EngineeredWood.Iceberg\EngineeredWood.Iceberg.csproj" />
     <ProjectReference Include="..\EngineeredWood.Expressions\EngineeredWood.Expressions.csproj" />
     <ProjectReference Include="..\EngineeredWood.Expressions.Arrow\EngineeredWood.Expressions.Arrow.csproj" />

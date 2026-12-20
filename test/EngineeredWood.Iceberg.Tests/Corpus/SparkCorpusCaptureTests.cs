@@ -96,9 +96,7 @@ public class SparkCorpusCaptureTests
     private static async Task<List<long?>> ReadIdsAsync(string location)
     {
         var ids = new List<long?>();
-        using var reader = new EngineeredWood.Parquet.ParquetFileReader(
-            new EngineeredWood.IO.Local.LocalRandomAccessFile(Corpus.LocalPath(location)), ownsFile: true);
-        await foreach (var batch in reader.ReadAllAsync(["id"]))
+        await foreach (var batch in ReadIdColumnAsync(location))
         {
             switch (batch.Column(0))
             {
@@ -116,6 +114,28 @@ public class SparkCorpusCaptureTests
         }
 
         return ids;
+    }
+
+    /// <summary>A data file's <c>id</c> column, in Parquet, Avro (<c>avro_v3</c>) or ORC (<c>orc_v3</c>).</summary>
+    private static async IAsyncEnumerable<Apache.Arrow.RecordBatch> ReadIdColumnAsync(string location)
+    {
+        var file = new EngineeredWood.IO.Local.LocalRandomAccessFile(Corpus.LocalPath(location));
+        if (location.EndsWith(".parquet", StringComparison.Ordinal))
+        {
+            using var reader = new EngineeredWood.Parquet.ParquetFileReader(file, ownsFile: true);
+            await foreach (var batch in reader.ReadAllAsync(["id"]))
+                yield return batch;
+            yield break;
+        }
+
+        EngineeredWood.Iceberg.Data.IRowDataFile rows = location.EndsWith(".avro", StringComparison.Ordinal)
+            ? await EngineeredWood.Iceberg.Data.AvroDataFile.OpenAsync(file, location, CancellationToken.None)
+            : await EngineeredWood.Iceberg.Data.OrcDataFile.OpenAsync(file, location, CancellationToken.None);
+        await using (rows)
+        {
+            await foreach (var batch in rows.ReadAsync(["id"], CancellationToken.None))
+                yield return batch;
+        }
     }
 
     [Theory]

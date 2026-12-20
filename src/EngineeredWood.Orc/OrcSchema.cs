@@ -21,6 +21,12 @@ public sealed class OrcSchema
     public uint Precision { get; }
     public uint Scale { get; }
 
+    /// <summary>
+    /// The type's attributes: key-value pairs a writer attaches to a type, such as Iceberg's <c>iceberg.id</c>. Empty
+    /// when it has none; a key given twice keeps its last value.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Attributes { get; }
+
     private OrcSchema(int columnId, Type.Types.Kind kind, string? name, IReadOnlyList<OrcSchema> children, Type type)
     {
         ColumnId = columnId;
@@ -30,6 +36,10 @@ public sealed class OrcSchema
         MaximumLength = type.HasMaximumLength ? type.MaximumLength : 0;
         Precision = type.HasPrecision ? type.Precision : 0;
         Scale = type.HasScale ? type.Scale : 0;
+        var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in type.Attributes)
+            attributes[pair.Key] = pair.Value;
+        Attributes = attributes;
 
         // ORC's decimal is at most 38 digits with 0 <= scale <= precision, and the reader builds a
         // Decimal128 for it. Precision 0 is a Hive 0.11 decimal, read with fixed defaults whatever
