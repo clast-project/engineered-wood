@@ -59,22 +59,25 @@ public sealed partial class DeltaTable
         // which is past every one of them, as a committing write's would be (IdentityColumnWriter.ProcessBatch).
         private readonly Dictionary<string, IdentityColumnConfig> _identity = new(StringComparer.Ordinal);
         private readonly Dictionary<string, long> _marks = new(StringComparer.Ordinal);
+        // Each identity column's logical name, by the physical name the written batch carries it under.
+        private readonly Dictionary<string, string> _identityByPhysical = new(StringComparer.Ordinal);
 
         internal StreamedAppend(DeltaTable table, Snapshot.Snapshot snapshot, bool identityValuesPreGenerated)
         {
             _table = table;
             _snapshot = snapshot;
             IdentityValuesPreGenerated = identityValuesPreGenerated;
+            _mappingMode = ColumnMapping.GetMode(snapshot.Metadata.Configuration);
             foreach (var field in snapshot.Schema.Fields)
             {
                 if (IdentityColumn.GetConfig(field) is { } config)
                 {
                     _identity[field.Name] = config;
+                    _identityByPhysical[ColumnMapping.GetPhysicalName(field, _mappingMode)] = field.Name;
                     if (config.HighWaterMark is { } mark)
                         _marks[field.Name] = mark;
                 }
             }
-            _mappingMode = ColumnMapping.GetMode(snapshot.Metadata.Configuration);
             _physicalTableFields = PhysicalArrowFields(snapshot.Schema, _mappingMode);
             // One instant for both, read when each is created and kept for every batch: read apart, a generated
             // g = CAST('now' AS TIMESTAMP) could fail CHECK (g = CAST('now' AS TIMESTAMP)) (#828 review).
@@ -174,20 +177,25 @@ public sealed partial class DeltaTable
             var writeBatch = _table._options.EmitVariantLogicalType
                 ? physicalBatch
                 : VariantColumnCoercion.StripAnnotation(physicalBatch);
-            return (writeBatch, physicalBatch, IdentityExtremes(batch));
+            return (writeBatch, physicalBatch, IdentityExtremes(physicalBatch));
         }
 
-        // Per identity column the batch holds, its furthest non-null value along the column's step.
-        private Dictionary<string, long>? IdentityExtremes(RecordBatch batch)
+        // Per identity column the batch holds, its furthest non-null value along the column's step, by logical name. Read
+        // from the batch as written, whose columns the physical rename has bound (logical name first, then physical), so
+        // the values counted are the ones the file holds whichever name the caller supplied a column under (#1234 review).
+        private Dictionary<string, long>? IdentityExtremes(RecordBatch physicalBatch)
         {
+            if (_identity.Count == 0)
+                return null;
             Dictionary<string, long>? extremes = null;
-            foreach (var kv in _identity)
+            var fields = physicalBatch.Schema.FieldsList;
+            for (int i = 0; i < fields.Count; i++)
             {
-                int index = batch.Schema.GetFieldIndex(kv.Key);
-                if (index >= 0 && batch.Column(index) is Int64Array values
-                    && IdentityColumn.FindExplicitHighWaterMark(values, kv.Value.Step) is { } extreme)
+                if (_identityByPhysical.TryGetValue(fields[i].Name, out string? name)
+                    && physicalBatch.Column(i) is Int64Array values
+                    && IdentityColumn.FindExplicitHighWaterMark(values, _identity[name].Step) is { } extreme)
                 {
-                    (extremes ??= new Dictionary<string, long>(StringComparer.Ordinal))[kv.Key] = extreme;
+                    (extremes ??= new Dictionary<string, long>(StringComparer.Ordinal))[name] = extreme;
                 }
             }
             return extremes;

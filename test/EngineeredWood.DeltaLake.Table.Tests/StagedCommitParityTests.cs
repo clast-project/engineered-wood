@@ -477,6 +477,61 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(3, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
     }
 
+    /// <summary>
+    /// On a column-mapped table a batch may carry the identity column under its physical name, as every other check
+    /// accepts (#1234 review): its values still advance the mark.
+    /// </summary>
+    [Fact]
+    public async Task IdentityTable_StreamedAppend_ColumnUnderItsPhysicalName_AdvancesTheMark()
+    {
+        string identity = System.Text.Json.JsonSerializer.Serialize(
+            IdentityColumn.CreateMetadata(start: 1, step: 1, allowExplicitInsert: false));
+        string idMeta = identity.TrimEnd('}') + @",""delta.columnMapping.id"":1,""delta.columnMapping.physicalName"":""col-id""}";
+        string schema = $@"{{""type"":""struct"",""fields"":[{{""name"":""id"",""type"":""long"",""nullable"":true,""metadata"":{idMeta}}},{{""name"":""value"",""type"":""string"",""nullable"":true,""metadata"":{{""delta.columnMapping.id"":2,""delta.columnMapping.physicalName"":""col-value""}}}}]}}";
+        await new TransactionLog(Fs).WriteCommitAsync(0, new List<DeltaAction>
+        {
+            new ProtocolAction
+            {
+                MinReaderVersion = 2, MinWriterVersion = 7, WriterFeatures = ["columnMapping", "identityColumns"],
+            },
+            new MetadataAction
+            {
+                Id = "id-mapped", Format = Format.Parquet, SchemaString = schema, PartitionColumns = [],
+                Configuration = new Dictionary<string, string>
+                {
+                    ["delta.columnMapping.mode"] = "name",
+                    ["delta.columnMapping.maxColumnId"] = "2",
+                },
+            },
+        });
+        await using var table = await DeltaTable.OpenAsync(Fs);
+
+        var generated = table.GenerateIdentityValues([InsertBatch("a", "b", "c")]).Batches[0];
+        int idIndex = generated.Schema.GetFieldIndex("id");
+        var physical = new Apache.Arrow.Schema.Builder();
+        for (int i = 0; i < generated.ColumnCount; i++)
+        {
+            var field = generated.Schema.FieldsList[i];
+            physical.Field(i == idIndex ? new Field("col-id", field.DataType, field.IsNullable) : field);
+        }
+        var batch = new RecordBatch(
+            physical.Build(), Enumerable.Range(0, generated.ColumnCount).Select(generated.Column), generated.Length);
+
+        await using (var txn = table.StartTransaction())
+        {
+            await using (var writer = txn.OpenDataFileWriter(identityValuesPreGenerated: true))
+            {
+                await writer.AddAsync(batch);
+                await writer.CompleteAsync();
+            }
+            await txn.CommitAsync();
+        }
+
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Equal(3, IdentityColumn.GetConfig(check.CurrentSnapshot.Schema.Fields[0])!.HighWaterMark);
+        Assert.Equal(new long[] { 1, 2, 3 }, await ReadIdsFreshAsync());
+    }
+
     /// <summary>A streamed identity append alone commits its marks too.</summary>
     [Fact]
     public async Task IdentityTable_StreamedAppend_Alone_PersistsTheMarks()
