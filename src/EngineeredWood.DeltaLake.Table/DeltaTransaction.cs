@@ -116,7 +116,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
     // refused (the merge would be computed without it), as is a replaceWhere that stages identity marks, since it
     // runs against the base schema.
     private bool _schemaChangeStaged;
-    // The protocol the last such schema change staged, which the writes after it run against.
+    // The protocol the last such schema change staged, which the writes after it run against; it supersedes the one
+    // an earlier change staged, which is taken out of the staged actions.
     private ProtocolAction? _stagedSchemaChangeProtocol;
     // Set once a mergeSchema write staged a schema change. Later writes then run against the merged schema
     // (PendingWriteSnapshot), and anything that would stage a metaData or protocol computed from the BASE schema
@@ -1232,8 +1233,9 @@ public sealed class DeltaTransaction : IAsyncDisposable
     /// <para>The appends and MERGEs staged after it run against the changed schema, so they may write a column it
     /// adds, and the <c>metaData</c> an identity append stages for its marks carries the change (#1235). Staged after
     /// an identity append, the change takes on the marks that append left pending, keyed by physical name so a
-    /// renamed column keeps its own. The commit carries one <c>metaData</c>: a later schema change supersedes an
-    /// earlier one, so compute it against the earlier one's metadata when both should land.</para>
+    /// renamed column keeps its own. The commit carries one <c>metaData</c> and one <c>protocol</c>: a later schema
+    /// change supersedes an earlier one, so compute it against the earlier one's metadata and protocol when both should
+    /// land.</para>
     /// </summary>
     public void StageSchemaChange(DeltaTable.DeferredSchemaChange change)
     {
@@ -1710,7 +1712,14 @@ public sealed class DeltaTransaction : IAsyncDisposable
             return actions;
         _schemaChangeStaged = true;
         if (protocol is not null)
+        {
+            // A version carries at most one protocol, and the writes after this one run against it, so it supersedes
+            // the one an earlier change staged, as its metaData does (#1236 review). A caller staging two changes that
+            // both land computes the later from the earlier's protocol.
+            if (_stagedSchemaChangeProtocol is not null)
+                _dataActions.Remove(_stagedSchemaChangeProtocol);
             _stagedSchemaChangeProtocol = protocol;
+        }
         if (metadata is null)
             return actions;
 

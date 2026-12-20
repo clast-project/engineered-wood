@@ -757,6 +757,32 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
+    /// Two staged schema changes that each carry a protocol commit one (#1236 review): a version may carry at most one
+    /// <c>protocol</c> action, and the writes after them were checked against the later one, so that is the one
+    /// committed, as the later <c>metaData</c> is.
+    /// </summary>
+    [Fact]
+    public async Task TwoStagedProtocols_CommitOne()
+    {
+        await using var table = await CreateIdentityTableAsync();
+        var protocol = table.CurrentSnapshot.Protocol;
+        var first = protocol with { WriterFeatures = [.. protocol.WriterFeatures!, "appendOnly"] };
+        var second = first with { WriterFeatures = [.. first.WriterFeatures!, "checkConstraints"] };
+        long version;
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageActions([first]);
+            txn.StageActions([second]);
+            version = await txn.CommitAsync();
+        }
+
+        string commit = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+        Assert.Single(File.ReadAllLines(commit), line => line.Contains("\"protocol\""));
+        await using var check = await DeltaTable.OpenAsync(Fs);
+        Assert.Contains("checkConstraints", check.CurrentSnapshot.Protocol.WriterFeatures!);
+    }
+
+    /// <summary>
     /// A replaceWhere runs against the committed schema, so after a staged schema change the metaData its identity
     /// marks need would drop the change: refused, as it is after a mergeSchema write (#1235).
     /// </summary>
