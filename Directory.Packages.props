@@ -30,6 +30,7 @@
     <PackageVersion Include="Clast.Fsst" Version="0.3.1" />
     <PackageVersion Include="Clast.Google.Cloud.Storage.V1" Version="4.15.0" />
     <PackageVersion Include="Clast.Pcodec" Version="0.2.0" />
+    <PackageVersion Include="Clast.Sketches" Version="0.1.0" />
   </ItemGroup>
 
   <!-- Compression -->

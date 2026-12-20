@@ -122,6 +122,13 @@ public sealed partial record TableCommit
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="a"/> and <paramref name="b"/> serialize to the same JSON, whatever the order of their
+    /// maps' keys: the rule <see cref="Diff"/> decides an unchanged value by (a statistics file, for one), for an update
+    /// that must leave metadata alone when nothing changed.
+    /// </summary>
+    internal static bool SameJson<T>(T a, T b) => Differ.Json(a) == Differ.Json(b);
+
     private sealed class Differ(TableMetadata? current, TableMetadata updated)
     {
         private readonly List<TableUpdate> _updates = [];
@@ -475,7 +482,7 @@ public sealed partial record TableCommit
 
         /// <summary>A value's JSON with object keys in order, so maps (a snapshot's summary) compare whatever order
         /// their writer kept.</summary>
-        private static string Json<T>(T value) =>
+        internal static string Json<T>(T value) =>
             value is null ? "null" : Sorted(JsonNode.Parse(IcebergJsonSerializer.Serialize(value)))?.ToJsonString() ?? "null";
 
         private static JsonNode? Sorted(JsonNode? node) => node switch

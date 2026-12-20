@@ -83,6 +83,38 @@ public sealed class IcebergTable
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Computes the NDV theta sketches of the current snapshot's columns, or of <paramref name="snapshotId"/>'s, and
+    /// writes and registers them as a statistics file (see <see cref="ComputeTableStatistics"/>).
+    /// </summary>
+    /// <param name="columns">The columns to sketch; every top-level primitive column when null.</param>
+    /// <param name="snapshotId">The snapshot; the current one when null.</param>
+    /// <param name="retry">Retry limits for the registration; by default, the table's <c>commit.retry.*</c> properties.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    public Task<ComputeTableStatisticsResult> ComputeTableStatisticsAsync(
+        IReadOnlyList<string>? columns = null, long? snapshotId = null, CommitRetryOptions? retry = null,
+        CancellationToken cancellationToken = default)
+    {
+        var action = new ComputeTableStatistics(_resolver);
+        if (columns is not null)
+            action.Columns([.. columns]);
+        if (snapshotId is { } id)
+            action.Snapshot(id);
+        return action.ExecuteAsync(Catalog, Identifier, retry, cancellationToken);
+    }
+
+    /// <summary>
+    /// The column NDV sketches registered for the current snapshot, or for <paramref name="snapshotId"/>: none when it
+    /// has no statistics file (see <see cref="TableStatisticsFiles"/>).
+    /// </summary>
+    public async Task<IReadOnlyList<ColumnThetaSketch>> ReadTableStatisticsAsync(
+        long? snapshotId = null, CancellationToken cancellationToken = default)
+    {
+        var table = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        return await TableStatisticsFiles.ReadAsync(table.Metadata, _resolver, snapshotId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>Appends <paramref name="batches"/>' rows as one new <c>append</c> snapshot.</summary>
     /// <param name="batches">The rows, as batches of the table's schema (see <see cref="IcebergDataFileWriter"/>).</param>
     /// <param name="branch">The branch to commit to; <c>main</c> when null. A branch that does not exist is created

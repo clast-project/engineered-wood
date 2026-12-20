@@ -281,6 +281,52 @@ public sealed class PartitionStatisticsTests : IDisposable
     }
 
     [Fact]
+    public async Task ATableReCreatedWhileItsStatisticsWereComputed_IsRefused_AndTheFileDeleted()
+    {
+        await CreateAsync(3, files: 1);
+        long snapshot = (await MetadataAsync()).CurrentSnapshotId!.Value;
+        // Before the registration's first load, the name comes to hold another table, with a snapshot of the same id.
+        var racing = new RaceOnLoadCatalog(_catalog, load: 2, async inner =>
+        {
+            await inner.DropTableAsync(_id);
+            var created = await inner.CreateTableAsync(_id, RowLevelRows.Schema(withP: true),
+                new PartitionSpec(0, [new PartitionField(3, 1000, "p", Transform.Identity)]), properties: TestCatalogs.FormatVersion(3));
+            IReadOnlyList<DataFile> files;
+            await using (var writer = new IcebergDataFileWriter(created.Metadata, Resolver))
+            {
+                await writer.WriteAsync(RowLevelRows.Batch([(7, "x", 1)]));
+                files = await writer.CompleteAsync();
+            }
+            var append = new AppendFiles(Resolver).BasedOn(created.Metadata).UseSnapshotId(snapshot);
+            foreach (var f in files)
+                append.AppendFile(f);
+            await append.CommitAsync(inner, _id);
+        });
+
+        var e = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new ComputePartitionStatistics(Resolver).ExecuteAsync(racing, _id, Retry));
+
+        Assert.Contains("dropped and re-created", e.Message);
+        var after = await MetadataAsync();
+        Assert.Null(after.PartitionStatistics);
+        Assert.Empty(StatisticsFilesOnDisk(after));
+    }
+
+    [Fact]
+    public async Task ACancellationBeforeTheCommitCall_DeletesTheFile()
+    {
+        await CreateAsync(3);
+        var cancelling = new RaceOnLoadCatalog(_catalog, load: 2, _ => throw new OperationCanceledException());
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            new ComputePartitionStatistics(Resolver).ExecuteAsync(cancelling, _id, Retry));
+
+        var md = await MetadataAsync();
+        Assert.Null(md.PartitionStatistics);
+        Assert.Empty(StatisticsFilesOnDisk(md));
+    }
+
+    [Fact]
     public async Task ExpiringASnapshot_DeletesItsStatisticsFile()
     {
         var table = await CreateAsync(3);
@@ -554,6 +600,19 @@ public sealed class PartitionStatisticsTests : IDisposable
             if (++_commits == commit)
                 await rival(Inner);
             return await Inner.CommitTableAsync(baseTable, newMetadata, ct);
+        }
+    }
+
+    /// <summary>Runs <paramref name="rival"/> (which may throw) before the <paramref name="load"/>th load of the table.</summary>
+    private sealed class RaceOnLoadCatalog(ICatalog inner, int load, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
+    {
+        private int _loads;
+
+        public override async Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default)
+        {
+            if (++_loads == load)
+                await rival(Inner);
+            return await Inner.LoadTableAsync(identifier, ct);
         }
     }
 

@@ -30,8 +30,10 @@ namespace EngineeredWood.Iceberg.Data;
 /// snapshot, so a newer commit does not make them wrong), and refused with <see cref="CommitValidationException"/> if
 /// the snapshot was expired meanwhile. Over a REST catalog that check is the client's: the server is sent the update
 /// with no requirement that the snapshot exist, since none can say so, so an expiry landing between the two can leave
-/// the file registered for a snapshot the table no longer has. When the registration fails, the file written for it
-/// is deleted. Java commits
+/// the file registered for a snapshot the table no longer has. A table dropped and re-created since the statistics
+/// were computed is refused too. When the registration is known not to have happened (it failed before or between
+/// catalog commit calls, a cancellation included, or the catalog refused it), the file written for it is deleted; after
+/// a failure whose outcome is unknown, it stays. Java commits
 /// once and leaves the file. A file the new one replaces (with <see cref="FullCompute"/>) is not deleted.</para>
 /// </summary>
 /// <example>
@@ -89,7 +91,9 @@ public sealed class ComputePartitionStatistics
         var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
         return await ExecuteAsync(
             table,
-            update => catalog.CommitWithRetryAsync(identifier, update, retry, cancellationToken),
+            (update, progress) => CatalogCommitExtensions.CommitWithRetryCoreAsync(
+                identifier, token => catalog.LoadTableAsync(identifier, token), catalog.CommitTableAsync,
+                update, retry, cancellationToken, progress),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -103,13 +107,13 @@ public sealed class ComputePartitionStatistics
         var table = await tables.LoadTableAsync(location, cancellationToken).ConfigureAwait(false);
         return await ExecuteAsync(
             table,
-            update => tables.CommitWithRetryAsync(location, update, retry, cancellationToken),
+            (update, progress) => tables.CommitWithProgressAsync(location, update, retry, cancellationToken, progress),
             cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<ComputePartitionStatisticsResult> ExecuteAsync(
         Table table,
-        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, Task<Table>> commit,
+        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, CommitProgress, Task<Table>> commit,
         CancellationToken cancellationToken)
     {
         var metadata = table.Metadata;
@@ -163,21 +167,31 @@ public sealed class ComputePartitionStatistics
         var file = new PartitionStatisticsFile(snapshotId, path, size);
 
         Table committed;
+        var progress = new CommitProgress();
         try
         {
             committed = await commit((current, _) =>
             {
+                // The retry loop guards against a re-created table only from its own first load, which comes after the
+                // computation: check against the table the statistics were computed from.
+                if (current.TableUuid != metadata.TableUuid)
+                    throw new CommitValidationException(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Cannot register partition statistics computed for table {0}: the table is now {1} (it was dropped and re-created)",
+                        metadata.TableUuid, current.TableUuid));
                 if (!current.Snapshots.Any(s => s.SnapshotId == snapshotId))
                     throw new CommitValidationException(string.Format(
                         CultureInfo.InvariantCulture,
                         "Cannot register partition statistics for snapshot {0}: the snapshot no longer exists", snapshotId));
                 return new ValueTask<TableMetadata>(new UpdatePartitionStatistics(current).Set(file).Apply());
-            }).ConfigureAwait(false);
+            }, progress).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is CommitFailedException or CommitValidationException or NoSuchTableException)
+        catch (Exception e) when (progress.LeavesNothingCommitted(e))
         {
-            // The commit is known not to have happened (the table may also have been dropped meanwhile): nothing
-            // references the file. (After a CommitStateUnknownException it may be registered, so it stays.)
+            // Nothing references the file: the registration failed outside a catalog commit call (preparing, reloading,
+            // waiting to retry, a cancellation then), or the catalog refused it, or the table is gone. After anything
+            // else from inside a call (CommitStateUnknownException, a cancellation or I/O error while the request was
+            // out) it may be registered, so it stays.
             try
             {
                 await fs.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);

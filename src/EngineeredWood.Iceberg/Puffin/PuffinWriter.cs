@@ -4,6 +4,7 @@
 using System.Buffers.Binary;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using EngineeredWood.Compression;
 using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg.Puffin;
@@ -17,7 +18,8 @@ namespace EngineeredWood.Iceberg.Puffin;
 /// writes it: the magic <c>PFA1</c>, the blobs, and a footer of the magic, a JSON payload, the payload's size, four
 /// bytes of flags (all clear) and the magic again. The payload is Java's too, key for key: a blob's
 /// <c>compression-codec</c> and <c>properties</c>, and the file's <c>properties</c>, are left out when there are none.
-/// Blobs and footer are stored uncompressed: a <c>deletion-vector-v1</c> blob must be.</para>
+/// The footer is stored uncompressed, and so are blobs unless written with <see cref="PuffinCompressionCodec.Zstd"/>:
+/// a <c>deletion-vector-v1</c> blob must be.</para>
 /// <para>Nothing is published until <see cref="CompleteAsync"/> succeeds; disposing the writer before then discards
 /// the file. Not thread-safe.</para>
 /// </remarks>
@@ -57,10 +59,32 @@ public sealed class PuffinWriter : IAsyncDisposable, IDisposable
     /// <param name="snapshotId">The snapshot the blob was computed for, or -1 when it is written before one exists.</param>
     /// <param name="sequenceNumber">That snapshot's sequence number, or -1 likewise.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
+    public ValueTask<PuffinBlob> WriteBlobAsync(
+        string type,
+        IReadOnlyList<int> fields,
+        ReadOnlyMemory<byte> data,
+        IReadOnlyDictionary<string, string>? properties = null,
+        long snapshotId = -1,
+        long sequenceNumber = -1,
+        CancellationToken cancellationToken = default) =>
+        WriteBlobAsync(type, fields, data, PuffinCompressionCodec.None, properties, snapshotId, sequenceNumber, cancellationToken);
+
+    /// <summary>Writes a blob, compressed with <paramref name="codec"/>, and returns its footer entry.</summary>
+    /// <param name="type">The blob type, such as <c>apache-datasketches-theta-v1</c>.</param>
+    /// <param name="fields">The ids of the fields the blob was computed from.</param>
+    /// <param name="data">The blob's bytes, uncompressed.</param>
+    /// <param name="codec">How to store the bytes. A <c>zstd</c> blob is a single frame that records its decompressed
+    /// size, as Iceberg Java writes one (and as <see cref="PuffinReader"/> requires). A <c>deletion-vector-v1</c> blob
+    /// must be stored uncompressed.</param>
+    /// <param name="properties">The blob's properties, or null for none.</param>
+    /// <param name="snapshotId">The snapshot the blob was computed for, or -1 when it is written before one exists.</param>
+    /// <param name="sequenceNumber">That snapshot's sequence number, or -1 likewise.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
     public async ValueTask<PuffinBlob> WriteBlobAsync(
         string type,
         IReadOnlyList<int> fields,
         ReadOnlyMemory<byte> data,
+        PuffinCompressionCodec codec,
         IReadOnlyDictionary<string, string>? properties = null,
         long snapshotId = -1,
         long sequenceNumber = -1,
@@ -70,21 +94,26 @@ public sealed class PuffinWriter : IAsyncDisposable, IDisposable
             throw new ArgumentException("A blob has a type.", nameof(type));
         if (fields is null)
             throw new ArgumentNullException(nameof(fields));
+        if (codec is not (PuffinCompressionCodec.None or PuffinCompressionCodec.Zstd))
+            throw new ArgumentOutOfRangeException(nameof(codec), codec, "Blobs are written uncompressed or with zstd.");
+        if (codec != PuffinCompressionCodec.None && type == "deletion-vector-v1")
+            throw new ArgumentException("A deletion-vector-v1 blob is stored uncompressed.", nameof(codec));
         ThrowIfUnusable();
 
         try
         {
             await StartAsync(cancellationToken).ConfigureAwait(false);
+            ReadOnlyMemory<byte> stored = codec == PuffinCompressionCodec.Zstd ? Zstd(data.Span) : data;
             long offset = _file.Position;
-            await _file.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+            await _file.WriteAsync(stored, cancellationToken).ConfigureAwait(false);
             var blob = new PuffinBlob(
                 type,
                 fields.ToArray(),
                 snapshotId,
                 sequenceNumber,
                 offset,
-                data.Length,
-                CompressionCodec: null,
+                stored.Length,
+                CompressionCodec: codec == PuffinCompressionCodec.Zstd ? "zstd" : null,
                 properties is null ? Empty : properties.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal));
             _blobs.Add(blob);
             return blob;
@@ -154,6 +183,16 @@ public sealed class PuffinWriter : IAsyncDisposable, IDisposable
     }
 
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>();
+
+    /// <summary><paramref name="data"/> as one zstd frame, at the library's default level, as Java's
+    /// <c>ZstdCompressor</c> writes it.</summary>
+    private static byte[] Zstd(ReadOnlySpan<byte> data)
+    {
+        var buffer = new byte[Compressor.GetMaxCompressedLength(CompressionCodec.Zstd, data.Length)];
+        int written = Compressor.Compress(CompressionCodec.Zstd, data, buffer);
+        Array.Resize(ref buffer, written);
+        return buffer;
+    }
 
     private async ValueTask StartAsync(CancellationToken cancellationToken)
     {
