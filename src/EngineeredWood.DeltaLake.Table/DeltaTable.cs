@@ -1632,6 +1632,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     // fuse a schema change with its data changes into ONE atomic commit (via CommitDataFilesAsync' extraActions).
     // Chained ALTERs pass the previous change's baseMetadata/baseProtocol so the second composes on the first's
     // PENDING schema — the fused commit then carries only the final metaData (a commit must not carry two).
+    // DeltaTransaction.StageSchemaChange does that itself for a change computed on the committed schema, through the
+    // change's Recompute (#1237).
 
     /// <summary>The deferred (compute-only) form of a schema change, for a buffered multi-statement transaction:
     /// <see cref="Actions"/> = the optional protocol upgrade + the new <c>metaData</c> action, to be fused into
@@ -1647,7 +1649,20 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         MetadataAction Metadata,
         ProtocolAction? ProtocolUpgrade,
         StructType NewSchema,
-        IReadOnlyList<string>? ReadDomains = null);
+        IReadOnlyList<string>? ReadDomains = null)
+    {
+        /// <summary>The <c>metaData</c> the change was computed on: the committed one, or the
+        /// <c>baseMetadata</c> it was given. Null on a change built by hand.</summary>
+        internal MetadataAction? BaseMetadata { get; init; }
+
+        /// <summary>The protocol the change's upgrade was computed from, or null when the change does not depend
+        /// on the protocol (a RENAME or DROP).</summary>
+        internal ProtocolAction? BaseProtocol { get; init; }
+
+        /// <summary>Computes the same change again on another <c>metaData</c> and protocol, so a transaction can
+        /// stage it on top of a schema change staged before it (#1237). Null on a change built by hand.</summary>
+        internal Func<MetadataAction, ProtocolAction, DeferredSchemaChange>? Recompute { get; init; }
+    }
 
     /// <summary>
     /// The compute-only counterpart of <see cref="AddColumnAsync(StructField, CancellationToken)"/>: builds the metaData (+ protocol upgrade)
@@ -1725,7 +1740,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         if (protocolUpgrade is not null)
             actions.Add(protocolUpgrade);
         actions.Add(metadata);
-        return new DeferredSchemaChange(actions, metadata, protocolUpgrade, newSchema);
+        return new DeferredSchemaChange(actions, metadata, protocolUpgrade, newSchema)
+        {
+            BaseMetadata = baseMeta,
+            BaseProtocol = baseProtocol ?? snapshot.Protocol,
+            Recompute = (m, p) => ComputeAddColumn(newColumn, m, p),
+        };
     }
 
     /// <summary>The compute-only counterpart of <see cref="RenameColumnAsync"/> — for a buffered transaction.
@@ -1790,7 +1810,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             PartitionColumns = newPartitionColumns,
             Configuration = newConfig,
         };
-        return new DeferredSchemaChange(new List<DeltaAction> { metadata }, metadata, null, newSchema);
+        return new DeferredSchemaChange(new List<DeltaAction> { metadata }, metadata, null, newSchema)
+        {
+            BaseMetadata = baseMeta,
+            Recompute = (m, _) => ComputeRenameColumn(oldName, newName, m),
+        };
     }
 
     /// <summary>The compute-only counterpart of <see cref="DropColumnAsync"/> — for a buffered transaction.
@@ -1844,7 +1868,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             Configuration = newConfig,
         };
         return new DeferredSchemaChange(
-            new List<DeltaAction> { metadata }, metadata, null, newSchema, [ClusteringDomain]);
+            new List<DeltaAction> { metadata }, metadata, null, newSchema, [ClusteringDomain])
+        {
+            BaseMetadata = baseMeta,
+            Recompute = (m, _) => ComputeDropColumn(name, m),
+        };
     }
 
     /// <summary>The compute-only counterpart of <see cref="AddFieldAsync"/> (nested ADD) — for a buffered
@@ -1953,7 +1981,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         if (protocolUpgrade is not null)
             actions.Add(protocolUpgrade);
         actions.Add(metadata);
-        return new DeferredSchemaChange(actions, metadata, protocolUpgrade, newSchema);
+        return new DeferredSchemaChange(actions, metadata, protocolUpgrade, newSchema)
+        {
+            BaseMetadata = baseMeta,
+            BaseProtocol = baseProtocol ?? snapshot.Protocol,
+            Recompute = RecomputeAddFieldAt(containerPath.ToArray(), newField),
+        };
     }
 
     /// <summary>The compute-only counterpart of <see cref="RenameFieldAsync"/> (nested RENAME) — for a buffered
@@ -2016,7 +2049,11 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             SchemaString = DeltaSchemaSerializer.Serialize(newSchema),
             Configuration = newConfig,
         };
-        return new DeferredSchemaChange(new List<DeltaAction> { metadata }, metadata, null, newSchema);
+        return new DeferredSchemaChange(new List<DeltaAction> { metadata }, metadata, null, newSchema)
+        {
+            BaseMetadata = baseMeta,
+            Recompute = RecomputeRenameField(fieldPath.ToArray(), newName),
+        };
     }
 
     /// <summary>The compute-only counterpart of <see cref="DropFieldAsync"/> (nested DROP) — for a buffered
@@ -2074,8 +2111,25 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             Configuration = newConfig,
         };
         return new DeferredSchemaChange(
-            new List<DeltaAction> { metadata }, metadata, null, newSchema, [ClusteringDomain]);
+            new List<DeltaAction> { metadata }, metadata, null, newSchema, [ClusteringDomain])
+        {
+            BaseMetadata = baseMeta,
+            Recompute = RecomputeDropField(fieldPath.ToArray()),
+        };
     }
+
+    // The Recompute callbacks of the nested changes hold a COPY of the caller's path, so a caller reusing its list for
+    // the next change does not retarget this one (#1246 review).
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeAddFieldAt(
+        SchemaPathStep[] containerPath, StructField newField) =>
+        (m, p) => ComputeAddFieldAt(containerPath, newField, m, p);
+
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeRenameField(
+        string[] fieldPath, string newName) =>
+        (m, _) => ComputeRenameField(fieldPath, newName, m);
+
+    private Func<MetadataAction, ProtocolAction, DeferredSchemaChange> RecomputeDropField(string[] fieldPath) =>
+        (m, _) => ComputeDropField(fieldPath, m);
 
     /// <summary>Reconciles a logically-named batch to <paramref name="expectedFields"/> — the public form of the
     /// read path's recursive schema-evolution reconcile: expected columns/struct members the batch lacks
@@ -9364,7 +9418,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// (an absent column reads as null). See <see cref="ThrowIfUndeclaredColumns"/>.</para>
     /// </summary>
     /// <param name="schemaOverride">A buffered transaction's PENDING (ALTERed) schema — for a
-    /// <see cref="DeltaTransaction"/>, the <see cref="DeferredSchemaChange.NewSchema"/> it staged — the batches carry columns
+    /// <see cref="DeltaTransaction"/>, the <see cref="DeferredSchemaChange.NewSchema"/> of the change <see cref="DeltaTransaction.StageSchemaChange"/>
+    /// returned — the batches carry columns
     /// the committed snapshot doesn't know yet; the pending schema (whose added columns already carry their
     /// column-mapping ids / physical names) drives the physical rename + stats keying, and the paired commit
     /// includes the matching metaData action. A partition column the pending schema renames is split on by its new

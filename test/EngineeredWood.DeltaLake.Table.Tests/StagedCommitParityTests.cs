@@ -706,6 +706,22 @@ public class StagedCommitParityTests : IDisposable
         Assert.Equal(4, mark);
     }
 
+    /// <summary>The change StageSchemaChange returns is the one staged: after an identity append, its metaData and
+    /// schema carry the mark the append left pending, not the committed one (#1246 review).</summary>
+    [Fact]
+    public async Task IdentityTable_WriteThenSchemaChange_ReturnsThePendingMark()
+    {
+        await using var table = await CreateMappedIdentityTableAsync();
+        await using var txn = table.StartTransaction();
+        await txn.WriteAsync([ValueOnly("a", "b", "c")]);
+        var staged = txn.StageSchemaChange(table.ComputeAddColumn(new Field("extra", Int32Type.Default, true)));
+
+        var id = staged.NewSchema.Fields.Single(f => f.Name == "id");
+        Assert.Equal(3, IdentityColumn.GetConfig(id)!.HighWaterMark);
+        Assert.Contains(staged.Metadata, staged.Actions);
+        Assert.Equal(staged.Metadata.SchemaString, DeltaSchemaSerializer.Serialize(staged.NewSchema));
+    }
+
     /// <summary>
     /// A streamed append opened after a staged drop of the only identity column is checked against the schema it was
     /// opened on when its files are staged too (#1236 review): it needs no pre-generated values, so completing it must
