@@ -30,8 +30,10 @@ namespace EngineeredWood.Iceberg.Data;
 /// </list>
 /// <para>Beyond Java, the registration is retried when another commit wins the race, and refused with
 /// <see cref="CommitValidationException"/> if the snapshot was expired meanwhile (over a REST catalog that check is
-/// the client's, as for <see cref="ComputePartitionStatistics"/>). When the registration fails, the file written for
-/// it is deleted. Java can read no table with a <c>time</c> column, nor sketch a <c>timestamp_ns</c> one; here they
+/// the client's, as for <see cref="ComputePartitionStatistics"/>), or if the table was dropped and re-created since the
+/// statistics were computed. When the registration is known not to have happened (it failed before or between catalog
+/// commit calls, a cancellation included, or the catalog refused it), the file written for it is deleted; after a
+/// failure whose outcome is unknown, it stays. Java can read no table with a <c>time</c> column, nor sketch a <c>timestamp_ns</c> one; here they
 /// are sketched by their spec serialization. <c>variant</c>, <c>geometry</c> and <c>geography</c> columns are not
 /// sketched: left out of the default columns, and refused when named.</para>
 /// </summary>
@@ -100,7 +102,9 @@ public sealed class ComputeTableStatistics
         var table = await catalog.LoadTableAsync(identifier, cancellationToken).ConfigureAwait(false);
         return await ExecuteAsync(
             table,
-            update => catalog.CommitWithRetryAsync(identifier, update, retry, cancellationToken),
+            (update, progress) => CatalogCommitExtensions.CommitWithRetryCoreAsync(
+                identifier, token => catalog.LoadTableAsync(identifier, token), catalog.CommitTableAsync,
+                update, retry, cancellationToken, progress),
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -114,13 +118,13 @@ public sealed class ComputeTableStatistics
         var table = await tables.LoadTableAsync(location, cancellationToken).ConfigureAwait(false);
         return await ExecuteAsync(
             table,
-            update => tables.CommitWithRetryAsync(location, update, retry, cancellationToken),
+            (update, progress) => tables.CommitWithProgressAsync(location, update, retry, cancellationToken, progress),
             cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<ComputeTableStatisticsResult> ExecuteAsync(
         Table table,
-        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, Task<Table>> commit,
+        Func<Func<TableMetadata, CancellationToken, ValueTask<TableMetadata>>, CommitProgress, Task<Table>> commit,
         CancellationToken cancellationToken)
     {
         var metadata = table.Metadata;
@@ -189,21 +193,31 @@ public sealed class ComputeTableStatistics
         }
 
         Table committed;
+        var progress = new CommitProgress();
         try
         {
             committed = await commit((current, _) =>
             {
+                // The retry loop guards against a re-created table only from its own first load, which comes after the
+                // computation: check against the table the statistics were computed from.
+                if (current.TableUuid != metadata.TableUuid)
+                    throw new CommitValidationException(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Cannot register statistics computed for table {0}: the table is now {1} (it was dropped and re-created)",
+                        metadata.TableUuid, current.TableUuid));
                 if (!current.Snapshots.Any(s => s.SnapshotId == snapshotId))
                     throw new CommitValidationException(string.Format(
                         CultureInfo.InvariantCulture,
                         "Cannot register statistics for snapshot {0}: the snapshot no longer exists", snapshotId));
                 return new ValueTask<TableMetadata>(new UpdateStatistics(current).Set(file).Apply());
-            }).ConfigureAwait(false);
+            }, progress).ConfigureAwait(false);
         }
-        catch (Exception e) when (e is CommitFailedException or CommitValidationException or NoSuchTableException)
+        catch (Exception e) when (progress.LeavesNothingCommitted(e))
         {
-            // The commit is known not to have happened: nothing references the file. (After a
-            // CommitStateUnknownException it may be registered, so it stays.)
+            // Nothing references the file: the registration failed outside a catalog commit call (preparing, reloading,
+            // waiting to retry, a cancellation then), or the catalog refused it, or the table is gone. After anything
+            // else from inside a call (CommitStateUnknownException, a cancellation or I/O error while the request was
+            // out) it may be registered, so it stays.
             try
             {
                 await fs.DeleteAsync(path, CancellationToken.None).ConfigureAwait(false);
@@ -251,28 +265,38 @@ public sealed class ComputeTableStatistics
         return columns;
     }
 
-    /// <summary>The field <paramref name="name"/> names, through structs; a name inside a list or map is refused, as
-    /// Spark cannot resolve one.</summary>
+    /// <summary>
+    /// The field <paramref name="name"/> names, through structs: an exact name at a level before any path through one
+    /// of its fields, so a top-level <c>a.b</c> is found whatever the schema order. A name found only inside a list or
+    /// map is refused, as Spark cannot resolve one.
+    /// </summary>
     private static Column? Find(IReadOnlyList<NestedField> fields, string name, List<int> ids)
     {
         foreach (var field in fields)
         {
             if (name == field.Name)
                 return new Column(field, [.. ids, field.Id]);
+        }
+
+        NestedField? collection = null;
+        foreach (var field in fields)
+        {
             if (!name.StartsWith(field.Name + ".", StringComparison.Ordinal))
                 continue;
-            string rest = name.Substring(field.Name.Length + 1);
             switch (field.Type)
             {
                 case StructType st:
-                    if (Find(st.Fields, rest, [.. ids, field.Id]) is { } found)
+                    if (Find(st.Fields, name.Substring(field.Name.Length + 1), [.. ids, field.Id]) is { } found)
                         return found;
                     break;
                 case ListType or MapType:
-                    throw new NotSupportedException(
-                        $"Can't compute stats on column {name}: it is inside {field.Name}, a {(field.Type is ListType ? "list" : "map")}");
+                    collection ??= field;
+                    break;
             }
         }
+        if (collection is not null)
+            throw new NotSupportedException(
+                $"Can't compute stats on column {name}: it is inside {collection.Name}, a {(collection.Type is ListType ? "list" : "map")}");
         return null;
     }
 

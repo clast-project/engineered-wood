@@ -523,6 +523,97 @@ public sealed class TableStatisticsTests : IDisposable
     }
 
     [Fact]
+    public async Task ATableReCreatedWhileItsStatisticsWereComputed_IsRefused_AndTheFileDeleted()
+    {
+        await CreateAsync(3, files: 1);
+        long snapshot = (await MetadataAsync()).CurrentSnapshotId!.Value;
+        // Before the registration's first load, the name comes to hold another table, with a snapshot of the same id.
+        var racing = new RaceOnLoadCatalog(_catalog, load: 2, async inner =>
+        {
+            await inner.DropTableAsync(_id);
+            var created = await inner.CreateTableAsync(_id, RowLevelRows.Schema(), PartitionSpec.Unpartitioned,
+                properties: TestCatalogs.FormatVersion(3));
+            IReadOnlyList<DataFile> files;
+            await using (var writer = new IcebergDataFileWriter(created.Metadata, Resolver))
+            {
+                await writer.WriteAsync(RowLevelRows.Batch([(7, "x", null)]));
+                files = await writer.CompleteAsync();
+            }
+            var append = new AppendFiles(Resolver).BasedOn(created.Metadata).UseSnapshotId(snapshot);
+            foreach (var f in files)
+                append.AppendFile(f);
+            await append.CommitAsync(inner, _id);
+        });
+
+        var e = await Assert.ThrowsAsync<CommitValidationException>(() =>
+            new ComputeTableStatistics(Resolver).ExecuteAsync(racing, _id, Retry));
+
+        Assert.Contains("dropped and re-created", e.Message);
+        var after = await MetadataAsync();
+        Assert.Equal(snapshot, after.CurrentSnapshotId);
+        Assert.Null(after.Statistics);
+        Assert.Empty(StatisticsFilesOnDisk(after));
+    }
+
+    [Fact]
+    public async Task ACancellationBeforeTheCommitCall_DeletesTheFile()
+    {
+        await CreateAsync(3);
+        var cancelling = new RaceOnLoadCatalog(_catalog, load: 2, _ => throw new OperationCanceledException());
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            new ComputeTableStatistics(Resolver).ExecuteAsync(cancelling, _id, Retry));
+
+        var md = await MetadataAsync();
+        Assert.Null(md.Statistics);
+        Assert.Empty(StatisticsFilesOnDisk(md));
+    }
+
+    [Fact]
+    public async Task ACommitWhoseOutcomeIsUnknown_KeepsTheFile()
+    {
+        await CreateAsync(3);
+        var failing = new FailingCatalog(_catalog, new CommitStateUnknownException(_id, "the request timed out"));
+
+        await Assert.ThrowsAsync<CommitStateUnknownException>(() =>
+            new ComputeTableStatistics(Resolver).ExecuteAsync(failing, _id, NoRetry));
+
+        Assert.Single(StatisticsFilesOnDisk(await MetadataAsync()));
+    }
+
+    [Fact]
+    public async Task AnExactName_IsFoundBeforeAPathIntoAListOfTheSamePrefix()
+    {
+        // A top-level column named "arr.metric" after a list "arr": the name is the column's, whatever the order.
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "arr", new ListType(3, IcebergType.Int, false), false),
+            new NestedField(2, "arr.metric", IcebergType.Long, false),
+        ]);
+        await _catalog.CreateNamespaceAsync(_id.Namespace);
+        await _catalog.CreateTableAsync(_id, schema, PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+        var arrow = IcebergArrowSchema.ToArrowSchema(schema);
+        var lists = new ListArray.Builder(new A.Int32Type());
+        var metric = new Int64Array.Builder();
+        for (int i = 0; i < 4; i++)
+        {
+            lists.AppendNull();
+            metric.Append(i % 3);
+        }
+        var built = lists.Build();
+        var list = new ListArray(arrow.FieldsList[0].DataType, built.Length, built.ValueOffsetsBuffer, built.Values,
+            built.NullBitmapBuffer, built.NullCount);
+        var table = new IcebergTable(_catalog, _id, Resolver);
+        await table.AppendAsync([new RecordBatch(arrow, [list, metric.Build()], 4)]);
+
+        await table.ComputeTableStatisticsAsync(["arr.metric"], retry: Retry);
+
+        var sketch = Assert.Single(await table.ReadTableStatisticsAsync());
+        Assert.Equal((2, 3L), (sketch.FieldId, sketch.Ndv));
+        await Assert.ThrowsAsync<NotSupportedException>(() => table.ComputeTableStatisticsAsync(["arr.element"]));
+    }
+
+    [Fact]
     public async Task ExpiringASnapshot_DeletesItsStatisticsFile()
     {
         var table = await CreateAsync(3);
@@ -632,6 +723,19 @@ public sealed class TableStatisticsTests : IDisposable
             if (++_commits == commit)
                 await rival(Inner);
             return await Inner.CommitTableAsync(baseTable, newMetadata, ct);
+        }
+    }
+
+    /// <summary>Runs <paramref name="rival"/> (which may throw) before the <paramref name="load"/>th load of the table.</summary>
+    private sealed class RaceOnLoadCatalog(ICatalog inner, int load, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
+    {
+        private int _loads;
+
+        public override async Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default)
+        {
+            if (++_loads == load)
+                await rival(Inner);
+            return await Inner.LoadTableAsync(identifier, ct);
         }
     }
 

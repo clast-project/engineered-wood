@@ -1244,8 +1244,10 @@ manifest EW rewrote. Remaining gaps:
     Where EW differs from Java:
     - `FullCompute()` computes in full even when a base file exists. Java has no such option.
     - The registration retries on a conflicting commit, as EW's other commits do; Java tries once. Each attempt
-      refuses a snapshot that was expired in the meantime, and a registration that fails deletes the file it wrote
-      (also when the table was dropped). Java leaves the file.
+      refuses a snapshot that was expired in the meantime, or a table dropped and re-created since the computation. A
+      registration known not to have happened deletes the file it wrote (also when the table was dropped, or the
+      operation was cancelled before or between catalog calls); one whose outcome is unknown keeps it. Java leaves the
+      file.
     - Over a REST catalog the expired-snapshot check is the client's, made against the metadata the attempt loaded.
       The server gets the update with no requirement that the snapshot exist, since no requirement can say that. An
       expiry that lands between the two leaves the file registered for a snapshot the table no longer has: an entry no

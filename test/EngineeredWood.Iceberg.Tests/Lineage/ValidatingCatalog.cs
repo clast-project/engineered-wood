@@ -47,7 +47,7 @@ internal class ValidatingCatalog(ICatalog inner, StorageResolver? resolver) : IC
         return table;
     }
 
-    public Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default) =>
+    public virtual Task<Table> LoadTableAsync(TableIdentifier identifier, CancellationToken ct = default) =>
         Inner.LoadTableAsync(identifier, ct);
 
     public Task DropTableAsync(TableIdentifier identifier, bool purge = false, CancellationToken ct = default) =>
