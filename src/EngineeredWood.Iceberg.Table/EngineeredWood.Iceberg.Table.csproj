@@ -5,6 +5,7 @@
     <LangVersion>preview</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <PackageValidationBaselineVersion />
     <!-- Not EngineeredWood.Iceberg.Table: that is the name of the Iceberg package's Table class. -->
     <RootNamespace>EngineeredWood.Iceberg.Data</RootNamespace>
   </PropertyGroup>
