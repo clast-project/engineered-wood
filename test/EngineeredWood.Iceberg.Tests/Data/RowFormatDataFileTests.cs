@@ -17,8 +17,8 @@ namespace EngineeredWood.Iceberg.Tests.Data;
 /// <see cref="IcebergTableReader"/> over Avro and ORC data files written here (#1241), for what the Spark corpus's
 /// <c>avro_v3</c>, <c>orc_v3</c>, <c>avro_types</c> and <c>orc_types</c> do not hold: files without field ids, read
 /// through the name mapping; Avro's time and timestamp_ns; a read of no column; ORC's nanoseconds floored to
-/// microseconds, and timestamps no nanosecond count holds; a deleted row's value left unchecked; variants; and ORC
-/// columns whose names differ only in case.
+/// microseconds, and timestamps no nanosecond count holds; a deleted row's value left unchecked; variants; ORC
+/// columns whose names differ only in case; and Avro and ORC position- and equality-delete files (#1243).
 /// </summary>
 public sealed class RowFormatDataFileTests : IDisposable
 {
@@ -268,6 +268,78 @@ public sealed class RowFormatDataFileTests : IDisposable
         Assert.Equal([10L, 20L], Values((Int64Array)readUpper.Column(0)));
     }
 
+    [Theory]
+    [InlineData(FileFormat.Avro)]
+    [InlineData(FileFormat.Orc)]
+    public async Task AnAvroOrOrcPositionDeleteFileRemovesItsRows(FileFormat format)
+    {
+        // As Java writes one in the table's delete format: file_path and pos with their reserved ids. Rows naming
+        // another data file delete nothing here.
+        string file = await WriteWithIdsAsync("pd-data", format, ("id", Longs(0, 1, 2, 3), 1));
+        string other = _fs.Location.Combine("other.parquet").ToString();
+        var deletes = await WritePositionDeletesAsync("pd", format, [(file, 1), (other, 2), (file, 3)]);
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+
+        var read = await ReadOneAsync(schema, file, format, deletes: [deletes]);
+
+        Assert.Equal([0L, 2L], Values((Int64Array)read.Column(0)));
+    }
+
+    [Theory]
+    [InlineData(FileFormat.Avro)]
+    [InlineData(FileFormat.Orc)]
+    public async Task AnAvroOrOrcPositionDeleteFileRefusesANullOrNegativePosition(FileFormat format)
+    {
+        string file = await WriteWithIdsAsync("pdbad-data", format, ("id", Longs(0, 1), 1));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var nullPosition = await WritePositionDeletesAsync("pd-null", format, [(file, null)]);
+        var negative = await WritePositionDeletesAsync("pd-negative", format, [(file, -1)]);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, format, deletes: [nullPosition]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, format, deletes: [negative]));
+    }
+
+    [Theory]
+    [InlineData(FileFormat.Avro)]
+    [InlineData(FileFormat.Orc)]
+    public async Task AnAvroOrOrcEqualityDeleteFileRemovesTheRowsItMatches(FileFormat format)
+    {
+        string file = await WriteWithIdsAsync(
+            "eq-data", format,
+            ("id", Longs(0, 1, 2, 3, 4), 1),
+            ("name", new StringArray.Builder().Append("a").Append("b").AppendNull().Append("d").Append("e").Build(), 2));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "name", IcebergType.String, false),
+        ]);
+        // By id, written as int before id was promoted to long: deletes 1; 9 matches nothing.
+        var byId = await WriteEqualityDeletesAsync(
+            "eq-id", format, [1], ("id", new Int32Array.Builder().Append(1).Append(9).Build(), 1));
+        // By name, from a file lacking the name column: every row is name's default, null, which deletes row 2.
+        var byName = await WriteEqualityDeletesAsync("eq-name", format, [2], ("unrelated", Longs(7), 99));
+        // By (id, name): (4, "e") deletes 4; (3, "x") matches nothing.
+        var byBoth = await WriteEqualityDeletesAsync(
+            "eq-both", format, [1, 2],
+            ("id", Longs(4, 3), 1), ("name", new StringArray.Builder().Append("e").Append("x").Build(), 2));
+
+        var read = await ReadOneAsync(schema, file, format, deletes: [byId, byName, byBoth]);
+
+        Assert.Equal([0L, 3L], Values((Int64Array)read.Column(0)));
+    }
+
+    [Theory]
+    [InlineData(FileFormat.Avro)]
+    [InlineData(FileFormat.Orc)]
+    public async Task AnAvroOrOrcEqualityDeleteFileWithoutIdsIsRefused(FileFormat format)
+    {
+        string file = await WriteWithIdsAsync("eqnoid-data", format, ("id", Longs(0, 1), 1));
+        var schema = new Schema(0, [new NestedField(1, "id", IcebergType.Long, false)]);
+        var deletes = await WriteEqualityDeletesAsync("eq-noid", format, [1], ("id", Longs(1), null));
+
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => ReadOneAsync(schema, file, format, deletes: [deletes]));
+        Assert.Contains("without field ids", error.Message);
+    }
+
     // ── Helpers ──
 
     private async Task<RecordBatch> ReadOneAsync(
@@ -346,6 +418,67 @@ public sealed class RowFormatDataFileTests : IDisposable
             FileFormat = FileFormat.Parquet,
             RecordCount = positions.Length,
             FileSizeInBytes = 0,
+        };
+    }
+
+    /// <summary>
+    /// An Avro or ORC file of <paramref name="columns"/>, all nullable, each with its field id (Avro's <c>field-id</c>,
+    /// ORC's <c>iceberg.id</c>) when it has one, as Iceberg Java writes them.
+    /// </summary>
+    private async Task<string> WriteWithIdsAsync(
+        string name, FileFormat format, params (string Name, IArrowArray Array, int? Id)[] columns)
+    {
+        var batch = Batch(columns.Select(c => (new Field(c.Name, c.Array.Data.DataType, true), c.Array)).ToArray());
+        if (format == FileFormat.Orc)
+        {
+            var attributes = Attributes(columns.Select((c, i) => (i + 1, c.Id))
+                .Where(c => c.Id is not null)
+                .Select(c => (c.Item1, (IReadOnlyDictionary<string, string>)Id(c.Id!.Value)))
+                .ToArray());
+            return await WriteOrcAsync(name + ".orc", batch, attributes);
+        }
+
+        static string AvroType(A.IArrowType type) => type switch
+        {
+            A.Int64Type => "\"long\"",
+            A.Int32Type => "\"int\"",
+            A.StringType => "\"string\"",
+            _ => throw new ArgumentException($"No Avro type here for {type.Name}."),
+        };
+        string fields = string.Join(", ", columns.Select(c =>
+            $"{{\"name\": \"{c.Name}\", \"type\": [\"null\", {AvroType(c.Array.Data.DataType)}], \"default\": null" +
+            (c.Id is { } id ? $", \"field-id\": {id}" : "") + "}"));
+        return await WriteAvroAsync(name + ".avro", batch, $"{{\"type\": \"record\", \"name\": \"r\", \"fields\": [{fields}]}}");
+    }
+
+    /// <summary>An Avro or ORC position-delete file of <paramref name="rows"/>.</summary>
+    private async Task<DataFile> WritePositionDeletesAsync(string name, FileFormat format, (string Path, long? Position)[] rows)
+    {
+        var paths = new StringArray.Builder();
+        var positions = new Int64Array.Builder();
+        foreach (var (path, position) in rows)
+        {
+            paths.Append(path);
+            if (position is { } value) positions.Append(value); else positions.AppendNull();
+        }
+        string location = await WriteWithIdsAsync(
+            name, format, ("file_path", paths.Build(), 2147483546), ("pos", positions.Build(), 2147483545));
+        return new DataFile
+        {
+            Content = FileContent.PositionDeletes, FilePath = location, FileFormat = format,
+            RecordCount = rows.Length, FileSizeInBytes = 0,
+        };
+    }
+
+    /// <summary>An Avro or ORC equality-delete file on <paramref name="equalityIds"/>.</summary>
+    private async Task<DataFile> WriteEqualityDeletesAsync(
+        string name, FileFormat format, int[] equalityIds, params (string Name, IArrowArray Array, int? Id)[] columns)
+    {
+        string location = await WriteWithIdsAsync(name, format, columns);
+        return new DataFile
+        {
+            Content = FileContent.EqualityDeletes, FilePath = location, FileFormat = format,
+            RecordCount = columns[0].Array.Length, FileSizeInBytes = 0, EqualityIds = equalityIds,
         };
     }
 

@@ -1320,7 +1320,8 @@ public sealed class IcebergTableReaderTests : IDisposable
         Assert.Contains("does not have", await RefusedAsync<InvalidDataException>(valid with { EqualityIds = [77] }));
         Assert.Contains("nested", await RefusedAsync<NotSupportedException>(valid with { EqualityIds = [5] }));
         Assert.Contains("of type", await RefusedAsync<NotSupportedException>(valid with { EqualityIds = [6] }));
-        Assert.Contains("only Parquet", await RefusedAsync<NotSupportedException>(valid with { FileFormat = FileFormat.Avro }));
+        // Parquet, Avro and ORC are read (#1243); Puffin holds no equality deletes.
+        Assert.Contains("only Parquet, Avro and ORC", await RefusedAsync<NotSupportedException>(valid with { FileFormat = FileFormat.Puffin }));
         await RefusedAsync<UnsupportedTableFeatureException>(valid with { KeyMetadata = [1] });
         var withoutIds = await WriteEqualityDeletesAsync("eq-no-ids.parquet", [1], (new Field("id", A.Int64Type.Default, true), Longs(1)));
         Assert.Contains("without field ids", await RefusedAsync<NotSupportedException>(withoutIds));
@@ -1416,7 +1417,8 @@ public sealed class IcebergTableReaderTests : IDisposable
         // A deletion vector replaces its file's position-delete files; the planner never attaches both.
         var dv = await WriteDeletionVectorAsync("pbad.puffin", file, [0L], prefix: "PFA1"u8.ToArray());
         Assert.Contains("replaces", await RefusedAsync<InvalidDataException>(dv, valid));
-        Assert.Contains("only Parquet", await RefusedAsync<NotSupportedException>(valid with { FileFormat = FileFormat.Avro }));
+        // Parquet, Avro and ORC are read (#1243); a format beyond those is refused.
+        Assert.Contains("only Parquet, Avro and ORC", await RefusedAsync<NotSupportedException>(valid with { FileFormat = (FileFormat)99 }));
         await RefusedAsync<UnsupportedTableFeatureException>(valid with { KeyMetadata = [1] });
     }
 

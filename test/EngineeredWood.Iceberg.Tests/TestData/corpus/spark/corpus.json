@@ -7,6 +7,7 @@
  "namespace": "db",
  "tables": [
   "avro_types",
+  "avro_v2_deletes",
   "avro_v3",
   "avro_variant",
   "branches",
@@ -20,6 +21,7 @@
   "namemap_avro",
   "nested",
   "orc_types",
+  "orc_v2_deletes",
   "orc_v3",
   "promote",
   "rewrite_lineage",

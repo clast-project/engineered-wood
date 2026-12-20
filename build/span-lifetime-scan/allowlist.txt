@@ -74,7 +74,6 @@ src/EngineeredWood.Iceberg.Table/MergeOperation.cs | MergeOperation.KeyRange.Big
 src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case BinaryType: return ((BinaryArray)array).GetBytes(index).ToArray();
 src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case FixedType: return ((Apache.Arrow.Arrays.FixedSizeBinaryArray)array).GetBytes(index).ToArray();
 src/EngineeredWood.Iceberg.Table/PartitionStatisticsFiles.cs | PartitionStatisticsFiles.ValueAt | parameter array | .ToArray | case UuidType: return IcebergAvroTypes.GuidFromBigEndian(((Apache.Arrow.Arrays.FixedSizeBinaryArray)array).GetBytes(index).ToArray());
-src/EngineeredWood.Iceberg.Table/PositionDeletes.cs | PositionDeletes.ReadAsync | local paths | .SequenceEqual | if (!paths.GetBytes(i).SequenceEqual(wanted))
 src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | .Slice | var bytes = array.ValueBuffer.Span.Slice(array.Offset * 16, length * 16);
 src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | SimpleLambdaExpression | return BytesKeys.From(length, nulls, i => array.GetBytes(i));
 src/EngineeredWood.Iceberg.Table/Writing/SortKeys.cs | SortKeys.Field.Identity | local array | SimpleLambdaExpression | return BytesKeys.From(length, nulls, i => array.GetBytes(i));

@@ -251,10 +251,12 @@ def v2_eqdel():
     write_equality_deletes(table, "s", {1: ["row11", "row13"]})
 
 
-def write_equality_deletes(table, column, by_partition, spec=None):
+def write_equality_deletes(table, column, by_partition, spec=None, fmt="parquet"):
     """Commits one equality-delete file per partition. `spec` defaults to the table's current spec; an
     older one writes the deletes under it. The partition None is an unpartitioned spec's; a value None
-    deletes the null key."""
+    deletes the null key. `fmt` is the delete files' format, which the writer factory takes from the
+    table's write.delete.format.default (falling back to write.format.default): it only names the file,
+    and must agree with the table, which is checked."""
     spec = spec or table.spec()
     schema = table.schema()
     names = jvm.java.util.ArrayList()
@@ -275,7 +277,7 @@ def write_equality_deletes(table, column, by_partition, spec=None):
             row.setField("part", jvm.java.lang.Integer.valueOf(part))
             key.partition(jvm.org.apache.iceberg.data.InternalRecordWrapper(schema.asStruct()).wrap(row))
         location = table.locationProvider().newDataLocation(
-            spec, key, f"eq-delete-{column}-{part}-{jvm.java.util.UUID.randomUUID().toString()}.parquet")
+            spec, key, f"eq-delete-{column}-{part}-{jvm.java.util.UUID.randomUUID().toString()}.{fmt}")
         out = jvm.org.apache.iceberg.encryption.EncryptedFiles.plainAsEncryptedOutput(table.io().newOutputFile(location))
         writer = factory.newEqualityDeleteWriter(out, spec, key)
         for v in values:
@@ -283,7 +285,10 @@ def write_equality_deletes(table, column, by_partition, spec=None):
             rec.setField(column, v)
             writer.write(rec)
         writer.close()
-        delta.addDeletes(writer.toDeleteFile())
+        delete_file = writer.toDeleteFile()
+        if delete_file.format().name().lower() != fmt:
+            raise RuntimeError(f"an equality-delete file was written as {delete_file.format()}, not {fmt}")
+        delta.addDeletes(delete_file)
     delta.commit()
 
 
@@ -609,6 +614,37 @@ def namemap_avro():
         raise RuntimeError("add_files did not set schema.name-mapping.default")
 
 
+def deletes_formats(fmt):
+    """Position and equality deletes in Avro or ORC (#1243). v2 and merge-on-read, so Spark's DELETE and UPDATE
+    write position-delete files, in write.delete.format.default, which falls back to write.format.default.
+    Equality deletes go through the Java API, as v2_eqdel's do, and are written in the same format: by id in
+    both partitions (7 in part 0 matches nothing), then, after a row is re-inserted with a deleted id, by s."""
+    name = f"{fmt}_v2_deletes"
+    t = fq(name)
+    sql(f"CREATE TABLE {t} (id INT, s STRING, part INT) USING iceberg PARTITIONED BY (part) "
+        f"TBLPROPERTIES ({tblprops(2, {**MOR, 'write.format.default': fmt})})")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), CAST(id % 2 AS INT) FROM range(0, 30)")
+    sql(f"INSERT INTO {t} SELECT CAST(id AS INT), concat('row', id), CAST(id % 2 AS INT) FROM range(30, 60)")
+    sql(f"DELETE FROM {t} WHERE id % 5 = 0")
+    sql(f"UPDATE {t} SET s = 'updated' WHERE id % 9 = 0")
+    table = java_table(name)
+    write_equality_deletes(table, "id", {0: [2, 4, 7], 1: [1, 33]}, fmt=fmt)
+    sql(f"INSERT INTO {t} VALUES (4, 'reinserted', 0)")
+    table.refresh()
+    write_equality_deletes(table, "s", {1: ["row11", "row13"]}, fmt=fmt)
+    formats_written = {r[0] for r in sql(f"SELECT DISTINCT file_format FROM {t}.delete_files").collect()}
+    if formats_written != {fmt.upper()}:
+        raise RuntimeError(f"{name}'s delete files are {formats_written}, not {fmt.upper()}")
+
+
+def avro_v2_deletes():
+    deletes_formats("avro")
+
+
+def orc_v2_deletes():
+    deletes_formats("orc")
+
+
 def avro_types():
     java_formats("avro")
 
@@ -673,7 +709,7 @@ TABLES = [
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
     v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges, rewrite_lineage,
-    avro_v3, orc_v3, avro_types, orc_types, avro_variant, namemap_avro,
+    avro_v3, orc_v3, avro_types, orc_types, avro_variant, namemap_avro, avro_v2_deletes, orc_v2_deletes,
 ]
 
 
@@ -764,6 +800,9 @@ FILTERS = {
     "avro_variant": [("gt", "id", 2)],
     # metrics of a name-mapped Avro file.
     "namemap_avro": [("lt", "id", 3), ("eq", "s", "x")],
+    # Avro and ORC position and equality deletes, matched by partition and sequence number.
+    "avro_v2_deletes": [("eq", "part", 0), ("eq", "part", 1), ("eq", "id", 4)],
+    "orc_v2_deletes": [("eq", "part", 0), ("eq", "part", 1), ("eq", "id", 4)],
     "orc_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
     "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5"),
                      ("starts_with", "s", "prefix")],
