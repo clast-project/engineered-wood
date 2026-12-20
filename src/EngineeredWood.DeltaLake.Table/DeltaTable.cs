@@ -9338,7 +9338,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// carry the column while every Delta read projected it away. Fewer columns than the table is still legal
     /// (an absent column reads as null). See <see cref="ThrowIfUndeclaredColumns"/>.</para>
     /// </summary>
-    /// <param name="schemaOverride">A buffered transaction's PENDING (ALTERed) schema — the batches carry columns
+    /// <param name="schemaOverride">A buffered transaction's PENDING (ALTERed) schema — for a
+    /// <see cref="DeltaTransaction"/>, the <see cref="DeferredSchemaChange.NewSchema"/> it staged — the batches carry columns
     /// the committed snapshot doesn't know yet; the pending schema (whose added columns already carry their
     /// column-mapping ids / physical names) drives the physical rename + stats keying, and the paired commit
     /// includes the matching metaData action.</param>
