@@ -359,6 +359,15 @@ internal static class SchemaChangeDependents
         return names;
     }
 
+    /// <summary>The column paths <paramref name="expression"/> reads, a reference into a struct as its full path, in
+    /// the order they appear (a path read twice appears twice).</summary>
+    internal static IReadOnlyList<IReadOnlyList<string>> ReferencedPaths(Expression expression)
+    {
+        var references = new List<IReadOnlyList<string>>();
+        Collect(expression, references);
+        return references;
+    }
+
     private static string? FirstUnresolved(StructType schema, List<IReadOnlyList<string>> references)
     {
         foreach (var reference in references)

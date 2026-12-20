@@ -991,6 +991,85 @@ public class StagedCommitParityTests : IDisposable
     }
 
     /// <summary>
+    /// On a column-mapped table, a staged drop and re-add gives a column a new id and physical name under the same
+    /// name. A window naming it would select committed rows by the old column and check the new rows by the new one,
+    /// so it is refused before anything is written (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task ColumnMapped_DropAndReAddThenReplaceWhereOnIt_IsRefused()
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("extra", Int32Type.Default, true))
+            .Build();
+        await using var table = await DeltaTable.CreateAsync(
+            Fs, schema, configuration: new Dictionary<string, string> { ["delta.columnMapping.mode"] = "name" });
+        await table.WriteAsync([IdExtra(1, 7)]);
+        int filesBefore = Directory.EnumerateFiles(_tempDir, "*.parquet").Count();
+
+        await using var txn = table.StartTransaction();
+        var drop = table.ComputeDropColumn("extra");
+        txn.StageSchemaChange(drop);
+        txn.StageSchemaChange(table.ComputeAddColumn(
+            new Field("extra", Int32Type.Default, true), baseMetadata: drop.Metadata));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => txn.OverwriteWhereAsync([IdExtra(2, 7)], Where("extra = 7")).AsTask());
+        Assert.Contains("'extra'", ex.Message);
+        Assert.Equal(filesBefore, Directory.EnumerateFiles(_tempDir, "*.parquet").Count());
+
+        // A window on a column the change left alone is still one window.
+        await txn.OverwriteWhereAsync([IdExtra(1, 8)], Where("id = 1"));
+    }
+
+    /// <summary>
+    /// A staged protocol that adds row tracking makes the replaceWhere's write reserve row ids, while its copy-on-write
+    /// delete, computed against the untracked committed snapshot, reports 0. The next append must still start past the
+    /// write's ids, not reuse them (#1245 review).
+    /// </summary>
+    [Fact]
+    public async Task StagedRowTracking_ReplaceWhereThenWrite_DoesNotReuseRowIds()
+    {
+        await using var table = await DeltaTable.CreateAsync(Fs, IdSchema);
+        await table.WriteAsync([Batch(1, 2)]);   // one file: a delete of id 1 rewrites it, keeping id 2
+        var baseProtocol = table.CurrentSnapshot.Protocol;
+
+        long version;
+        await using (var txn = table.StartTransaction())
+        {
+            txn.StageActions([new ProtocolAction
+            {
+                MinReaderVersion = baseProtocol.MinReaderVersion,
+                MinWriterVersion = 7,
+                WriterFeatures = ["appendOnly", "invariants", "domainMetadata", "rowTracking"],
+            }]);
+            await txn.OverwriteWhereAsync([Batch(1, 1)], Where("id = 1"));
+            await txn.WriteAsync([Batch(20, 1)]);
+            version = await txn.CommitAsync();
+        }
+
+        // Each add's reserved range [baseRowId, baseRowId + numRecords) must not overlap another's.
+        string commit = Path.Combine(_tempDir, "_delta_log", $"{version:D20}.json");
+        var ranges = new List<(long Start, long End)>();
+        foreach (string line in File.ReadAllLines(commit))
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line);
+            if (!doc.RootElement.TryGetProperty("add", out var add)
+                || !add.TryGetProperty("baseRowId", out var baseRowId)
+                || baseRowId.ValueKind == System.Text.Json.JsonValueKind.Null)
+            {
+                continue;
+            }
+            using var stats = System.Text.Json.JsonDocument.Parse(add.GetProperty("stats").GetString()!);
+            long start = baseRowId.GetInt64();
+            ranges.Add((start, start + stats.RootElement.GetProperty("numRecords").GetInt64()));
+        }
+        Assert.True(ranges.Count >= 2, $"expected at least the two appends to reserve ids: {File.ReadAllText(commit)}");
+        ranges.Sort();
+        for (int i = 1; i < ranges.Count; i++)
+            Assert.True(ranges[i].Start >= ranges[i - 1].End, $"row-id ranges overlap: {string.Join(", ", ranges)}");
+    }
+
+    /// <summary>
     /// Host-written files are staged under the transaction's pending schema: once a staged change drops the identity
     /// column, they need no pre-generated identity values; the committed schema still declared it (#1238).
     /// </summary>

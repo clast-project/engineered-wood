@@ -491,7 +491,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             _schemaMerged = true;
         }
 
-        _nextRowId = nextRowId;
+        AdvanceNextRowId(nextRowId);
         StageInternal(actions);
         ChainIdentityMarks(actions);
         RecordUncoveredAppends(actions);
@@ -604,8 +604,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             .ConfigureAwait(false);
 
         // A rewrite reserved row ids past the mark; the next staged write in this transaction starts after them.
-        if (plan.NextRowId is long nextRowId)
-            _nextRowId = nextRowId;
+        AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.DataActions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
@@ -660,7 +659,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         await RefuseRestagedFilesAsync(plan.RemovedPaths, mark, "UPDATE", cancellationToken)
             .ConfigureAwait(false);
 
-        _nextRowId = plan.NextRowId;
+        AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.Actions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
@@ -703,7 +702,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         await RefuseRestagedFilesAsync(plan.RemovedPaths, mark, "UPDATE", cancellationToken)
             .ConfigureAwait(false);
 
-        _nextRowId = plan.NextRowId;
+        AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.Actions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
@@ -773,8 +772,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         await RefuseRestagedFilesAsync(plan.RemovedPaths, mark, "MERGE", cancellationToken)
             .ConfigureAwait(false);
 
-        if (plan.NextRowId is long nextRowId)
-            _nextRowId = nextRowId;
+        AdvanceNextRowId(plan.NextRowId);
         var insertActions = plan.InsertActions;
         if (evolution is { } evolved)
         {
@@ -867,7 +865,10 @@ public sealed class DeltaTransaction : IAsyncDisposable
         // is in only one of them, and is refused.
         DeltaTable.RefuseReplaceWhere(predicate, _baseSnapshot);
         if (!ReferenceEquals(writeSnapshot, _baseSnapshot))
+        {
             DeltaTable.RefuseReplaceWhere(predicate, writeSnapshot);
+            RefuseReplaceWhereOnReplacedColumn(predicate, _baseSnapshot, writeSnapshot);
+        }
 
         int mark = _written.Paths.Count;
         var (write, delete) = await TakingBackOnFailureAsync(mark, async () =>
@@ -889,7 +890,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
         await RefuseRestagedFilesAsync(delete.RemovedPaths, mark, "replaceWhere", cancellationToken)
             .ConfigureAwait(false);
 
-        _nextRowId = delete.NextRowId ?? write.NextRowId;
+        AdvanceNextRowId(write.NextRowId);
+        AdvanceNextRowId(delete.NextRowId);
         StageInternal(write.Actions);
         ChainIdentityMarks(write.Actions);
         RecordUncoveredAppends(write.Actions);
@@ -968,7 +970,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             IReadOnlyList<DeltaAction> actions = staged;
             if (append.IdentityMetadata() is { } identityMetadata)
                 actions = [.. staged, identityMetadata];
-            _nextRowId = nextRowId;
+            AdvanceNextRowId(nextRowId);
             StageInternal(actions);
             ChainIdentityMarks(actions);
             RecordUncoveredAppends(actions);
@@ -1049,7 +1051,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             return;
 
         var (actions, nextRowId) = _table.BuildStagedAppendActions(snapshot, files, _nextRowId);
-        _nextRowId = nextRowId;
+        AdvanceNextRowId(nextRowId);
         StageInternal(actions);
         if (!changeDataStagedByCaller)
             RecordUncoveredAppends(actions);
@@ -1112,7 +1114,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             written: _written), cancellationToken)
             .ConfigureAwait(false);
 
-        _nextRowId = nextRowId;
+        AdvanceNextRowId(nextRowId);
         StageInternal(actions);
         if (!changeDataStagedByCaller)
             RecordUncoveredAppends(actions);
@@ -1235,7 +1237,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         if (plan.RowsDeleted == 0)
             return 0;
 
-        _nextRowId = plan.NextRowId;
+        AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.Actions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
@@ -1659,6 +1661,60 @@ public sealed class DeltaTransaction : IAsyncDisposable
                     + "leave the table reading duplicated rows. Nothing was committed.");
             }
         }
+    }
+
+    /// <summary>
+    /// Moves where the next staged add reserves stable row ids, forward only. A rewrite computed against the base
+    /// snapshot reports 0 when that snapshot has no row tracking, even after a write against a staged protocol that
+    /// adds it reserved ids past that; taking the 0 would hand those ids out again (#1245 review).
+    /// </summary>
+    private void AdvanceNextRowId(long? next)
+    {
+        if (next is long value && (_nextRowId is not long current || value > current))
+            _nextRowId = value;
+    }
+
+    /// <summary>
+    /// Refuses a replaceWhere window naming a column that is a different column in the pending schema than in the
+    /// committed one, though it has the same name: one a staged change dropped and added again, which column mapping
+    /// gives a new id and physical name. The delete would select committed rows by the old column and the write check
+    /// the new rows by the new one, so the window would not be one window (#1245 review). A column only one schema has
+    /// is refused already, by <see cref="DeltaTable.RefuseReplaceWhere"/>.
+    /// </summary>
+    private static void RefuseReplaceWhereOnReplacedColumn(
+        Expressions.Predicate predicate, Snapshot.Snapshot committed, Snapshot.Snapshot pending)
+    {
+        var committedMode = ColumnMapping.GetMode(committed.Metadata.Configuration);
+        var pendingMode = ColumnMapping.GetMode(pending.Metadata.Configuration);
+        foreach (var path in SchemaChangeDependents.ReferencedPaths(predicate))
+        {
+            DeltaDataType committedType = committed.Schema, pendingType = pending.Schema;
+            foreach (string part in path)
+            {
+                if (committedType is not StructType committedStruct || pendingType is not StructType pendingStruct)
+                    break;
+                var before = FieldNamed(committedStruct, part);
+                var after = FieldNamed(pendingStruct, part);
+                if (before is null || after is null)
+                    break;
+                if (!string.Equals(
+                        ColumnMapping.GetPhysicalName(before, committedMode),
+                        ColumnMapping.GetPhysicalName(after, pendingMode), StringComparison.Ordinal)
+                    || ColumnMapping.GetFieldId(before) != ColumnMapping.GetFieldId(after))
+                {
+                    throw new InvalidOperationException(
+                        $"replaceWhere: the condition {predicate} reads '{string.Join(".", path)}', which a schema "
+                        + "change staged on this transaction replaced with a new column of the same name. The delete "
+                        + "would select committed rows by the old column and the new rows would be checked against the "
+                        + "new one. Stage the replaceWhere on a transaction of its own.");
+                }
+                committedType = before.Type;
+                pendingType = after.Type;
+            }
+        }
+
+        static StructField? FieldNamed(StructType type, string name) =>
+            type.Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
