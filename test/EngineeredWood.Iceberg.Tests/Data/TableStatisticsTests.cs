@@ -327,6 +327,34 @@ public sealed class TableStatisticsTests : IDisposable
     }
 
     [Fact]
+    public void ASlicedBatch_IsSketchedFromItsOwnRowsOnly()
+    {
+        // Readers hand out zero-copy slices (an array with a non-zero offset): every column, nested ones included, must
+        // read the slice's rows, not the rows before it.
+        var rows = Enumerable.Range(0, 60).Select(r => new Row(r)).ToList();
+        var whole = TypedBatch(rows);
+        var sliced = new RecordBatch(whole.Schema, whole.Arrays.Select(a => ArrowArrayFactory.Slice(a, 17, 30)), 30);
+        Assert.All(sliced.Arrays, a => Assert.Equal(17, a.Data.Offset));
+        var expected = ExpectedSketches(rows.Skip(17).Take(30).ToList());
+
+        var columns = new (int Field, int[] Path)[]
+        {
+            (1, [0]), (2, [1]), (3, [2]), (4, [3]), (5, [4]), (6, [5]), (7, [6]), (8, [7]), (9, [8]), (10, [9]),
+            (11, [10]), (12, [11]), (13, [12]), (14, [13]), (15, [14]), (17, [15, 0]), (19, [15, 1, 0]),
+        };
+        foreach (var (field, path) in columns)
+        {
+            var nested = TypedSchema.Fields.SelectMany(Walk).Single(f => f.Id == field);
+            var column = new ThetaSketchColumn(nested, path);
+            column.Add(sliced);
+            Assert.True(expected[field].AsSpan().SequenceEqual(column.Result().ToByteArray()), $"field {field}");
+        }
+
+        static IEnumerable<NestedField> Walk(NestedField f) =>
+            f.Type is StructType st ? st.Fields.SelectMany(Walk).Prepend(f) : [f];
+    }
+
+    [Fact]
     public async Task NamedColumns_AreSketchedInTheOrderGiven_NestedOnesThroughStructs_AndARepeatOnce()
     {
         var (table, rows) = await CreateTypedAsync(3);
