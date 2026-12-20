@@ -562,6 +562,53 @@ def java_formats(fmt):
             (3, NULL, NULL)""")
 
 
+def variant_formats(fmt):
+    """A variant in Avro data files (#1242): a record of a binary metadata and value, never shredded. v3
+    merge-on-read, then a DELETE (a DV). There is no ORC counterpart: Iceberg 1.12's SparkOrcWriter cannot write a
+    variant (a NullPointerException in its WriteBuilder.primitive, visiting the variant's fields), so ORC's variant
+    is covered by RowFormatDataFileTests only."""
+    t = fq(f"{fmt}_variant")
+    sql(f"CREATE TABLE {t} (id BIGINT, v VARIANT) USING iceberg "
+        f"TBLPROPERTIES ({tblprops(3, {**MOR, 'write.format.default': fmt})})")
+    sql(f"""INSERT INTO {t} VALUES
+            (1, parse_json('{{"a": 1, "b": "x", "c": [1, 2, 3]}}')),
+            (2, parse_json('{{"a": 2.5, "b": null, "nested": {{"k": true}}}}')),
+            (3, parse_json('"a string"')),
+            (4, NULL),
+            (5, parse_json('null'))""")
+    sql(f"DELETE FROM {t} WHERE id = 2")
+
+
+def avro_variant():
+    variant_formats("avro")
+
+
+def namemap_avro():
+    """Plain Avro without field ids, added with add_files and read through schema.name-mapping.default (#1242).
+    Spark has no Avro writer without spark-avro, so the file is written with the Avro library Spark ships."""
+    t = fq("namemap_avro")
+    src = source_dir("namemap_avro")
+    local = src[len("file:"):]
+    os.makedirs(local, exist_ok=True)
+    avro = jvm.org.apache.avro
+    schema = avro.Schema.Parser().parse(
+        '{"type": "record", "name": "r", "fields": [{"name": "id", "type": "long"}, '
+        '{"name": "s", "type": ["null", "string"], "default": null}, {"name": "n", "type": "int"}]}')
+    writer = avro.file.DataFileWriter(avro.generic.GenericDatumWriter(schema))
+    writer.create(schema, jvm.java.io.File(os.path.join(local, "part-0.avro")))
+    for k in range(0, 6):
+        record = avro.generic.GenericData.Record(schema)
+        record.put("id", jvm.java.lang.Long(k))
+        record.put("s", None if k == 3 else ("x" if k % 2 else "y"))
+        record.put("n", jvm.java.lang.Integer(k * 10))
+        writer.append(record)
+    writer.close()
+    sql(f"CREATE TABLE {t} (id BIGINT, s STRING, n INT) USING iceberg TBLPROPERTIES ({tblprops(2)})")
+    sql(f"CALL c.system.add_files(table => '{NS}.namemap_avro', source_table => '`avro`.`{src}`')")
+    if java_table("namemap_avro").properties().get("schema.name-mapping.default") is None:
+        raise RuntimeError("add_files did not set schema.name-mapping.default")
+
+
 def avro_types():
     java_formats("avro")
 
@@ -626,7 +673,7 @@ TABLES = [
     dv_multi, v2_posdel, v2_eqdel, v2_to_v3, defaults,
     variant, variant_shred, branches, compacted,
     v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges, rewrite_lineage,
-    avro_v3, orc_v3, avro_types, orc_types,
+    avro_v3, orc_v3, avro_types, orc_types, avro_variant, namemap_avro,
 ]
 
 
@@ -714,6 +761,9 @@ FILTERS = {
     "avro_v3": [("eq", "part", 0), ("lt", "id", 10), ("eq", "s", "updated"), ("eq", "st.a", 12)],
     "orc_v3": [("eq", "part", 0), ("lt", "id", 10), ("eq", "s", "updated"), ("eq", "st.a", 12)],
     "avro_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
+    "avro_variant": [("gt", "id", 2)],
+    # metrics of a name-mapped Avro file.
+    "namemap_avro": [("lt", "id", 3), ("eq", "s", "x")],
     "orc_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
     "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5"),
                      ("starts_with", "s", "prefix")],

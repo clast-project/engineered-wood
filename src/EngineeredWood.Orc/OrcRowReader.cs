@@ -23,12 +23,14 @@ public sealed class OrcRowReader : IAsyncEnumerable<RecordBatch>
     private readonly Schema _arrowSchema;
     private readonly HashSet<int> _selectedColumnIds;
     private readonly List<OrcSchema> _selectedTopLevelColumns;
+    private readonly HashSet<int>? _microsecondTimestamps;
 
     internal OrcRowReader(OrcReader orcReader, IRandomAccessFile file, OrcReaderOptions options)
     {
         _orcReader = orcReader;
         _file = file;
         _options = options;
+        _microsecondTimestamps = options.MicrosecondTimestampColumns is { Count: > 0 } micros ? [.. micros] : null;
         _selectedColumnIds = orcReader.Schema.GetColumnIds(options.Columns);
 
         // Build selected top-level columns list
@@ -43,7 +45,7 @@ public sealed class OrcRowReader : IAsyncEnumerable<RecordBatch>
         var fields = new List<Field>();
         foreach (var col in _selectedTopLevelColumns)
         {
-            fields.Add(new Field(col.Name ?? $"col_{col.ColumnId}", col.ToArrowType(), nullable: true));
+            fields.Add(new Field(col.Name ?? $"col_{col.ColumnId}", col.ToArrowType(_microsecondTimestamps), nullable: true));
         }
         _arrowSchema = new Schema(fields, null);
     }
@@ -323,7 +325,7 @@ public sealed class OrcRowReader : IAsyncEnumerable<RecordBatch>
             if (columnReader is StructColumnReader structs)
                 structs.ChildrenForEveryRow = structChildrenForEveryRow;
             if (columnReader is TimestampColumnReader timestamps)
-                timestamps.Configure(writerZone, legacy);
+                timestamps.Configure(writerZone, legacy, _microsecondTimestamps?.Contains(timestamps.ColumnId) == true);
             // From the encoding, not with DICTIONARY_DATA: a dictionary of empty strings has no bytes, so no
             // such stream, and still has entries (#636).
             if (columnReader is StringColumnReader strings && strings.ColumnId < stripeData.Footer.Columns.Count)

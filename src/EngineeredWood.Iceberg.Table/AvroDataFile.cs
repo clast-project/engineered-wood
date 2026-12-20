@@ -14,7 +14,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// An Avro data file (an object container file) as Iceberg Java writes one: its record fields carry Iceberg's
 /// <c>field-id</c>, its arrays an <c>element-id</c>, and its maps a <c>key-id</c> and <c>value-id</c>. A map whose
 /// keys are not strings is an array of records of a <c>key</c> and a <c>value</c> field, annotated with the
-/// <c>map</c> logical type; it reads as an Arrow map.
+/// <c>map</c> logical type; it reads as an Arrow map. A variant is a record of a binary <c>metadata</c> and
+/// <c>value</c> without field ids (the spec's mapping; Java also gives it the <c>variant</c> logical type), never shredded;
+/// it reads as Arrow's variant.
 /// </summary>
 /// <remarks>
 /// Avro has no row index, so every block is decoded; only the columns asked for are materialized. A timestamp reads as
@@ -26,12 +28,10 @@ internal sealed class AvroDataFile : IRowDataFile
     internal const int BatchSize = 8192;
 
     private readonly IRandomAccessFile _file;
-    private readonly AvroRecordSchema _writer;
 
-    private AvroDataFile(IRandomAccessFile file, AvroRecordSchema writer, Apache.Arrow.Schema schema)
+    private AvroDataFile(IRandomAccessFile file, Apache.Arrow.Schema schema)
     {
         _file = file;
-        _writer = writer;
         Schema = schema;
     }
 
@@ -53,7 +53,7 @@ internal sealed class AvroDataFile : IRowDataFile
                     ?? throw new InvalidDataException($"Avro data file '{path}' does not hold records.");
                 arrow = reader.Schema;
             }
-            return new AvroDataFile(file, writer, Annotate(arrow, writer, path));
+            return new AvroDataFile(file, Annotate(arrow, writer, path));
         }
         catch
         {
@@ -65,37 +65,19 @@ internal sealed class AvroDataFile : IRowDataFile
     public async IAsyncEnumerable<RecordBatch> ReadAsync(
         IReadOnlyList<string> columns, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        // With no column asked for, the first is decoded for its row count and dropped: Avro says how many rows a
-        // block has, but its reader gives rows only as batches of some field.
-        bool countOnly = columns.Count == 0;
-        if (countOnly && Schema.FieldsList.Count == 0)
-            throw new NotSupportedException("An Avro data file with no fields cannot be read.");
-        string[] read = countOnly ? [Schema.FieldsList[0].Name] : [.. columns];
-        var empty = new Apache.Arrow.Schema([], metadata: null);
-
+        // With no column asked for, the reader skips every field and gives batches of no columns, of the rows' count.
         var stream = await RandomAccessFileStream.OpenAsync(_file, ownsFile: false, cancellationToken).ConfigureAwait(false);
         await using var reader = await new AvroReaderBuilder()
             .WithBatchSize(BatchSize)
-            .WithProjection(read)
+            .WithProjection([.. columns])
             .BuildAsync(stream, cancellationToken)
             .ConfigureAwait(false);
-        // The columns as the reader gives them, whatever order they were asked for in.
-        var schema = new Apache.Arrow.Schema(
-            reader.Schema.FieldsList.Select(f => Schema.FieldsList[Schema.GetFieldIndex(f.Name)]).ToList(), metadata: null);
         await foreach (var batch in reader.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            if (countOnly)
-            {
-                int rows = batch.Length;
-                batch.Dispose();
-                yield return new RecordBatch(empty, [], rows);
-            }
-            else
-            {
-                yield return RowDataFiles.Retype(batch, schema);
-            }
-        }
+            yield return batch;
     }
+
+    public RecordBatch Conform(RecordBatch batch) =>
+        RowDataFiles.Conform(batch, Schema, (data, field, name) => RowDataFiles.Retype(data, field.DataType, name));
 
     public ValueTask DisposeAsync() => _file.DisposeAsync();
 
@@ -113,9 +95,11 @@ internal sealed class AvroDataFile : IRowDataFile
 
     private static Field Annotate(Field field, AvroSchemaNode node, int? id, string path)
     {
-        if (node is AvroUnionSchema union && union.IsNullable(out var inner, out _))
-            node = inner;
-        return RowDataFiles.WithId(new Field(field.Name, Annotate(field.DataType, node, path), field.IsNullable), id);
+        node = Unwrap(node);
+        var type = node is AvroRecordSchema record && IsVariant(record, id) && field.DataType is A.StructType
+            ? Apache.Arrow.VariantType.Default
+            : Annotate(field.DataType, node, path);
+        return RowDataFiles.WithId(new Field(field.Name, type, field.IsNullable), id);
     }
 
     private static A.IArrowType Annotate(A.IArrowType type, AvroSchemaNode node, string path)
@@ -155,6 +139,23 @@ internal sealed class AvroDataFile : IRowDataFile
             default:
                 return type;
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="record"/> is a variant: one Java annotated with the <c>variant</c> logical type, or, in a
+    /// field that carries an id (so a file Iceberg wrote, whose structs' fields all carry ids), a record of just a
+    /// binary <c>metadata</c> and <c>value</c> without ids, as the spec maps a variant.
+    /// </summary>
+    private static bool IsVariant(AvroRecordSchema record, int? id)
+    {
+        if (record.LogicalType == "variant"
+            || (record.Properties.TryGetValue("logicalType", out var logical)
+                && logical.ValueKind == System.Text.Json.JsonValueKind.String && logical.GetString() == "variant"))
+            return true;
+        return id is not null
+            && record.Fields.Count == 2
+            && record.Fields.All(f => f.FieldId is null && Unwrap(f.Schema) is AvroPrimitiveSchema { Type: AvroType.Bytes, LogicalType: null })
+            && record.Fields.Any(f => f.Name == "metadata") && record.Fields.Any(f => f.Name == "value");
     }
 
     private static AvroSchemaNode Unwrap(AvroSchemaNode node) =>

@@ -592,4 +592,52 @@ public class TimestampDecimalTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public async Task MicrosecondTimestampColumns_DecodeWithoutANanosecondIntermediate()
+    {
+        // 2300-01-01 and 1500-01-01 overflow a nanosecond count; -1 ns floors to -1 µs. Nested too: a list's element.
+        const long y2300 = 10_413_792_000_000_000L, y1500 = -14_831_769_600_000_000L;
+        var type = new TimestampType(TimeUnit.Microsecond, (string?)null);
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("ts", type, true))
+            .Field(new Field("l", new ListType(new Field("element", type, true)), true))
+            .Build();
+        var values = new ArrowBuffer.Builder<long>().AppendRange([y2300, y1500, -1L]).Build();
+        var flat = new TimestampArray(new ArrayData(type, 3, 0, 0, [ArrowBuffer.Empty, values]));
+        var list = new ListArray(schema.FieldsList[1].DataType, 1,
+            new ArrowBuffer.Builder<int>().AppendRange([0, 3]).Build(), flat, ArrowBuffer.Empty);
+        var path = Path.Combine(Path.GetTempPath(), $"ew-micros-{Guid.NewGuid():N}.orc");
+        try
+        {
+            var attributes = new Dictionary<int, IReadOnlyDictionary<string, string>>
+            {
+                [1] = new Dictionary<string, string> { ["iceberg.id"] = "1" },
+            };
+            await using (var writer = OrcWriter.Create(path, schema, new OrcWriterOptions { TypeAttributes = attributes }))
+            {
+                await writer.WriteBatchAsync(new RecordBatch(schema, [flat.Slice(0, 1), list], 1));
+                await writer.CloseAsync();
+            }
+            await using var reader = await OrcReader.OpenAsync(path);
+            Assert.Equal("1", reader.Schema.Children[0].Attributes["iceberg.id"]);
+            Assert.Empty(reader.Schema.Children[1].Attributes);
+
+            // Column 1 is ts, 2 the list, 3 its element.
+            var options = new OrcReaderOptions { MicrosecondTimestampColumns = [1, 3] };
+            var batches = new List<RecordBatch>();
+            await foreach (var batch in reader.CreateRowReader(options))
+                batches.Add(batch);
+            var ts = (TimestampArray)Assert.Single(batches).Column(0);
+            Assert.Equal(TimeUnit.Microsecond, ((TimestampType)ts.Data.DataType).Unit);
+            Assert.Equal(y2300, ts.GetValue(0));
+            var element = (TimestampArray)((ListArray)batches[0].Column(1)).Values;
+            Assert.Equal(TimeUnit.Microsecond, ((TimestampType)element.Data.DataType).Unit);
+            Assert.Equal([y2300, y1500, -1L], Enumerable.Range(0, 3).Select(i => element.GetValue(i)!.Value));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

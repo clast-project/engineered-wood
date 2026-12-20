@@ -51,8 +51,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// <para>A variant column reads as <see cref="IcebergArrowSchema"/> says, a shredded one reassembled.</para>
 /// <para>Avro and ORC data files are read as Iceberg Java writes them (<see cref="AvroDataFile"/>,
 /// <see cref="OrcDataFile"/>), matched by field id or name mapping as Parquet files are. Neither has a row index: each
-/// is decoded from its start, and the rows a delete removes are dropped after. Their equality deletes are applied to
-/// the rows read rather than pushed into the read. A variant column is read only from Parquet.</para>
+/// is decoded from its start, and the rows a delete removes are dropped before any value is converted to its Iceberg
+/// type. Their equality deletes are applied to the rows read rather than pushed into the read. A variant column reads
+/// from either (never shredded there).</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -297,7 +298,8 @@ public sealed class IcebergTableReader
 
     /// <summary>
     /// The rows of a data file read row by row from its start (Avro, ORC): each batch decoded whole, the deleted rows
-    /// then dropped before the batch is projected, so a value of a deleted row is never converted.
+    /// then dropped before the batch is conformed to its Iceberg types and projected, so a value of a deleted row is
+    /// never converted or checked.
     /// </summary>
     private static async IAsyncEnumerable<RecordBatch> ReadRowsAsync(
         IRowDataFile file, FileProjection projection, TaskMetadataColumns? metadataColumns, TaskRowFilter filter,
@@ -330,7 +332,7 @@ public sealed class IcebergTableReader
 
             RecordBatch? kept;
             using (positions)
-                kept = filter.Apply(Assemble(metadataColumns, projection.Project(rows), firstRow, positions));
+                kept = filter.Apply(Assemble(metadataColumns, projection.Project(file.Conform(rows)), firstRow, positions));
             if (kept is not null)
                 yield return kept;
             firstRow += count;

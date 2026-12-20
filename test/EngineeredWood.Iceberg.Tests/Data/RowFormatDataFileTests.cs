@@ -16,8 +16,9 @@ namespace EngineeredWood.Iceberg.Tests.Data;
 /// <summary>
 /// <see cref="IcebergTableReader"/> over Avro and ORC data files written here (#1241), for what the Spark corpus's
 /// <c>avro_v3</c>, <c>orc_v3</c>, <c>avro_types</c> and <c>orc_types</c> do not hold: files without field ids, read
-/// through the name mapping; Avro's time and timestamp_ns; a read of no column; and ORC's nanoseconds floored to
-/// microseconds.
+/// through the name mapping; Avro's time and timestamp_ns; a read of no column; ORC's nanoseconds floored to
+/// microseconds, and timestamps no nanosecond count holds; a deleted row's value left unchecked; variants; and ORC
+/// columns whose names differ only in case.
 /// </summary>
 public sealed class RowFormatDataFileTests : IDisposable
 {
@@ -151,16 +152,111 @@ public sealed class RowFormatDataFileTests : IDisposable
         Assert.Equal([-1L, 1L, -1_001L], Enumerable.Range(0, 3).Select(i => micros.GetValue(i)!.Value));
     }
 
+    [Fact]
+    public async Task AnOrcTimestampPastWhatNanosecondsHoldReadsInMicroseconds()
+    {
+        // 2300-01-01 and 1500-01-01 fit a microsecond count but not a nanosecond one; Iceberg's timestamp holds them.
+        const long y2300 = 10_413_792_000_000_000L, y1500 = -14_831_769_600_000_000L;
+        var type = new A.TimestampType(A.TimeUnit.Microsecond, (string?)null);
+        var micros = new TimestampArray(new ArrayData(
+            type, 3, 0, 0, [ArrowBuffer.Empty, new ArrowBuffer.Builder<long>().AppendRange([y2300, y1500, -1L]).Build()]));
+        string file = await WriteOrcAsync("far.orc", Batch((new Field("ts", type, true), micros)), Attributes((1, Id(1))));
+        var schema = new Schema(0, [new NestedField(1, "ts", IcebergType.Timestamp, false)]);
+
+        var read = await ReadOneAsync(schema, file, FileFormat.Orc);
+
+        var values = (TimestampArray)read.Column(0);
+        Assert.Equal([y2300, y1500, -1L], Enumerable.Range(0, 3).Select(i => values.GetValue(i)!.Value));
+    }
+
+    [Fact]
+    public async Task ADeletedOrcRowsValueIsNotChecked()
+    {
+        // A uuid is an ORC binary marked UUID; a value of another length is an error, but not in a deleted row.
+        var uuids = new BinaryArray.Builder().Append(new byte[16]).Append(new byte[3]).Append(Enumerable.Repeat((byte)0xff, 16).ToArray()).Build();
+        string file = await WriteOrcAsync(
+            "uuids.orc",
+            Batch((new Field("id", A.Int64Type.Default, true), Longs(0, 1, 2)), (new Field("u", A.BinaryType.Default, true), uuids)),
+            Attributes((1, Id(1)), (2, new Dictionary<string, string> { ["iceberg.id"] = "2", ["iceberg.binary-type"] = "UUID" })));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, false),
+            new NestedField(2, "u", IcebergType.Uuid, false),
+        ]);
+        var deletes = await WritePositionDeletesAsync("deletes.parquet", file, 1);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => ReadOneAsync(schema, file, FileFormat.Orc));
+        var read = await ReadOneAsync(schema, file, FileFormat.Orc, deletes: [deletes]);
+
+        Assert.Equal([0L, 2L], Values((Int64Array)read.Column(0)));
+        Assert.Equal(16, ((Apache.Arrow.Arrays.FixedSizeBinaryArray)read.Column(1)).GetBytes(1).Length);
+    }
+
+    [Theory]
+    [InlineData(FileFormat.Avro)]
+    [InlineData(FileFormat.Orc)]
+    public async Task AVariantReadsFromAvroAndOrc(FileFormat format)
+    {
+        // The spec's mapping: a record (Avro) or a struct marked VARIANT (ORC) of a binary metadata and value, with
+        // no field ids. The file holds value before metadata: they are taken by name.
+        byte[] metadata = [0x01, 0x00, 0x00];
+        var storage = new A.StructType([new Field("value", A.BinaryType.Default, true), new Field("metadata", A.BinaryType.Default, true)]);
+        var values = new BinaryArray.Builder().Append([0x0C, 0x05]).Append([0x00]).Build();
+        var metadatas = new BinaryArray.Builder().Append(metadata).Append(metadata).Build();
+        var variants = new StructArray(storage, 2, [values, metadatas], ArrowBuffer.Empty, nullCount: 0);
+        var batch = Batch((new Field("id", A.Int64Type.Default, false), Longs(1, 2)), (new Field("v", storage, true), variants));
+        string file = format == FileFormat.Avro
+            ? await WriteAvroAsync("v.avro", batch, """
+                {"type": "record", "name": "r", "fields": [
+                  {"name": "id", "type": "long", "field-id": 1},
+                  {"name": "v", "type": ["null", {"type": "record", "name": "r2", "fields": [
+                    {"name": "value", "type": "bytes"}, {"name": "metadata", "type": "bytes"}]}], "default": null, "field-id": 2}
+                ]}
+                """)
+            : await WriteOrcAsync("v.orc", batch, Attributes(
+                (1, Id(1)), (2, new Dictionary<string, string> { ["iceberg.id"] = "2", ["iceberg.struct-type"] = "VARIANT" })));
+        var schema = new Schema(0, [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "v", IcebergType.Variant, false),
+        ]);
+
+        var read = await ReadOneAsync(schema, file, format);
+
+        var variant = read.Column(1);
+        Assert.IsType<Apache.Arrow.VariantType>(variant.Data.DataType);
+        var children = variant.Data.Children;
+        Assert.Equal(metadata, ((BinaryArray)ArrowArrayFactory.BuildArray(children[0])).GetBytes(1).ToArray());
+        Assert.Equal(new byte[] { 0x0C, 0x05 }, ((BinaryArray)ArrowArrayFactory.BuildArray(children[1])).GetBytes(0).ToArray());
+    }
+
+    [Fact]
+    public async Task OrcColumnsWhoseNamesDifferOnlyInCaseReadApart()
+    {
+        string file = await WriteOrcAsync(
+            "case.orc",
+            Batch((new Field("a", A.Int64Type.Default, true), Longs(1, 2)), (new Field("A", A.Int64Type.Default, true), Longs(10, 20))),
+            Attributes((1, Id(1)), (2, Id(2))));
+        var both = new Schema(0, [new NestedField(1, "a", IcebergType.Long, false), new NestedField(2, "A", IcebergType.Long, false)]);
+        var upper = new Schema(0, [new NestedField(2, "A", IcebergType.Long, false)]);
+
+        var read = await ReadOneAsync(both, file, FileFormat.Orc);
+        var readUpper = await ReadOneAsync(upper, file, FileFormat.Orc);
+
+        Assert.Equal([1L, 2L], Values((Int64Array)read.Column(0)));
+        Assert.Equal([10L, 20L], Values((Int64Array)read.Column(1)));
+        Assert.Equal([10L, 20L], Values((Int64Array)readUpper.Column(0)));
+    }
+
     // ── Helpers ──
 
     private async Task<RecordBatch> ReadOneAsync(
-        Schema schema, string file, FileFormat format, IReadOnlyDictionary<string, string>? properties = null)
+        Schema schema, string file, FileFormat format, IReadOnlyDictionary<string, string>? properties = null,
+        IReadOnlyList<DataFile>? deletes = null)
     {
         var metadata = TableMetadata.Create(schema, null, properties: properties, formatVersion: 3);
         var reader = new IcebergTableReader(metadata, _resolver);
         var task = new FileScanTask(
             new DataFile { FilePath = file, FileFormat = format, RecordCount = 0, FileSizeInBytes = 0 },
-            0, 1, null, [], EngineeredWood.Expressions.Expressions.True);
+            0, 1, null, (deletes ?? []).Select(d => new ScanDeleteFile(d, 0, 1)).ToList(), EngineeredWood.Expressions.Expressions.True);
         var batches = new List<RecordBatch>();
         await foreach (var batch in reader.ReadAsync(task, schema))
             batches.Add(batch);
@@ -185,14 +281,50 @@ public sealed class RowFormatDataFileTests : IDisposable
         return _fs.Location.Combine(name).ToString();
     }
 
-    private async Task<string> WriteOrcAsync(string name, RecordBatch batch)
+    private async Task<string> WriteOrcAsync(
+        string name, RecordBatch batch, IReadOnlyDictionary<int, IReadOnlyDictionary<string, string>>? attributes = null)
     {
-        await using (var writer = new OrcWriter(await _fs.CreateAsync(name), batch.Schema))
+        var options = new OrcWriterOptions { TypeAttributes = attributes };
+        await using (var writer = new OrcWriter(await _fs.CreateAsync(name), batch.Schema, options: options))
         {
             await writer.WriteBatchAsync(batch);
             await writer.CloseAsync();
         }
         return _fs.Location.Combine(name).ToString();
+    }
+
+    /// <summary>ORC type attributes by column id (the root struct is 0, its columns 1 on).</summary>
+    private static Dictionary<int, IReadOnlyDictionary<string, string>> Attributes(
+        params (int Column, IReadOnlyDictionary<string, string> Pairs)[] columns) =>
+        columns.ToDictionary(c => c.Column, c => c.Pairs);
+
+    private static Dictionary<string, string> Id(int id) =>
+        new() { ["iceberg.id"] = id.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+
+    /// <summary>A Parquet position-delete file deleting <paramref name="positions"/> of <paramref name="dataFile"/>.</summary>
+    private async Task<DataFile> WritePositionDeletesAsync(string name, string dataFile, params long[] positions)
+    {
+        static Field WithId(string column, A.IArrowType type, int id) =>
+            new(column, type, true, [new KeyValuePair<string, string>("PARQUET:field_id", id.ToString(System.Globalization.CultureInfo.InvariantCulture))]);
+        var paths = new StringArray.Builder();
+        foreach (var _ in positions)
+            paths.Append(dataFile);
+        var batch = Batch(
+            (WithId("file_path", A.StringType.Default, 2147483546), paths.Build()),
+            (WithId("pos", A.Int64Type.Default, 2147483545), Longs(positions)));
+        await using (var writer = new EngineeredWood.Parquet.ParquetFileWriter(await _fs.CreateAsync(name)))
+        {
+            await writer.WriteBatchAsync(batch);
+            await writer.CloseAsync();
+        }
+        return new DataFile
+        {
+            Content = FileContent.PositionDeletes,
+            FilePath = _fs.Location.Combine(name).ToString(),
+            FileFormat = FileFormat.Parquet,
+            RecordCount = positions.Length,
+            FileSizeInBytes = 0,
+        };
     }
 
     private static RecordBatch Batch(params (Field Field, IArrowArray Array)[] columns) =>

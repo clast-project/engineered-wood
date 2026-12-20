@@ -35,6 +35,8 @@ The Spark tables added for Phase 1 (#954), and for Phase 2 (#1064):
 | `rewrite_lineage` | v3, copy-on-write: two files in one manifest, then a DELETE of one whole file and an UPDATE. Iceberg Java gives each rewritten manifest a new `first_row_id`, so its EXISTING rows use up row ids (the DELETE has `added-rows` 3) while each entry keeps its own. `SparkCommitReplayTests` replays it with EW's producers |
 | `avro_v3`, `orc_v3` | Avro and ORC data files (#1241): v3, merge-on-read (DVs in Puffin), the typed columns plus a struct, a list of structs, a map with string keys and a map with int keys (Avro writes that one as an array of key-value records), identity-partitioned; two appends, a DELETE, an UPDATE, then a column added and set by a second UPDATE |
 | `avro_types`, `orc_types` | uuid and fixed in Avro (both `fixed`) and ORC (`binary` with `iceberg.binary-type`) data files, through the Java API |
+| `avro_variant` | a variant in Avro data files (a record of binary `metadata` and `value`), v3 merge-on-read, then a DELETE (a DV). Iceberg 1.12's Spark ORC writer fails on a variant, so ORC has none |
+| `namemap_avro` | a plain Avro file without field ids (written with the Avro library), added with `add_files`, read through `schema.name-mapping.default` |
 
 ## Layout
 

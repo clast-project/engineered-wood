@@ -134,7 +134,7 @@ public class SparkCorpusCaptureTests
         await using (rows)
         {
             await foreach (var batch in rows.ReadAsync(["id"], CancellationToken.None))
-                yield return batch;
+                yield return rows.Conform(batch);
         }
     }
 

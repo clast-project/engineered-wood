@@ -8,6 +8,7 @@
  "tables": [
   "avro_types",
   "avro_v3",
+  "avro_variant",
   "branches",
   "compacted",
   "defaults",
@@ -16,6 +17,7 @@
   "evolve",
   "hivepart",
   "namemap",
+  "namemap_avro",
   "nested",
   "orc_types",
   "orc_v3",

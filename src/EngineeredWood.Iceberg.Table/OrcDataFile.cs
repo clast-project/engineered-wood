@@ -18,8 +18,11 @@ namespace EngineeredWood.Iceberg.Data;
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
-/// <item>A <c>timestamp</c> or <c>timestamp with local time zone</c> reads in microseconds, or in nanoseconds when
-/// <c>iceberg.timestamp-unit</c> is <c>NANOS</c>; the ORC reader decodes nanoseconds, so microseconds are floored.</item>
+/// <item>A <c>timestamp</c> or <c>timestamp with local time zone</c> reads in microseconds, floored, or in nanoseconds
+/// when <c>iceberg.timestamp-unit</c> is <c>NANOS</c>. The ORC reader decodes microseconds itself, so a timestamp past
+/// 2262 reads too.</item>
+/// <item>A <c>struct</c> whose <c>iceberg.struct-type</c> is <c>VARIANT</c> (a binary <c>metadata</c> and
+/// <c>value</c>, never shredded) reads as Arrow's variant.</item>
 /// <item>A <c>bigint</c> whose <c>iceberg.long-type</c> is <c>TIME</c> reads as a time in microseconds.</item>
 /// <item>A <c>binary</c> whose <c>iceberg.binary-type</c> is <c>UUID</c> reads as 16 fixed bytes, and one whose type is
 /// <c>FIXED</c> as <c>iceberg.length</c> fixed bytes; a value of another length is an error.</item>
@@ -36,10 +39,12 @@ internal sealed class OrcDataFile : IRowDataFile
     private const string BinaryTypeAttribute = "iceberg.binary-type";
     private const string LengthAttribute = "iceberg.length";
     private const string TimestampUnitAttribute = "iceberg.timestamp-unit";
+    private const string StructTypeAttribute = "iceberg.struct-type";
 
     private readonly OrcReader _reader;
     private readonly string _path;
     private readonly IReadOnlyList<OrcSchema> _columns;
+    private readonly List<int> _microsecondTimestamps = [];
 
     private OrcDataFile(OrcReader reader, string path)
     {
@@ -48,6 +53,7 @@ internal sealed class OrcDataFile : IRowDataFile
         if (reader.Schema.Kind != Kind.Struct)
             throw new InvalidDataException($"ORC data file '{path}' does not hold a struct of columns.");
         _columns = reader.Schema.Children;
+        CollectMicrosecondTimestamps(reader.Schema);
         Schema = new Apache.Arrow.Schema(
             _columns.Select(c => Field(c.Name ?? $"col_{c.ColumnId}", c, path)).ToList(), metadata: null);
     }
@@ -93,44 +99,31 @@ internal sealed class OrcDataFile : IRowDataFile
             yield break;
         }
 
-        // The ORC reader finds a column by its name ignoring case: two names that differ only in case cannot be told
-        // apart there.
-        foreach (var name in columns)
+        // The ORC reader takes a name given exactly over one that differs only in case.
+        var rows = _reader.CreateRowReader(new OrcReaderOptions
         {
-            if (_columns.Count(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)) > 1)
-                throw new NotSupportedException(
-                    $"ORC data file '{_path}' has several columns named '{name}' but for case; it cannot be read.");
-        }
-
-        var nodes = columns.Select(n => _columns.First(c => c.Name == n)).ToList();
-        var schema = new Apache.Arrow.Schema(columns.Select(n => Schema.FieldsList[Schema.GetFieldIndex(n)]).ToList(), metadata: null);
-        var rows = _reader.CreateRowReader(new OrcReaderOptions { Columns = [.. columns], BatchSize = BatchSize });
-        // The row reader gives the columns in the file's order.
-        var order = rows.ArrowSchema.FieldsList.Select(f => columns.ToList().IndexOf(f.Name)).ToArray();
+            Columns = [.. columns],
+            BatchSize = BatchSize,
+            MicrosecondTimestampColumns = _microsecondTimestamps,
+        });
         await foreach (var batch in rows.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            var converted = new IArrowArray[columns.Count];
-            try
-            {
-                for (int i = 0; i < order.Length; i++)
-                {
-                    int at = order[i];
-                    converted[at] = ArrowArrayFactory.BuildArray(
-                        Convert(batch.Column(i).Data, nodes[at], schema.FieldsList[at].DataType, _path + "." + columns[at]));
-                }
-            }
-            catch
-            {
-                batch.Dispose();
-                foreach (var done in converted)
-                    done?.Dispose();
-                throw;
-            }
-            yield return new RecordBatch(schema, converted, batch.Length);
-        }
+            yield return batch;
     }
 
+    public RecordBatch Conform(RecordBatch batch) =>
+        RowDataFiles.Conform(batch, Schema, (data, field, name) =>
+            Convert(data, _columns.First(c => c.Name == name), field.DataType, _path + "." + name));
+
     public ValueTask DisposeAsync() => _reader.DisposeAsync();
+
+    /// <summary>The timestamp columns, at any depth, to decode in microseconds: those not marked as nanoseconds.</summary>
+    private void CollectMicrosecondTimestamps(OrcSchema node)
+    {
+        if (node.Kind is Kind.Timestamp or Kind.TimestampInstant && Attribute(node, TimestampUnitAttribute) != "NANOS")
+            _microsecondTimestamps.Add(node.ColumnId);
+        foreach (var child in node.Children)
+            CollectMicrosecondTimestamps(child);
+    }
 
     private static Field Field(string name, OrcSchema node, string path) =>
         RowDataFiles.WithId(new Field(name, Type(node, path + "." + name), nullable: true), Id(node, path + "." + name));
@@ -140,6 +133,8 @@ internal sealed class OrcDataFile : IRowDataFile
     {
         switch (node.Kind)
         {
+            case Kind.Struct when Attribute(node, StructTypeAttribute) == "VARIANT":
+                return Apache.Arrow.VariantType.Default;
             case Kind.Struct:
                 return new A.StructType(node.Children.Select(c => Field(c.Name ?? $"col_{c.ColumnId}", c, path)).ToList());
             case Kind.List:
@@ -192,6 +187,9 @@ internal sealed class OrcDataFile : IRowDataFile
     {
         switch (type)
         {
+            case Apache.Arrow.VariantType:
+                return new ArrayData(
+                    type, data.Length, data.NullCount, data.Offset, data.Buffers, RowDataFiles.VariantChildren(data, path));
             case A.StructType st:
             {
                 var children = new ArrayData[st.Fields.Count];
@@ -212,30 +210,11 @@ internal sealed class OrcDataFile : IRowDataFile
             case A.ListType lt:
                 return new ArrayData(type, data.Length, data.NullCount, data.Offset, data.Buffers,
                     [Convert(data.Children[0], node.Children[0], lt.ValueDataType, path + ".element")]);
-            case A.TimestampType { Unit: A.TimeUnit.Microsecond } when data.DataType is A.TimestampType { Unit: A.TimeUnit.Nanosecond }:
-                return Micros(type, data);
             case A.FixedSizeBinaryType fixedType when data.DataType is A.BinaryType:
                 return Fixed(fixedType, data, path);
             default:
                 return new ArrayData(type, data.Length, data.NullCount, data.Offset, data.Buffers, data.Children, data.Dictionary);
         }
-    }
-
-    /// <summary>Nanoseconds from the epoch as microseconds, floored.</summary>
-    private static ArrayData Micros(A.IArrowType type, ArrayData data)
-    {
-        int end = data.Offset + data.Length;
-        var nanos = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span);
-        var bytes = new byte[checked(end * sizeof(long))];
-        var micros = MemoryMarshal.Cast<byte, long>(bytes.AsSpan());
-        for (int i = 0; i < end; i++)
-        {
-            long value = nanos[i];
-            long quotient = value / 1000;
-            micros[i] = value % 1000 < 0 ? quotient - 1 : quotient;
-        }
-        data.Buffers[1].Dispose();
-        return new ArrayData(type, data.Length, data.NullCount, data.Offset, [data.Buffers[0], new ArrowBuffer(bytes)], [], null);
     }
 
     /// <summary>Variable-length binary values as fixed-length ones; a non-null value of another length is an error.</summary>
