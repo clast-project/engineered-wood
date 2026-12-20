@@ -1,7 +1,7 @@
 # Releasing
 
 Pushing a `vX.Y.Z` tag runs [`release.yml`](../.github/workflows/release.yml). The workflow builds and tests
-on Windows, packs all 15 packages at the tag's version, pushes them to nuget.org and creates the GitHub
+on Windows, packs all 19 packages at the tag's version, pushes them to nuget.org and creates the GitHub
 Release. Nothing is pushed if an earlier step fails.
 
 ## Before tagging

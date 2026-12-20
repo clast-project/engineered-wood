@@ -38,7 +38,7 @@ jobs:
         run: |
           # Tag v0.1.0 -> version 0.1.0. This overrides the default <Version>
           # in src/Directory.Build.props, so the tag is the single source of
-          # truth for a release's version — all 15 packages share it.
+          # truth for a release's version — all 19 packages share it.
           $version = $env:GITHUB_REF -replace '^refs/tags/v', ''
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Releasing version $version"
@@ -86,7 +86,7 @@ jobs:
         run: dotnet test engineered-wood.slnx --no-build --configuration Release -p:EwTestNet8=true
 
       - name: Pack
-        # Produces the 15 src/ libraries at the tag version (test/benchmark
+        # Produces the 19 src/ libraries at the tag version (test/benchmark
         # projects opt out of packing via test/Directory.Build.props).
         # -p:ApiBaselineVersion turns on package validation against the previous release:
         # a breaking change not listed in a CompatibilitySuppressions.xml fails the release
