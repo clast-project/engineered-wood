@@ -694,6 +694,17 @@ public sealed class OrcWriter : IAsyncDisposable, IDisposable
 
         // Build ORC type list from Arrow schema
         var types = BuildTypeList(_arrowSchema);
+        if (_options.TypeAttributes is { } attributes)
+        {
+            foreach (var (columnId, pairs) in attributes)
+            {
+                if (columnId < 0 || columnId >= types.Count)
+                    throw new InvalidOperationException(
+                        $"TypeAttributes names column {columnId}, but the file has columns 0 to {types.Count - 1}.");
+                foreach (var (key, value) in pairs)
+                    types[columnId].Attributes.Add(new StringPair { Key = key, Value = value });
+            }
+        }
 
         // Build footer
         var footer = new Footer

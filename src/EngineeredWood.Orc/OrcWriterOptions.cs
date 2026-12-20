@@ -94,6 +94,13 @@ public sealed class OrcWriterOptions
     /// <see cref="OrcBloomHashVariant.Java"/> is compatible with Hive, Spark, and Presto.
     /// </summary>
     public OrcBloomHashVariant BloomFilterHashVariant { get; set; } = OrcBloomHashVariant.Cpp;
+
+    /// <summary>
+    /// Attributes to write on the file's types, by column id (<see cref="OrcSchema.ColumnId"/>: the root struct is 0,
+    /// and the others are numbered depth first in the schema's order), such as Iceberg's <c>iceberg.id</c>. They are
+    /// read back as <see cref="OrcSchema.Attributes"/>. Null: no attributes.
+    /// </summary>
+    public IReadOnlyDictionary<int, IReadOnlyDictionary<string, string>>? TypeAttributes { get; set; }
 }
 
 /// <summary>

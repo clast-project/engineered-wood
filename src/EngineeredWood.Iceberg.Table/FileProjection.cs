@@ -39,7 +39,7 @@ internal sealed class FileProjection
     private readonly IReadOnlyDictionary<int, PartitionValue> _constants;
     private readonly bool _fileHasIds;
     private readonly NameMapping? _mapping;
-    private readonly SchemaDescriptor _fileSchema;
+    private readonly DataFileSchema _fileSchema;
 
     /// <param name="fields">The table schema's fields, as the rows are to hold them.</param>
     /// <param name="constants">
@@ -53,11 +53,24 @@ internal sealed class FileProjection
         IReadOnlyDictionary<int, PartitionValue> constants,
         SchemaDescriptor fileSchema,
         NameMapping? mapping)
+        : this(fields, constants, DataFileSchema.Of(fileSchema), mapping)
+    {
+    }
+
+    /// <param name="fields">The table schema's fields, as the rows are to hold them.</param>
+    /// <param name="constants">As the other constructor's.</param>
+    /// <param name="fileSchema">The data file's schema, in any format.</param>
+    /// <param name="mapping">The table's name mapping, or null.</param>
+    public FileProjection(
+        IReadOnlyList<NestedField> fields,
+        IReadOnlyDictionary<int, PartitionValue> constants,
+        DataFileSchema fileSchema,
+        NameMapping? mapping)
     {
         _fields = fields;
         _constants = constants;
         _fileSchema = fileSchema;
-        _fileHasIds = HasIds(fileSchema.Root);
+        _fileHasIds = fileSchema.HasIds;
         _mapping = _fileHasIds ? null : mapping;
         ArrowSchema = new Apache.Arrow.Schema(fields.Select(IcebergArrowSchema.ToArrowField).ToList(), metadata: null);
         ReadColumns = SelectColumns(fileSchema);
@@ -99,14 +112,14 @@ internal sealed class FileProjection
         return new RecordBatch(ArrowSchema, columns.Select(ArrowArrayFactory.BuildArray), batch.Length);
     }
 
-    private IReadOnlyList<string> SelectColumns(SchemaDescriptor fileSchema)
+    private IReadOnlyList<string> SelectColumns(DataFileSchema fileSchema)
     {
         var wanted = new HashSet<int>(_fields.Where(f => !_constants.ContainsKey(f.Id)).Select(f => f.Id));
         var names = new List<string>();
-        foreach (var column in fileSchema.Root.Children)
+        foreach (var (name, fieldId) in fileSchema.Columns)
         {
-            if (FileId(column.Name, column.FieldId, _mapping)?.Id is { } id && wanted.Contains(id))
-                names.Add(column.Name);
+            if (FileId(name, fieldId, _mapping)?.Id is { } id && wanted.Contains(id))
+                names.Add(name);
         }
         return names;
     }
@@ -422,8 +435,7 @@ internal sealed class FileProjection
     private static bool SameZone(A.TimestampType e, A.TimestampType a) =>
         string.IsNullOrEmpty(e.Timezone) == string.IsNullOrEmpty(a.Timezone);
 
-    private bool HasLogicalTimestamp(int fieldId) =>
-        _fileHasIds && _fileSchema.FindFieldId(fieldId)?.Element.LogicalType is LogicalType.TimestampType;
+    private bool HasLogicalTimestamp(int fieldId) => _fileSchema.HasLogicalTimestamp(fieldId);
 
     /// <summary>
     /// The slots of an array, [<see cref="Start"/>, <see cref="End"/>) counted from its offset, that hold rows of the
@@ -456,13 +468,8 @@ internal sealed class FileProjection
     }
 
     /// <summary>The id of a file field, and the mapping of its own fields when ids come from a name mapping.</summary>
-    private (int Id, NameMapping? Mapping)? FileId(Field field, NameMapping? mapping)
-    {
-        int? id = null;
-        if (field.Metadata is { } metadata && metadata.TryGetValue(IcebergArrowSchema.FieldIdKey, out string? text))
-            id = int.Parse(text, NumberStyles.Integer, CultureInfo.InvariantCulture);
-        return FileId(field.Name, id, mapping);
-    }
+    private (int Id, NameMapping? Mapping)? FileId(Field field, NameMapping? mapping) =>
+        FileId(field.Name, DataFileSchema.FieldId(field), mapping);
 
     private (int Id, NameMapping? Mapping)? FileId(string name, int? fieldId, NameMapping? mapping)
     {
@@ -473,16 +480,6 @@ internal sealed class FileProjection
 
     private NameMapping? Child(NameMapping? mapping, string name) =>
         _fileHasIds ? null : mapping?.Find(name)?.Fields;
-
-    private static bool HasIds(SchemaNode node)
-    {
-        foreach (var child in node.Children)
-        {
-            if (child.FieldId is not null || HasIds(child))
-                return true;
-        }
-        return false;
-    }
 
     private static string Describe(IcebergType type) => type switch
     {

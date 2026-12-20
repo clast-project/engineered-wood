@@ -325,7 +325,16 @@ Spark's. A differential fuzz test runs random DML sequences, alternating engines
   `commit.manifest.min-count-to-merge`), so a busy table's manifest list stays bounded without maintenance.
 - Write partition stats files (including `dv_count`), and keep table statistics. Partition stats: #1170.
 - Variant bounds.
-- ORC and Avro data files on read.
+- ORC and Avro data files on read. *Done (#1241):* `IcebergTableReader` reads both as Iceberg Java writes them,
+  matched by field id (Avro's `field-id`/`element-id`/`key-id`/`value-id`, ORC's `iceberg.id`) or the name mapping,
+  with ORC's type attributes (`iceberg.long-type`, `iceberg.binary-type`, `iceberg.timestamp-unit`,
+  `iceberg.struct-type`) and Avro's int-keyed maps (an array of key-value records). Variants read from both (#1242).
+  ORC microsecond timestamps decode straight to microseconds, so years past 2262 read. ORC columns whose names differ
+  only in case read apart. Neither format has a row index: each is decoded from its start, and deleted rows are dropped
+  before any value is converted; equality deletes are applied to the rows read, not pushed down. Spark's `avro_v3`,
+  `orc_v3`, `avro_types`, `orc_types`, `avro_variant` and `namemap_avro` (plain Avro added with `add_files`) read as
+  Spark reads them. There is no `orc_variant`: Iceberg 1.12's Spark ORC writer fails on a variant. Still refused: Avro
+  and ORC delete files (#1243).
 
 ### Phase 5: niche (G21-G24), #958
 

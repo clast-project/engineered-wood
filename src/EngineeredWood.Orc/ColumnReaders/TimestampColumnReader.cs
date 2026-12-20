@@ -11,7 +11,7 @@ using EngineeredWood.Orc.Proto;
 namespace EngineeredWood.Orc.ColumnReaders;
 
 /// <summary>
-/// Reads an ORC <c>TIMESTAMP</c> or <c>TIMESTAMP_INSTANT</c> column as nanoseconds since the Unix epoch: naive
+/// Reads an ORC <c>TIMESTAMP</c> or <c>TIMESTAMP_INSTANT</c> column as nanoseconds (or, configured so, microseconds) since the Unix epoch: naive
 /// (no zone) for <c>TIMESTAMP</c>, holding the wall clock it was written with, and UTC for
 /// <c>TIMESTAMP_INSTANT</c>.
 /// </summary>
@@ -48,6 +48,7 @@ internal sealed class TimestampColumnReader : ColumnReader
 
     private bool _legacyEngineeredWood;
     private OrcWriterTimeZone? _writerZone;
+    private bool _microseconds;
 
     public TimestampColumnReader(int columnId, ColumnEncoding.Types.Kind encoding, bool isInstant) : base(columnId)
     {
@@ -57,11 +58,13 @@ internal sealed class TimestampColumnReader : ColumnReader
 
     /// <summary>
     /// What the stripe's footer and the file say about how to read this column: the stripe's writer time zone
-    /// (null or empty when it names none), and whether the file was written by EngineeredWood before #584.
+    /// (null or empty when it names none), and whether the file was written by EngineeredWood before #584; and whether
+    /// the column is read in microseconds (<see cref="OrcReaderOptions.MicrosecondTimestampColumns"/>).
     /// </summary>
-    internal void Configure(string? writerTimeZone, bool legacyEngineeredWood)
+    internal void Configure(string? writerTimeZone, bool legacyEngineeredWood, bool microseconds = false)
     {
         _legacyEngineeredWood = legacyEngineeredWood;
+        _microseconds = microseconds;
         // TIMESTAMP_INSTANT is UTC by definition; only TIMESTAMP is relative to the writer's zone.
         _writerZone = _isInstant || legacyEngineeredWood ? null : OrcWriterTimeZone.For(writerTimeZone);
     }
@@ -109,10 +112,10 @@ internal sealed class TimestampColumnReader : ColumnReader
             }
 
             string? tz = _isInstant ? "UTC" : null;
-            var arrowType = new TimestampType(TimeUnit.Nanosecond, tz);
+            var arrowType = new TimestampType(_microseconds ? TimeUnit.Microsecond : TimeUnit.Nanosecond, tz);
 
             using var buf = new NativeBuffer<long>(batchSize, zeroFill: nullCount > 0);
-            var epochNanos = buf.Span;
+            var epochValues = buf.Span;
             int rawIdx = 0;
 
             using var nullBuf = new NativeBuffer<byte>((batchSize + 7) / 8, zeroFill: true);
@@ -124,9 +127,11 @@ internal sealed class TimestampColumnReader : ColumnReader
                     continue;
 
                 nullBits[i >> 3] |= (byte)(1 << (i & 7));
-                epochNanos[i] = _legacyEngineeredWood
-                    ? LegacyValue(seconds[rawIdx], nanos[rawIdx])
-                    : Value(seconds[rawIdx], nanos[rawIdx], _writerZone);
+                epochValues[i] = _legacyEngineeredWood
+                    ? (_microseconds ? FloorDiv(LegacyValue(seconds[rawIdx], nanos[rawIdx]), 1000) : LegacyValue(seconds[rawIdx], nanos[rawIdx]))
+                    : _microseconds
+                        ? MicrosValue(seconds[rawIdx], nanos[rawIdx], _writerZone)
+                        : Value(seconds[rawIdx], nanos[rawIdx], _writerZone);
                 rawIdx++;
             }
 
@@ -147,6 +152,30 @@ internal sealed class TimestampColumnReader : ColumnReader
     /// is the wall clock in that zone, as the instant's UTC fields.
     /// </summary>
     internal static long Value(long data, long secondary, OrcWriterTimeZone? zone)
+    {
+        var (seconds, nanos) = Parts(data, secondary, zone);
+        return checked(seconds * 1_000_000_000L + nanos);
+    }
+
+    /// <summary>
+    /// As <see cref="Value"/>, in microseconds since the Unix epoch, floored: no nanosecond count is formed, so a
+    /// timestamp past 2262 (or before 1677) reads too.
+    /// </summary>
+    internal static long MicrosValue(long data, long secondary, OrcWriterTimeZone? zone)
+    {
+        var (seconds, nanos) = Parts(data, secondary, zone);
+        // seconds * 10^9 is a multiple of 1000, so flooring the nanoseconds alone floors the whole.
+        return checked(seconds * 1_000_000L + FloorDiv(nanos, 1000));
+    }
+
+    private static long FloorDiv(long value, long divisor)
+    {
+        long quotient = value / divisor;
+        return value % divisor < 0 ? quotient - 1 : quotient;
+    }
+
+    /// <summary>A value's seconds and nanoseconds since the Unix epoch, both of one sign.</summary>
+    private static (long Seconds, long Nanos) Parts(long data, long secondary, OrcWriterTimeZone? zone)
     {
         long seconds = zone is null ? data + OrcEpochSeconds : zone.InstantSeconds(data);
         long nanos = ParseNanos(secondary);
@@ -170,7 +199,7 @@ internal sealed class TimestampColumnReader : ColumnReader
             seconds--;
             nanos += 1_000_000_000L;
         }
-        return checked(seconds * 1_000_000_000L + nanos);
+        return (seconds, nanos);
     }
 
     private static readonly long[] PowersOfTen =

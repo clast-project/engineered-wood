@@ -21,6 +21,12 @@ public sealed class OrcSchema
     public uint Precision { get; }
     public uint Scale { get; }
 
+    /// <summary>
+    /// The type's attributes: key-value pairs a writer attaches to a type, such as Iceberg's <c>iceberg.id</c>. Empty
+    /// when it has none; a key given twice keeps its last value.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Attributes { get; }
+
     private OrcSchema(int columnId, Type.Types.Kind kind, string? name, IReadOnlyList<OrcSchema> children, Type type)
     {
         ColumnId = columnId;
@@ -30,6 +36,10 @@ public sealed class OrcSchema
         MaximumLength = type.HasMaximumLength ? type.MaximumLength : 0;
         Precision = type.HasPrecision ? type.Precision : 0;
         Scale = type.HasScale ? type.Scale : 0;
+        var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pair in type.Attributes)
+            attributes[pair.Key] = pair.Value;
+        Attributes = attributes;
 
         // ORC's decimal is at most 38 digits with 0 <= scale <= precision, and the reader builds a
         // Decimal128 for it. Precision 0 is a Hive 0.11 decimal, read with fixed defaults whatever
@@ -81,8 +91,15 @@ public sealed class OrcSchema
         return new Schema(fields, null);
     }
 
-    public IArrowType ToArrowType()
+    public IArrowType ToArrowType() => ToArrowType(microsecondTimestamps: null);
+
+    /// <summary>
+    /// As <see cref="ToArrowType()"/>, but a timestamp column whose id is in <paramref name="microsecondTimestamps"/>
+    /// is in microseconds (<see cref="OrcReaderOptions.MicrosecondTimestampColumns"/>).
+    /// </summary>
+    internal IArrowType ToArrowType(ISet<int>? microsecondTimestamps)
     {
+        var timestampUnit = microsecondTimestamps?.Contains(ColumnId) == true ? TimeUnit.Microsecond : TimeUnit.Nanosecond;
         return Kind switch
         {
             Type.Types.Kind.Boolean => BooleanType.Default,
@@ -97,20 +114,20 @@ public sealed class OrcSchema
             Type.Types.Kind.Char => StringType.Default,
             Type.Types.Kind.Binary => BinaryType.Default,
             Type.Types.Kind.Date => Date32Type.Default,
-            Type.Types.Kind.Timestamp => new TimestampType(TimeUnit.Nanosecond, (string?)null),
-            Type.Types.Kind.TimestampInstant => new TimestampType(TimeUnit.Nanosecond, "UTC"),
+            Type.Types.Kind.Timestamp => new TimestampType(timestampUnit, (string?)null),
+            Type.Types.Kind.TimestampInstant => new TimestampType(timestampUnit, "UTC"),
             // Hive 0.11 wrote decimals with no precision or scale: read them as the C++ reader does.
             Type.Types.Kind.Decimal => Precision > 0
                 ? new Decimal128Type((int)Precision, (int)Scale)
                 : new Decimal128Type(ColumnReaders.DecimalColumnReader.Hive11Precision, ColumnReaders.DecimalColumnReader.Hive11Scale),
-            Type.Types.Kind.List => new ListType(Children[0].ToArrowType()),
+            Type.Types.Kind.List => new ListType(Children[0].ToArrowType(microsecondTimestamps)),
             Type.Types.Kind.Map => new MapType(
-                Children[0].ToArrowType(),
-                Children[1].ToArrowType()),
+                Children[0].ToArrowType(microsecondTimestamps),
+                Children[1].ToArrowType(microsecondTimestamps)),
             Type.Types.Kind.Struct => new StructType(
-                Children.Select(c => new Field(c.Name ?? $"col_{c.ColumnId}", c.ToArrowType(), nullable: true)).ToList()),
+                Children.Select(c => new Field(c.Name ?? $"col_{c.ColumnId}", c.ToArrowType(microsecondTimestamps), nullable: true)).ToList()),
             Type.Types.Kind.Union => new UnionType(
-                Children.Select((c, i) => new Field(c.Name ?? $"col_{c.ColumnId}", c.ToArrowType(), nullable: true)).ToList(),
+                Children.Select((c, i) => new Field(c.Name ?? $"col_{c.ColumnId}", c.ToArrowType(microsecondTimestamps), nullable: true)).ToList(),
                 Children.Select((_, i) => i).ToArray(),
                 UnionMode.Dense),
             _ => throw new NotSupportedException($"ORC type {Kind} is not yet supported.")
@@ -134,7 +151,10 @@ public sealed class OrcSchema
         var result = new HashSet<int> { ColumnId }; // always include root struct
         foreach (var name in columnNames)
         {
-            var child = Children.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            // A name given exactly wins; otherwise a column is found ignoring case. Two columns whose names differ
+            // only in case are told apart by the exact name.
+            var child = Children.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.Ordinal))
+                ?? Children.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
             if (child == null)
                 throw new ArgumentException($"Column '{name}' not found in schema.");
             CollectAllIds(child, result);

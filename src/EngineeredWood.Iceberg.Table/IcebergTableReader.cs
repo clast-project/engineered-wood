@@ -48,8 +48,12 @@ namespace EngineeredWood.Iceberg.Data;
 /// as that class says; <c>_pos</c> counts every row of the file, deleted ones included. <c>_partition</c>'s type must
 /// be <see cref="MetadataColumns.Partition"/>'s for the reader's table, or a struct of some of its fields. Other
 /// reserved field ids, such as <c>_deleted</c>'s, are refused.</para>
-/// <para>A variant column reads as <see cref="IcebergArrowSchema"/> says, a shredded one reassembled. Not supported
-/// yet, and refused rather than read wrongly: data files other than Parquet.</para>
+/// <para>A variant column reads as <see cref="IcebergArrowSchema"/> says, a shredded one reassembled.</para>
+/// <para>Avro and ORC data files are read as Iceberg Java writes them (<see cref="AvroDataFile"/>,
+/// <see cref="OrcDataFile"/>), matched by field id or name mapping as Parquet files are. Neither has a row index: each
+/// is decoded from its start, and the rows a delete removes are dropped before any value is converted to its Iceberg
+/// type. Their equality deletes are applied to the rows read rather than pushed into the read. A variant column reads
+/// from either (never shredded there).</para>
 /// </remarks>
 public sealed class IcebergTableReader
 {
@@ -157,8 +161,9 @@ public sealed class IcebergTableReader
             throw new InvalidDataException(
                 $"{task.File.FilePath} has a deletion vector and {positionDeletes.Count - 1} other position-delete " +
                 "file(s); a data file's deletion vector replaces its position-delete files.");
-        if (task.File.FileFormat != FileFormat.Parquet)
-            throw new NotSupportedException($"{task.File.FilePath} is {task.File.FileFormat}; only Parquet data files are read.");
+        if (task.File.FileFormat is not (FileFormat.Parquet or FileFormat.Avro or FileFormat.Orc))
+            throw new NotSupportedException(
+                $"{task.File.FilePath} is {task.File.FileFormat}; only Parquet, Avro and ORC data files are read.");
         // A planned task's clock words were read when its scan was planned, once for every task of the plan (#1117).
         // A task built by hand may still hold some: read them once for the task here, rather than once per batch, as
         // the row evaluator would fold them.
@@ -190,7 +195,8 @@ public sealed class IcebergTableReader
                     cancellationToken, TypedEqualityDeletes)
                 .ConfigureAwait(false);
         }
-        bool pushDown = equality is not null && PushesEqualityDeletes;
+        // Only a Parquet read takes a row filter.
+        bool pushDown = equality is not null && PushesEqualityDeletes && task.File.FileFormat == FileFormat.Parquet;
 
         // Applied after the read, the equality deletes need their fields the schema to read lacks: those are read too,
         // and dropped once the deleted rows are. Pushed down, the row filter reads them itself.
@@ -202,6 +208,21 @@ public sealed class IcebergTableReader
 
         var resolved = _resolver.Resolve(task.File.FilePath);
         var file = await resolved.FileSystem.OpenReadAsync(resolved.Path, cancellationToken).ConfigureAwait(false);
+        if (task.File.FileFormat != FileFormat.Parquet)
+        {
+            IRowDataFile rowFile = task.File.FileFormat == FileFormat.Avro
+                ? await AvroDataFile.OpenAsync(file, task.File.FilePath, cancellationToken).ConfigureAwait(false)
+                : await OrcDataFile.OpenAsync(file, task.File.FilePath, cancellationToken).ConfigureAwait(false);
+            await using (rowFile.ConfigureAwait(false))
+            {
+                var rowProjection = new FileProjection(
+                    metadataColumns?.FileFields ?? readFields, IdentityConstants(task), DataFileSchema.Of(rowFile.Schema), _nameMapping);
+                await foreach (var batch in ReadRowsAsync(rowFile, rowProjection, metadataColumns, filter, deleted, cancellationToken)
+                    .ConfigureAwait(false))
+                    yield return batch;
+            }
+            yield break;
+        }
         using var reader = new ParquetFileReader(file, ownsFile: true, ReadOptions);
         var fileSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
         var constants = IdentityConstants(task);
@@ -272,6 +293,57 @@ public sealed class IcebergTableReader
             }
             if (kept is not null)
                 yield return kept;
+        }
+    }
+
+    /// <summary>
+    /// The rows of a data file read row by row from its start (Avro, ORC): each batch decoded whole, the deleted rows
+    /// then dropped before the batch is conformed to its Iceberg types and projected, so a value of a deleted row is
+    /// never converted or checked.
+    /// </summary>
+    private static async IAsyncEnumerable<RecordBatch> ReadRowsAsync(
+        IRowDataFile file, FileProjection projection, TaskMetadataColumns? metadataColumns, TaskRowFilter filter,
+        RoaringPositionBitmap? deleted, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        long firstRow = 0;
+        await foreach (var batch in file.ReadAsync(projection.ReadColumns, cancellationToken).ConfigureAwait(false))
+        {
+            int count = batch.Length;
+            int live = LiveRows(deleted, firstRow, count);
+            if (live == 0)
+            {
+                batch.Dispose();
+                firstRow += count;
+                continue;
+            }
+
+            RecordBatch rows = batch;
+            Int64Array? positions = null;
+            if (live < count)
+            {
+                positions = LivePositions(deleted!, firstRow, count, live);
+                using (batch)
+                {
+                    rows = batch.ColumnCount == 0
+                        ? new RecordBatch(batch.Schema, [], live)
+                        : ArrowCompute.Take(batch, batch.Schema, Indices(positions, firstRow));
+                }
+            }
+
+            RecordBatch? kept;
+            using (positions)
+                kept = filter.Apply(Assemble(metadataColumns, projection.Project(file.Conform(rows)), firstRow, positions));
+            if (kept is not null)
+                yield return kept;
+            firstRow += count;
+        }
+
+        static int[] Indices(Int64Array positions, long firstRow)
+        {
+            var indices = new int[positions.Length];
+            for (int i = 0; i < indices.Length; i++)
+                indices[i] = (int)(positions.GetValue(i)!.Value - firstRow);
+            return indices;
         }
     }
 
