@@ -9724,7 +9724,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// </param>
     /// <param name="dataChange">False for a REWRITE commit (compaction / clustering OPTIMIZE): removes and adds
     /// carry <c>dataChange=false</c> — CDF readers exclude the commit, concurrent readers' dataChange checks
-    /// ignore it, and (per the spec) it is legal on an <c>appendOnly</c> table.</param>
+    /// ignore it, and (per the spec) it is legal on an <c>appendOnly</c> table. Every add and remove in one
+    /// commit must carry the same value (#1201), the removes this call derives included, so
+    /// <paramref name="extraActions"/> holding an add or remove with the other value are refused with
+    /// <see cref="DeltaErrorCodes.MixedDataChange"/>.</param>
     /// <param name="clusteringProvider">Stamped as <c>add.clusteringProvider</c> on every add — a clustering
     /// OPTIMIZE tags its clustered output files.</param>
     /// <param name="deletedPositionsByFileIndex">Rows of a not-yet-committed file (by index into
@@ -9972,7 +9975,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                     {
                         Path = existingFile.Path,
                         DeletionTimestamp = now,
-                        DataChange = true,
+                        // The adds' value, as the full overwrite's removes: one commit carries one (#1201).
+                        DataChange = dataChange,
                         ExtendedFileMetadata = true,
                         PartitionValues = existingFile.PartitionValues,
                         Size = existingFile.Size,

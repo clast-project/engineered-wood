@@ -302,4 +302,13 @@ public static class DeltaErrorCodes
     /// OPTIMIZE, which never consult the level, still land.
     /// </remarks>
     public const string InvalidIsolationLevel = "DELTA_INVALID_ISOLATION_LEVEL";
+
+    /// <summary>
+    /// A commit's <c>add</c> and <c>remove</c> actions do not all carry the same <c>dataChange</c> value: some
+    /// change data and some only rewrite it. PROTOCOL.md forbids that (delta-io/delta#8395); nothing is written.
+    /// <c>cdc</c> actions are outside the rule. A mixed commit another writer made is still read (#1201).
+    /// </summary>
+    /// <remarks>Our own name. delta-spark's nearest, <c>DELTA_COMMIT_UNEXPECTED_DATA_CHANGE</c>, compares each
+    /// action against the value its OPERATION expects, which is a different check.</remarks>
+    public const string MixedDataChange = "DELTA_MIXED_DATA_CHANGE";
 }
