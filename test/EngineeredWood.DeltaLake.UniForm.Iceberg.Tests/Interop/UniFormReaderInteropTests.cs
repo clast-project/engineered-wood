@@ -251,6 +251,59 @@ public sealed class UniFormReaderInteropTests : IDisposable
         }
     }
 
+    public static TheoryData<string, string> FilteringReadersByCompat()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string reader in new[] { "pyiceberg", "duckdb", "spark" })
+        {
+            data.Add(reader, Delta.IcebergCompat.EnableV2Key);
+            data.Add(reader, Delta.IcebergCompat.EnableV3Key);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// #1198: a decimal partition column, which IcebergCompat V2 and V3 allow (delta-spark from 4.5.0): an identity
+    /// partition of Iceberg type decimal, its values the unscaled integers, negative and NULL ones among them.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(FilteringReadersByCompat))]
+    public async Task ADecimalPartitionedTable_ReadsAndPrunesAsTheDeltaTable(string readerName, string compat)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateAsync(partitionColumns: ["amount"], configuration: UniForm(compat));
+        await using (table)
+        {
+            // amount = id * 10.25 - 100: -89.75 to -28.25, NULL for id 4, and 2.50 for id 10.
+            await table.WriteAsync([Rows([1, 2, 3, 4, 5, 6, 7])]);
+            await table.WriteAsync([Rows([10])]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("amount > -60", r => Amount(r) > -60m));
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("amount = 2.50", r => Amount(r) == 2.50m));
+            await AssertReadsAsDeltaAsync(reader, table, failures,
+                new ReaderFilter("amount IS NULL", r => r["amount"].ValueKind == JsonValueKind.Null));
+
+            if (reader == IcebergReader.PyIcebergReader)
+            {
+                // One file per amount: eight, of which amount > -60 keeps four (-48.75, -38.50, -28.25 and 2.50).
+                string metadata = await MetadataLocationAsync(table, failures);
+                Assert.Equal(8, Tasks(PyIceberg.Plan(metadata)));
+                Assert.Equal(4, Tasks(PyIceberg.Plan(metadata, "amount > -60")));
+                Assert.Equal(1, Tasks(PyIceberg.Plan(metadata, "amount = 2.50")));
+            }
+        }
+    }
+
+    private static decimal? Amount(IReadOnlyDictionary<string, JsonElement> row) =>
+        row["amount"].ValueKind == JsonValueKind.String
+            ? decimal.Parse(row["amount"].GetString()!, NumberStyles.Number, CultureInfo.InvariantCulture)
+            : null;
+
     [SkippableTheory]
     [MemberData(nameof(FilteringReaders))]
     public async Task TheMetrics_PruneSoundly(string readerName)
