@@ -40,12 +40,13 @@ active set, so ids are never reassigned.
 - **Read** strips the hidden columns before any caller sees them, and can surface each surviving row's
   resolved id and version through out-params — which is what lets a second rewrite preserve a first
   rewrite's ids.
-- **`ReadAllWithRowTrackingAsync` / `ReadAtVersionWithRowTrackingAsync`** append the spec's two
+- **`ReadAsync` with `DeltaReadOptions.Metadata = DeltaRowMetadata.RowTracking`** appends the spec's two
   generated columns, resolved materialized-else-positional. Both are nullable, since a file predating
   row tracking has no derivable id. A non-row-tracking table and a user column colliding with a
   generated name are both refused rather than served nulls.
 - **CDF** materializes both columns into every `_change_data` file on a row-tracking table, and
-  `ReadChangesWithRowTrackingAsync` emits them on the feed.
+  `ReadChangesAsync` emits them on the feed when `DeltaChangeReadOptions.Metadata` asks for
+  `RowTracking`.
 - **Column names** are configurable via `DeltaReadOptions.MetadataPrefix` /
   `DeltaChangeReadOptions.MetadataPrefix` (default `_metadata.`); a prefix colliding with a table
   column is refused rather than shadowed.
@@ -135,6 +136,6 @@ neutered rather than merely passing.
   `RejectRowTrackingWrite`, `CreateAsync(enableRowTracking:)`.
 - `Compaction/CompactionExecutor.cs` — carries original ids and versions through the merge. Note it
   bypasses `ProcessFileBatchesAsync` and strips the columns itself.
-- `Cdf/CdfWriter.cs` / `CdfReader.cs` — change-file materialization and feed resolution.
+- `ChangeDataFeed/CdfWriter.cs` / `CdfReader.cs` — change-file materialization and feed resolution.
 - Tests: `RowTrackingTests`, `RowTrackingHighWaterMarkTests`, `RowTrackingPartitionedIdLossTests`,
   `CdfRowTrackingTests`, and the row-tracking cases in `SparkInteropTests` / `DeltaRsInteropTests`.

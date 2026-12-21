@@ -168,7 +168,9 @@ commit with full OCC without the table layer (see [`embedding-host-guide.md`](em
   rebase hook, verdict, retry (`LogCommitRequest.MaxAttempts`), post-commit snapshot refresh, interval
   checkpoint. Once the commit file lands only the refresh can throw; checksum, checkpoint and log-cleanup
   failures go to `OnPostCommitMaintenanceFailure` instead (as delta-spark's post-commit hooks do). An
-  explicit `CheckpointAsync` still throws.
+  explicit `CheckpointAsync` still throws. A commit whose add and remove actions mix `dataChange` values,
+  as staged or as a rebase handler re-derived it, is refused with `DELTA_MIXED_DATA_CHANGE` and nothing is
+  written (#1201); `cdc` actions are outside the rule, and mixed commits other writers made are still read.
 - `Log/ICommitRebaseHandler.cs`: the seam for actions whose content depends on their landing version.
   `RecomputeRebaseHandler` re-derives from the newest snapshot; the table layer's `OccRebaseHandler` does DV
   union/remap and row-id re-derivation. Without a handler, `RebaseSafe = false` aborts with

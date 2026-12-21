@@ -173,9 +173,9 @@ All code should be compatible with Native AOT compilation. This ensures maximum 
 
 **This is an enforced build gate, not advice.** `src/Directory.Build.props` sets
 `IsAotCompatible` **and** `TreatWarningsAsErrors` for the `net10.0` leg of every
-library, so any new trim/AOT incompatibility (the IL2xxx / IL3xxx families)
-**fails the build** rather than producing a warning. The gate is scoped to
-net10.0 because the analyzers do not run on netstandard2.0.
+library (and Core's `net11.0` leg), so any new trim/AOT incompatibility (the IL2xxx /
+IL3xxx families) **fails the build** rather than producing a warning. The gate skips
+net8.0 and netstandard2.0; the analyzers do not run on netstandard2.0.
 
 A practical consequence: `EngineeredWood.Iceberg` and the Delta Lake projects use
 source-generated `System.Text.Json` with **no reflection fallback**, so any new

@@ -146,6 +146,8 @@ What a conversion refuses, and why:
 - **`history.expire.max-snapshot-age-ms` set longer than Delta keeps files** (see
   [snapshot expiry](#snapshot-expiry)).
 - **A partition column renamed, then its old name given to another column.** Iceberg refuses the schema.
+- **A `variant` column**, which IcebergCompatV3 allows: the conversion has no mapping for it yet
+  (`NotSupportedException`).
 
 `IcebergConversionOptions.OnConverted` gets an `IcebergConversionResult` after each conversion that commits, or
 finds its version already converted:
@@ -216,7 +218,6 @@ from Iceberg at the next conversion, as delta-spark does. Properties set on the 
 | **Catalog pointer** | Only Unity Catalog records where the metadata is. Without it, every commit rebuilds the Iceberg table from scratch into a new `metadata/00000-<uuid>.metadata.json` that nothing points at, with no history and no `version-hint.text` | No catalog. Writes `metadata/v<N>.metadata.json` and `version-hint.text`, which every reader can load by path. Register the table in a catalog yourself if you want one |
 | **When it converts** | Before the Delta commit (4.3+, pre-commit), so a failed conversion fails the write | After the Delta commit is durable. A failed conversion is reported, and the next commit catches up. Iceberg readers can briefly lag Delta |
 | **Deletion vectors** (V3) | Lists the Delta `.bin` file in place. pyiceberg refuses it, and inline vectors are refused | Copies each vector into a real Puffin deletion-vector file under `metadata/`, which every v3 reader reads |
-| **Snapshot ids** | Random | The `version + table-id hash` delta-spark's generator defines. Sequence numbers are the Delta versions |
 | **Metrics** | 4.4.1: as below. 4.3.1: record counts only, no null counts or bounds | Adds BIGINT bounds, raises a timestamp maximum by 999 µs (Delta truncates to milliseconds), drops NaN bounds, widens a zero bound to cover both zeros, writes no null count under a list's or map's own field id |
 | **Files with no row count in the log** | Refused ("Record count is required") | The count is read from the Parquet footer |
 | **Commits that are gone** | The conversion fails | Converts in one snapshot (`CommitsMissing`) |

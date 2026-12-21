@@ -466,7 +466,7 @@ caller sets it, as delta-spark does; nothing reads it.
 
 *UniForm for Iceberg* (#1128) writes the Iceberg metadata under
 `<table>/metadata/` in the Hadoop layout (`vN.metadata.json` +
-`version-hint.text`), after each commit, for IcebergCompatV1 and V2 tables.
+`version-hint.text`), after each commit, for IcebergCompatV1, V2 and V3 tables.
 pyiceberg, DuckDB and iceberg-go read the tables it writes on every commit,
 and Spark (Iceberg Java, by path) nightly
 (`Interop/UniFormReaderInteropTests`). Its metrics are compared, field id by
@@ -568,7 +568,9 @@ delta-spark 4.4.1 in these ways:
   whatever `ParquetWriteOptions.BooleanEncoding` says: Iceberg Java's
   vectorized Parquet reader (Spark's default for Iceberg) refuses RLE
   booleans, so Spark could not read a UniForm table with a boolean column.
-- Column defaults are not converted (Iceberg defaults need format version 3).
+- Column defaults are not converted, not even to a format-version 3 table.
+- A `variant` column stops the conversion (`NotSupportedException`), though
+  IcebergCompatV3 allows the type.
 - `delta.universalformat.config.iceberg.<key>` is copied to Iceberg as
   `<key>`, and removed from Iceberg once Delta no longer sets it, as
   delta-spark removes it (#1147). So is the
@@ -1596,14 +1598,14 @@ manifest EW rewrote. Remaining gaps:
 **Commits take pre-built files.** `AppendFiles`, `OverwriteFiles` and
 `RowDelta` commit `DataFile` records; EngineeredWood.Iceberg is a metadata
 library. `IcebergDataFileWriter` (EngineeredWood.Iceberg.Table) writes the
-Parquet data files and their records.
+Parquet data files and their records. It writes Parquet only, whatever
+`write.format.default` says; ORC and Avro data files are read but not
+written (#1241). It refuses a `geometry`, `geography` or `unknown` column,
+and a table that sets `write.object-storage.enabled`.
 
-**Row-level operations.** DELETE and UPDATE are `IcebergTable.DeleteAsync` /
-`UpdateAsync` (above); MERGE is not implemented yet. No equality deletes are
-written.
-
-**Puffin files.** Statistics and V3 deletion-vector sidecars are not
-implemented.
+**Row-level operations.** DELETE, UPDATE and MERGE are
+`IcebergTable.DeleteAsync` / `UpdateAsync` / `MergeAsync` (above). No
+equality deletes are written, and MERGE has no schema evolution (#1121).
 
 **Catalogs.** `FileSystemCatalog`, `InMemoryCatalog` and an Iceberg REST client
 (`EngineeredWood.Iceberg.Rest`; see above). No Glue, Hive or
@@ -1611,11 +1613,13 @@ JDBC catalog of its own. `FileSystemTables` keeps a table at any location,
 by path, as Iceberg Java's `HadoopTables` does (#1128); it shares
 `FileSystemCatalog`'s layout and commit code.
 
-**Delete files are not applied.** `TableScan` attaches to each
-`FileScanTask` the deletes that apply to its data file (by sequence number,
-partition and referenced data file, with a deletion vector replacing the
-file's position deletes), but nothing reads them yet: there is no data read
-path (#954 items 9 and 10).
+**Delete files.** `TableScan` attaches to each `FileScanTask` the deletes
+that apply to its data file (by sequence number, partition and referenced
+data file, with a deletion vector replacing the file's position deletes),
+and `IcebergTableReader` applies them: deletion vectors, and position and
+equality delete files in Parquet, Avro or ORC (#1243). An equality delete
+on a field nested in a struct, or on a `variant`, `geometry`, `geography`
+or `unknown` field, is refused (`NotSupportedException`).
 
 **Scan planning (#954 item 8).** `TableScan` prunes data manifests by their
 partition summaries and data files by their partition tuples and column
@@ -1681,10 +1685,11 @@ limits. `FileSystemCatalog` and `FileSystemTables` commit by creating
 past a stale one and fall back to listing when it is missing or
 unreadable. Gaps:
 
-- Conflict validation is limited to an overwrite refusing to delete a file
-  the table no longer holds (`CommitValidationException`). An overwrite or
-  delete therefore commits over a concurrent append that added rows its
-  filter would have matched. There is no isolation-level choice.
+- Conflict validation is opt-in, as in Java (#1065, #1105; above). Without
+  it, a change only refuses to remove a file the table no longer holds
+  (`CommitValidationException`), so an overwrite or delete commits over a
+  concurrent append that added rows its filter would have matched.
+  `IcebergTable`'s row-level writes turn it on at their isolation level.
 - **Commit attempts' manifests (#1176).** A snapshot producer's `CommitAsync`
   records every manifest and manifest list its attempts write, and once the
   commit ends deletes the ones the table can't be using:
@@ -1754,7 +1759,7 @@ unreadable. Gaps:
   with `CommitFailedException` after 5 rounds. A commit that publishes after
   the last check still re-creates the dropped table at its version. Iceberg
   Java's Hadoop catalog doesn't guard drop either. Use a catalog with
-  server-side commits (REST, planned in #955) when drops race with writers.
+  server-side commits (`RestCatalog`) when drops race with writers.
 - Only uncompressed `v<N>.metadata.json` is recognised, not
   `v<N>.gz.metadata.json`, and not the `<NNNNN>-<uuid>.metadata.json` names
   of catalogs that don't use the Hadoop layout.
@@ -1789,26 +1794,8 @@ unreadable. Gaps:
 
 ### Correctness / interop issues
 
-**The manifest codec is truncated.** `ManifestIO` omits `partition`
-(written as an empty record, so partitioned tables get an empty partition
-tuple), `lower_bounds` / `upper_bounds` (stats pruning in `TableScan` works
-only with in-process `DataFileStats`), `nan_value_counts`,
-`distinct_counts`, `key_metadata`, `equality_ids`, `referenced_data_file`,
-`content_offset`, `content_size_in_bytes`, `first_row_id` and `spec_id`.
-Manifests EW writes do not match the declared V2 schema, so other Iceberg
-tools cannot consume them (#586).
-
-**Manifest-list partition summaries are written null**, so readers cannot
-skip whole manifests by partition.
-
-**No byte encoders for bounds.** There is no Iceberg canonical-byte encoder
-(date, timestamp, decimal, string, binary, uuid, ...), so callers cannot
-build bounds to hand in.
-
-**V3 types without I/O.** `IcebergType.cs` declares all primitive and nested
-types (including geometry, geography, variant, `timestamp_ns`,
-`timestamptz_ns`), but there is no data-file writer and no Iceberg schema
-bridge to Arrow or Parquet.
+The divergences from Iceberg Java, Spark and the other readers are listed
+with each feature at the start of this section.
 
 ---
 

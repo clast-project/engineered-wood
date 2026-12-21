@@ -15,11 +15,11 @@ tables themselves (`SparkCorpusCaptureTests`):
 
 | Corpus | Writer | Tables |
 |---|---|---|
-| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 29: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the sixteen below |
+| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 31: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the eighteen below |
 | `iceberg-go/` | iceberg-go v0.8.0-rc0 | 5: the driver's scenarios (`v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow`, `v3_eqdel`), with timestamptz_ns columns |
 | `iceberg-rust/` | iceberg-rust 0.11.0 (crate `iceberg`), rustc 1.100.1 | 8: `v2_part` (identity, bucket and truncate; first snapshot expired), `v2_time` (year/month/day/hour on both sides of 1970), `v2_types` (every primitive type it writes, with extremes, NaN and nulls), `v2_evolve` (add a top-level and a nested column, drop one), `v1_v2` (v1 manifests, then upgraded), `v3_lineage` (timestamp_ns/timestamptz_ns, day(timestamptz_ns), row ids over three appends), `v3_defaults` (required, optional and nested initial defaults), `v2_v3` (upgraded to v3 after two appends). It only appends: 0.11.0 commits no overwrite, replace or delete files |
 
-The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), and for Avro and ORC data files (#1241, #1242):
+The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC data files (#1241, #1242), and for Avro and ORC delete files (#1243):
 
 | Table | What it holds |
 |---|---|
@@ -36,6 +36,7 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), and for Avro and
 | `avro_v3`, `orc_v3` | Avro and ORC data files (#1241): v3, merge-on-read (DVs in Puffin), the typed columns plus a struct, a list of structs, a map with string keys and a map with int keys (Avro writes that one as an array of key-value records), identity-partitioned; two appends, a DELETE, an UPDATE, then a column added and set by a second UPDATE |
 | `avro_types`, `orc_types` | uuid and fixed in Avro (both `fixed`) and ORC (`binary` with `iceberg.binary-type`) data files, through the Java API |
 | `avro_variant` | a variant in Avro data files (a record of binary `metadata` and `value`), v3 merge-on-read, then a DELETE (a DV). Iceberg 1.12's Spark ORC writer fails on a variant, so ORC has none |
+| `avro_v2_deletes`, `orc_v2_deletes` | position and equality deletes in Avro and ORC: v2, merge-on-read, identity-partitioned; a DELETE and an UPDATE (position deletes), then equality deletes written through the Java API in the table's format, by id in both partitions, then, after a row is re-inserted with a deleted id, by `s` |
 | `namemap_avro` | a plain Avro file without field ids (written with the Avro library), added with `add_files`, read through `schema.name-mapping.default` |
 
 ## Layout

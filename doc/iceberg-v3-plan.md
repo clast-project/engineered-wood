@@ -1,6 +1,8 @@
 # Iceberg v3: inventory, gaps and implementation plan
 
-Status: proposal, 2026-11-25. Baseline: `main` @ ef5c8c7f.
+Status: proposal, 2026-11-25. Baseline: `main` @ ef5c8c7f. Phases 0-4 (#953-#957) and Delta UniForm (#490) are
+done, as of 2026-12-21; phase 5 (#958) is open. §1 describes the code at the baseline, not as it is now: for that,
+see `ARCHITECTURE.md` and the Iceberg section of `known-issues.md`.
 
 Research notes behind this plan (written by agents and not reviewed line by line, so check anything
 marked "from memory" before code relies on it):

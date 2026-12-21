@@ -1,8 +1,9 @@
 # Releasing
 
 Pushing a `vX.Y.Z` tag runs [`release.yml`](../.github/workflows/release.yml). The workflow builds and tests
-on Windows, packs all 19 packages at the tag's version, pushes them to nuget.org and creates the GitHub
-Release. Nothing is pushed if an earlier step fails.
+on Windows, net8.0 included (`-p:EwTestNet8=true`; pull requests skip it), packs all 19 packages at
+the tag's version, pushes them to nuget.org and creates the GitHub Release. Nothing is pushed if an
+earlier step fails.
 
 ## Before tagging
 
@@ -25,7 +26,8 @@ Release. Nothing is pushed if an earlier step fails.
    `<Clone>$` differently (`CP0005`).
 
    A package that is new since the previous release has no baseline to compare against. Add
-   `<PackageValidationBaselineVersion />` to its csproj for that release.
+   `<PackageValidationBaselineVersion />` to its csproj for that release, and remove it after the
+   release.
 2. **Update the release notes.** Edit `PackageReleaseNotes` and the status note at the top of
    `README.md`, which nuget.org shows as each package's page.
 3. **Wait for CI to pass on `main`.**
