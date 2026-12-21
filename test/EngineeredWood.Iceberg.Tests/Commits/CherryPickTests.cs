@@ -456,6 +456,38 @@ public sealed class CherryPickTests : IDisposable
             await new TableScan(table.Metadata, _resolver).UseSnapshot(snapshot.SnapshotId).PlanFilesAsync();
     }
 
+    [Fact]
+    public async Task ARetryAfterAPartitionColumnIsPromoted_PicksFilesTypedForTheNewSchema()
+    {
+        var inner = TestCatalogs.FileSystem(_fs);
+        await inner.CreateNamespaceAsync(_id.Namespace);
+        var created = await inner.CreateTableAsync(_id, new Schema(0, [new NestedField(1, "x", IcebergType.Int, true)]),
+            properties: TestCatalogs.FormatVersion(3));
+        var md = (await inner.CommitTableAsync(created, new PartitionSpecUpdate(created.Metadata).AddField("x", Transform.Identity).Apply())).Metadata;
+        var field = md.PartitionSpecs.Single(s => s.SpecId == md.DefaultSpecId).Fields.Single();
+        DataFile At(string name, int x) => File(name, partition: new PartitionData([new PartitionValue(field.FieldId, field.Name, IcebergType.Int, x)]));
+        var s1 = Current((await AppendAsync(inner, At("a", 1))).Metadata).SnapshotId;
+        await AppendAsync(inner, At("b", 2));
+        var s3 = Current((await AppendAsync(inner, At("c", 1))).Metadata).SnapshotId;
+        await RollbackAsync(inner, s1);
+
+        // The first attempt reads c typed int; before it commits, x is promoted to long.
+        var catalog = new RacingCatalog(inner)
+        {
+            BeforeFirstCommit = async () =>
+            {
+                var t = await inner.LoadTableAsync(_id);
+                await inner.CommitTableAsync(t, new SchemaUpdate(t.Metadata).UpdateColumnType("x", IcebergType.Long).Apply());
+            },
+        };
+        var table = await new CherryPick(_resolver, s3).CommitAsync(catalog, _id);
+
+        Assert.Equal(["a.parquet", "c.parquet"], await LiveFilesAsync(table.Metadata));
+        var plan = await new TableScan(table.Metadata, _resolver).Filter(EngineeredWood.Iceberg.Expressions.Expressions.Equal("x", 1L)).PlanFilesAsync();
+        Assert.All(plan.Tasks, t => Assert.Equal(IcebergType.Long, t.File.Partition!.Values.Single().Type));
+        Assert.Equal(2, plan.Tasks.Count);
+    }
+
     /// <summary>A catalog that runs <see cref="BeforeFirstCommit"/> before forwarding its first commit.</summary>
     private sealed class RacingCatalog(ICatalog inner) : ValidatingCatalog(inner, null)
     {

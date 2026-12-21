@@ -53,7 +53,8 @@ public sealed class CherryPick : SnapshotProducer
     private readonly List<DataFile> _added = [];
     private readonly List<DataFile> _removed = [];
     private readonly Dictionary<string, string> _summary = new(StringComparer.Ordinal);
-    private bool _filesLoaded;
+    // The schema the picked files were typed by: null until they are read.
+    private int? _filesSchemaId;
     private string _operation = "append";
 
     /// <summary>Creates a cherry-pick of snapshot <paramref name="snapshotId"/> onto <c>main</c>, reading and writing
@@ -144,11 +145,13 @@ public sealed class CherryPick : SnapshotProducer
                     $"Cannot cherrypick snapshot {sourceIdText}: already picked to create ancestor {Format(ancestor.SnapshotId)}");
         }
 
-        // The picked snapshot never changes, so its files are read once, by the first attempt that needs them.
-        if (!_filesLoaded)
+        // The picked snapshot never changes, but its partition values and bounds are typed by the table's current
+        // schema: they are read by the first attempt that needs them, and again after a concurrent schema change (an
+        // int partition column promoted to long, say), so the files fit the table they are committed to.
+        if (_filesSchemaId != current.CurrentSchemaId)
         {
             await LoadChangesAsync(current, source, dynamicOverwrite, ct).ConfigureAwait(false);
-            _filesLoaded = true;
+            _filesSchemaId = current.CurrentSchemaId;
         }
         if (dynamicOverwrite && main is not null)
             await ThrowIfReplacedPartitionsChangedAsync(current, ancestors, source.ParentSnapshotId, ct).ConfigureAwait(false);
@@ -189,8 +192,9 @@ public sealed class CherryPick : SnapshotProducer
     /// <summary>
     /// Reads what <paramref name="source"/> changed, as Java's <c>SnapshotChanges</c> does: the ADDED data files of the
     /// data manifests it created, and for a dynamic overwrite the DELETED ones too. Delete files are not picked. The
-    /// files are kept only once every manifest has been read, so a read that fails partway leaves nothing for a retry to
-    /// add a second time.
+    /// files replace those read before only once every manifest has been read, so a read that fails partway leaves
+    /// nothing for a retry to add a second time. Reads bypass the producer's manifest cache, whose entries keep the
+    /// types of the schema they were read under.
     /// </summary>
     private async ValueTask LoadChangesAsync(TableMetadata current, Snapshot source, bool withRemovals, CancellationToken ct)
     {
@@ -205,13 +209,14 @@ public sealed class CherryPick : SnapshotProducer
 
             // The picked files are written into a manifest of the new snapshot, so a field the codec does not model
             // would be silently dropped from them, as in any rewrite.
-            var read = await ReadForRewriteAsync(current, source, manifest, ct).ConfigureAwait(false);
-            if (read.UnmodelledFields.Count > 0)
+            var decoded = await ManifestIO.ReadSnapshotManifestDecodedAsync(FileSystem, current, source, manifest, ct)
+                .ConfigureAwait(false);
+            if (decoded.UnmodelledFields.Count > 0)
                 throw new NotSupportedException(
                     $"Cannot cherry-pick snapshot {Format(source.SnapshotId)}: its manifest '{manifest.ManifestPath}' " +
-                    $"holds fields this library does not model ({string.Join(", ", read.UnmodelledFields)}), and " +
+                    $"holds fields this library does not model ({string.Join(", ", decoded.UnmodelledFields)}), and " +
                     "copying its files would drop them.");
-            foreach (var entry in read.Entries)
+            foreach (var entry in ManifestCodec.Inherit(decoded, manifest))
             {
                 var file = ManifestValues.WithDecodedBounds(entry.DataFile, columnTypes);
                 if (file.SpecId is null)
@@ -222,7 +227,9 @@ public sealed class CherryPick : SnapshotProducer
                     removed.Add(file);
             }
         }
+        _added.Clear();
         _added.AddRange(added);
+        _removed.Clear();
         _removed.AddRange(removed);
     }
 
