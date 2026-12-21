@@ -528,6 +528,42 @@ public class VariantShreddingWriterTests : IDisposable
         Assert.Equal(Json(Obj(2, "y")), Json(values[1]));
     }
 
+    /// <summary>
+    /// An explicit <see cref="ShredSchema.Unshredded"/>, declared or from the inference hook, writes the column
+    /// unshredded even when the batches arrive shredded: they are reassembled, SQL nulls kept (#1254 review). An
+    /// unshredded batch in the same file is written as it is.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExplicitUnshredded_ReassemblesAShreddedInput(bool fromHook)
+    {
+        var options = fromHook
+            ? ParquetWriteOptions.Default with { VariantShredSchemaInference = (_, _) => ShredSchema.Unshredded() }
+            : ParquetWriteOptions.Default with
+            {
+                VariantShredSchemas = new Dictionary<string, ShredSchema> { ["v"] = ShredSchema.Unshredded() },
+            };
+        var builder = new VariantArray.Builder();
+        builder.Append(Obj(1, "x"));
+        builder.AppendNull();
+        builder.Append(Obj(2, "y"));
+        var shredded = VariantShredding.Shred(builder.Build(allocator: null),
+            ShredSchema.ForObject(new Dictionary<string, ShredSchema> { ["a"] = ShredSchema.Primitive(ShredType.Int32) }));
+        Assert.True(shredded.IsShredded);
+        var first = new RecordBatch(
+            new Apache.Arrow.Schema([new Field("v", shredded.Data.DataType, nullable: true)], metadata: null), [shredded], 3);
+
+        string path = await WriteAsync(options, first, Batch(Obj(3, "z")));
+
+        var (meta, values, nulls) = await ReadAsync(path);
+        Assert.DoesNotContain(meta.Schema, s => s.Name == "typed_value");
+        Assert.Equal([false, true, false, false], nulls);
+        Assert.Equal(Json(Obj(1, "x")), Json(values[0]));
+        Assert.Equal(Json(Obj(2, "y")), Json(values[2]));
+        Assert.Equal(Json(Obj(3, "z")), Json(values[3]));
+    }
+
     /// <summary>A shredded decimal's type comes from the sample rows only: a later row of the same batch with a larger
     /// scale stays in the residual.</summary>
     [Fact]

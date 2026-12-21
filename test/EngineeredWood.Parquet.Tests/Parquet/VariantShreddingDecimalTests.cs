@@ -262,6 +262,44 @@ public class VariantShreddingDecimalTests : IDisposable
         Assert.Empty(third["q"].AsArray());
     }
 
+    /// <summary>
+    /// One decimal node handed to two fields, and to an array's element inside a shared subtree: each path still takes
+    /// its own type (#1254 review). Keyed by node, <c>q</c>'s decimal(2, 1) overwrote <c>p</c>'s decimal(4, 2).
+    /// </summary>
+    [Fact]
+    public async Task ADecimalNodeSharedByTwoPaths_TakesEachPathsOwnType()
+    {
+        var dec = ShredSchema.Primitive(ShredType.Decimal4);
+        var inner = ShredSchema.ForObject(new Dictionary<string, ShredSchema> { ["d"] = dec });
+        var schema = ShredSchema.ForObject(new Dictionary<string, ShredSchema>
+        {
+            ["p"] = dec,
+            ["q"] = dec,
+            ["r"] = inner,
+            ["s"] = ShredSchema.ForArray(inner),
+        });
+        var rows = new[]
+        {
+            Obj(("p", D4(12.34m)), ("q", D4(1.5m)), ("r", Obj(("d", D4(123.4m)))),
+                ("s", VariantValue.FromArray(Obj(("d", D4(0.001m)))))),
+        };
+
+        string path = await WriteAsync(Declared(schema), Batch(rows));
+
+        var (meta, values) = await ReadAsync(path);
+        AssertDecimalType(Leaf(meta, "typed_value", "p", "typed_value"), PhysicalType.Int32, precision: 4, scale: 2);
+        AssertDecimalType(Leaf(meta, "typed_value", "q", "typed_value"), PhysicalType.Int32, precision: 2, scale: 1);
+        AssertDecimalType(Leaf(meta, "typed_value", "r", "typed_value", "d", "typed_value"), PhysicalType.Int32, precision: 4, scale: 1);
+        AssertDecimalType(Leaf(meta, "typed_value", "s", "typed_value", "list", "element", "typed_value", "d", "typed_value"),
+            PhysicalType.Int32, precision: 3, scale: 3);
+        AssertTypedRange(meta, 0, 1234, 1234, "typed_value", "p", "typed_value");
+        var row = values[0].AsObject();
+        AssertDecimal(D4(12.34m), row["p"]);
+        AssertDecimal(D4(1.5m), row["q"]);
+        AssertDecimal(D4(123.4m), row["r"].AsObject()["d"]);
+        AssertDecimal(D4(0.001m), row["s"].AsArray()[0].AsObject()["d"]);
+    }
+
     /// <summary>A shredded decimal with no sample value takes its width's largest precision and scale 0.</summary>
     [Fact]
     public async Task ADecimalColumnWithNoSampledValue_TakesItsWidthsLargestPrecision()

@@ -3,7 +3,6 @@
 
 using System.Data.SqlTypes;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using Apache.Arrow;
 using Apache.Arrow.Operations.Shredding;
 using Apache.Arrow.Scalars.Variant;
@@ -46,10 +45,11 @@ internal readonly record struct VariantDecimalLayout(ShredType Width, int Precis
 /// </summary>
 internal sealed class VariantShredLayout
 {
-    private readonly Dictionary<ShredSchema, VariantDecimalLayout> _decimals;
+    // Keyed by path, not by schema node: a caller may hand one decimal node to several fields (#1254 review).
+    private readonly Dictionary<string, VariantDecimalLayout> _decimals;
     private readonly ShredSchema _upstream;
 
-    private VariantShredLayout(ShredSchema schema, Dictionary<ShredSchema, VariantDecimalLayout> decimals)
+    private VariantShredLayout(ShredSchema schema, Dictionary<string, VariantDecimalLayout> decimals)
     {
         Schema = schema;
         _decimals = decimals;
@@ -68,7 +68,7 @@ internal sealed class VariantShredLayout
     /// </summary>
     public static VariantShredLayout For(ShredSchema schema, IReadOnlyList<VariantValue> sample, ReadOnlySpan<bool> isSqlNull)
     {
-        var decimals = new Dictionary<ShredSchema, VariantDecimalLayout>(ReferenceComparer.Instance);
+        var decimals = new Dictionary<string, VariantDecimalLayout>(StringComparer.Ordinal);
         if (ContainsDecimal(schema))
         {
             var present = new List<VariantValue>(sample.Count);
@@ -77,12 +77,19 @@ internal sealed class VariantShredLayout
                 if (isSqlNull.IsEmpty || !isSqlNull[i])
                     present.Add(sample[i]);
             }
-            Collect(schema, present, decimals);
+            Collect(schema, present, decimals, "");
         }
         return new VariantShredLayout(schema, decimals);
     }
 
-    private static void Collect(ShredSchema node, List<VariantValue> values, Dictionary<ShredSchema, VariantDecimalLayout> decimals)
+    /// <summary>A field's path under <paramref name="path"/>: its name length-prefixed, so no name can forge another path.</summary>
+    private static string FieldPath(string path, string name) =>
+        path + "." + name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name;
+
+    private static string ElementPath(string path) => path + "[]";
+
+    private static void Collect(
+        ShredSchema node, List<VariantValue> values, Dictionary<string, VariantDecimalLayout> decimals, string path)
     {
         switch (node.TypedValueType)
         {
@@ -97,7 +104,7 @@ internal sealed class VariantShredLayout
                         if (value.IsObject && value.AsObject().TryGetValue(field.Key, out var child))
                             children.Add(child);
                     }
-                    Collect(field.Value, children, decimals);
+                    Collect(field.Value, children, decimals, FieldPath(path, field.Key));
                 }
                 break;
 
@@ -109,12 +116,12 @@ internal sealed class VariantShredLayout
                     if (value.IsArray)
                         elements.AddRange(value.AsArray());
                 }
-                Collect(node.ArrayElement, elements, decimals);
+                Collect(node.ArrayElement, elements, decimals, ElementPath(path));
                 break;
             }
 
             case ShredType.Decimal4 or ShredType.Decimal8 or ShredType.Decimal16:
-                decimals[node] = DecimalLayout(node.TypedValueType, values);
+                decimals[path] = DecimalLayout(node.TypedValueType, values);
                 break;
         }
     }
@@ -211,7 +218,7 @@ internal sealed class VariantShredLayout
             slots[i] = !isSqlNull.IsEmpty && isSqlNull[i] ? null : values[i];
 
         var children = storage.Children.ToArray();
-        (children[valueIndex], children[typedIndex]) = Build(Schema, children[valueIndex], children[typedIndex], slots);
+        (children[valueIndex], children[typedIndex]) = Build(Schema, children[valueIndex], children[typedIndex], slots, "");
         var newStorage = new ArrayData(
             WithChildTypes(type, children), storage.Length, storage.NullCount, 0, storage.Buffers, children,
             storage.Dictionary);
@@ -224,7 +231,8 @@ internal sealed class VariantShredLayout
 
     // One {value, typed_value} pair, its slots the original values at its path (null where none is: a missing field,
     // a row its parent did not shred, a SQL null).
-    private (ArrayData Value, ArrayData Typed) Build(ShredSchema node, ArrayData value, ArrayData typed, VariantValue?[] slots)
+    private (ArrayData Value, ArrayData Typed) Build(
+        ShredSchema node, ArrayData value, ArrayData typed, VariantValue?[] slots, string path)
     {
         if (!ContainsDecimal(node))
             return (value, typed);
@@ -252,7 +260,7 @@ internal sealed class VariantShredLayout
                             childSlots[i] = fieldValue;
                         }
                     }
-                    groups[f] = BuildGroup(child, groups[f], childSlots);
+                    groups[f] = BuildGroup(child, groups[f], childSlots, FieldPath(path, name));
                 }
                 return (value, new ArrayData(
                     WithChildTypes(type, groups), typed.Length, typed.NullCount, 0, typed.Buffers, groups, typed.Dictionary));
@@ -275,7 +283,7 @@ internal sealed class VariantShredLayout
                     for (int e = 0; e < items.Count; e++)
                         elementSlots[start + e] = items[e];
                 }
-                var built = BuildGroup(node.ArrayElement, element, elementSlots);
+                var built = BuildGroup(node.ArrayElement, element, elementSlots, ElementPath(path));
                 var f = type.ValueField;
                 var newType = new ListType(new Field(f.Name, built.DataType, f.IsNullable, f.Metadata));
                 return (value, new ArrayData(
@@ -283,18 +291,18 @@ internal sealed class VariantShredLayout
             }
 
             default:
-                return BuildLeaf(_decimals[node], value, slots);
+                return BuildLeaf(_decimals[path], value, slots);
         }
     }
 
-    private ArrayData BuildGroup(ShredSchema node, ArrayData group, VariantValue?[] slots)
+    private ArrayData BuildGroup(ShredSchema node, ArrayData group, VariantValue?[] slots, string path)
     {
         RequireUnsliced(group);
         var type = (StructType)group.DataType;
         int valueIndex = type.GetFieldIndex("value");
         int typedIndex = type.GetFieldIndex("typed_value");
         var children = group.Children.ToArray();
-        (children[valueIndex], children[typedIndex]) = Build(node, children[valueIndex], children[typedIndex], slots);
+        (children[valueIndex], children[typedIndex]) = Build(node, children[valueIndex], children[typedIndex], slots, path);
         return new ArrayData(
             WithChildTypes(type, children), group.Length, group.NullCount, 0, group.Buffers, children, group.Dictionary);
     }
@@ -353,14 +361,5 @@ internal sealed class VariantShredLayout
     {
         if (data.Offset != 0)
             throw new NotSupportedException($"Cannot rebuild a sliced shredded variant array (offset {data.Offset}).");
-    }
-
-    private sealed class ReferenceComparer : IEqualityComparer<ShredSchema>
-    {
-        public static readonly ReferenceComparer Instance = new();
-
-        public bool Equals(ShredSchema? x, ShredSchema? y) => ReferenceEquals(x, y);
-
-        public int GetHashCode(ShredSchema obj) => RuntimeHelpers.GetHashCode(obj);
     }
 }

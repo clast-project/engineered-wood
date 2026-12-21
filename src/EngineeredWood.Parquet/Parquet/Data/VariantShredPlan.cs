@@ -16,8 +16,10 @@ internal static class VariantShredPlan
 {
     /// <summary>
     /// Decides which top-level variant columns of <paramref name="batch"/> are shredded and into what layout, or
-    /// returns null when the options enable no shredding. A null entry records a column deliberately left unshredded,
-    /// so a writer decides once, from its first batch, and reuses the decision for the rest of the file. The decision
+    /// returns null when the options enable no shredding. A null entry records a column inference left unshredded, kept
+    /// in whatever form it arrives; an explicit <see cref="ShredSchema.Unshredded"/> (from the options or the inference
+    /// hook) is a layout, which reassembles an already-shredded input. A writer decides once, from its first batch, and
+    /// reuses the decision for the rest of the file. The decision
     /// reads the batch's first <see cref="ParquetWriteOptions.VariantShredSampleRows"/> rows, or all of them.
     /// </summary>
     internal static Dictionary<string, VariantShredLayout?>? Decide(RecordBatch batch, ParquetWriteOptions options)
@@ -47,7 +49,7 @@ internal static class VariantShredPlan
             else
                 schema = null;
 
-            if (schema is null || schema.TypedValueType == ShredType.None)
+            if (schema is null)
             {
                 decisions[name] = null;
                 continue;
@@ -80,6 +82,10 @@ internal static class VariantShredPlan
             var field = batch.Schema.FieldsList[i];
             if (!decisions.TryGetValue(field.Name, out var layout) || layout is null)
                 continue;
+            // An explicit unshredded layout: an already-shredded input is reassembled, an unshredded one kept as is.
+            bool unshredded = layout.Schema.TypedValueType == ShredType.None;
+            if (unshredded && !variant.IsShredded)
+                continue;
 
             if (columns is null)
             {
@@ -92,8 +98,16 @@ internal static class VariantShredPlan
                 }
             }
 
-            var (values, isNull, anyNull) = VariantShredding.Decode(variant);
-            var shredded = VariantShredding.Shred(values, anyNull ? isNull : default, layout);
+            VariantArray shredded;
+            if (unshredded)
+            {
+                shredded = VariantShredding.Reassemble(variant);
+            }
+            else
+            {
+                var (values, isNull, anyNull) = VariantShredding.Decode(variant);
+                shredded = VariantShredding.Shred(values, anyNull ? isNull : default, layout);
+            }
             columns[i] = shredded;
             fields![i] = new Field(field.Name, shredded.Data.DataType, field.IsNullable, field.Metadata);
         }
