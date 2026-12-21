@@ -124,9 +124,7 @@ public sealed partial class IcebergConversionTests
                 new[] { "append", "append", "append", "delete", "overwrite", "append", "replace", "append" },
                 Operations(metadata));
             Assert.Equal(new long[] { 1, 2, 3, 4, 5, 6, 7, 9 }, metadata.Snapshots.Select(s => s.SequenceNumber));
-            var tableId = Guid.Parse(table.CurrentSnapshot.Metadata.Id);
-            Assert.Equal(metadata.Snapshots.Select(s => IcebergSnapshotIds.For(s.SequenceNumber, tableId)),
-                metadata.Snapshots.Select(s => (long?)s.SnapshotId));
+            Assert.Equal(metadata.Snapshots.Count, metadata.Snapshots.Select(s => s.SnapshotId).Distinct().Count());
             var result = Assert.Single(results);
             Assert.Equal(new IcebergConversionResult(1, 9, IcebergConversionMode.Incremental,
                 IcebergFullConversionReason.None, 7), result);

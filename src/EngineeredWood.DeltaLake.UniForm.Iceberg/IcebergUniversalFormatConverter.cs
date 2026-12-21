@@ -45,9 +45,8 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// does: each becomes its own Iceberg snapshot, an <c>append</c>, <c>delete</c>, <c>overwrite</c> or <c>replace</c>
 /// (a rewrite: OPTIMIZE, REORG, a file listed again with new statistics), or none for a commit that changes no data
 /// file. A commit's schema, partitioning and table properties are applied before its files. Each snapshot's sequence
-/// number is its commit's Delta version (version 0 converts to sequence number 0), and its id is derived from the
-/// version and the table-uuid (see <see cref="IcebergSnapshotIds"/>), so a conversion that is run again picks the
-/// same ones. The replay is committed as one Iceberg metadata file, so a concurrent conversion sees all of it or none.
+/// number is its commit's Delta version (version 0 converts to sequence number 0), and its id is Iceberg's random one,
+/// as delta-spark's is: a snapshot is found by its sequence number, not its id. The replay is committed as one Iceberg metadata file, so a concurrent conversion sees all of it or none.
 /// A conversion already done (<c>delta-version</c> at or past the version) does nothing.</para>
 ///
 /// <para><b>In one snapshot.</b> Instead of replaying, a conversion brings the Iceberg table to the Delta snapshot in
@@ -325,8 +324,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             previous = await MetadataAtAsync(conversion.Context.Log, lastConverted, cancellationToken).ConfigureAwait(false);
 
         (Ice.TableMetadata Metadata, int Snapshots) updated = replay is not null
-            ? await ReplayAsync(current, uuid, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
-            : await ConvertFullAsync(current, uuid, listed, conversion, previous, cancellationToken).ConfigureAwait(false);
+            ? await ReplayAsync(current, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
+            : await ConvertFullAsync(current, listed, conversion, previous, cancellationToken).ConfigureAwait(false);
 
         // Delta has given out every row id up to its high-water mark, some perhaps to rows Iceberg never listed (added
         // and removed in commits a full conversion passes over): Iceberg must not give them out again.
@@ -396,7 +395,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// writer committed are removed.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ConvertFullAsync(
-        Ice.TableMetadata current, Guid uuid, Listed listed, Conversion conversion, MetadataAction? previous,
+        Ice.TableMetadata current, Listed listed, Conversion conversion, MetadataAction? previous,
         CancellationToken cancellationToken)
     {
         var target = conversion.Target;
@@ -457,7 +456,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         var operation = changes.AddedDeletes.Count > 0 || changes.RemovedDeletes.Count > 0 ? IcebergCommitOperation.RowDelta
             : changes.Deleted.Count == 0 ? IcebergCommitOperation.Append
             : IcebergCommitOperation.Overwrite;
-        return (await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, snapshot.Version, uuid,
+        return (await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, snapshot.Version,
             cancellationToken).ConfigureAwait(false), 1);
     }
 
@@ -465,7 +464,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     /// Replays <paramref name="replay"/> onto <paramref name="current"/>: each commit's table updates, then its snapshot.
     /// </summary>
     private async ValueTask<(Ice.TableMetadata, int)> ReplayAsync(
-        Ice.TableMetadata current, Guid uuid, Replay replay, Listed listed, Conversion conversion,
+        Ice.TableMetadata current, Replay replay, Listed listed, Conversion conversion,
         CancellationToken cancellationToken)
     {
         // The table as it was at the last conversion, before the first replayed snapshot: another Iceberg writer may
@@ -521,7 +520,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             var relisted = commit.RelistedVectors.ToDictionary(path => path, path => vectors[path], StringComparer.Ordinal);
             changes.AddedDeletes.AddRange(relisted.Values);
 
-            metadata = await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, commit.Version, uuid,
+            metadata = await CommitSnapshotAsync(Producer(operation, changes, metadata), metadata, commit.Version,
                 cancellationToken).ConfigureAwait(false);
             snapshots++;
 
@@ -730,19 +729,15 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
 
     /// <summary>
     /// Commits <paramref name="producer"/>'s snapshot to <paramref name="metadata"/> at sequence number
-    /// <paramref name="version"/>, with the id derived from the version (keyed on the Iceberg table's uuid, which
-    /// outlives a REPLACE of the Delta table) unless the table holds it already. If another Iceberg writer has used
+    /// <paramref name="version"/>, with a random id, as delta-spark's (see #1204). If another Iceberg writer has used
     /// that sequence number up, the snapshot takes the table's next one, as any Iceberg commit would; so does a first
     /// snapshot at version 0 that adds deletion vectors, since no delete file may be numbered 0. In format version 3
     /// the data files carry their own data sequence numbers, so their rows' lineage does not depend on the snapshot's.
     /// </summary>
     private static async ValueTask<Ice.TableMetadata> CommitSnapshotAsync(
-        Ice.SnapshotProducer producer, Ice.TableMetadata metadata, long version, Guid uuid,
+        Ice.SnapshotProducer producer, Ice.TableMetadata metadata, long version,
         CancellationToken cancellationToken)
     {
-        long? snapshotId = IcebergSnapshotIds.For(version, uuid);
-        if (snapshotId is { } id && metadata.Snapshots.Any(s => s.SnapshotId == id))
-            snapshotId = null;
         bool addsDeletes = producer is Ice.RowDelta or Ice.RewriteFiles;
         bool first = version == 0 && metadata.LastSequenceNumber == 0 && metadata.Snapshots.Count == 0 && !addsDeletes;
         long? sequenceNumber = version > metadata.LastSequenceNumber || first ? version : null;
@@ -750,23 +745,18 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         {
             case Ice.AppendFiles append:
                 if (sequenceNumber is { } sa) append.UseSequenceNumber(sa);
-                if (snapshotId is { } a) append.UseSnapshotId(a);
                 break;
             case Ice.DeleteFiles delete:
                 if (sequenceNumber is { } sd) delete.UseSequenceNumber(sd);
-                if (snapshotId is { } d) delete.UseSnapshotId(d);
                 break;
             case Ice.RewriteFiles rewrite:
                 if (sequenceNumber is { } sr) rewrite.UseSequenceNumber(sr);
-                if (snapshotId is { } r) rewrite.UseSnapshotId(r);
                 break;
             case Ice.OverwriteFiles overwrite:
                 if (sequenceNumber is { } so) overwrite.UseSequenceNumber(so);
-                if (snapshotId is { } o) overwrite.UseSnapshotId(o);
                 break;
             case Ice.RowDelta rowDelta:
                 if (sequenceNumber is { } sm) rowDelta.UseSequenceNumber(sm);
-                if (snapshotId is { } m) rowDelta.UseSnapshotId(m);
                 break;
         }
         producer.IgnoresWriteMetadataPath = true;

@@ -9,45 +9,9 @@ using EngineeredWood.Expressions;
 using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
 
-/// <summary>The pieces of the conversion that need no table: snapshot ids, bounds, partition values, the schema.</summary>
+/// <summary>The pieces of the conversion that need no table: bounds, partition values, the schema.</summary>
 public class ConversionUnitTests
 {
-    // ── Snapshot ids ──
-
-    [Fact]
-    public void SnapshotId_IsDeltaSparksHashOfTheVersionAndTheLow20BitsOfTheTableId()
-    {
-        // Java: ((v << 20 | uuid.getLeastSignificantBits() & 0xFFFFF) * 11400714819323198485 mod 2^64) & Long.MAX.
-        var id = Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f3a2b1c");
-        BigInteger low = 0xa2b1c; // the last five hex digits of the canonical form
-        foreach (long version in new long[] { 0, 1, 2, 17, 1_000_000, IcebergSnapshotIds.MaxVersion })
-        {
-            var expected = ((new BigInteger(version) << 20 | low) * BigInteger.Parse("11400714819323198485")
-                            % BigInteger.Pow(2, 64)) & long.MaxValue;
-            Assert.Equal((long)expected, IcebergSnapshotIds.For(version, id));
-        }
-
-        Assert.Equal(2177342782468422677L, IcebergSnapshotIds.For(0, Guid.Parse("00000000-0000-0000-0000-000000000001")));
-    }
-
-    [Fact]
-    public void SnapshotId_IsNoneWhereTheHashHasNone()
-    {
-        var id = Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f3a2b1c");
-        Assert.Null(IcebergSnapshotIds.For(IcebergSnapshotIds.MaxVersion + 1, id));
-        Assert.Null(IcebergSnapshotIds.For(-1, id));
-        // Version 0 of a table whose id ends in 00000 hashes to 0, which is no snapshot id.
-        Assert.Null(IcebergSnapshotIds.For(0, Guid.Parse("0b9c8a2e-1d3f-4e5a-8b7c-6d5e4f300000")));
-    }
-
-    [Fact]
-    public void SnapshotIds_OfOneTable_AreDistinctAcrossVersions()
-    {
-        var id = Guid.NewGuid();
-        var ids = Enumerable.Range(0, 10_000).Select(v => IcebergSnapshotIds.For(v, id)).ToList();
-        Assert.Equal(ids.Count, ids.Distinct().Count());
-    }
-
     // ── Bounds ──
 
     private static long Micros(byte[]? bytes) => BinaryPrimitives.ReadInt64LittleEndian(Assert.IsType<byte[]>(bytes));
