@@ -192,6 +192,44 @@ public class LiteralValueTests
         Assert.Equal(0, ((LiteralValue)1).CompareTo((LiteralValue)1));
     }
 
+    /// <summary>
+    /// A Guid compares as its RFC 4122 (big-endian) bytes compare unsigned: the order of Parquet's UUID statistics,
+    /// of every writer's byte bounds and of the row evaluator, which compares a UUID's big-endian bytes (#978).
+    /// Guid.CompareTo gives that order because it compares its fields unsigned and in text order; its
+    /// mixed-endian layout affects only ToByteArray. The values are those that separate this order from Java's
+    /// (signed 64-bit halves) and from comparing ToByteArray's bytes, plus each field's sign bit.
+    /// </summary>
+    [Fact]
+    public void Compare_Guid_IsUnsignedBigEndianByteOrder()
+    {
+        string[] ascending =
+        [
+            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-800000000000",
+            "00000000-0000-0000-0080-000000000000",
+            "00000000-0000-0000-8000-000000000000",
+            "00000000-0000-0001-0000-000000000000",
+            "00000000-0000-7fff-0000-000000000000",
+            "00000000-0000-8000-0000-000000000000",
+            "00000000-7fff-0000-0000-000000000000",
+            "00000000-8000-0000-0000-000000000000",
+            "00000001-0000-0000-0000-000000000000",
+            "00000100-0000-0000-0000-000000000000",
+            "7fffffff-ffff-ffff-ffff-ffffffffffff",
+            "80000000-0000-0000-0000-000000000000",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        ];
+        for (int i = 0; i < ascending.Length; i++)
+        {
+            for (int j = 0; j < ascending.Length; j++)
+            {
+                var a = LiteralValue.Of(Guid.Parse(ascending[i]));
+                var b = LiteralValue.Of(Guid.Parse(ascending[j]));
+                Assert.True(Math.Sign(a.CompareTo(b)) == i.CompareTo(j), $"{ascending[i]} vs {ascending[j]}");
+            }
+        }
+    }
+
     [Fact]
     public void Compare_String_Ordinal()
     {

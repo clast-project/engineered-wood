@@ -303,6 +303,47 @@ public class PartitionPruningTests : IDisposable
         Assert.Equal(["two"], Names(plan));
         Assert.IsType<TruePredicate>(Assert.Single(plan.Tasks).Residual);
     }
+    /// <summary>
+    /// A UUID partition value is exact, so a range on it is decided in the row evaluator's order, unsigned
+    /// big-endian bytes (#978). The values are those that separate it from Java's signed halves and from .NET's
+    /// mixed-endian byte layout.
+    /// </summary>
+    [Fact]
+    public async Task AUuidPartitionIsPrunedByARangeInUnsignedByteOrder()
+    {
+        var schema = new Schema(0, [new NestedField(2, "u", IcebergType.Uuid, false)]);
+        var spec = new PartitionSpec(0, [new PartitionField(2, 1000, "u", new IdentityTransform())]);
+        var md = TableMetadata.Create(schema, spec, location: Path.Combine(_tempDir, "uuids"));
+        (string Name, string Uuid)[] files =
+        [
+            ("lowByte8", "00000000-0000-0000-8000-000000000000"),
+            ("byte7", "00000000-0000-0001-0000-000000000000"),
+            ("highBit", "80000000-0000-0000-0000-000000000000"),
+            ("allOnes", "ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        ];
+        md = await _ops.AppendFilesAsync(md, files.Select(f => new DataFile
+        {
+            FilePath = ScanTestTables.DataDirectory + f.Name, RecordCount = 1, FileSizeInBytes = 100,
+            Partition = new PartitionData([new PartitionValue(1000, "u", IcebergType.Uuid, Guid.Parse(f.Uuid))]),
+        }).ToList());
+
+        // Java's signed order puts highBit and allOnes (negative first halves) below everything else. A string
+        // literal stays text (Spark compares a UUID as its text), so the filters use Guid literals.
+        Predicate Range(ComparisonOperator op, string uuid) => new ComparisonPredicate(
+            new UnboundReference("u"), op, new LiteralExpression(LiteralValue.Of(Guid.Parse(uuid))));
+        Task<ScanPlan> Plan(Predicate filter) =>
+            new TableScan(md, TestResolvers.For(_fs)).Filter(filter).PlanFilesAsync().AsTask();
+
+        var above = await Plan(Range(ComparisonOperator.GreaterThan, "00000000-0000-0000-8000-000000000000"));
+        Assert.Equal(["allOnes", "byte7", "highBit"], Names(above));
+        Assert.All(above.Tasks, t => Assert.IsType<TruePredicate>(t.Residual));
+
+        Assert.Equal(["byte7", "lowByte8"],
+            Names(await Plan(Range(ComparisonOperator.LessThan, "80000000-0000-0000-0000-000000000000"))));
+        Assert.Equal(["allOnes", "highBit"],
+            Names(await Plan(Range(ComparisonOperator.GreaterThanOrEqual, "80000000-0000-0000-0000-000000000000"))));
+    }
+
     /// <summary>Java's <c>uniqueValue</c>: a manifest every row of which holds the excluded value is skipped.</summary>
     [Fact]
     public async Task AManifestOfOneValueIsPrunedByNotEqualAndNotIn()

@@ -379,11 +379,9 @@ internal sealed class PartitionFilter
                 }
                 if (Compare(v, literal) is not { } cmp)
                     return FilterResult.Unknown;
-                // UUIDs have no order the engines agree on (Java compares signed halves), and Guid's own is not the
-                // row evaluator's, so only equality is decided for one.
-                if (v.Type == LiteralValue.Kind.Guid
-                    && c.Op is not (ComparisonOperator.Equal or ComparisonOperator.NullSafeEqual or ComparisonOperator.NotEqual))
-                    return FilterResult.Unknown;
+                // A UUID partition value is exact, not a bound, and LiteralValue orders Guids as the row evaluator
+                // orders UUIDs (unsigned big-endian bytes), so ranges are decided too. Java's signed order (#978)
+                // matters only for bounds another writer chose: see FieldSummary.
                 return c.Op switch
                 {
                     ComparisonOperator.Equal or ComparisonOperator.NullSafeEqual => Of(cmp == 0),

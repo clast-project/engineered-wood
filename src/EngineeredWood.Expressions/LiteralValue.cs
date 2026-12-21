@@ -439,6 +439,9 @@ public readonly struct LiteralValue : IEquatable<LiteralValue>, IComparable<Lite
                 // string stats are ordered over UTF-8 bytes. See StringOrdering.
                 Kind.String => StringOrdering.Compare((string?)_ref, (string?)other._ref),
                 Kind.Binary => BinaryCompare((byte[]?)_ref, (byte[]?)other._ref),
+                // RFC 4122 big-endian byte order, compared unsigned, as Parquet's UUID statistics and the row
+                // evaluator order UUIDs: Guid.CompareTo compares its fields unsigned in text order, and its
+                // mixed-endian layout affects only ToByteArray (#978).
                 Kind.Guid => ((Guid)_ref!).CompareTo((Guid)other._ref!),
                 Kind.DateTimeOffset => AsDateTimeOffset.CompareTo(other.AsDateTimeOffset),
 #if NET6_0_OR_GREATER
