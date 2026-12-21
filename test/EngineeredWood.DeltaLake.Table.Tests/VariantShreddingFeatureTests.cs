@@ -408,6 +408,28 @@ public class VariantShreddingFeatureTests : IDisposable
     }
 
     [Fact]
+    public async Task VariantShredSchemaInference_OnATableWithoutTheProperty_IsRefused()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var options = DeltaTableOptions.Default with
+        {
+            ParquetWriteOptions = ParquetWriteOptions.Default with
+            {
+                VariantShredSchemaInference = (_, _) => ShredSchema.ForObject(new Dictionary<string, ShredSchema>
+                {
+                    ["a"] = ShredSchema.Primitive(ShredType.Int32),
+                }),
+            },
+        };
+        await using var table = await DeltaTable.CreateAsync(fs, VariantSchema(), options: options);
+
+        var ex = await Assert.ThrowsAsync<DeltaFormatException>(
+            async () => await table.WriteAsync([ObjectBatch()]));
+        Assert.Equal(DeltaTableErrorCodes.ShreddingTablePropertyDisabled, ex.ErrorCode);
+        Assert.Empty(DataFiles());
+    }
+
+    [Fact]
     public async Task VariantShredSchemas_NamingNoVariantColumn_WritesUnshreddedWithoutRefusal()
     {
         // With ShredVariants unset, only the columns VariantShredSchemas names are shredded. A layout for some

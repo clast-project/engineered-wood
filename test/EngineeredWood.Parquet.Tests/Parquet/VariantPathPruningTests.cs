@@ -701,11 +701,10 @@ public class VariantPathPruningTests : IDisposable
     }
 
     /// <summary>
-    /// A FIXED_LEN_BYTE_ARRAY decimal leaf stores big-endian two's complement at the column's width. EW cannot fill one
-    /// here: the Arrow shredder fails on a Decimal16 value (apache/arrow-dotnet#498) and does not put a narrower one in
-    /// a 16-byte leaf. So the probe's bytes are checked against the decoder that reads the leaf's statistics, on the
-    /// schema EW writes. Its 16-byte leaf is DECIMAL(38,0): the shredder takes the scale from the column's values, and
-    /// there are none.
+    /// A FIXED_LEN_BYTE_ARRAY decimal leaf stores big-endian two's complement at the column's width. The probe's bytes
+    /// are checked against the decoder that reads the leaf's statistics, on the schema EW writes. Its 16-byte leaf is
+    /// DECIMAL(38,0): a shredded decimal takes its precision and scale from the decimals at its path, and with none (the
+    /// one row holds a string) its width's largest precision and scale 0.
     /// </summary>
     [Theory]
     [InlineData("decimal(10,2)", "15.00", "15")]
@@ -717,7 +716,7 @@ public class VariantPathPruningTests : IDisposable
     {
         string path = await WriteAsync(
             ParquetWriteOptions.Default with { VariantShredSchemas = new Dictionary<string, ShredSchema> { ["v"] = DecimalShape(30) } },
-            Batch([Object(("m", VariantValue.FromDecimal8(1.5m)))]));
+            Batch([Object(("m", VariantValue.FromString("none")))]));
         using var reader = Open(path, out var file);
         await using var _ = file;
         var schema = new EngineeredWood.Parquet.Schema.SchemaDescriptor((await reader.ReadMetadataAsync()).Schema);
@@ -837,7 +836,7 @@ public class VariantPathPruningTests : IDisposable
     {
         string path = await WriteAsync(
             ParquetWriteOptions.Default with { VariantShredSchemas = new Dictionary<string, ShredSchema> { ["v"] = DecimalShape(30) } },
-            Batch([Object(("m", VariantValue.FromDecimal8(1.5m)))]));
+            Batch([Object(("m", VariantValue.FromString("none")))]));
         using var reader = Open(path, out var file);
         await using var _ = file;
         var schema = new EngineeredWood.Parquet.Schema.SchemaDescriptor((await reader.ReadMetadataAsync()).Schema);

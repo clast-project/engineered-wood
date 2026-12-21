@@ -495,6 +495,58 @@ public sealed record ParquetWriteOptions
     public IReadOnlyDictionary<string, Apache.Arrow.Operations.Shredding.ShredSchema>? VariantShredSchemas { get; init; }
 
     /// <summary>
+    /// Infers a top-level variant column's shred layout in place of <see cref="ShredVariants"/>' inference: called once
+    /// per file and column with the column's name and the rows the layout is decided from (see
+    /// <see cref="VariantShredSampleRows"/>), it returns the layout, or <see langword="null"/> to leave the column
+    /// unshredded in that file.
+    /// </summary>
+    /// <remarks>
+    /// For a producer whose inference policy is not the one <see cref="Apache.Arrow.Operations.Shredding.ShredOptions"/>
+    /// describes: a table format that must shred as another engine does, as the Iceberg writer shreds as Iceberg Java's
+    /// <c>VariantShreddingAnalyzer</c> does. A column <see cref="VariantShredSchemas"/> names takes that layout instead,
+    /// and this takes precedence over <see cref="ShredVariants"/>. The column name is the one the batch carries.
+    /// </remarks>
+    public Func<string, Apache.Arrow.VariantArray, Apache.Arrow.Operations.Shredding.ShredSchema?>? VariantShredSchemaInference { get; init; }
+
+    /// <summary>
+    /// How many of a file's first rows its variant shred layout is decided from: the rows inference reads, and the rows
+    /// a shredded decimal's precision and scale are taken from. Default <see langword="null"/>: the first batch the file
+    /// is written from, up to a row group's rows.
+    /// </summary>
+    /// <remarks>
+    /// <para>The rows come from the file's first batch only: a first batch with fewer rows decides from those it has.
+    /// Iceberg Java decides from a file's first 100 rows (<c>write.parquet.variant-inference-buffer-size</c>).</para>
+    /// <para>A shredded decimal <c>typed_value</c> takes one precision and scale for the whole file, as Iceberg Java's
+    /// writer does: precision the most integer digits plus the largest scale among these rows' decimals at its path,
+    /// scale the largest scale, kept within the decimal width the layout names. A value is shredded only if it has that
+    /// width, its scale is at most the column's and its integer digits fit, and is then scaled up to the column's scale;
+    /// any other value stays whole in the residual <c>value</c>. With no decimal among these rows, the column takes its
+    /// width's largest precision (9, 18 or 38) and scale 0.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+    public int? VariantShredSampleRows
+    {
+        get => _variantShredSampleRows;
+        init
+        {
+            if (value is <= 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(VariantShredSampleRows), value,
+                    "Must be positive, or null to decide from the file's first batch.");
+            }
+
+            _variantShredSampleRows = value;
+        }
+    }
+
+    private readonly int? _variantShredSampleRows;
+
+    /// <summary>Whether any option asks for variant columns to be shredded.</summary>
+    internal bool MayShredVariants =>
+        ShredVariants is not null || VariantShredSchemas is not null || VariantShredSchemaInference is not null;
+
+    /// <summary>
     /// When <see langword="true"/>, consecutive bit-packed groups in RLE/bit-packed hybrid streams —
     /// definition levels, repetition levels, dictionary indices and RLE booleans — are batched into a
     /// single literal run (up to 63 groups) instead of emitting a run header for every 8 values.
