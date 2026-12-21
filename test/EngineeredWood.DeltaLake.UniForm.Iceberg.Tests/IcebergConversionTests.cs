@@ -175,6 +175,9 @@ public sealed partial class IcebergConversionTests : IDisposable
             Assert.Equal(4, metadata.LastSequenceNumber);
             Assert.Equal(new[] { "append", "append", "overwrite", "overwrite" },
                 metadata.Snapshots.Select(s => s.Summary["operation"]));
+            // Each names the library that wrote it, as delta-spark's name Iceberg Java (#1260).
+            Assert.All(metadata.Snapshots, s =>
+                Assert.Equal(Ice.IcebergEnvironment.IcebergVersion, s.Summary[Ice.IcebergEnvironment.IcebergVersionKey]));
         }
     }
 

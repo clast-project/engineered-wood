@@ -210,7 +210,9 @@ public sealed partial class RewriteDataFilesOracleTests : IDisposable
         var md = table.Metadata;
         var snapshot = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
         Assert.Equal(v.GetProperty("operation").GetString(), snapshot.Summary!["operation"]);
-        var summary = snapshot.Summary!.Where(kv => kv.Key != "operation")
+        // The vectors leave out Java's iceberg-version; EW's names EW.
+        Assert.Equal(IcebergEnvironment.IcebergVersion, snapshot.Summary![IcebergEnvironment.IcebergVersionKey]);
+        var summary = snapshot.Summary!.Where(kv => kv.Key is not ("operation" or IcebergEnvironment.IcebergVersionKey))
             .OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}");
         Assert.Equal(
             v.GetProperty("summary").EnumerateObject().Select(p => $"{p.Name}={p.Value.GetString()}"), summary);

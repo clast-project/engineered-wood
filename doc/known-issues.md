@@ -1584,6 +1584,12 @@ manifest EW rewrote. Remaining gaps:
   (`PartitionSpec.partitionToPath`). The two differ only when two specs render
   the same path, such as a field dropped and re-added under the same name, in
   one commit.
+- **A change's summary property wins over the host's (#1260).** Every snapshot
+  records `iceberg-version` (`EngineeredWood <version> (commit <sha>)`) and the
+  properties the host sets in `IcebergEnvironment`, Java's `EnvironmentContext`.
+  When a change's `Set` names a key the host also set, such as `engine-name`,
+  Java refuses the commit (a duplicate key); EW records the change's value.
+  Neither may set `iceberg-version`.
 
 ### Missing features
 

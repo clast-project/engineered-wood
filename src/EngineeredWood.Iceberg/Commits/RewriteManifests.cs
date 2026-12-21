@@ -140,7 +140,11 @@ public sealed class RewriteManifests : SnapshotProducer
         return this;
     }
 
-    /// <summary>Sets a property in the snapshot's summary.</summary>
+    /// <summary>
+    /// Sets a property in the snapshot's summary, in place of any value the host set for it in
+    /// <see cref="IcebergEnvironment"/>.
+    /// A property the commit computes, <c>iceberg-version</c> included, cannot be set.
+    /// </summary>
     public RewriteManifests Set(string property, string value)
     {
         SetProperty(property, value);

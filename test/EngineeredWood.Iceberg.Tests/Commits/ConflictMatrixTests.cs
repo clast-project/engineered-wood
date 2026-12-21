@@ -162,9 +162,11 @@ public partial class ConflictMatrixTests : IDisposable
         var expected = v.GetProperty("summary").EnumerateObject()
             .Where(p => p.Name != "iceberg-version")
             .ToDictionary(p => p.Name, p => p.Value.GetString()!);
+        // Each names its own library in iceberg-version.
+        Assert.Equal(IcebergEnvironment.IcebergVersion, summary[IcebergEnvironment.IcebergVersionKey]);
         Assert.Equal(
             expected.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList(),
-            summary.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList());
+            summary.Where(kv => kv.Key != IcebergEnvironment.IcebergVersionKey).OrderBy(kv => kv.Key, StringComparer.Ordinal).ToList());
         Assert.Equal(Names(v.GetProperty("liveDataFiles")), await LiveAsync(_ops.ListDataFilesAsync(table.Metadata)));
         Assert.Equal(Names(v.GetProperty("liveDeleteFiles")), await LiveAsync(_ops.ListDeleteFilesAsync(table.Metadata)));
     }

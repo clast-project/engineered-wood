@@ -354,6 +354,48 @@ public sealed class IcebergGoInteropTests : IDisposable
         Assert.Equal([3L, 4, 5, 6, 8, 9, 50], Scan(appended, rowLineage: false).Select(r => r["id"].GetInt64()).OrderBy(x => x));
     }
 
+    /// <summary>
+    /// #1260: EW commits on iceberg-go's table, and iceberg-go appends on top of EW's commit. Each snapshot names the
+    /// library that wrote it, and iceberg-go's commit keeps EW's snapshot as EW wrote it.
+    /// </summary>
+    [SkippableFact]
+    public async Task IcebergGo_KeepsEwsSnapshotSummary()
+    {
+        IcebergGo.Require();
+        string metadataLocation = IcebergGo.Scenario(_warehouse, "v3_dv");
+        var fs = new LocationFileSystem(TestResolvers.For(new LocalTableFileSystem(_warehouse)));
+        async Task<TableMetadata> ReadAsync(string location) => IcebergJsonSerializer.Deserialize<TableMetadata>(
+            System.Text.Encoding.UTF8.GetString(await fs.ReadAllBytesAsync(location)));
+        var md = await ReadAsync(metadataLocation);
+        var ops = new TestTableOps(fs.Resolver);
+
+        var (files, deletes) = await ops.ScanFilesAsync(md);
+        var victim = files.OrderBy(f => f.FilePath, StringComparer.Ordinal).Last();
+        var updated = await ops.OverwriteFilesAsync(md, [victim, .. deletes.Where(d => d.ReferencedDataFile == victim.FilePath)], []);
+        long ewSnapshot = updated.CurrentSnapshotId!.Value;
+        // iceberg-go commits only on a metadata file named <version>-<uuid>.metadata.json.
+        int version = int.Parse(Path.GetFileName(metadataLocation).Split('-')[0], System.Globalization.CultureInfo.InvariantCulture);
+        string updatedLocation = $"{md.Location}/metadata/{version + 1:D5}-{Guid.NewGuid()}.metadata.json";
+        await fs.WriteAllBytesAsync(updatedLocation,
+            System.Text.Encoding.UTF8.GetBytes(IcebergJsonSerializer.Serialize(updated)));
+
+        string appended = IcebergGo.Invoke("append", new
+        {
+            warehouse = Path.Combine(_warehouse, "adopter"),
+            metadata_location = updatedLocation,
+            rows = new object[] { new { id = 50L, name = "x", ts = (long?)null, score = 7 } },
+        }).GetProperty("metadata_location").GetString()!;
+
+        var after = await ReadAsync(appended);
+        var ew = after.Snapshots.Single(s => s.SnapshotId == ewSnapshot);
+        var go = after.Snapshots.Single(s => s.SnapshotId == after.CurrentSnapshotId);
+        Assert.Equal(ewSnapshot, go.ParentSnapshotId);
+        Assert.Equal(updated.Snapshots.Single(s => s.SnapshotId == ewSnapshot).Summary.OrderBy(kv => kv.Key, StringComparer.Ordinal),
+            ew.Summary.OrderBy(kv => kv.Key, StringComparer.Ordinal));
+        Assert.Equal(IcebergEnvironment.IcebergVersion, ew.Summary[IcebergEnvironment.IcebergVersionKey]);
+        Assert.StartsWith("Apache Iceberg Go ", go.Summary[IcebergEnvironment.IcebergVersionKey], StringComparison.Ordinal);
+    }
+
     /// <summary>Longs above 2^53 reach the table exactly. The driver used to decode its arguments into
     /// float64, which rounds 2^53 + 1 to 2^53 and a present-day nanosecond timestamp (~1.7e18) to a
     /// multiple of 256.</summary>

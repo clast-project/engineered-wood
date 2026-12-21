@@ -147,7 +147,10 @@ public class RewriteManifestsOracleTests : IDisposable
             .ToDictionary(p => p.Name, p => p.Value.GetString()!);
         // Java's Snapshot.summary() holds the operation apart; the metadata JSON writes it into the summary, as EW does.
         javaSummary["operation"] = "replace";
-        Assert.Equal(javaSummary.OrderBy(p => p.Key, StringComparer.Ordinal), current.Summary.OrderBy(p => p.Key, StringComparer.Ordinal));
+        // Each names its own library in iceberg-version.
+        Assert.Equal(IcebergEnvironment.IcebergVersion, current.Summary[IcebergEnvironment.IcebergVersionKey]);
+        Assert.Equal(javaSummary.OrderBy(p => p.Key, StringComparer.Ordinal),
+            current.Summary.Where(p => p.Key != IcebergEnvironment.IcebergVersionKey).OrderBy(p => p.Key, StringComparer.Ordinal));
 
         Assert.Equal(LongOrNull(v, "nextRowId"), md.FormatVersion >= 3 ? md.NextRowId : null);
         Assert.Equal(LongOrNull(v, "firstRowId"), current.FirstRowId);

@@ -124,6 +124,9 @@ public static class TimeTravel
         IReadOnlyDictionary<string, string> source, long snapshotId)
     {
         var dict = source.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
+        // The new snapshot is EW's, whoever wrote the source: it records this library and the host, as a commit does.
+        foreach (var property in IcebergEnvironment.Properties)
+            dict[property.Key] = property.Value;
         dict["operation"] = "replace";
         dict["cherry-pick-snapshot-id"] = snapshotId.ToString();
         return dict;

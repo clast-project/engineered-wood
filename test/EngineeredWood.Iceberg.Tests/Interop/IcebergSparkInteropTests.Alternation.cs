@@ -127,6 +127,20 @@ public sealed partial class IcebergSparkInteropTests
         Assert.Contains(expected.Values, s => s.StartsWith("ew", StringComparison.Ordinal));
         Assert.Contains(expected.Values, s => s.StartsWith("spark", StringComparison.Ordinal));
 
+        // Each snapshot names the library that wrote it (#1260), and Spark's commits keep EW's snapshots as EW wrote
+        // them. Only Spark's name an engine: the test's host sets none.
+        var snapshots = (await catalog.LoadTableAsync(Alternating)).Metadata.Snapshots;
+        var ews = snapshots.Where(s => s.Summary[IcebergEnvironment.IcebergVersionKey] == IcebergEnvironment.IcebergVersion).ToList();
+        var sparks = snapshots.Except(ews).ToList();
+        Assert.Same(snapshots[0], ews[0]);
+        Assert.NotEmpty(sparks);
+        Assert.All(ews, s => Assert.False(s.Summary.ContainsKey(IcebergEnvironment.EngineNameKey)));
+        Assert.All(sparks, s =>
+        {
+            Assert.StartsWith("Apache Iceberg ", s.Summary[IcebergEnvironment.IcebergVersionKey], StringComparison.Ordinal);
+            Assert.Equal("spark", s.Summary[IcebergEnvironment.EngineNameKey]);
+        });
+
         static int DeleteFiles(JsonElement description) =>
             Items(description, "files").Count(f => f.GetProperty("content").GetInt32() != 0);
 
