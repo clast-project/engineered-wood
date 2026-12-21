@@ -31,17 +31,20 @@ internal sealed record VariantColumnMetrics(long ValueCount, long? NullCount, by
 /// <item>A shredded object's own residual is not consulted: a shredded field may not appear in it.</item>
 /// <item>Nothing below an array (a <c>LIST</c> <c>typed_value</c>) is bounded.</item>
 /// <item>A path's bound is its statistics merged over the row groups, in the order Java compares the type in; a
-/// chunk without statistics drops the path. The Parquet type gives the Variant type: signed integers at their width,
-/// a decimal at the width its precision implies, date, time, timestamps in microseconds or nanoseconds, float,
-/// double, string, binary, UUID, boolean. Any other Parquet type gives no bound.</item>
+/// chunk without statistics drops the path, and so does one holding values without a minimum and maximum. The
+/// Parquet type gives the Variant type: signed integers at their width, a decimal at the width its precision implies,
+/// date, time, timestamps in microseconds or nanoseconds, float, double, string, binary, UUID, boolean. Any other Parquet
+/// type gives no bound.</item>
 /// <item>A string or binary bound is truncated as a column's is; a maximum that cannot be rounded up is left out of
 /// the upper object only.</item>
 /// <item>A float or double path with a NaN gets no bound. Java drops one whose merged bound is NaN; EW's Parquet
 /// writer leaves NaN out of the statistics and counts it apart, so here the count decides. A bound that left the NaN
 /// out would not hold for every value, as the spec requires.</item>
 /// </list>
-/// <para>Java takes the first result as the <c>metadata</c> counts, whatever it is, so when the <c>metadata</c> column
-/// has no statistics it would read a path's counts as the column's. That footer gets no metrics here instead.</para>
+/// <para>Two departures from Java, both giving fewer bounds. Java takes the first result as the <c>metadata</c>
+/// counts, whatever it is, so when the <c>metadata</c> column has no statistics it would read a path's counts as the
+/// column's; that footer gets no metrics here. And Java skips a chunk that has values but no minimum or maximum,
+/// keeping the other row groups' bounds, which need not hold for its values; here the path gets no bound.</para>
 /// </remarks>
 internal static class VariantFileMetrics
 {
@@ -231,7 +234,13 @@ internal static class VariantFileMetrics
 
                 var (chunkMin, chunkMax) = MinMax(stats, kind);
                 if (chunkMin is null || chunkMax is null)
-                    continue;
+                {
+                    // Java skips such a chunk, keeping the other row groups' bounds. They hold for this one only if it
+                    // has no value: otherwise a value of it could lie outside them.
+                    if (stats.NullCount == chunk.NumValues)
+                        continue;
+                    return null;
+                }
                 if (!kind.WellFormed(chunkMin) || !kind.WellFormed(chunkMax))
                     return null;
                 if (min is null || kind.Compare(chunkMin, min) < 0)

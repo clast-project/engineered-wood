@@ -199,6 +199,35 @@ public class VariantBoundsTests
         Assert.False(VariantBounds.TryGetBound([0x01, 0x00, 0x00, 0x0C, 0x01], "$", out _));
     }
 
+    [Fact]
+    public void AFieldIsReadOnlyWithinItsOwnSlice()
+    {
+        // $['a'] holds an int32 header and nothing more; the 4 bytes after it are $['b']'s. They must not be read as
+        // a's value (#1253 review).
+        byte[] headerOnly = [VariantBounds.Int32 << 2];
+        var fields = new Dictionary<string, byte[]>
+        {
+            ["$['a']"] = headerOnly,
+            ["$['b']"] = VariantBounds.EncodeInteger(VariantBounds.Int32, 5),
+        };
+        var (lo, _) = VariantBounds.Encode(fields, fields)!.Value;
+        Assert.False(VariantBounds.TryGetBound(lo, "$['a']", out _));
+        Assert.True(VariantBounds.TryGetBound(lo, "$['b']", out var b));
+        Assert.Equal(5, b.AsInteger);
+    }
+
+    [Fact]
+    public void AnObjectDeclaringMoreDataThanTheBufferHoldsDeclines()
+    {
+        // Spark's lower bound with two bytes of padding, then the object's data size raised past the buffer.
+        byte[] padded = [.. SparkLower, 0, 0];
+        Assert.True(VariantBounds.TryGetBound(padded, "$['n']", out _));
+        int dataSizeAt = SparkLower.Length - 8 - 1; // the last of the three 1-byte offsets, before 8 bytes of values
+        Assert.Equal(8, padded[dataSizeAt]);
+        padded[dataSizeAt] = 11;
+        Assert.False(VariantBounds.TryGetBound(padded, "$['n']", out _));
+    }
+
     private static byte[] Single(byte[] value)
     {
         var map = new Dictionary<string, byte[]> { ["$['p']"] = value };

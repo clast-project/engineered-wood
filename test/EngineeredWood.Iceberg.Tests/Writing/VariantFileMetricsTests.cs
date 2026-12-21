@@ -214,6 +214,20 @@ public class VariantFileMetricsTests
     }
 
     [Fact]
+    public void AChunkWithValuesButNoMinOrMaxDropsThePath()
+    {
+        // Java keeps 1..2 here, though the second row group may hold 100 (#1253 review). An all-null chunk without
+        // a minimum or maximum is harmless.
+        var variant = Variant(Residual(), Object(Int8Field("a"), Int8Field("b")));
+        var footer = Footer(variant, 10,
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, I32(1), I32(2)), AllNull(10), Stats(0, I32(1), I32(2))],
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0), AllNull(10), Stats(10)]);
+        var m = Compute(footer);
+        Assert.Null(Bound(m.Lower, "$['a']", "int"));
+        Assert.Equal(LiteralValue.Of(2), Bound(m.Upper, "$['b']", "int"));
+    }
+
+    [Fact]
     public void AnAllNullPathHasNoBound()
     {
         var footer = Footer(Variant(Residual(), Object(Int8Field("a"))), 10,

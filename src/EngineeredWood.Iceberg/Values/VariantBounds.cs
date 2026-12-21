@@ -295,7 +295,8 @@ internal static class VariantBounds
         bound = default;
         try
         {
-            return TryGetField(bounds, path, out int valueOffset) && TryDecodePrimitive(bounds, valueOffset, out bound);
+            return TryGetField(bounds, path, out int start, out int end)
+                && TryDecodePrimitive(bounds.AsSpan(start, end - start), out bound);
         }
         catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or OverflowException
             or DecoderFallbackException)
@@ -304,10 +305,14 @@ internal static class VariantBounds
         }
     }
 
-    /// <summary>Where the value of field <paramref name="key"/> starts, in a metadata-then-object buffer.</summary>
-    private static bool TryGetField(byte[] buffer, string key, out int valueOffset)
+    /// <summary>
+    /// The slice of a metadata-then-object buffer that the value of field <paramref name="key"/> may occupy: from its
+    /// offset to the next greater offset in the object's list (the last being the data size). False when the object
+    /// declares more data than the buffer holds, or the field's offset lies outside it.
+    /// </summary>
+    private static bool TryGetField(byte[] buffer, string key, out int start, out int end)
     {
-        valueOffset = 0;
+        start = end = 0;
         if (buffer.Length < 1)
             return false;
 
@@ -327,11 +332,11 @@ internal static class VariantBounds
         int keyId = -1;
         for (int id = 0; id < dictionarySize; id++)
         {
-            int start = strings + ReadUnsigned(buffer, offsets + (id * offsetSize), offsetSize);
-            int end = strings + ReadUnsigned(buffer, offsets + ((id + 1) * offsetSize), offsetSize);
-            if (end < start || end > metadataLength)
+            int nameStart = strings + ReadUnsigned(buffer, offsets + (id * offsetSize), offsetSize);
+            int nameEnd = strings + ReadUnsigned(buffer, offsets + ((id + 1) * offsetSize), offsetSize);
+            if (nameEnd < nameStart || nameEnd > metadataLength)
                 return false;
-            if (buffer.AsSpan(start, end - start).SequenceEqual(wanted))
+            if (buffer.AsSpan(nameStart, nameEnd - nameStart).SequenceEqual(wanted))
             {
                 keyId = id;
                 break;
@@ -354,12 +359,29 @@ internal static class VariantBounds
         int ids = o + 1 + countSize;
         int fieldOffsets = checked(ids + (count * fieldIdSize));
         int values = checked(fieldOffsets + ((count + 1) * fieldOffsetSize));
+        int dataSize = ReadUnsigned(buffer, fieldOffsets + (count * fieldOffsetSize), fieldOffsetSize);
+        if (checked(values + dataSize) > buffer.Length)
+            return false;
         for (int i = 0; i < count; i++)
         {
             if (ReadUnsigned(buffer, ids + (i * fieldIdSize), fieldIdSize) != keyId)
                 continue;
-            valueOffset = checked(values + ReadUnsigned(buffer, fieldOffsets + (i * fieldOffsetSize), fieldOffsetSize));
-            return valueOffset < buffer.Length;
+            int offset = ReadUnsigned(buffer, fieldOffsets + (i * fieldOffsetSize), fieldOffsetSize);
+            if (offset >= dataSize)
+                return false;
+
+            // Values may be laid out in any order: the field's slice ends at the next value's start, or at the end.
+            int next = dataSize;
+            for (int j = 0; j < count; j++)
+            {
+                int other = ReadUnsigned(buffer, fieldOffsets + (j * fieldOffsetSize), fieldOffsetSize);
+                if (other > offset && other < next)
+                    next = other;
+            }
+
+            start = values + offset;
+            end = values + next;
+            return true;
         }
 
         return false;
@@ -377,17 +399,18 @@ internal static class VariantBounds
         return (int)value;
     }
 
-    private static bool TryDecodePrimitive(byte[] buffer, int offset, out VariantBound bound)
+    /// <summary>A primitive bound, read only from <paramref name="value"/>, the field's slice.</summary>
+    private static bool TryDecodePrimitive(ReadOnlySpan<byte> value, out VariantBound bound)
     {
         bound = default;
-        byte header = buffer[offset];
-        var payload = buffer.AsSpan(offset + 1);
+        byte header = value[0];
+        var payload = value.Slice(1);
         switch (header & 0b11)
         {
             case 1: // short string
             {
                 int length = header >> 2;
-                bound = VariantBound.String(StrictUtf8.GetString(buffer, offset + 1, Require(payload, length)));
+                bound = VariantBound.String(Utf8(payload.Slice(0, Require(payload, length))));
                 return true;
             }
 
@@ -421,22 +444,22 @@ internal static class VariantBounds
             {
                 int bits = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4)));
 #if NETSTANDARD2_0
-                float value = BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
+                float real = BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
 #else
-                float value = BitConverter.Int32BitsToSingle(bits);
+                float real = BitConverter.Int32BitsToSingle(bits);
 #endif
-                if (float.IsNaN(value))
+                if (float.IsNaN(real))
                     return false;
-                bound = VariantBound.Float(value);
+                bound = VariantBound.Float(real);
                 return true;
             }
 
             case Double:
             {
-                double value = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
-                if (double.IsNaN(value))
+                double real = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
+                if (double.IsNaN(real))
                     return false;
-                bound = VariantBound.Double(value);
+                bound = VariantBound.Double(real);
                 return true;
             }
 
@@ -470,8 +493,7 @@ internal static class VariantBounds
                 int length = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4)));
                 if (length < 0)
                     return false;
-                Require(payload, checked(4 + length));
-                bound = VariantBound.String(StrictUtf8.GetString(buffer, offset + 5, length));
+                bound = VariantBound.String(Utf8(payload.Slice(4, Require(payload, checked(4 + length)) - 4)));
                 return true;
             }
 
@@ -480,6 +502,15 @@ internal static class VariantBounds
                 // variant_get result type reads them.
                 return false;
         }
+    }
+
+    private static string Utf8(ReadOnlySpan<byte> bytes)
+    {
+#if NETSTANDARD2_0
+        return StrictUtf8.GetString(bytes.ToArray());
+#else
+        return StrictUtf8.GetString(bytes);
+#endif
     }
 
     /// <summary><paramref name="length"/>, after checking the payload holds that many bytes.</summary>
