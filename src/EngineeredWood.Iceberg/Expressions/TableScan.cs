@@ -271,7 +271,8 @@ public sealed class TableScan
     /// deleted-row values it stores belong to the rows at its positions. An equality delete is pruned by the
     /// metrics of its key columns only. It may also store other columns of the deleted rows, but it deletes
     /// every row that has one of its keys, whatever those columns hold. Java prunes by the other columns too,
-    /// which is unsound; this does not.
+    /// which is unsound; this does not. The raw bound maps are filtered too: a variant column's path bounds are read
+    /// from them (#1253 review).
     /// </summary>
     internal static DataFile DeleteMetrics(DataFile delete)
     {
@@ -285,6 +286,8 @@ public sealed class TableScan
             NanValueCounts = Keys(delete.NanValueCounts, keys),
             ColumnLowerBounds = Keys(delete.ColumnLowerBounds, keys),
             ColumnUpperBounds = Keys(delete.ColumnUpperBounds, keys),
+            LowerBounds = Keys(delete.LowerBounds, keys),
+            UpperBounds = Keys(delete.UpperBounds, keys),
         };
     }
 
