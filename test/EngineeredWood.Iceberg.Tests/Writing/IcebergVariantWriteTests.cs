@@ -373,6 +373,29 @@ public sealed class IcebergVariantWriteTests : IDisposable
         Assert.Equal(kept ? "{a:Int8,rare:Int8}" : "{a:Int8}", Describe(Analyze(json)));
     }
 
+    /// <summary>
+    /// The 10% is of the column's values at every level, as Java's analyzer prunes, not of the parent's: <c>inner</c> is
+    /// in 15 of 100 rows and <c>inner.x</c> in 9 of those (60% of its parent, 9% of the column), so <c>x</c> is left
+    /// out and <c>y</c>, in all 15, kept (#1254 review). Inside an array, elements count against the rows too.
+    /// </summary>
+    [Fact]
+    public void NestedFields_ArePrunedAgainstTheColumnsCount()
+    {
+        var json = Enumerable.Range(0, 100).Select(i => i switch
+        {
+            < 9 => "{\"a\":1,\"inner\":{\"x\":1,\"y\":1},\"arr\":[{\"e\":1}]}",
+            < 15 => "{\"a\":1,\"inner\":{\"y\":1},\"arr\":[{\"e\":1}]}",
+            _ => "{\"a\":1}",
+        }).ToArray();
+        Assert.Equal("{a:Int8,arr:[{e:Int8}],inner:{y:Int8}}", Describe(Analyze(json)));
+
+        // One row of 100 holds every element: e, in all of them, counts its elements against the 100 rows, so 10
+        // elements are kept and 9 are not (against the 9 elements, e would be 100%).
+        string Row(int elements) => "{\"arr\":[" + string.Join(",", Enumerable.Repeat("{\"e\":1}", elements)) + "]}";
+        Assert.Equal("{arr:[{e:Int8}]}", Describe(Analyze([Row(10), .. Enumerable.Repeat("{\"arr\":[]}", 99)])));
+        Assert.Equal("none", Describe(Analyze([Row(9), .. Enumerable.Repeat("{\"arr\":[]}", 99)])));
+    }
+
     /// <summary>Past 300 fields, the most frequent are kept, the earlier name winning a tie.</summary>
     [Fact]
     public void PastThreeHundredFields_TheMostFrequentAreKept()

@@ -247,12 +247,16 @@ public sealed partial class ParquetFileWriter : IAsyncDisposable, IDisposable
             return 0;
 
         // A writer the batch reaches past its first rows, the next file's after a rollover, decides its variant layout
-        // from up to a row group of the rows it is about to take, as the rolling writer once did from each file's first
-        // row group: not from the first slice it takes, a probe's worth of rows. Not from the whole rest of the batch
-        // either, which every file the batch spans would read again (#939 review). Only the variant columns are read;
-        // the decision does not depend on how the other columns are laid out.
+        // from the rows it is about to take: VariantShredSampleRows of them when set, as a file the batch starts reads
+        // (#1254 review), else up to a row group, as the rolling writer once did from each file's first row group. Not
+        // from the first slice it takes, a probe's worth of rows, nor from the whole rest of the batch, which every file
+        // the batch spans would read again (#939 review). Only the variant columns are read; the decision does not
+        // depend on how the other columns are laid out.
         if (_variantShredDecisions is null && _options.MayShredVariants)
-            EnsureVariantShredDecisions(batch.Slice(offset, Math.Min(batch.Length - offset, _options.RowGroupMaxRows)));
+        {
+            int sample = _options.VariantShredSampleRows ?? _options.RowGroupMaxRows;
+            EnsureVariantShredDecisions(batch.Slice(offset, Math.Min(batch.Length - offset, sample)));
+        }
 
         int start = offset;
         bool batchInOpenRowGroup = false;

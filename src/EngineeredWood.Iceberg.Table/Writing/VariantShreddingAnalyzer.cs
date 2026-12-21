@@ -21,9 +21,10 @@ namespace EngineeredWood.Iceberg.Data.Writing;
 /// Variant nulls are not observed.</item>
 /// <item>A column whose values are of more than one family is not shredded. A field whose values are is left out,
 /// and its siblings still shred.</item>
-/// <item>A field seen in under 10% of the observed values is left out (the count is per value at every level, so per
-/// element inside an array). Past 300 fields at a level, the most frequent are kept, the earlier name winning a
-/// tie.</item>
+/// <item>A field seen in under 10% of the column's observed (non-null) values is left out. The denominator is the
+/// column's count at every level, as in Java's <c>pruneInfrequentFields(child, totalRows)</c>, not the parent object's
+/// or array's: a field of a nested object present in few rows is left out with it. A field inside an array is counted
+/// once per element. Past 300 fields at a level, the most frequent are kept, the earlier name winning a tie.</item>
 /// <item>Recursion stops 50 levels down. A level stops taking new fields once it has 1000.</item>
 /// <item>An object's fields are laid out by name, in ordinal order; an object or array none of whose fields or
 /// elements shred is not shredded.</item>

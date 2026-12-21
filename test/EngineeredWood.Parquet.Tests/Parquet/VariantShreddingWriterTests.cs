@@ -564,6 +564,40 @@ public class VariantShreddingWriterTests : IDisposable
         Assert.Equal(Json(Obj(3, "z")), Json(values[3]));
     }
 
+    /// <summary>
+    /// A file a batch reaches past its first rows (the next file after a rollover) decides from
+    /// <see cref="ParquetWriteOptions.VariantShredSampleRows"/> rows, as a file the batch starts does, not from at most
+    /// a row group's (#1254 review).
+    /// </summary>
+    [Theory]
+    [InlineData(5, 5)]
+    [InlineData(null, 2)]
+    public async Task AFileStartedMidBatch_DecidesFromTheSampleRows(int? sampleRows, int expected)
+    {
+        var seen = new List<int>();
+        var options = ParquetWriteOptions.Default with
+        {
+            RowGroupMaxRows = 2,
+            VariantShredSampleRows = sampleRows,
+            VariantShredSchemaInference = (_, sample) =>
+            {
+                seen.Add(sample.Length);
+                return null;
+            },
+        };
+        var batch = Batch(Enumerable.Range(0, 8).Select(i => Obj(i, "x")).ToArray());
+
+        string path = Path.Combine(_tempDir, "mid.parquet");
+        await using (var file = new LocalSequentialFile(path))
+        await using (var writer = new ParquetFileWriter(file, ownsFile: false, options))
+        {
+            await writer.WriteBatchUntilRowGroupAsync(batch, offset: 1);
+            await writer.CloseAsync();
+        }
+
+        Assert.Equal([expected], seen);
+    }
+
     /// <summary>A shredded decimal's type comes from the sample rows only: a later row of the same batch with a larger
     /// scale stays in the residual.</summary>
     [Fact]
