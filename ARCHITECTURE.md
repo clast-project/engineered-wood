@@ -83,18 +83,35 @@ src/
     DeltaConstraintEnforcer.cs, DeltaGeneratedColumns.cs, DeltaNotNullEnforcer.cs
     RollingDataFileWriter.cs            Partition split + target-size file rolling
     Partitioning/, Compaction/, Vacuum/, ChangeDataFeed/, IdentityColumns/, RowTracking/, Stats/, TypeWidening/
-  EngineeredWood.TableFormat/           Shared by Delta and Iceberg, metadata level: the deletion-vector blob
-  EngineeredWood.Iceberg/               Iceberg metadata + scan planning
-    Manifest/                           Manifest file/list types and Avro-encoded I/O
-    Expressions/                        Iceberg-flavored Expressions factory + TableScan
-    Serialization/                      JSON serialization for table metadata
-    Puffin/, Deletes/                   Puffin reader; deletion vectors read by offset and size
-    Catalog interfaces and implementations (FileSystem, InMemory)
-  EngineeredWood.Iceberg.Table/         Iceberg data reads (namespace EngineeredWood.Iceberg.Data): a scan plan's
-                                        rows from Parquet by field id, with partition values, name mapping, defaults,
-                                        deletion vectors, position-delete files
+  EngineeredWood.DeltaLake.UniForm.Iceberg/  IcebergUniversalFormatConverter: Iceberg metadata for a UniForm Delta
+                                        table after each commit (schema, data files, DVs, replay of missed commits)
+  EngineeredWood.TableFormat/           Shared by Delta and Iceberg, metadata level: MergeOptions/MergeKeys,
+                                          RowDeleteMode, ColumnAssignment, the deletion-vector blob
+  EngineeredWood.Iceberg/               Iceberg metadata, scan planning, commits and maintenance
+    Manifest/                           Manifest and manifest-list types, ManifestCodec (by field id, v1-v3),
+                                          partition data and summaries
+    Values/                             Appendix D single-value codecs, literals, variant bounds
+    Transforms/                         Partition transform functions
+    Planning/                           Bound references, partition filter, DeleteIndex, scan schema
+    Expressions/                        Iceberg-flavored Expressions factory, TableScan, ScanPlan
+    Commits/                            SnapshotProducer and its changes (AppendFiles, OverwriteFiles, RowDelta,
+                                          RewriteFiles, RewriteManifests, DeleteFiles), conflict validation,
+                                          TableCommit (requirements + updates) and MetadataBuilder
+    Serialization/                      JSON for table metadata, REST messages and statistics
+    Puffin/, Deletes/                   Puffin reader and writer; deletion vectors read by offset and size
+    ICatalog, FileSystemCatalog, FileSystemTables, HadoopTableStore, InMemoryCatalog
+    ExpireSnapshots, DeleteOrphanFiles, RemoveDanglingDeletes, SchemaUpdate, PartitionSpecUpdate,
+      PropertiesUpdate, SnapshotRefs, TimeTravel, partition and table statistics
+  EngineeredWood.Iceberg.Table/         Iceberg table data (namespace EngineeredWood.Iceberg.Data):
+    IcebergTableReader                  A scan plan's rows from Parquet, ORC or Avro by field id, deletes applied
+    IcebergDataFileWriter, Writing/     Parquet data files with Java's metrics; partitioning, variant shredding,
+                                          sort and z-order keys for compaction
+    IcebergTable                        Append, overwrite, DELETE/UPDATE (RowLevelOperation), MERGE (MergeOperation)
+    IcebergDeletionVectorWriter, IcebergPositionDeleteWriter
+    RewriteDataFiles                    Compaction: bin-pack, sort, z-order
+    ComputeTableStatistics, ComputePartitionStatistics
   EngineeredWood.Iceberg.Rest/          Iceberg REST catalog client: RestCatalog (an ICatalog) commits through
-                                        TableCommit.Diff, with Java 1.12's paths, errors and retries
+                                        TableCommit.Diff, with Java 1.12's paths, errors, retries and auth
   EngineeredWood.Azure/                 Azure Blob backends (namespace EngineeredWood.IO.Azure)
   EngineeredWood.Gcs/                   Google Cloud Storage backends (namespace EngineeredWood.IO.Gcs)
   EngineeredWood.Aws/                   Amazon S3 backends (namespace EngineeredWood.IO.Aws)
@@ -117,15 +134,17 @@ format dependencies.
 ```
 EngineeredWood.Expressions
   ├── EngineeredWood.Expressions.Arrow                (+ Apache.Arrow)
+  ├── EngineeredWood.TableFormat
   ├── EngineeredWood.Parquet
   │     └── EngineeredWood.DeltaLake                  (checkpoints are Parquet; + TableFormat)
-  │           └── EngineeredWood.DeltaLake.Table      (+ Expressions.Arrow)
+  │           ├── EngineeredWood.DeltaLake.Table      (+ Expressions.Arrow)
+  │           └── EngineeredWood.DeltaLake.UniForm.Iceberg  (+ Iceberg)
   ├── EngineeredWood.Iceberg                          (+ Avro, TableFormat)
-  │     ├── EngineeredWood.Iceberg.Table              (+ Parquet)
+  │     ├── EngineeredWood.Iceberg.Table              (+ Parquet, Orc, Avro, Expressions.Arrow)
   │     └── EngineeredWood.Iceberg.Rest
   ├── EngineeredWood.Vortex
   └── EngineeredWood.Lance.Table                      (+ Lance, Expressions.Arrow)
-EngineeredWood.Orc, .Avro, .Lance, .Azure, .Gcs, .Aws, .TableFormat  (Core only)
+EngineeredWood.Orc, .Avro, .Lance, .Azure, .Gcs, .Aws  (Core only)
 ```
 
 ## Conventions
@@ -153,7 +172,7 @@ Replaces `Stream` with interfaces designed for columnar access.
 | `AzureBlobRandomAccessFile` | HTTP range requests; `SemaphoreSlim` throttle (default 16); multi-range reads go through `CoalescingFileReader` |
 | `GcsRandomAccessFile` | Ranged `DownloadObjectAsync`; same throttle + coalescing |
 | `S3RandomAccessFile` | `GetObject` + `ByteRange`; same throttle + coalescing |
-| `CoalescingFileReader` | Merges nearby ranges (`CoalescingOptions`: gap ≤ 1 MiB, request ≤ 64 MiB), then slices results back to the original order |
+| `CoalescingFileReader` | Merges nearby ranges (`CoalescingOptions`: gap ≤ 1 MiB, request ≤ 16 MiB), then slices results back to the original order |
 
 The cloud files implement `IReadConcurrencyHint`, so readers size their parallelism to the store rather than
 the core count.
@@ -681,44 +700,105 @@ snapshot. See [`doc/embedding-host-guide.md`](doc/embedding-host-guide.md) and
 
 Reader v3 / Writer v7. The README lists the named features implemented; a table requiring any other is rejected
 rather than misread. `appendOnly`, `invariants`, `checkConstraints` and `generatedColumns` are enforced on write.
-IcebergCompat V1–V3 is a writer constraint keeping the table convertible to Iceberg by an external tool; no Iceberg
-metadata is produced.
+IcebergCompat V1–V3 keeps a table's data files readable as Iceberg's. The Iceberg metadata itself comes from a
+registered `IUniversalFormatConverter` (see [UniForm for Iceberg](#uniform-for-iceberg-engineeredwooddeltalakeuniformiceberg)).
 
 ---
 
-## Iceberg (`EngineeredWood.Iceberg`)
+## Iceberg (`EngineeredWood.Iceberg`, `.Iceberg.Table`, `.Iceberg.Rest`)
 
-Iceberg metadata, manifest read/write and scan planning for format versions 1–3 (including geometry/geography,
-variant, default values, row IDs).
+Iceberg format versions 1–3, read and written. The reference throughout is Iceberg Java 1.12 (and Spark 4.1 for
+row-level operations): many classes are ports of the Java class of the same name and say so, and the tests compare
+against Java, Spark, pyiceberg, DuckDB and iceberg-go. Experimental; gaps are in
+[`doc/known-issues.md`](doc/known-issues.md#iceberg), and the plan that produced it in
+[`doc/iceberg-v3-plan.md`](doc/iceberg-v3-plan.md).
 
-> **Experimental, and read-oriented.** The manifest Avro codec is a subset of the V2 schema (no
-> `lower_bounds` / `upper_bounds`, partition tuple, or several V2/V3 fields), so manifests it writes are not
-> consumable by other engines. It decodes by position in its own layout, so `ManifestIO` refuses any manifest
-> whose writer schema differs from EngineeredWood's — i.e. those written by other engines (#586). Partition
-> transforms are declarations only: none can be applied to a value. `TableScan` therefore prunes on in-memory
-> statistics, not partitions. See [`doc/known-issues.md`](doc/known-issues.md).
+`EngineeredWood.Iceberg` is the metadata layer and reads or writes no data file; `EngineeredWood.Iceberg.Table`
+adds the data plane on top of it.
 
-### Components
+### Metadata
 
-- **Table metadata** (`TableMetadata.cs`) — JSON table state: snapshots, schemas, partition specs, sort orders.
-- **Manifests** (`Manifest/`) — `DataFile`, `ManifestEntry`, `ManifestListEntry`; `ManifestIO` reads/writes them
-  with `EngineeredWood.Avro`. `DataFile` bounds use `LiteralValue`.
-- **Partition transforms** (`Transform.cs`) — Identity, Void, Bucket, Truncate, Year, Month, Day, Hour as
-  `Transform` records, used for naming only.
-- **Catalog** (`ICatalog.cs`) — `FileSystemCatalog` and `InMemoryCatalog`.
-- **Expressions** (`Expressions/`) — an Iceberg-flavored factory over the shared library, plus `TableScan`.
+- **Table metadata** (`TableMetadata`, `Serialization/`) — round-trips JSON without loss, including properties it
+  doesn't model. `format-version` 4 or later and encrypted tables are refused (`UnsupportedTableFeatureException`).
+- **Manifests** (`Manifest/`) — `ManifestCodec` decodes manifests and manifest lists by field id against the file's
+  own writer schema, so any writer's v1–v3 manifests read, and writes the spec's schema for the table's version.
+  Bounds are Appendix D values (`Values/`), decoded against the current schema for pruning. A rewrite refuses a
+  manifest holding a field it doesn't model rather than drop it.
+- **Transforms** (`Transforms/`) — identity, bucket, truncate, year/month/day/hour and void, applied to values and
+  projected onto predicates (inclusive and strict), checked against Java.
+- **Catalogs** — `ICatalog.CommitTableAsync` is an optimistic commit. `FileSystemCatalog` and `FileSystemTables`
+  keep tables in the Hadoop layout (`HadoopTableStore`: `v<N>.metadata.json` created if absent, `version-hint.text`
+  as a hint); `InMemoryCatalog` keeps metadata in memory; `RestCatalog` (`EngineeredWood.Iceberg.Rest`) speaks the REST
+  protocol. Storage is reached through a `StorageResolver`, since Iceberg records absolute locations.
 
-### TableScan
+### Scan planning
 
 ```
-TableScan(metadata, fs).Filter(predicate).PlanFilesAsync()
-  ├─ Bind filter (name → field ID) and build IcebergStatisticsAccessor
-  ├─ Read manifest list, then each manifest
-  ├─ Per entry: skip deleted; pass delete files through; evaluate data files' stats
-  └─ ScanResult { DataFiles, DeleteFiles, TotalFilesScanned, FilesSkipped }
+TableScan(metadata, resolver).Filter(predicate).UseSnapshot(id) | UseRef(name) | AsOfTime(ms)
+  .PlanFilesAsync()
+  ├─ Bind the filter by field id; resolve clock words once for the plan
+  ├─ Read the manifest list; prune data and delete manifests by partition summaries
+  ├─ Per manifest entry: prune by partition (projected filter) and column metrics
+  ├─ DeleteIndex: attach each data file's deletes (sequence numbers, partition, referenced file, DV)
+  └─ ScanPlan { Snapshot, Schema, Tasks: FileScanTask (file, deletes, residual), Metrics }
 ```
 
-Iceberg is metadata-only; data files are read with this library's Parquet, ORC or Avro readers.
+### Commits
+
+A change that adds a snapshot is a `SnapshotProducer` (`Commits/`): `AppendFiles`, `OverwriteFiles`, `RowDelta`,
+`RewriteFiles`, `RewriteManifests` and `DeleteFiles`. `ApplyAsync` computes the new metadata and can run again
+after a lost race (`CommitWithRetryAsync`, under the table's `commit.retry.*`); the snapshot id and new manifests
+are made once and reused. When the change asks for it, as `IcebergTable`'s row-level writes do, each attempt
+validates against what other writers committed in between (`ConflictValidator`, Java's `OverwriteFiles` /
+`BaseRowDelta` rules). Each attempt assigns v3 row lineage, and merges manifests when
+`commit.manifest-merge.enabled`. Files an abandoned attempt wrote are deleted.
+
+Metadata changes (`SchemaUpdate`, `PartitionSpecUpdate`, `PropertiesUpdate`, `SnapshotRefs`, `TimeTravel`) produce
+new `TableMetadata`. `TableCommit` expresses a change as REST requirements and updates (`TableCommit.Diff`), and
+`MetadataBuilder`, a port of Java's `TableMetadata.Builder`, applies them. Every snapshot's summary carries
+`iceberg-version` and whatever the host set in `IcebergEnvironment` (`engine-name`, `engine-version`).
+
+Maintenance: `ExpireSnapshots` (Java's `RemoveSnapshots` retention, then deleting what no kept snapshot reaches),
+`DeleteOrphanFiles`, `RemoveDanglingDeletes`, partition statistics and table statistics (Puffin theta sketches).
+
+### Data (`EngineeredWood.Iceberg.Table`)
+
+- **Reading** — `IcebergTableReader` reads a `ScanPlan`'s tasks from Parquet, ORC and Avro data files. Columns are
+  matched by field id (else the name mapping), so renames, drops, re-adds and promoted types read as the schema
+  says; missing fields take their identity-partition value or `initial-default`. Deletion vectors, position deletes
+  and equality deletes are applied (equality deletes inside the Parquet row filter where possible), then each
+  task's residual filter, evaluated as Spark evaluates it. Metadata columns (`_file`, `_pos`, `_row_id`, ...) are
+  available.
+- **Writing** — `IcebergDataFileWriter` writes Parquet data files, partitioned by the table's spec, with Java's
+  metrics (`write.metadata.metrics.*`) and Java's variant shredding, and returns
+  `DataFile`s; it commits nothing. `IcebergDeletionVectorWriter` (v3) and `IcebergPositionDeleteWriter` (v2)
+  write deletes, merging in a file's earlier ones as Java does.
+- **Operations** — `IcebergTable` puts the two together: `AppendAsync`, `OverwriteAsync`, and `DeleteAsync` /
+  `UpdateAsync` (`RowLevelOperation`) and `MergeAsync` (`MergeOperation`), each as Spark 4.1 with Iceberg 1.12 runs
+  it, copy-on-write or merge-on-read by the table's `write.*.mode`. `RewriteDataFiles` compacts with the bin-pack,
+  sort or z-order strategy.
+
+---
+
+## UniForm for Iceberg (`EngineeredWood.DeltaLake.UniForm.Iceberg`)
+
+`IcebergUniversalFormatConverter` implements the Delta log's `IUniversalFormatConverter` seam: registered on
+`DeltaTableOptions.UniversalFormatConverters`, it runs after each durable commit to a table whose
+`delta.universalFormat.enabledFormats` names `iceberg`, and brings an Iceberg table under `<table>/metadata/` (the
+Hadoop layout) up to that commit. A commit to such a table with no converter registered is refused.
+
+- **Incremental** — each Delta commit since the last converted one (`delta-version` in the Iceberg properties) is
+  replayed as its own Iceberg snapshot (`IcebergCommitReplay`).
+- **Full** — when replay isn't possible (first conversion, too many or missing commits, diverged files), one
+  snapshot from a diff of the file lists.
+- **Mapping** — the Delta schema becomes the Iceberg schema by column-mapping field ids
+  (`IcebergSchemaConversion`); add actions become `DataFile`s with metrics from Delta stats or the Parquet footer
+  (`IcebergDataFileConversion`); under IcebergCompatV3, deletion vectors are copied into Puffin files
+  (`IcebergDeletionVectorConversion`) and row tracking becomes row lineage.
+- **Failure** — a failed conversion doesn't fail the Delta write; it is reported through
+  `OnPostCommitMaintenanceFailure`, and the next commit catches up.
+
+The user guide is [`doc/delta-uniform-iceberg.md`](doc/delta-uniform-iceberg.md).
 
 ---
 
@@ -766,7 +846,12 @@ so decimal cases must precede `FixedSizeBinaryType` in switch expressions.
 - **Delta Lake:** `DeltaLake.Tests` covers the log layer; `DeltaLake.Table.Tests` covers the table API on temp
   directories and emulated cloud stores. Its `Interop/` tier drives Spark, delta-rs and DuckDB (`*_driver.py`) to
   read what EngineeredWood writes and vice versa, and reports Skipped when a tool is absent.
-- **Iceberg:** metadata updates, V3 features, catalogs, manifest serialization and `TableScan` pruning.
+- **Iceberg:** `Iceberg.Tests` covers metadata, commits, planning, reads, writes and DML. Corpora written by
+  Spark 4.1 with Iceberg 1.12, iceberg-go and iceberg-rust (`TestData/corpus/`) are read and checked against
+  Java's own planning, and Java-written DV and Puffin vectors against EW's. Interop tiers have Spark, pyiceberg,
+  DuckDB (`iceberg_scan`) and iceberg-go read what EngineeredWood writes; a differential fuzz runs the same DML
+  through Spark and EW. `DeltaLake.UniForm.Iceberg.Tests` checks converted tables with those readers, against a
+  delta-spark corpus, and in a nightly lane where EW and delta-spark take turns writing one table.
 - **Expressions:** `LiteralValue`, factories, binder and every evaluator path including truncated bounds; the
   Arrow suite covers three-valued row evaluation and the Spark functions.
 

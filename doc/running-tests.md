@@ -4,10 +4,12 @@
 
 ### .NET SDK
 
-Install the **.NET 10 SDK**; CI also installs the .NET 8 runtime. Most test projects target
-`net10.0`, `net8.0` and `net472`. A few are `net10.0` only: `EngineeredWood.Parquet.Bridge`,
-`EngineeredWood.Parquet.Bridge.Tests`, `EngineeredWood.Parquet.Compatibility` and
-`EngineeredWood.DeltaLake.DeltaDotnetBenchmarks`.
+Install the **.NET 11 SDK** (`EngineeredWood.Core` targets `net11.0`) and the .NET 10 runtime.
+The test projects run on `net11.0`, `net10.0` and `net472`, as `test/Directory.Build.props` sets
+them. `net8.0` still compiles, but its tests run only with `-p:EwTestNet8=true`, which
+`release.yml` sets; to run them you also need the .NET 8 runtime. A few projects are `net10.0`
+only: `EngineeredWood.Parquet.Bridge`, `EngineeredWood.Parquet.Bridge.Tests`,
+`EngineeredWood.Parquet.Compatibility` and `EngineeredWood.DeltaLake.DeltaDotnetBenchmarks`.
 
 `net472` **runs** only on Windows but **compiles** anywhere: the SDK supplies the .NET Framework
 reference assemblies, so you need no targeting pack and no Mono. Build it before pushing. It is
@@ -77,7 +79,7 @@ tool reads, and the reverse.
 |---|---|---|
 | 1: delta-rs | `pip install "deltalake[pyarrow]" tzdata` | Log and checkpoint replay, path encoding, per-file stats, filtered reads, shredded-variant layout. Seconds. |
 | 2: DuckDB | `pip install duckdb==2.0.0` | VARIANT in raw Parquet, in both directions (no Delta log). Under a second. |
-| 3: PySpark | `pyspark` + `delta-spark` (see below), JDK 17+ | Writer features, DESCRIBE DETAIL, clustering, OPTIMIZE, column mapping, data skipping, VACUUM, variant reads/stats/pruning, V2 checkpoints, Delta's conflict checker. About 1.5 minutes. |
+| 3: PySpark | `pyspark` + `delta-spark` (see below), JDK 17+ | Writer features, DESCRIBE DETAIL, clustering, OPTIMIZE, column mapping, data skipping, VACUUM, variant reads/stats/pruning, V2 checkpoints, Delta's conflict checker, IcebergCompat. Several minutes: a nightly lane runs all three tiers in 7 to 10. |
 
 Each tier uses the `python` on PATH unless you name another interpreter. One venv can hold all
 three:
@@ -162,12 +164,13 @@ missing tool a failure that names the missing prerequisite:
 |---|---|---|
 | `EW_REQUIRE_DELTA_INTEROP` | delta-rs | `test`, nightly |
 | `EW_REQUIRE_DUCKDB_INTEROP` | DuckDB (Delta) | `test`, nightly |
-| `EW_REQUIRE_SPARK_INTEROP` | PySpark | nightly only (`test` has no JDK) |
+| `EW_REQUIRE_SPARK_INTEROP` | PySpark | nightly only (`test` has no Spark) |
 | `EW_REQUIRE_PARQUET_READERS_INTEROP` | Parquet readers (DuckDB, DataFusion) | `test` |
 | `EW_REQUIRE_ICEBERG_GO_INTEROP` | iceberg-go | `test` |
 | `EW_REQUIRE_ICEBERG_DUCKDB_INTEROP` | DuckDB `iceberg_scan` | `test` |
 | `EW_REQUIRE_ICEBERG_PYICEBERG_INTEROP` | pyiceberg | `test` |
-| `EW_REQUIRE_ICEBERG_SPARK_INTEROP` | Spark 4.1 + Iceberg 1.12 | nightly only (`test` has no JDK) |
+| `EW_REQUIRE_ICEBERG_SPARK_INTEROP` | Spark 4.1 + Iceberg 1.12 | nightly only (`test` has no Spark) |
+| `EW_REQUIRE_ICEBERG_REST_INTEROP` | Iceberg Java's REST server | `test`, Iceberg nightly |
 | `EW_REQUIRE_LANCE_PYLANCE_INTEROP` | pylance | `test` |
 | `EW_REQUIRE_PARQUET_ALP_ORACLE` | ALP vs. arrow-rs | `parquet-alp-interop` |
 | `EW_REQUIRE_CLOUD_EMULATORS` | Azurite, MinIO, storage-testbench | `cloud-io` |
@@ -255,7 +258,7 @@ build tables in a Hadoop catalog. EW then commits to them, and Spark reads EW's 
 needs what the Delta suite's Spark tier needs (a JDK 17+, and on Windows `HADOOP_HOME` with `winutils.exe`) plus
 pyspark **4.1.x**, since the runtime jar is built for one Spark minor. The jar comes from Maven through Ivy (network
 access the first time) unless `EW_ICEBERG_SPARK_JAR` names a local copy. The tests use the `python` on PATH unless
-`EW_ICEBERG_SPARK_PYTHON` names another interpreter:
+`EW_ICEBERG_SPARK_PYTHON` names another interpreter.
 
 The interpreter also needs pyarrow (and, on Windows, `tzdata`) for the UniForm reader tier below, which hands rows
 over through `DataFrame.toArrow`; the tier's probe requires them, so without them every Spark Iceberg test skips:
@@ -268,7 +271,8 @@ $env:EW_ICEBERG_SPARK_JAR = "file:///C:/Users/<you>/.ivy2.5.2/jars/org.apache.ic
 On Windows the jar must be a `file:///C:/...` URI: `spark.jars` reads a bare `C:\...` path as a URI with scheme `C`
 and fails with "No FileSystem for scheme". The preflight checks the file such a URI names.
 
-One SparkSession serves the whole run. The six cases take about three minutes.
+One SparkSession serves the whole run. The nightly's run of the tier, with the REST tier's Spark case, takes about
+three and a half minutes (52 cases, 2026-12-21).
 
 **The differential DML fuzz test (#1109)** is in the same tier (`IcebergSparkInteropTests.DmlFuzz.cs`, with the
 generator, model and runner in `DmlFuzz/`). It runs random sequences of appends, DELETEs, UPDATEs and MERGEs, each
@@ -286,6 +290,26 @@ its seed and the steps up to the failing one. `DmlFuzz_Replay` reruns a single s
 
 `DmlFuzz/DmlFuzzModelTests` runs per commit without Spark: EW runs every step of four plans, checked against the
 same model.
+
+**The REST tier** (`Rest/RestFixture.cs`) runs Iceberg Java 1.12.0's own REST server, `RESTCatalogServer`, as a
+process per test class. `RestFixtureTests` and `RestFailedWriteCleanupTests` commit through EW's `RestCatalog` to it,
+and `RestInteropTests` has pyiceberg, DuckDB and Spark write and read the same tables through it with EW. No fat jar
+or 1.12.0 Docker image is published, so `TestData/rest-fixture/setup.sh` fetches the server's classpath with Maven
+and compiles a test-only `LocalFileIO` (the server's Hadoop FileIO needs winutils on Windows). It needs a JDK 17+
+(`javac`) and Maven, and the tests need Java 17+ (`JAVA_HOME`'s, else `java` on PATH). Without
+`EW_ICEBERG_REST_FIXTURE_DIR` the tier skips:
+
+```
+bash test/EngineeredWood.Iceberg.Tests/TestData/rest-fixture/setup.sh ~/iceberg-rest-fixture
+$env:EW_ICEBERG_REST_FIXTURE_DIR = "…\iceberg-rest-fixture"
+```
+
+The `test` job builds the fixture when Iceberg or UniForm tests are selected, and runs the tier with pyiceberg and
+DuckDB. `RestInteropTests`' Spark case runs in the Iceberg nightly.
+
+**The corpora** in `TestData/corpus/` are tables Spark, iceberg-go and iceberg-rust wrote, with what each engine
+reads back. The tests over them (`Corpus/`) need no tools. [Their README](../test/EngineeredWood.Iceberg.Tests/TestData/corpus/README.md)
+says what they hold and how to regenerate them.
 
 ### UniForm for Iceberg
 
@@ -393,7 +417,8 @@ python generate_test_data.py
 ```
 dotnet test                                     # everything, every target
 dotnet test test/EngineeredWood.Parquet.Tests   # one project
-dotnet test --framework net10.0                 # one target (net10.0, net8.0, net472)
+dotnet test --framework net10.0                 # one target (net11.0, net10.0, net472)
+dotnet test -p:EwTestNet8=true                  # adds net8.0, as a release does
 dotnet test --filter "FullyQualifiedName~CrossValidat"
 dotnet test test/EngineeredWood.DeltaLake.Table.Tests -f net10.0 --filter "FullyQualifiedName~Interop"
 ```
@@ -425,13 +450,14 @@ reads files outside its own project at run time (for example, `EngineeredWood.Pa
 
 | Workflow / job | Runs on | What it tests |
 |---|---|---|
-| `ci.yml` / `test (net11.0)`, `test (net10.0)`, `test (net472)` | windows-latest, one job per framework, in parallel | Affected projects' tests on that framework (`-p:EwTestTargetFrameworks=<tfm>`), with delta-rs, DuckDB, DataFusion, pyarrow, fastavro and Go (for iceberg-go) installed. No JDK, so Spark cases skip. The net11.0 leg also checks for BOMs and packs. |
+| `ci.yml` / `test (net11.0)`, `test (net10.0)`, `test (net472)` | windows-latest, one job per framework, in parallel | Affected projects' tests on that framework (`-p:EwTestTargetFrameworks=<tfm>`), with delta-rs, DuckDB (and its `iceberg` extension), DataFusion, pyarrow, fastavro, pyiceberg and pylance installed. When Iceberg or UniForm tests are selected it also builds the iceberg-go driver and the Iceberg REST fixture (JDK 17). No Spark, so Spark cases skip. The net11.0 leg also checks for BOMs and packs; the net10.0 leg runs the [Arrow span-lifetime check](../build/span-lifetime-scan/README.md). |
 | `ci.yml` / `build` (required) | ubuntu-latest | Passes only if every `test (…)` leg passed. It exists so the required check keeps its name. |
 | `ci.yml` / `cloud-io` (required) | ubuntu-latest | Cloud backends against the emulators, net10.0. |
 | `ci.yml` / `vortex-interop` | ubuntu-latest | Vortex against upstream (Rust 1.96.0). |
 | `ci.yml` / `parquet-alp-interop` | ubuntu-latest | ALP against arrow-rs (Rust 1.96.0). |
-| `interop-nightly.yml` / `interop (spark-4.x)` | ubuntu-latest, JDK 17, Python 3.13 | All Delta interop tiers, net10.0, once per Spark lane. Also runs on PRs that change the workflow or `Interop/`. |
-| `iceberg-interop-nightly.yml` / `iceberg-spark` | ubuntu-latest, JDK 17, Python 3.13 | The Iceberg suite's Spark tier, net10.0. Also runs on PRs that change the workflow, its driver or `test/Shared/InteropDriver.cs`. |
+| `ci.yml` / `arm64` | ubuntu-24.04-arm | `EngineeredWood.Core.Tests` on net11.0 and net10.0, so the AdvSimd branches run. |
+| `interop-nightly.yml` / `interop (spark-4.x, <tfm>)` | ubuntu-latest, JDK 17, Python 3.13 | All Delta interop tiers, once per Spark lane on net10.0, and the `spark-4.2` lane again on net11.0. Also runs on PRs that change the workflow or `Interop/`. |
+| `iceberg-interop-nightly.yml` / `iceberg-spark` | ubuntu-latest, JDK 17, Python 3.13 | net10.0: the Iceberg suite's Spark tier and the REST tier's Spark case, the DML fuzz over 48 seeds, and the UniForm suite's Spark reader and delta-spark tests. Also runs on PRs that change the workflow, its drivers, the REST client or fixture, the UniForm converter or its interop tests, or `test/Shared/InteropDriver.cs`. |
 
 ## Reading test output
 
@@ -446,10 +472,11 @@ Skipped ...SparkInteropTests.EwWritten_SimpleTable_SparkReadsSameRowsAndProtocol
 ```
 
 A green run with skips has not validated the skipped tier, so read the `Skipped:` count. With
-every tool installed and the `spark-4.2` or `spark-4.1` pairing, `DeltaLake.Table` should report
-0 skipped. On `spark-4.0`, the cases that need Spark 4.1 or delta-spark 4.3 (GA variant, shredded
-tables, `add.stats_parsed`, variant statistics) skip. Without a JDK, every Spark case skips. The
-`test (…)` jobs are in that state, so their Spark skips are expected.
+every tool installed and the `spark-4.2` pairing, `DeltaLake.Table` should report 0 skipped. On
+`spark-4.1`, the two IcebergCompatV3 cases that need delta-spark 4.4 skip. On `spark-4.0`, the
+cases that need Spark 4.1 or delta-spark 4.3 (GA variant, shredded tables, `add.stats_parsed`,
+variant statistics) skip as well. Without Spark, every Spark case skips. The `test (…)` jobs are
+in that state, so their Spark skips are expected.
 
 ### Test counts
 

@@ -54,10 +54,10 @@ fn is_hidden_directory(partition_columns: &[String], path: &Path) -> Result<bool
 | `_change_data/` | **no** — explicit carve-out | **swept** |
 | `<partitionCol>=<value>/` | **no**, even when the column name starts with `_` | swept |
 
-The default posture is the opposite of the intuitive one, and the opposite of ours: the
+The default posture is the opposite of the intuitive one, and was the opposite of ours: the
 spec **protects the whole hidden class and sweeps three named exceptions**, where
-`VacuumExecutor.IsExcludedDirectory` protects two named directories and sweeps everything
-else.
+`VacuumExecutor.IsExcludedDirectory` protected two named directories and swept everything
+else. Its replacement, `VacuumExecutor.IsExcludedPath`, follows the spec (see below).
 
 ## Why `_delta_index` is swept
 

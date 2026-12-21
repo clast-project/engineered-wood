@@ -19,7 +19,7 @@ attention and testing. The others work, but are tested less and have known gaps.
 |---|---|---|
 | **Most mature** | `Core`, `Expressions`, `Expressions.Arrow`, `Parquet`, `DeltaLake`, `DeltaLake.Table`, `Azure`, `Gcs`, `Aws` | Tested against other implementations in CI: pyarrow, arrow-rs and DuckDB for Parquet; PySpark and delta-rs for Delta; cloud emulators for the storage backends. Bugs found there get fixed first. |
 | **Functional** | `Orc`, `Avro` | Read and write their formats and are cross-validated against pyarrow (ORC) and fastavro (Avro), with less coverage and some known gaps. |
-| **Experimental** | `Lance`, `Lance.Table`, `Vortex`, `Iceberg` | Useful for reading and experimenting. Expect gaps and format-version churn. **Iceberg is not a conformant writer.** |
+| **Experimental** | `Lance`, `Lance.Table`, `Vortex`, `Iceberg`, `Iceberg.Table`, `Iceberg.Rest`, `DeltaLake.UniForm.Iceberg` | Useful, but newer and less proven. Expect gaps and API churn. The Iceberg packages read and write v1–v3 tables that Spark, pyiceberg, DuckDB and iceberg-go read back in CI, but they are new since 0.4.0. |
 
 All package names begin with `EngineeredWood.`. [doc/known-issues.md](https://github.com/clast-project/engineered-wood/blob/main/doc/known-issues.md) lists known gaps per package.
 
@@ -27,10 +27,13 @@ All package names begin with `EngineeredWood.`. [doc/known-issues.md](https://gi
 
 - **One Arrow surface.** Every format reads and writes `Apache.Arrow.RecordBatch`; the table formats sit on top of the file formats.
 - **Delta Lake with DML.** Reader v3 / Writer v7: DELETE, UPDATE, MERGE, RESTORE, replaceWhere, schema evolution, deletion vectors, column mapping, type widening, change data feed, row tracking, CHECK constraints and generated columns, V2 checkpoints, and optimistic concurrency.
+- **Apache Iceberg v1–v3.** Scan planning, data reads (Parquet, ORC, Avro; deletion vectors, position and equality
+  deletes), Parquet writes, DELETE / UPDATE / MERGE, compaction and snapshot maintenance, and a REST catalog client,
+  checked against Spark 4.1 with Iceberg 1.12.
 - **Predicate pushdown.** One shared predicate type drives Parquet row-group, page and dictionary pruning, Delta file pruning, Iceberg scan planning, and Vortex zone pruning. A Spark SQL expression parser (`SparkSqlParser`) produces those predicates from text.
 - **Cloud-native I/O.** An offset-based I/O layer (not `Stream`) issues concurrent, coalesced range reads against local files, Azure Blob Storage, Google Cloud Storage and Amazon S3. Commits are a single conditional create on every backend.
 - **No native dependencies.** Snappy, Zstd and LZ4 use pure-managed codecs.
-- **Multi-targeted and strongly named.** `netstandard2.0`, `net8.0` and `net10.0`; signed with the clast-project key (public key token `0b0eddb1936076d9`).
+- **Multi-targeted and strongly named.** `netstandard2.0`, `net8.0` and `net10.0` (Core also `net11.0`); signed with the clast-project key (public key token `0b0eddb1936076d9`).
 
 ## Why
 
@@ -47,7 +50,7 @@ Two goals, equally important:
 | `EngineeredWood.Expressions` | Expression/predicate trees, statistics evaluator, Spark SQL parser | — |
 | `EngineeredWood.Expressions.Arrow` | Row-level evaluation against a `RecordBatch` | Core, Expressions |
 | `EngineeredWood.Parquet` | Parquet reader and writer | Core, Expressions |
-| `EngineeredWood.TableFormat` | What Delta and Iceberg share: the deletion-vector blob (internal) | Core |
+| `EngineeredWood.TableFormat` | What Delta and Iceberg share: MERGE options and metrics, row-delete modes, column assignments, the deletion-vector blob | Core, Expressions |
 | `EngineeredWood.DeltaLake` | Delta transaction log: actions, snapshots, checkpoints, commits | Core, Parquet, Expressions, TableFormat |
 | `EngineeredWood.DeltaLake.Table` | Delta table API: Arrow read/write, DML, maintenance | DeltaLake, Parquet, Expressions.Arrow |
 | `EngineeredWood.Azure` / `.Gcs` / `.Aws` | Azure Blob, GCS and S3 backends | Core |
@@ -56,8 +59,8 @@ Two goals, equally important:
 | `EngineeredWood.Lance` | Lance file reader and writer (v2.0–v2.2) | Core |
 | `EngineeredWood.Lance.Table` | Lance datasets: manifests, fragments, time travel, delete/update | Lance, Expressions.Arrow |
 | `EngineeredWood.Vortex` | Vortex reader, writer and zone pruning | Core, Expressions |
-| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, Puffin read and write | Core, Avro, Expressions, TableFormat |
-| `EngineeredWood.Iceberg.Table` | Iceberg data reads: a scan plan's rows as Arrow (in progress) | Iceberg, Parquet |
+| `EngineeredWood.Iceberg` | Iceberg metadata (v1–v3), manifests, scan planning, commits, snapshot maintenance, catalogs, Puffin | Core, Avro, Expressions, TableFormat |
+| `EngineeredWood.Iceberg.Table` | Iceberg table data: reads, Parquet writes, DML, compaction, statistics | Iceberg, Parquet, ORC, Avro, Expressions.Arrow |
 | `EngineeredWood.DeltaLake.UniForm.Iceberg` | Delta UniForm: Iceberg metadata for a Delta table, after each commit | DeltaLake, Iceberg, Parquet |
 | `EngineeredWood.Iceberg.Rest` | Iceberg REST catalog client, as Iceberg Java's `RESTCatalog` speaks the protocol, with its OAuth2 and token auth | Iceberg |
 
@@ -156,7 +159,30 @@ still read as written. There is no RLE v1 writer and no public predicate pushdow
 and defaults. Streaming encode and decode for Single Object Encoding, Confluent, Apicurio and raw binary,
 with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zstandard, lz4.
 
-## Lance, Vortex and Iceberg (experimental)
+## Apache Iceberg (experimental)
+
+Three packages, checked against Spark 4.1 with Iceberg 1.12, pyiceberg, DuckDB and iceberg-go, which read what
+EngineeredWood writes and write what it reads. Gaps are in
+[doc/known-issues.md](https://github.com/clast-project/engineered-wood/blob/main/doc/known-issues.md#iceberg).
+
+- **Metadata** (`EngineeredWood.Iceberg`): table metadata v1–v3 without loss, manifests from any writer by field
+  id, and scan planning that prunes manifests, partitions and files as Iceberg Java does. Commits are optimistic,
+  with Java's conflict validation and retries: append, overwrite, row delta, rewrite, delete and manifest
+  rewrites, with v3 row lineage and manifest merging. Schema, partition-spec and property updates, format-version
+  upgrades, branches, tags, rollback and cherry-pick. Maintenance: expire snapshots, delete orphan files, remove
+  dangling deletes. Catalogs: `FileSystemCatalog` and `FileSystemTables` (the
+  Hadoop layout), `InMemoryCatalog`, and `RestCatalog` (`EngineeredWood.Iceberg.Rest`, with OAuth2 and token
+  auth).
+- **Data** (`EngineeredWood.Iceberg.Table`): `IcebergTableReader` reads a plan's rows from Parquet, ORC and Avro
+  data files by field id, with name mapping, defaults, promoted types, metadata columns and variants, and applies
+  deletion vectors and position- and equality-delete files. `IcebergTable` appends and overwrites (Parquet, with
+  Java's metrics, variants shredded as Java shreds them), and runs DELETE, UPDATE and MERGE, copy-on-write or
+  merge-on-read. `RewriteDataFiles` compacts with the bin-pack, sort or z-order strategy. Partition statistics
+  and table statistics (Puffin theta sketches) are computed and read.
+- **Not supported:** `format-version` 4 or later and encrypted tables are refused rather than misread. Equality
+  deletes are read but not written.
+
+## Lance and Vortex (experimental)
 
 - **Lance:** reads and writes Lance files v2.0–v2.2. Datasets support create, append, overwrite,
   predicate delete and update, compact, vacuum, and time travel by version or timestamp. B-tree and
@@ -165,20 +191,6 @@ with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zst
 - **Vortex:** reads and writes Vortex files, cross-validated against Rust `vortex-array` 0.86 in both
   directions. Supports projection, row-range slices and zone-stat pruning. Coverage is in
   [doc/vortex.md](https://github.com/clast-project/engineered-wood/blob/main/doc/vortex.md).
-- **Iceberg:** parses table metadata (v1–v3) and plans scans with predicate pruning. It reads manifests
-  from any writer and any format version by field id, and writes the spec's manifest schema for the
-  table's version, with typed partition tuples. Both directions are checked against iceberg-go. Column
-  bounds are decoded for pruning and partition summaries are written, but partition transforms can't yet be applied to
-  values. **Do not use it to write tables other engines will read.** Table metadata round-trips without
-  loss, including properties it doesn't model. It refuses (`UnsupportedTableFeatureException`)
-  `format-version` 4 or later, and won't read or write the data of an encrypted table.
-  `EngineeredWood.Iceberg.Table` reads a plan's rows from Parquet data files by field id, with renames, identity
-  partition values, name mapping, `initial-default`s and promoted types, and keeps only the rows each task's
-  residual filter matches. It applies v3 deletion vectors and v2 Parquet position- and equality-delete files. It
-  refuses what it can't read yet: variant columns. `IcebergDeletionVectorWriter` writes v3 deletion vectors,
-  merging in each data file's earlier DV or file-scoped position deletes, as Iceberg Java does.
-  `IcebergPositionDeleteWriter` writes v2 file-scoped Parquet position-delete files, one per data file, merging in
-  its earlier file-scoped ones, as Spark does at its default delete granularity.
 
 ## Usage
 
@@ -240,6 +252,30 @@ await table.MergeAsync([sourceBatch], new MergeOptions
 await foreach (var batch in table.ReadAtVersionAsync(version: 5)) { /* time travel */ }
 ```
 
+### Iceberg
+
+```csharp
+using EngineeredWood.Expressions.Sql;
+using EngineeredWood.Iceberg;
+using EngineeredWood.Iceberg.Data;
+using EngineeredWood.Iceberg.Expressions;
+using EngineeredWood.IO.Local;
+
+var catalog = new FileSystemCatalog(new LocalTableFileSystem("/path/to/warehouse"));
+var id = new TableIdentifier(Namespace.Of("db"), "events");   // an existing table
+var table = new IcebergTable(catalog, id, catalog.Resolver);
+
+await table.AppendAsync([recordBatch]);
+await table.DeleteAsync(SparkSqlParser.ParsePredicate("id < 100"));
+
+// Plan, then read: deletes are applied and rows the filter rules out are dropped.
+var metadata = (await table.LoadAsync()).Metadata;
+var plan = await new TableScan(metadata, catalog.Resolver)
+    .Filter(SparkSqlParser.ParsePredicate("region = 'us'"))
+    .PlanFilesAsync();
+await foreach (var batch in new IcebergTableReader(metadata, catalog.Resolver).ReadAsync(plan)) { }
+```
+
 ### Cloud storage
 
 Pass a cloud file handle wherever a local one is accepted, or a cloud `ITableFileSystem` to a table format.
@@ -292,8 +328,9 @@ dotnet build
 dotnet test
 ```
 
-Tests need .NET 8 or 10, and some also run on `net472`. [doc/running-tests.md](https://github.com/clast-project/engineered-wood/blob/main/doc/running-tests.md) covers
-the interop tiers (PySpark, delta-rs, DuckDB, cloud emulators). [ARCHITECTURE.md](https://github.com/clast-project/engineered-wood/blob/main/ARCHITECTURE.md) is a
+Tests run on .NET 11, .NET 10 and `net472` (which exercises the `netstandard2.0` build); `-p:EwTestNet8=true` adds
+.NET 8, as releases do. [doc/running-tests.md](https://github.com/clast-project/engineered-wood/blob/main/doc/running-tests.md) covers
+the interop tiers (PySpark, delta-rs, DuckDB, Spark with Iceberg, pyiceberg, iceberg-go, cloud emulators). [ARCHITECTURE.md](https://github.com/clast-project/engineered-wood/blob/main/ARCHITECTURE.md) is a
 guide to the source. [doc/README.md](https://github.com/clast-project/engineered-wood/blob/main/doc/README.md) indexes the design notes.
 
 ## Acknowledgements
@@ -304,7 +341,8 @@ guide to the source. [doc/README.md](https://github.com/clast-project/engineered
   to Parquet inspired EngineeredWood's.
 
 Each format is built from its public specification and cross-validated against that ecosystem's reference
-tools: pyarrow, arrow-rs, DuckDB, delta-rs, PySpark, fastavro, pylance and `vortex-array`.
+tools: pyarrow, arrow-rs, DuckDB, delta-rs, PySpark, Iceberg Java, pyiceberg, iceberg-go, fastavro, pylance and
+`vortex-array`.
 
 ## License
 
