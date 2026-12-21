@@ -308,4 +308,57 @@ public sealed class CherryPickTests : IDisposable
         Assert.Empty(pick.WrittenMetadata);
         Assert.Equal(before, Directory.GetFiles(_warehouse, "*", SearchOption.AllDirectories).Length);
     }
+
+    [Fact]
+    public async Task APickedManifestWithFieldsItCannotHold_IsRefused()
+    {
+        var (catalog, _) = await CreateAsync();
+        var s1 = Current((await AppendAsync(catalog, File("a"))).Metadata).SnapshotId;
+        await AppendAsync(catalog, File("b"));
+        var s2 = Current((await AppendAsync(catalog, File("c"))).Metadata);
+        await RollbackAsync(catalog, s1);
+
+        // Give the picked snapshot's own manifest a populated field this library does not model: copying c out of it,
+        // as a pick that cannot fast-forward does, would drop it.
+        var io = TestResolvers.Io(_fs);
+        var manifest = (await ManifestIO.ReadManifestListAsync(io, s2.ManifestList)).Single(m => m.AddedSnapshotId == s2.SnapshotId);
+        await io.WriteAllBytesAsync(manifest.ManifestPath,
+            Manifest.ManifestRewriteTests.WithExtraDataFileField(await io.ReadAllBytesAsync(manifest.ManifestPath)));
+
+        var ex = await Assert.ThrowsAsync<NotSupportedException>(() => new CherryPick(_resolver, s2.SnapshotId).CommitAsync(catalog, _id));
+        Assert.Contains("future_field", ex.Message);
+        Assert.Equal(s1, Head(await catalog.LoadTableAsync(_id), "main"));
+    }
+
+    [Fact]
+    public async Task AnAttemptThatFailsPartwayThroughReading_DoesNotPickFilesTwice()
+    {
+        var (catalog, created) = await CreateAsync(partitioned: true);
+        var md = created.Metadata;
+        await AppendAsync(catalog, File("p0", partition: Bucket(md, 0)), File("p1", partition: Bucket(md, 1)));
+        var staged = await new OverwriteFiles(_resolver).DeleteFile(File("p0", partition: Bucket(md, 0)))
+            .AddFile(File("p0-new", rows: 5, partition: Bucket(md, 0))).Set("replace-partitions", "true").ToBranch("audit")
+            .CommitAsync(catalog, _id);
+        long stagedId = Head(staged, "audit");
+        var main = (await AppendAsync(catalog, File("p2", partition: Bucket(md, 2)))).Metadata;
+
+        // The overwrite wrote two data manifests of its own: hide the second, so the first is read before the read fails.
+        var io = TestResolvers.Io(_fs);
+        var source = staged.Metadata.Snapshots.Single(s => s.SnapshotId == stagedId);
+        var own = (await ManifestIO.ReadManifestListAsync(io, source.ManifestList))
+            .Where(m => m.Content == ManifestContent.Data && m.AddedSnapshotId == stagedId).ToList();
+        Assert.Equal(2, own.Count);
+        var hidden = Path.Combine(_warehouse, "hidden.avro");
+        var local = TestResolvers.LocalPath(own[1].ManifestPath);
+        System.IO.File.Move(local, hidden);
+
+        var pick = new CherryPick(_resolver, stagedId);
+        await Assert.ThrowsAsync<FileNotFoundException>(async () => await pick.ApplyAsync(main));
+        System.IO.File.Move(hidden, local);
+        var picked = Current(await pick.ApplyAsync(main));
+
+        Assert.Equal(("1", "1", "5", "25"),
+            (picked.Summary["added-data-files"], picked.Summary["deleted-data-files"], picked.Summary["added-records"],
+             picked.Summary["total-records"]));
+    }
 }

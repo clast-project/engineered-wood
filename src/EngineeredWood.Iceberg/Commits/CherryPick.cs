@@ -175,24 +175,42 @@ public sealed class CherryPick : SnapshotProducer
 
     /// <summary>
     /// Reads what <paramref name="source"/> changed, as Java's <c>SnapshotChanges</c> does: the ADDED data files of the
-    /// data manifests it created, and for a dynamic overwrite the DELETED ones too. Delete files are not picked.
+    /// data manifests it created, and for a dynamic overwrite the DELETED ones too. Delete files are not picked. The
+    /// files are kept only once every manifest has been read, so a read that fails partway leaves nothing for a retry to
+    /// add a second time.
     /// </summary>
     private async ValueTask LoadChangesAsync(TableMetadata current, Snapshot source, bool withRemovals, CancellationToken ct)
     {
+        var added = new List<DataFile>();
+        var removed = new List<DataFile>();
+        var columnTypes = ManifestValues.BoundColumnTypes(current.Schemas.First(s => s.SchemaId == current.CurrentSchemaId));
         var manifests = await ManifestIO.ReadSnapshotManifestListAsync(FileSystem, current, source, ct).ConfigureAwait(false);
         foreach (var manifest in manifests)
         {
             if (manifest.Content != ManifestContent.Data || manifest.AddedSnapshotId != source.SnapshotId)
                 continue;
-            foreach (var entry in await ManifestIO.ReadSnapshotManifestAsync(FileSystem, current, source, manifest, ct).ConfigureAwait(false))
+
+            // The picked files are written into a manifest of the new snapshot, so a field the codec does not model
+            // would be silently dropped from them, as in any rewrite.
+            var read = await ReadForRewriteAsync(current, source, manifest, ct).ConfigureAwait(false);
+            if (read.UnmodelledFields.Count > 0)
+                throw new NotSupportedException(
+                    $"Cannot cherry-pick snapshot {Format(source.SnapshotId)}: its manifest '{manifest.ManifestPath}' " +
+                    $"holds fields this library does not model ({string.Join(", ", read.UnmodelledFields)}), and " +
+                    "copying its files would drop them.");
+            foreach (var entry in read.Entries)
             {
-                var file = entry.DataFile.SpecId is null ? entry.DataFile with { SpecId = manifest.PartitionSpecId } : entry.DataFile;
+                var file = ManifestValues.WithDecodedBounds(entry.DataFile, columnTypes);
+                if (file.SpecId is null)
+                    file = file with { SpecId = manifest.PartitionSpecId };
                 if (entry.Status == ManifestEntryStatus.Added)
-                    _added.Add(file);
+                    added.Add(file);
                 else if (entry.Status == ManifestEntryStatus.Deleted && withRemovals)
-                    _removed.Add(file);
+                    removed.Add(file);
             }
         }
+        _added.AddRange(added);
+        _removed.AddRange(removed);
     }
 
     /// <summary>
