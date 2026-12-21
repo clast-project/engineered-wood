@@ -144,14 +144,26 @@ public sealed class IcebergEnvironmentTests : IDisposable
         var catalog = await CreateAsync();
         var first = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
         var second = await new AppendFiles(_resolver).AppendFile(File("b"))
-            .Set(IcebergEnvironment.EngineNameKey, "other").CommitAsync(catalog, _id);
+            .Set(IcebergEnvironment.EngineNameKey, "other").Set(IcebergEnvironment.EngineVersionKey, "9.9")
+            .CommitAsync(catalog, _id);
         long source = second.Metadata.CurrentSnapshotId!.Value;
         var rolledBack = TimeTravel.Rollback(second.Metadata, first.Metadata.CurrentSnapshotId!.Value);
+        IReadOnlyDictionary<string, string> Picked()
+        {
+            var picked = TimeTravel.CherryPick(rolledBack, source);
+            return picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId).Summary;
+        }
 
+        // With no host engine, the source's engine does not carry over.
+        var bare = Picked();
+        Assert.Equal(IcebergEnvironment.IcebergVersion, bare[IcebergEnvironment.IcebergVersionKey]);
+        Assert.False(bare.ContainsKey(IcebergEnvironment.EngineNameKey));
+        Assert.False(bare.ContainsKey(IcebergEnvironment.EngineVersionKey));
+
+        // A host engine name is not paired with the source's engine version.
         IcebergEnvironment.Set(IcebergEnvironment.EngineNameKey, "host");
-        var picked = TimeTravel.CherryPick(rolledBack, source);
-        var summary = picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId).Summary;
-        Assert.Equal(IcebergEnvironment.IcebergVersion, summary[IcebergEnvironment.IcebergVersionKey]);
-        Assert.Equal("host", summary[IcebergEnvironment.EngineNameKey]);
+        var hosted = Picked();
+        Assert.Equal("host", hosted[IcebergEnvironment.EngineNameKey]);
+        Assert.False(hosted.ContainsKey(IcebergEnvironment.EngineVersionKey));
     }
 }

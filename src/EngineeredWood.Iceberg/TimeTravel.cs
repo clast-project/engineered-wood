@@ -124,7 +124,10 @@ public static class TimeTravel
         IReadOnlyDictionary<string, string> source, long snapshotId)
     {
         var dict = source.ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-        // The new snapshot is EW's, whoever wrote the source: it records this library and the host, as a commit does.
+        // The new snapshot is EW's, whoever wrote the source: it records this library and the host, as a commit does,
+        // and not the source's engine, even when the host names none.
+        dict.Remove(IcebergEnvironment.EngineNameKey);
+        dict.Remove(IcebergEnvironment.EngineVersionKey);
         foreach (var property in IcebergEnvironment.Properties)
             dict[property.Key] = property.Value;
         dict["operation"] = "replace";
