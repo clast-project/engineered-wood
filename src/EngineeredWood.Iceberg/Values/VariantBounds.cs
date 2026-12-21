@@ -410,7 +410,7 @@ internal static class VariantBounds
             case 1: // short string
             {
                 int length = header >> 2;
-                bound = VariantBound.String(Utf8(payload.Slice(0, Require(payload, length))));
+                bound = VariantBound.String(Utf8(payload.Slice(0, Exact(payload, length))));
                 return true;
             }
 
@@ -422,27 +422,24 @@ internal static class VariantBounds
 
         switch (header >> 2)
         {
-            case True:
-                bound = VariantBound.Boolean(true);
-                return true;
-            case False:
-                bound = VariantBound.Boolean(false);
+            case True or False when payload.Length == 0:
+                bound = VariantBound.Boolean((header >> 2) == True);
                 return true;
             case Int8:
-                bound = VariantBound.Integer(VariantBoundKind.Int8, (sbyte)payload[Require(payload, 1) - 1]);
+                bound = VariantBound.Integer(VariantBoundKind.Int8, (sbyte)payload[Exact(payload, 1) - 1]);
                 return true;
             case Int16:
-                bound = VariantBound.Integer(VariantBoundKind.Int16, BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(0, Require(payload, 2))));
+                bound = VariantBound.Integer(VariantBoundKind.Int16, BinaryPrimitives.ReadInt16LittleEndian(payload.Slice(0, Exact(payload, 2))));
                 return true;
             case Int32:
-                bound = VariantBound.Integer(VariantBoundKind.Int32, BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4))));
+                bound = VariantBound.Integer(VariantBoundKind.Int32, BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Exact(payload, 4))));
                 return true;
             case Int64:
-                bound = VariantBound.Integer(VariantBoundKind.Int64, BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
+                bound = VariantBound.Integer(VariantBoundKind.Int64, BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Exact(payload, 8))));
                 return true;
             case Float:
             {
-                int bits = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4)));
+                int bits = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Exact(payload, 4)));
 #if NETSTANDARD2_0
                 float real = BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
 #else
@@ -456,7 +453,7 @@ internal static class VariantBounds
 
             case Double:
             {
-                double real = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
+                double real = BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Exact(payload, 8))));
                 if (double.IsNaN(real))
                     return false;
                 bound = VariantBound.Double(real);
@@ -466,7 +463,7 @@ internal static class VariantBounds
             case Decimal4 or Decimal8 or Decimal16:
             {
                 int width = (header >> 2) switch { Decimal4 => 4, Decimal8 => 8, _ => 16 };
-                Require(payload, 1 + width);
+                Exact(payload, 1 + width);
                 int scale = payload[0];
                 if (scale > 38)
                     return false;
@@ -480,20 +477,20 @@ internal static class VariantBounds
             }
 
             case Date:
-                bound = VariantBound.Date(BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4))));
+                bound = VariantBound.Date(BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Exact(payload, 4))));
                 return true;
             case Timestamp:
-                bound = VariantBound.Timestamp(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
+                bound = VariantBound.Timestamp(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Exact(payload, 8))));
                 return true;
             case TimestampNtz:
-                bound = VariantBound.TimestampNtz(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Require(payload, 8))));
+                bound = VariantBound.TimestampNtz(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(0, Exact(payload, 8))));
                 return true;
             case String:
             {
-                int length = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, Require(payload, 4)));
+                int length = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(0, AtLeast(payload, 4)));
                 if (length < 0)
                     return false;
-                bound = VariantBound.String(Utf8(payload.Slice(4, Require(payload, checked(4 + length)) - 4)));
+                bound = VariantBound.String(Utf8(payload.Slice(4, Exact(payload, checked(4 + length)) - 4)));
                 return true;
             }
 
@@ -513,8 +510,16 @@ internal static class VariantBounds
 #endif
     }
 
-    /// <summary><paramref name="length"/>, after checking the payload holds that many bytes.</summary>
-    private static int Require(ReadOnlySpan<byte> payload, int length) =>
+    /// <summary>
+    /// <paramref name="length"/>, after checking the payload is exactly that long. A field's slice runs to the next
+    /// value, and Java writes values back to back, so a well-formed primitive fills its slice; one that does not is
+    /// malformed, and its bound unknown (#1253 review).
+    /// </summary>
+    private static int Exact(ReadOnlySpan<byte> payload, int length) =>
+        payload.Length == length ? length : throw new IndexOutOfRangeException();
+
+    /// <summary><paramref name="length"/>, after checking the payload holds at least that many bytes.</summary>
+    private static int AtLeast(ReadOnlySpan<byte> payload, int length) =>
         payload.Length >= length ? length : throw new IndexOutOfRangeException();
 
     #endregion

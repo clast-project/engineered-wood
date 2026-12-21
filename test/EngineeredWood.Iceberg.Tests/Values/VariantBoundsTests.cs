@@ -216,6 +216,18 @@ public class VariantBoundsTests
         Assert.Equal(5, b.AsInteger);
     }
 
+    [Theory]
+    [InlineData(new byte[] { VariantBounds.Int32 << 2, 5, 0, 0, 0, 9 })] // an int32 and a stray byte
+    [InlineData(new byte[] { VariantBounds.True << 2, 1 })] // a boolean has no payload
+    [InlineData(new byte[] { (2 << 2) | 0b01, (byte)'a', (byte)'b', (byte)'c' })] // a 2-byte short string in 3
+    [InlineData(new byte[] { VariantBounds.String << 2, 1, 0, 0, 0, (byte)'a', (byte)'b' })] // a 1-byte string in 2
+    [InlineData(new byte[] { VariantBounds.Decimal4 << 2, 2, 1, 0, 0, 0, 0 })] // a decimal4 and a stray byte
+    public void APrimitiveThatDoesNotFillItsSliceDeclines(byte[] value)
+    {
+        // Java writes values back to back, so a well-formed primitive fills its field's slice exactly (#1253 review).
+        Assert.False(VariantBounds.TryGetBound(Single(value), "$['p']", out _));
+    }
+
     [Fact]
     public void AnObjectDeclaringMoreDataThanTheBufferHoldsDeclines()
     {
