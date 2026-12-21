@@ -277,6 +277,10 @@ internal static class VariantFileMetrics
                 }
                 if (!kind.WellFormed(chunkMin) || !kind.WellFormed(chunkMax))
                     return null;
+                // A chunk whose minimum is above its maximum has malformed statistics; merged with other row groups
+                // it could look sound, so the path gets no result (#1253 review).
+                if (kind.Compare(chunkMin, chunkMax) > 0)
+                    return null;
                 if (min is null || kind.Compare(chunkMin, min) < 0)
                     min = chunkMin;
                 if (max is null || kind.Compare(chunkMax, max) > 0)

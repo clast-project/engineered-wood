@@ -369,6 +369,20 @@ public class VariantFileMetricsTests
     }
 
     [Fact]
+    public void AChunkWithItsMinimumAboveItsMaximumDropsThePath()
+    {
+        // Merged with a 0..0 row group, a 1..-1 one would give a sound-looking 0..0 (#1253 review).
+        var variant = Variant(Residual(), Object(Int8Field("a"), Int8Field("b")));
+        var footer = Footer(variant, 10,
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, I32(1), I32(-1)), AllNull(10), Stats(0, I32(3), I32(4))],
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, I32(0), I32(0)), AllNull(10), Stats(0, I32(3), I32(4))]);
+        var m = Compute(footer);
+        Assert.Equal(1, Paths(m.Lower!));
+        Assert.Null(Bound(m.Lower, "$['a']", "int"));
+        Assert.Equal(LiteralValue.Of(3), Bound(m.Lower, "$['b']", "int"));
+    }
+
+    [Fact]
     public void AUuidHasNoBound()
     {
         // Parquet orders UUID statistics as unsigned bytes, Java merges them as signed halves: 00.., 80.. and ff..
