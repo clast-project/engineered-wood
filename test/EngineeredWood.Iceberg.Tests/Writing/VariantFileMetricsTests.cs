@@ -370,6 +370,24 @@ public class VariantFileMetricsTests
     }
 
     [Fact]
+    public void OnlyAMicrosecondTimeIsBounded()
+    {
+        // The Variant time is microseconds; a nanosecond time's raw value would be read 1000 times too large
+        // (#1253 review).
+        var variant = Variant(Residual(), Object(
+            Field("us", Typed(PhysicalType.Int64, new ParquetLogicalType.TimeType(false, TimeUnit.Micros))),
+            Field("ns", Typed(PhysicalType.Int64, new ParquetLogicalType.TimeType(false, TimeUnit.Nanos)))));
+        var footer = Footer(variant, 10,
+            [MetadataStats(0), AllNull(10),
+             AllNull(10), Stats(0, BitConverter.GetBytes(1_000L), BitConverter.GetBytes(2_000L)),
+             AllNull(10), Stats(0, BitConverter.GetBytes(1_000_000L), BitConverter.GetBytes(2_000_000L))]);
+        var m = Compute(footer);
+        byte[] lower = VariantBounds.EncodeFixed(VariantBounds.Time, 1_000);
+        Assert.Contains(Slices(m.Lower!), slice => slice.AsSpan().SequenceEqual(lower));
+        Assert.Equal(1, Paths(m.Lower!));
+    }
+
+    [Fact]
     public void ADecimalTakesTheWidthItsPrecisionImplies()
     {
         var variant = Variant(Residual(), Object(
@@ -387,8 +405,11 @@ public class VariantFileMetricsTests
         Assert.Equal(0, LiteralValue.Of(1.23m).CompareTo(Bound(m.Upper, "$['d16']", "decimal(30,2)")!.Value));
         Assert.Equal(0, LiteralValue.Of(-0.01m).CompareTo(Bound(m.Lower, "$['d16']", "decimal(30,2)")!.Value));
         // The widths Java writes: decimal8 and decimal16.
-        Assert.Contains(VariantBounds.EncodeDecimal(VariantBounds.Decimal8, -1234, 3), Slices(m.Lower!));
-        Assert.Contains(VariantBounds.EncodeDecimal(VariantBounds.Decimal16, -1, 2), Slices(m.Lower!));
+        byte[] d8 = VariantBounds.EncodeDecimal(VariantBounds.Decimal8, -1234, 3);
+        byte[] d16 = VariantBounds.EncodeDecimal(VariantBounds.Decimal16, -1, 2);
+        Assert.Contains(Slices(m.Lower!), slice => slice.AsSpan().SequenceEqual(d8));
+        Assert.Contains(Slices(m.Lower!), slice => slice.AsSpan().SequenceEqual(d16));
+        Assert.DoesNotContain(Slices(m.Lower!), slice => slice.AsSpan().SequenceEqual(VariantBounds.EncodeDecimal(VariantBounds.Decimal16, -1234, 3)));
     }
 
     [Fact]
@@ -414,6 +435,9 @@ public class VariantFileMetricsTests
             new Dictionary<string, string> { ["write.metadata.metrics.column.v"] = "none" }, schema, null));
         Assert.False(none.Compute(footer, new ValueBounds(none.BoundedValueColumns)).ValueCounts.ContainsKey(VariantId));
     }
+
+    /// <summary>The number of paths a bound object holds: its metadata's dictionary size, with 1-byte offsets.</summary>
+    private static int Paths(byte[] bounds) => bounds[1];
 
     /// <summary>Every contiguous slice of <paramref name="bytes"/>, for finding an encoded primitive in an object.</summary>
     private static IEnumerable<byte[]> Slices(byte[] bytes)

@@ -42,6 +42,8 @@ internal sealed record VariantColumnMetrics(long ValueCount, long? NullCount, by
 /// here the count decides, and a missing count is a possible NaN. A bound that left a NaN out would not hold for every
 /// value, as the spec requires.</item>
 /// <item>A string statistic that is not well-formed UTF-8 gives the path no bound.</item>
+/// <item>A time is bounded only in microseconds, the Variant time's unit. Java also bounds a nanosecond time, copying
+/// its raw value into a microsecond Variant time.</item>
 /// </list>
 /// <para>Two departures from Java, both giving fewer bounds. Java takes the first result as the <c>metadata</c>
 /// counts, whatever it is, so when the <c>metadata</c> column has no statistics it would read a path's counts as the
@@ -334,7 +336,9 @@ internal static class VariantFileMetrics
                     : null;
             case ParquetLogicalType.DateType when physical == PhysicalType.Int32:
                 return new PathKind(VariantBounds.Date, 4);
-            case ParquetLogicalType.TimeType when physical == PhysicalType.Int64:
+            // The Variant time is microseconds. Java maps any TIME to it and copies the raw value, so its nanosecond bounds
+            // are 1000 times too large; a nanosecond time gets none here.
+            case ParquetLogicalType.TimeType { Unit: TimeUnit.Micros } when physical == PhysicalType.Int64:
                 return new PathKind(VariantBounds.Time, 8);
             case ParquetLogicalType.TimestampType t when physical == PhysicalType.Int64:
                 return t.Unit switch
