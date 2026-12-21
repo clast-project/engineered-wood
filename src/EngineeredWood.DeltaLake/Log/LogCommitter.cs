@@ -22,8 +22,9 @@ namespace EngineeredWood.DeltaLake.Log;
 ///
 /// <para><b>What it owns.</b> Protocol gating before the first write, the retry loop, the conflict verdict,
 /// the post-commit snapshot refresh, the version checksum, the registered UniForm converters, and
-/// checkpoint-on-interval. What it deliberately
-/// does NOT own is the meaning of the actions: it never inspects them beyond handing them to the log, so a
+/// checkpoint-on-interval, and the one rule the protocol sets on a commit's file actions as a whole: its
+/// <c>add</c> and <c>remove</c> actions share one <c>dataChange</c> value (#1201). What it deliberately
+/// does NOT own is the meaning of the actions: it never inspects them further than that, so a
 /// caller with a data plane of its own — its own parquet, its own statistics, its own deletion vectors —
 /// can use this without bringing one along.</para>
 ///
@@ -95,6 +96,9 @@ public sealed class LogCommitter
         if (stagedActions.Count == 0)
             return new LogCommitResult(baseSnapshot.Version, baseSnapshot, Committed: false);
 
+        // Before anything is read or written: a commit that mixes dataChange values is refused whatever the base.
+        EnsureUniformDataChange(stagedActions);
+
         // Before anything is written: a base whose log was replaced (the table dropped and re-created, #750) would
         // put this commit into another table's log, and one that log cleanup has overtaken would put it below the
         // checkpoint, invisible (#697). One single-file listing; see the guard. The cleanup half is also why the refresh after the commit
@@ -123,6 +127,10 @@ public sealed class LogCommitter
             _log, baseSnapshot, stagedActions, cancellationToken).ConfigureAwait(false);
         for (int attempt = 0; ; attempt++)
         {
+            // A rebase handler's re-derivation is held to the same rule as the staged actions.
+            if (!ReferenceEquals(currentActions, stagedActions))
+                EnsureUniformDataChange(currentActions);
+
             // Prepared again on every attempt, from the actions as staged or rebased: the in-commit timestamp and a
             // mid-life enablement point both depend on the version this attempt lands at.
             var finalActions = InCommitTimestamp.EnsureCommitInfo(
@@ -341,6 +349,39 @@ public sealed class LogCommitter
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return new SortedDictionary<long, long>();
+        }
+    }
+
+    /// <summary>
+    /// Refuses a commit whose <c>add</c> and <c>remove</c> actions do not all carry the same <c>dataChange</c>
+    /// value, as PROTOCOL.md requires (delta-io/delta#8395, #1201). <c>cdc</c> actions are outside the rule: they
+    /// are always <c>dataChange=false</c>, beside data-changing adds and removes. Only writes are refused; a mixed
+    /// commit another writer made is still read.
+    /// </summary>
+    /// <exception cref="DeltaFormatException"><see cref="DeltaErrorCodes.MixedDataChange"/>.</exception>
+    internal static void EnsureUniformDataChange(IReadOnlyList<DeltaAction> actions)
+    {
+        string? changing = null, rewriting = null;
+        foreach (var action in actions)
+        {
+            (string? path, bool dataChange) = action switch
+            {
+                AddFile add => (add.Path, add.DataChange),
+                RemoveFile remove => (remove.Path, remove.DataChange),
+                _ => (null, false),
+            };
+            if (path is null)
+                continue;
+            if (dataChange)
+                changing ??= path;
+            else
+                rewriting ??= path;
+            if (changing is not null && rewriting is not null)
+                throw new DeltaFormatException(
+                    DeltaErrorCodes.MixedDataChange,
+                    $"A commit's add and remove actions must all carry the same dataChange value, but '{changing}' "
+                    + $"has dataChange=true and '{rewriting}' has dataChange=false. Commit the data change and the "
+                    + "rewrite separately.");
         }
     }
 }

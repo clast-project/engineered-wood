@@ -296,8 +296,11 @@ public sealed partial class IcebergConversionTests
             // A remove without a data change, alone: a delete, as delta-spark makes it.
             await StageAsync(table, Remove(files[1], dataChange: false));
             // Mixed dataChange (a file removed as a change, another re-added without one): delta-spark refuses it;
-            // EW makes it an overwrite.
-            await StageAsync(table, Remove(files[2], dataChange: true), files[3] with { DataChange = false });
+            // EW makes it an overwrite. EW no longer writes such a commit (#1201), so another writer's is made here,
+            // straight into the log.
+            await new TransactionLog(_fs).WriteCommitAsync(
+                table.CurrentSnapshot.Version + 1,
+                [Remove(files[2], dataChange: true), files[3] with { DataChange = false }]);
             converter.On = true;
             failures.Clear();
             await table.WriteAsync([Rows((5, "e", 5, 5, "x"))]);
