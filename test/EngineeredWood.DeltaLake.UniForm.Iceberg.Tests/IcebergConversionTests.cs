@@ -292,6 +292,49 @@ public sealed partial class IcebergConversionTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// #1198: a decimal partition column (IcebergCompat V2 and V3; delta-spark allows it from 4.5.0) is an identity
+    /// partition of the column's decimal type, its values the unscaled integers, and it prunes.
+    /// </summary>
+    [Theory]
+    [InlineData(Delta.IcebergCompat.EnableV2Key)]
+    [InlineData(Delta.IcebergCompat.EnableV3Key)]
+    public async Task ADecimalPartitionColumn_IsAnIdentityPartitionOfItsDecimalType_AndPrunes(string compat)
+    {
+        var schema = new Apache.Arrow.Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("d", new Decimal128Type(10, 2), true))
+            .Build();
+        var batch = new RecordBatch(schema,
+        [
+            new Int64Array.Builder().Append(1).Append(2).Append(3).Append(4).Build(),
+            new Decimal128Array.Builder(new Decimal128Type(10, 2)).Append(1.50m).Append(-12345678.99m).AppendNull().Append(1.50m).Build(),
+        ], 4);
+
+        var (table, failures) = await CreateAsync(partitionColumns: ["d"], configuration: UniForm(compat), schema: schema);
+        await using (table)
+        {
+            await table.WriteAsync([batch]);
+            await AssertConvertedAsync(table, failures);
+
+            var metadata = (await IcebergAsync()).Metadata;
+            var field = Assert.Single(metadata.PartitionSpecs.Single(s => s.SpecId == metadata.DefaultSpecId).Fields);
+            Assert.Equal(Ice.Transform.Identity, field.Transform);
+            var source = metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields.Single(f => f.Id == field.SourceId);
+            Assert.Equal(Ice.IcebergType.Decimal(10, 2), source.Type);
+
+            var files = await IcebergFilesAsync(metadata);
+            Assert.Equal(new object?[] { null, new System.Numerics.BigInteger(-1234567899), new System.Numerics.BigInteger(150) },
+                files.Select(f => f.Partition!.Values.Single().Value).OrderBy(v => (System.Numerics.BigInteger?)v));
+
+            var onePointFive = Expressions.Equal("d", LiteralValue.Of(1.50m));
+            var plan = await new IceExpressions.TableScan(metadata, _resolver).Filter(onePointFive).PlanFilesAsync();
+            Assert.Single(plan.Tasks);
+            Assert.Equal(await DeltaRowsAsync(table, onePointFive), await IcebergRowsAsync(metadata, onePointFive));
+            Assert.Equal(2, (await IcebergRowsAsync(metadata, onePointFive)).Count);
+        }
+    }
+
     // ── Metrics ──
 
     [Fact]

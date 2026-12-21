@@ -390,12 +390,13 @@ public static class IcebergCompat
         foreach (var field in schema.Fields)
             ValidateV3Type(field.Type, field.Name);
 
-        // CheckPartitionDataTypeInV2AllowList. The list holds DecimalType's companion object, which no decimal
-        // column is, so a decimal partition column is refused (measured on 4.4.1).
+        // CheckPartitionDataTypeInV2AllowList: V2's primitives, decimal among them. delta-spark through 4.4.1
+        // refused a decimal partition column (its list held DecimalType's companion object, which no decimal column
+        // is); 4.5.0 allows it (delta-io/delta#7429, #1198).
         foreach (string partitionColumn in metadata.PartitionColumns)
         {
             var field = schema.Fields.FirstOrDefault(f => f.Name == partitionColumn);
-            if (field?.Type is not PrimitiveType p || !IsV3PartitionType(p.TypeName))
+            if (field?.Type is not PrimitiveType p || !(IsV3PartitionType(p.TypeName) || IsDecimal(p.TypeName)))
             {
                 throw Violation(
                     $"IcebergCompatV3 does not support the data type {field?.Type.ToString() ?? "(unknown)"} " +

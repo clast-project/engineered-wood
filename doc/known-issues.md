@@ -609,9 +609,10 @@ in data files, on appends, compaction and DML rewrites (#756). Gaps:
   switch.
 - V3's geospatial types are not modelled.
 - For V1/V2, EW checks only column mapping, types (`void`, and V1's arrays
-  and maps) and deletion vectors. delta-spark's V2 also refuses `variant`, a
-  decimal partition column, partition evolution, a type change Iceberg
-  cannot follow, and V1 + V2 together.
+  and maps) and deletion vectors. delta-spark's V2 also refuses `variant`,
+  partition evolution, a type change Iceberg cannot follow, and V1 + V2
+  together. (A decimal partition column is allowed under V2 and V3, as in
+  delta-spark 4.5.0; 4.4.1 and earlier refused it, #1198.)
 
 *`delta.feature.<name>`* (#601) and *`delta.minReaderVersion` /
 `delta.minWriterVersion`* (#639) are consumed at `CreateAsync` /

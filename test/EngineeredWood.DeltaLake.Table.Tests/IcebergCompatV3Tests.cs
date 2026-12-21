@@ -282,10 +282,10 @@ public class IcebergCompatV3Tests : IDisposable
         Validate(SchemaWith("""{"name":"v","type":"variant","nullable":true,"metadata":{}}"""));
     }
 
-    // CheckPartitionDataTypeInV2AllowList holds DecimalType's companion object, so a decimal partition column is
-    // refused (measured on 4.4.1: UNSUPPORTED_PARTITION_DATA_TYPE for decimal(10,2)).
+    // CheckPartitionDataTypeInV2AllowList allows a decimal partition column from delta-spark 4.5.0
+    // (delta-io/delta#7429); 4.4.1 refused it with UNSUPPORTED_PARTITION_DATA_TYPE (#1198).
     [Fact]
-    public async Task V3_RefusesADecimalPartitionColumn_AndAcceptsAnIntegerOne()
+    public async Task V3_AcceptsADecimalPartitionColumn()
     {
         var schema = new Apache.Arrow.Schema.Builder()
             .Field(new Field("id", Int64Type.Default, false))
@@ -293,9 +293,8 @@ public class IcebergCompatV3Tests : IDisposable
             .Field(new Field("k", Int32Type.Default, true))
             .Build();
 
-        await RefusedAsync(() => CreateV3Async(schema, partitionColumns: ["d"]));
-        await using var table = await CreateV3Async(schema, partitionColumns: ["k"]);
-        Assert.Equal(["k"], table.CurrentSnapshot.Metadata.PartitionColumns);
+        await using var table = await CreateV3Async(schema, partitionColumns: ["d", "k"]);
+        Assert.Equal(["d", "k"], table.CurrentSnapshot.Metadata.PartitionColumns);
     }
 
     // ---- Lifecycle -----------------------------------------------------------------------------------------
