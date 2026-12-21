@@ -35,5 +35,6 @@ internal static class CheckpointParquetOptions
             // value, which readers expect as the plain metadata/value group (#671).
             ShredVariants = null,
             VariantShredSchemas = null,
+            VariantShredSchemaInference = null,
         };
 }

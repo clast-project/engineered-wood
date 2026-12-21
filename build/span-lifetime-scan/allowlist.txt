@@ -439,3 +439,7 @@ src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeI
 src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeIntStats | parameter data | ConditionalExpression | var validity = hasNulls ? data.Buffers[0].Span : default;
 src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeStringStats | local b | stored | v = b.GetBytes(i);
 src/EngineeredWood.Vortex/Writer/VortexFileWriter.cs | VortexFileWriter.ComputeStringStats | local s | stored | v = s.GetBytes(i);
+
+# #1252: a validity read on a child of the shredded array VariantShredLayout.BuildDecimals is handed, which roots it
+# (GC.KeepAlive) after building.
+src/EngineeredWood.Parquet/Parquet/Data/VariantShredLayout.cs | VariantShredLayout.IsValid | parameter data | argument | data.NullCount == 0 || data.Buffers[0].IsEmpty || BitUtility.GetBit(data.Buffers[0].Span, index);

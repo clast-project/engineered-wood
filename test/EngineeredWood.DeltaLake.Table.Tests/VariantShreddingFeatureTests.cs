@@ -408,6 +408,59 @@ public class VariantShreddingFeatureTests : IDisposable
     }
 
     [Fact]
+    public async Task VariantShredSchemaInference_OnATableWithoutTheProperty_IsRefused()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var options = DeltaTableOptions.Default with
+        {
+            ParquetWriteOptions = ParquetWriteOptions.Default with
+            {
+                VariantShredSchemaInference = (_, _) => ShredSchema.ForObject(new Dictionary<string, ShredSchema>
+                {
+                    ["a"] = ShredSchema.Primitive(ShredType.Int32),
+                }),
+            },
+        };
+        await using var table = await DeltaTable.CreateAsync(fs, VariantSchema(), options: options);
+
+        var ex = await Assert.ThrowsAsync<DeltaFormatException>(
+            async () => await table.WriteAsync([ObjectBatch()]));
+        Assert.Equal(DeltaTableErrorCodes.ShreddingTablePropertyDisabled, ex.ErrorCode);
+        Assert.Empty(DataFiles());
+    }
+
+    /// <summary>
+    /// On a column-mapped table the inference hook sees the column's logical name, not the <c>col-&lt;uuid&gt;</c> the
+    /// file carries (#1254 review), and its layout is used.
+    /// </summary>
+    [Fact]
+    public async Task VariantShredSchemaInference_OnAColumnMappedTable_SeesTheLogicalName()
+    {
+        var fs = new LocalTableFileSystem(_tempDir);
+        var seen = new List<string>();
+        var options = DeltaTableOptions.Default with
+        {
+            ParquetWriteOptions = ParquetWriteOptions.Default with
+            {
+                VariantShredSchemaInference = (name, _) =>
+                {
+                    seen.Add(name);
+                    return name == "v"
+                        ? ShredSchema.ForObject(new Dictionary<string, ShredSchema> { ["a"] = ShredSchema.Primitive(ShredType.Int32) })
+                        : null;
+                },
+            },
+        };
+        await using var table = await DeltaTable.CreateAsync(fs, VariantSchema(), options: options,
+            configuration: Enabled(), columnMappingMode: EngineeredWood.DeltaLake.Schema.ColumnMappingMode.Name);
+
+        await table.WriteAsync([ObjectBatch()]);
+
+        Assert.Equal(["v"], seen);
+        Assert.True(await IsShreddedAsync(Assert.Single(DataFiles())));
+    }
+
+    [Fact]
     public async Task VariantShredSchemas_NamingNoVariantColumn_WritesUnshreddedWithoutRefusal()
     {
         // With ShredVariants unset, only the columns VariantShredSchemas names are shredded. A layout for some

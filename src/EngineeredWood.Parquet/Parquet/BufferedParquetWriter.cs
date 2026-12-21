@@ -51,7 +51,7 @@ public sealed class BufferedParquetWriter : IAsyncDisposable, IDisposable
     private Apache.Arrow.Schema? _batchSchema;
     /// <summary>The schema <see cref="DeclareSchema"/> was given: the footer's only when no batch's schema is captured.</summary>
     private Apache.Arrow.Schema? _declaredSchema;
-    private Dictionary<string, Apache.Arrow.Operations.Shredding.ShredSchema?>? _variantShredDecisions;
+    private Dictionary<string, Data.VariantShredLayout?>? _variantShredDecisions;
     private bool _closed;
     private bool _disposed;
 

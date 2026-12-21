@@ -25,7 +25,19 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
 {
     private const string Warehouse = "file:/ew-writer/wh";
 
-    private static readonly ParquetReadOptions ReadOptions = new() { DecimalOutput = DecimalOutputKind.Decimal128 };
+    // Variants read as the variant extension, reassembled, as the table reader reads them.
+    private static readonly ParquetReadOptions ReadOptions = new()
+    {
+        DecimalOutput = DecimalOutputKind.Decimal128,
+        ExtensionRegistry = VariantRegistry(),
+    };
+
+    private static ExtensionTypeRegistry VariantRegistry()
+    {
+        var registry = new ExtensionTypeRegistry();
+        registry.Register(VariantExtensionDefinition.Instance);
+        return registry;
+    }
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ew-writer-" + Guid.NewGuid().ToString("N").Substring(0, 8));
     private readonly StorageResolver _resolver;
@@ -44,8 +56,8 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
 
     private static IcebergCorpus Corpus => IcebergCorpus.Spark;
 
-    // Every table but the variant ones (variant columns are not written yet), namemap and hivepart (files without
-    // field ids, registered by add_files), and tables with no data file.
+    // Every table but namemap and hivepart (files without field ids, registered by add_files), and tables with no data
+    // file. variant_shred's table sets write.parquet.shred-variants, so its file is shredded as Java shreds it (#1252).
     [Theory]
     [InlineData("t_bucket", 12)]
     [InlineData("t_truncate", 12)]
@@ -65,6 +77,8 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
     [InlineData("evolve", 5)]
     [InlineData("nested", 2)]
     [InlineData("spec_evo", 7)]
+    [InlineData("variant", 1)]
+    [InlineData("variant_shred", 1)]
     public async Task RewrittenFilesCarrySparksMetrics(string table, int expectedFiles)
     {
         var md = Corpus.Metadata(table);
@@ -89,8 +103,8 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
     }
 
     /// <summary>
-    /// The variant metrics oracle (#1240). EW does not write variant columns yet, so the file is not rewritten: the
-    /// metrics are derived from the footer of Spark's own file, and must be the counts and the path-keyed bounds Spark's
+    /// The variant metrics oracle (#1240), apart from EW's writer: the metrics are derived from the footer of Spark's
+    /// own file (<see cref="RewrittenFilesCarrySparksMetrics"/> rewrites it, #1252), and must be the counts and the path-keyed bounds Spark's
     /// manifest entry carries, byte for byte. <c>variant</c> is unshredded (counts only); <c>variant_shred</c> shreds
     /// an int8, a decimal, a string field that is an int in one row (so it gets no bound) and an array (none either).
     /// </summary>
@@ -186,6 +200,10 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
         AssertBounds(spark.UpperBounds, ew.UpperBounds, where + " upper_bounds");
         Assert.Equal(spark.ColumnSizes?.Keys.OrderBy(k => k), ew.ColumnSizes?.Keys.OrderBy(k => k));
 
+        // A variant column is laid out as Spark's: unshredded, or shredded into the same typed_value (#1252).
+        var (ewFooter, _) = await ReadAsync(Path.Combine(_root, ew.FilePath.Substring(Warehouse.Length + 1)));
+        Assert.Equal(VariantLayouts(footer), VariantLayouts(ewFooter));
+
         var spec = md.PartitionSpecs.Single(s => s.SpecId == specId);
         if (spec.Fields.Count == 0)
         {
@@ -210,6 +228,29 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>Each variant column's schema elements, one line each: name, repetition, type, annotation, field id.</summary>
+    private static List<string> VariantLayouts(FileMetaData footer)
+    {
+        var lines = new List<string>();
+        var elements = footer.Schema;
+        for (int i = 0; i < elements.Count; i++)
+        {
+            if (elements[i].LogicalType is LogicalType.VariantType)
+                Add(i, 0);
+        }
+        return lines;
+
+        int Add(int index, int depth)
+        {
+            var e = elements[index];
+            lines.Add($"{new string(' ', depth * 2)}{e.RepetitionType} {e.Type?.ToString() ?? "group"} {e.Name} {e.LogicalType} id={e.FieldId}");
+            int next = index + 1;
+            for (int c = 0; c < (e.NumChildren ?? 0); c++)
+                next = Add(next, depth + 1);
+            return next;
+        }
     }
 
     private static string PartitionDirectory(string path, string dataLocation)

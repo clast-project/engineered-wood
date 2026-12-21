@@ -234,8 +234,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// PROTOCOL.md: without <c>delta.enableVariantShredding</c>, "a variant column must not be written as a shredded
     /// Variant". delta-spark refuses the same write (<c>OptimisticTransaction.assertShreddingStateConsistent</c>) with
     /// the code reused here. Nothing is refused when the options would shred nothing: the writer shreds only top-level
-    /// variant columns, all of them under <see cref="ParquetWriteOptions.ShredVariants"/> and only the ones it names
-    /// under <see cref="ParquetWriteOptions.VariantShredSchemas"/>. <paramref name="physical"/> is the option set
+    /// variant columns, all of them under <see cref="ParquetWriteOptions.ShredVariants"/> or
+    /// <see cref="ParquetWriteOptions.VariantShredSchemaInference"/> and only the ones it names under
+    /// <see cref="ParquetWriteOptions.VariantShredSchemas"/>. <paramref name="physical"/> is the option set
     /// AFTER column-mapping translation, so its keys are compared with each variant column's PHYSICAL name, which is
     /// what the writer matches them against. A logical key has been translated by then; a key that already named the
     /// physical column passed through unchanged.
@@ -248,13 +249,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         bool emitVariantLogicalType)
     {
         var parquet = physical;
-        if (parquet.ShredVariants is null && parquet.VariantShredSchemas is not { Count: > 0 })
+        bool infers = parquet.ShredVariants is not null || parquet.VariantShredSchemaInference is not null;
+        if (!infers && parquet.VariantShredSchemas is not { Count: > 0 })
             return;
 
         var variantColumns = schema.Fields
             .Where(static f => f.Type is Schema.PrimitiveType { TypeName: "variant" })
             .Select(f => ColumnMapping.GetPhysicalName(f, mode));
-        bool shredsSomething = parquet.ShredVariants is not null
+        bool shredsSomething = infers
             ? variantColumns.Any()
             : variantColumns.Any(name => parquet.VariantShredSchemas!.ContainsKey(name));
         if (!shredsSomething)

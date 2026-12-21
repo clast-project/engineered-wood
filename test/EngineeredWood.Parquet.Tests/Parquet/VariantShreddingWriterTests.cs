@@ -486,4 +486,143 @@ public class VariantShreddingWriterTests : IDisposable
         Assert.DoesNotContain(meta.Schema, s => s.Name == "c");
         Assert.Equal(batch.Length - 100, read.Count);
     }
+
+    /// <summary>
+    /// <see cref="ParquetWriteOptions.VariantShredSchemaInference"/> decides a file's layout from the first
+    /// <see cref="ParquetWriteOptions.VariantShredSampleRows"/> rows, in place of <see cref="ParquetWriteOptions.ShredVariants"/>.
+    /// </summary>
+    [Fact]
+    public async Task TheInferenceHook_SeesTheSampleRows_AndTakesPrecedenceOverShredVariants()
+    {
+        var seen = new List<(string Name, int Rows)>();
+        var options = ParquetWriteOptions.Default with
+        {
+            ShredVariants = ShredOptions.Default,
+            VariantShredSampleRows = 2,
+            VariantShredSchemaInference = (name, sample) =>
+            {
+                seen.Add((name, sample.Length));
+                return ShredSchema.ForObject(new Dictionary<string, ShredSchema> { ["a"] = ShredSchema.Primitive(ShredType.Int32) });
+            },
+        };
+
+        string path = await WriteAsync(options, Batch(Obj(1, "x"), Obj(2, "y"), Obj(3, "z")), Batch(Obj(4, "w")));
+
+        var (meta, values, _) = await ReadAsync(path);
+        Assert.Equal([("v", 2)], seen);
+        Assert.Contains(meta.Schema, s => s.Name == "a");
+        // ShredVariants' inference would have hoisted b as well.
+        Assert.DoesNotContain(meta.Schema, s => s.Name == "b");
+        Assert.Equal(Json(Obj(4, "w")), Json(values[3]));
+    }
+
+    [Fact]
+    public async Task TheInferenceHook_ReturningNull_LeavesTheColumnUnshredded()
+    {
+        var options = ParquetWriteOptions.Default with { VariantShredSchemaInference = (_, _) => null };
+
+        string path = await WriteAsync(options, Batch(Obj(1, "x"), Obj(2, "y")));
+
+        var (meta, values, _) = await ReadAsync(path);
+        Assert.DoesNotContain(meta.Schema, s => s.Name == "typed_value");
+        Assert.Equal(Json(Obj(2, "y")), Json(values[1]));
+    }
+
+    /// <summary>
+    /// An explicit <see cref="ShredSchema.Unshredded"/>, declared or from the inference hook, writes the column
+    /// unshredded even when the batches arrive shredded: they are reassembled, SQL nulls kept (#1254 review). An
+    /// unshredded batch in the same file is written as it is.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExplicitUnshredded_ReassemblesAShreddedInput(bool fromHook)
+    {
+        var options = fromHook
+            ? ParquetWriteOptions.Default with { VariantShredSchemaInference = (_, _) => ShredSchema.Unshredded() }
+            : ParquetWriteOptions.Default with
+            {
+                VariantShredSchemas = new Dictionary<string, ShredSchema> { ["v"] = ShredSchema.Unshredded() },
+            };
+        var builder = new VariantArray.Builder();
+        builder.Append(Obj(1, "x"));
+        builder.AppendNull();
+        builder.Append(Obj(2, "y"));
+        var shredded = VariantShredding.Shred(builder.Build(allocator: null),
+            ShredSchema.ForObject(new Dictionary<string, ShredSchema> { ["a"] = ShredSchema.Primitive(ShredType.Int32) }));
+        Assert.True(shredded.IsShredded);
+        var first = new RecordBatch(
+            new Apache.Arrow.Schema([new Field("v", shredded.Data.DataType, nullable: true)], metadata: null), [shredded], 3);
+
+        string path = await WriteAsync(options, first, Batch(Obj(3, "z")));
+
+        var (meta, values, nulls) = await ReadAsync(path);
+        Assert.DoesNotContain(meta.Schema, s => s.Name == "typed_value");
+        Assert.Equal([false, true, false, false], nulls);
+        Assert.Equal(Json(Obj(1, "x")), Json(values[0]));
+        Assert.Equal(Json(Obj(2, "y")), Json(values[2]));
+        Assert.Equal(Json(Obj(3, "z")), Json(values[3]));
+    }
+
+    /// <summary>
+    /// A file a batch reaches past its first rows (the next file after a rollover) decides from
+    /// <see cref="ParquetWriteOptions.VariantShredSampleRows"/> rows, as a file the batch starts does, not from at most
+    /// a row group's (#1254 review).
+    /// </summary>
+    [Theory]
+    [InlineData(5, 5)]
+    [InlineData(null, 2)]
+    public async Task AFileStartedMidBatch_DecidesFromTheSampleRows(int? sampleRows, int expected)
+    {
+        var seen = new List<int>();
+        var options = ParquetWriteOptions.Default with
+        {
+            RowGroupMaxRows = 2,
+            VariantShredSampleRows = sampleRows,
+            VariantShredSchemaInference = (_, sample) =>
+            {
+                seen.Add(sample.Length);
+                return null;
+            },
+        };
+        var batch = Batch(Enumerable.Range(0, 8).Select(i => Obj(i, "x")).ToArray());
+
+        string path = Path.Combine(_tempDir, "mid.parquet");
+        await using (var file = new LocalSequentialFile(path))
+        await using (var writer = new ParquetFileWriter(file, ownsFile: false, options))
+        {
+            await writer.WriteBatchUntilRowGroupAsync(batch, offset: 1);
+            await writer.CloseAsync();
+        }
+
+        Assert.Equal([expected], seen);
+    }
+
+    /// <summary>A shredded decimal's type comes from the sample rows only: a later row of the same batch with a larger
+    /// scale stays in the residual.</summary>
+    [Fact]
+    public async Task TheSampleRows_DecideADecimalsType()
+    {
+        var options = ParquetWriteOptions.Default with
+        {
+            VariantShredSchemas = new Dictionary<string, ShredSchema> { ["v"] = ShredSchema.Primitive(ShredType.Decimal4) },
+            VariantShredSampleRows = 2,
+        };
+
+        string path = await WriteAsync(options, Batch(
+            VariantValue.FromDecimal4(1.5m), VariantValue.FromDecimal4(2.25m), VariantValue.FromDecimal4(3.125m)));
+
+        var (meta, values, _) = await ReadAsync(path);
+        var typed = meta.Schema.Single(s => s.Name == "typed_value");
+        Assert.Equal(new LogicalType.DecimalType(2, 3), typed.LogicalType);
+        var typedStats = meta.RowGroups[0].Columns.Single(c => c.MetaData!.PathInSchema!.Last() == "typed_value").MetaData!.Statistics!;
+        Assert.Equal(1, typedStats.NullCount);
+        Assert.Equal("3.125", values[2].AsDecimal().ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void TheSampleRows_MustBePositive(int rows) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => ParquetWriteOptions.Default with { VariantShredSampleRows = rows });
 }

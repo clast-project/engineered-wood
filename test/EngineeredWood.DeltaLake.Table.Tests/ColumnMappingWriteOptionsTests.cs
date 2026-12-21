@@ -408,4 +408,30 @@ public class ColumnMappingWriteOptionsTests : IDisposable
         Assert.Equal(["col-id"], physical.VariantShredSchemas!.Keys);
 #pragma warning restore EWPARQUET0004
     }
+
+    /// <summary>
+    /// The variant inference hook is called with the column's logical name, which the writer knows only as its
+    /// physical one under column mapping (#1254 review); a name no column maps to passes as it is.
+    /// </summary>
+    [Fact]
+    public void TheVariantInferenceHook_SeesLogicalNames()
+    {
+        var seen = new List<string>();
+        var options = ParquetWriteOptions.Default with
+        {
+            VariantShredSchemaInference = (name, _) =>
+            {
+                seen.Add(name);
+                return null;
+            },
+        };
+
+        var physical = ColumnMappingWriteOptions.ToPhysical(options, Mapped, ColumnMappingMode.Name);
+        var sample = new Apache.Arrow.VariantArray.Builder().Build(allocator: null);
+        physical.VariantShredSchemaInference!("col-id", sample);
+        physical.VariantShredSchemaInference!("col-dotted", sample);
+        physical.VariantShredSchemaInference!("unmapped", sample);
+
+        Assert.Equal(["id", "a.b", "unmapped"], seen);
+    }
 }

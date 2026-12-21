@@ -181,8 +181,22 @@ public static class VariantShredding
         }
         ValidateMask(isSqlNull, values.Count);
 
+        return Shred(values, isSqlNull, Data.VariantShredLayout.For(schema, values, isSqlNull));
+    }
+
+    /// <summary>
+    /// Shreds <paramref name="values"/> into <paramref name="layout"/>: its schema, with each shredded decimal typed as
+    /// the layout fixed it for the file, rather than from these values (#1252).
+    /// </summary>
+    internal static VariantArray Shred(
+        IReadOnlyList<VariantValue> values,
+        ReadOnlySpan<bool> isSqlNull,
+        Data.VariantShredLayout layout)
+    {
+        var schema = layout.UpstreamSchema;
         var (metadata, rows) = VariantShredder.Shred(values, schema);
-        var array = RequireFieldGroups(ShreddedVariantArrayBuilder.Build(schema, metadata, rows));
+        var array = layout.BuildDecimals(
+            RequireFieldGroups(ShreddedVariantArrayBuilder.Build(schema, metadata, rows)), values, isSqlNull);
 
         int nulls = 0;
         for (int r = 0; r < isSqlNull.Length; r++)
@@ -280,7 +294,7 @@ public static class VariantShredding
     /// <see cref="VariantValue.Null"/> as a placeholder — the shredder is handed every row, and the
     /// mask is what removes them again afterwards.
     /// </summary>
-    private static (VariantValue[] Values, bool[] IsNull, bool AnyNull) Decode(VariantArray array)
+    internal static (VariantValue[] Values, bool[] IsNull, bool AnyNull) Decode(VariantArray array)
     {
         int n = array.Length;
         var values = new VariantValue[n];

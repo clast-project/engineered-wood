@@ -134,11 +134,13 @@ public class VariantShreddingConfigTests
             {
                 ["v"] = ShredSchema.Primitive(ShredType.Int32),
             },
+            VariantShredSchemaInference = (_, _) => ShredSchema.Primitive(ShredType.Int32),
         };
 
         var narrowed = CheckpointParquetOptions.For(options);
 
         Assert.Null(narrowed.ShredVariants);
         Assert.Null(narrowed.VariantShredSchemas);
+        Assert.Null(narrowed.VariantShredSchemaInference);
     }
 }
