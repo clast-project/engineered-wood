@@ -18,8 +18,8 @@ attention and testing. The others work, but are tested less and have known gaps.
 | Maturity | Packages | What that means |
 |---|---|---|
 | **Most mature** | `Core`, `Expressions`, `Expressions.Arrow`, `Parquet`, `DeltaLake`, `DeltaLake.Table`, `Azure`, `Gcs`, `Aws` | Tested against other implementations in CI: pyarrow, arrow-rs and DuckDB for Parquet; PySpark and delta-rs for Delta; cloud emulators for the storage backends. Bugs found there get fixed first. |
-| **Functional** | `Orc`, `Avro` | Read and write their formats and are cross-validated against pyarrow (ORC) and fastavro (Avro), with less coverage and some known gaps. |
-| **Experimental** | `Lance`, `Lance.Table`, `Vortex`, `Iceberg`, `Iceberg.Table`, `Iceberg.Rest`, `DeltaLake.UniForm.Iceberg` | Useful, but newer and less proven. Expect gaps and API churn. The Iceberg packages read and write v1–v3 tables that Spark, pyiceberg, DuckDB and iceberg-go read back in CI, but they are new since 0.4.0. |
+| **Functional** | `Orc`, `Avro`, `Iceberg`, `Iceberg.Table`, `Iceberg.Rest`, `DeltaLake.UniForm.Iceberg` | Read and write their formats and are checked against other implementations in CI, but are newer or narrower than the top tier, with known gaps. ORC is cross-validated against pyarrow and Avro against fastavro. Iceberg is checked against Spark with Iceberg Java, pyiceberg, DuckDB and iceberg-go; its REST client only against Iceberg Java's REST server. |
+| **Experimental** | `Lance`, `Lance.Table`, `Vortex` | Useful for reading and experimenting. Expect gaps and format-version churn. |
 
 All package names begin with `EngineeredWood.`. [doc/known-issues.md](https://github.com/clast-project/engineered-wood/blob/main/doc/known-issues.md) lists known gaps per package.
 
@@ -159,7 +159,7 @@ still read as written. There is no RLE v1 writer and no public predicate pushdow
 and defaults. Streaming encode and decode for Single Object Encoding, Confluent, Apicurio and raw binary,
 with schema fingerprints and a `SchemaStore`. Codecs: null, deflate, snappy, zstandard, lz4.
 
-## Apache Iceberg (experimental)
+## Apache Iceberg
 
 Three packages, checked against Spark 4.1 with Iceberg 1.12, pyiceberg, DuckDB and iceberg-go, which read what
 EngineeredWood writes and write what it reads. Gaps are in
@@ -172,7 +172,8 @@ EngineeredWood writes and write what it reads. Gaps are in
   upgrades, branches, tags, rollback and cherry-pick. Maintenance: expire snapshots, delete orphan files, remove
   dangling deletes. Catalogs: `FileSystemCatalog` and `FileSystemTables` (the
   Hadoop layout), `InMemoryCatalog`, and `RestCatalog` (`EngineeredWood.Iceberg.Rest`, with OAuth2 and token
-  auth).
+  auth). The REST client has been tested against Iceberg Java's REST server only, not yet against other catalog
+  services.
 - **Data** (`EngineeredWood.Iceberg.Table`): `IcebergTableReader` reads a plan's rows from Parquet, ORC and Avro
   data files by field id, with name mapping, defaults, promoted types, metadata columns and variants, and applies
   deletion vectors and position- and equality-delete files. `IcebergTable` appends and overwrites (Parquet, with

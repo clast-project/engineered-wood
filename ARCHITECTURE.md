@@ -709,7 +709,7 @@ registered `IUniversalFormatConverter` (see [UniForm for Iceberg](#uniform-for-i
 
 Iceberg format versions 1–3, read and written. The reference throughout is Iceberg Java 1.12 (and Spark 4.1 for
 row-level operations): many classes are ports of the Java class of the same name and say so, and the tests compare
-against Java, Spark, pyiceberg, DuckDB and iceberg-go. Experimental; gaps are in
+against Java, Spark, pyiceberg, DuckDB and iceberg-go. Functional, but new; gaps are in
 [`doc/known-issues.md`](doc/known-issues.md#iceberg), and the plan that produced it in
 [`doc/iceberg-v3-plan.md`](doc/iceberg-v3-plan.md).
 
