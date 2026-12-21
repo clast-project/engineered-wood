@@ -180,46 +180,4 @@ public class TimeTravelTests : IDisposable
         var metadata = await CreateTableWithSnapshotsAsync();
         Assert.Throws<ArgumentException>(() => TimeTravel.Rollback(metadata, 999));
     }
-
-    [Fact]
-    public async Task CherryPick_KeepsTheSourcesRowLineage()
-    {
-        long snap1 = 0, snap3 = 0;
-        var metadata = await CreateTableWithSnapshotsAsync(
-            onSnap1: id => snap1 = id,
-            onSnap3: id => snap3 = id);
-        // As a v3 writer records it: snap3 assigned row ids 200..249.
-        metadata = metadata with
-        {
-            Snapshots = metadata.Snapshots
-                .Select(s => s.SnapshotId == snap3 ? s with { FirstRowId = 200, AddedRows = 50 } : s)
-                .ToList(),
-        };
-
-        var cherryPicked = TimeTravel.CherryPick(TimeTravel.Rollback(metadata, snap1), snap3);
-
-        var latest = cherryPicked.Snapshots.Single(s => s.SnapshotId == cherryPicked.CurrentSnapshotId);
-        Assert.Equal((200L, 50L), (latest.FirstRowId!.Value, latest.AddedRows!.Value));
-    }
-
-    [Fact]
-    public async Task CherryPick_CreatesNewSnapshotFromExisting()
-    {
-        long snap1 = 0, snap3 = 0;
-        var metadata = await CreateTableWithSnapshotsAsync(
-            onSnap1: id => snap1 = id,
-            onSnap3: id => snap3 = id);
-
-        // Roll back to snap1, then cherry-pick snap3's manifest
-        var rolledBack = TimeTravel.Rollback(metadata, snap1);
-        var cherryPicked = TimeTravel.CherryPick(rolledBack, snap3);
-
-        Assert.Equal(4, cherryPicked.Snapshots.Count);
-        Assert.NotEqual(snap3, cherryPicked.CurrentSnapshotId);
-
-        var latest = cherryPicked.Snapshots.First(
-            s => s.SnapshotId == cherryPicked.CurrentSnapshotId);
-        Assert.Equal("replace", latest.Summary["operation"]);
-        Assert.Equal(snap3.ToString(), latest.Summary["cherry-pick-snapshot-id"]);
-    }
 }

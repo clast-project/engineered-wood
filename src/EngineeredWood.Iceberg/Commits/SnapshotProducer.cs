@@ -11,7 +11,7 @@ namespace EngineeredWood.Iceberg;
 
 /// <summary>
 /// <para>The shared part of a change that commits a new snapshot: <see cref="AppendFiles"/>, <see cref="DeleteFiles"/>,
-/// <see cref="OverwriteFiles"/>, <see cref="RewriteFiles"/>, <see cref="RewriteManifests"/> and <see cref="RowDelta"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
+/// <see cref="OverwriteFiles"/>, <see cref="RewriteFiles"/>, <see cref="RewriteManifests"/>, <see cref="RowDelta"/> and <see cref="CherryPick"/>. It follows Iceberg Java's <c>SnapshotProducer</c>.</para>
 ///
 /// <para><see cref="ApplyAsync"/> computes the new table metadata from the current one, and can run more than
 /// once: <see cref="CatalogCommitExtensions.CommitWithRetryAsync"/> calls it again after losing a race. Some
@@ -140,6 +140,21 @@ public abstract partial class SnapshotProducer
 
     /// <summary>Checks what the change was given, before any attempt writes a file.</summary>
     private protected abstract void ValidateInputs();
+
+    /// <summary>
+    /// Called by every attempt once <paramref name="current"/> is known to be the change's table and writable, before
+    /// the change's files are read or anything is written. A change that works out its files from the table
+    /// (<see cref="CherryPick"/>) does so here, and checks the table. It returns the metadata to commit in place of a
+    /// new snapshot when the change needs none (a fast-forward), or null to go on and commit one.
+    /// </summary>
+    private protected virtual ValueTask<TableMetadata?> PrepareAttemptAsync(TableMetadata current, CancellationToken ct) =>
+        new((TableMetadata?)null);
+
+    /// <summary>
+    /// Summary properties the change itself computes, written over the host's and those given to <c>Set</c>
+    /// (<see cref="CherryPick"/>'s <c>source-snapshot-id</c>, say). Read once an attempt has been prepared.
+    /// </summary>
+    private protected virtual IReadOnlyDictionary<string, string>? ChangeSummaryProperties => null;
 
     /// <summary>
     /// Whether a change that adds and removes nothing commits, as an empty snapshot, rather than being refused as a
@@ -340,6 +355,15 @@ public abstract partial class SnapshotProducer
                 $"The change was made for table {_tableUuid}, but the table is now {current.TableUuid}: it was dropped " +
                 "and re-created, and the change was not applied to the new table.");
         current.ThrowIfNotWritable();
+        _lastAttemptAddedNoSnapshot = false;
+        if (await PrepareAttemptAsync(current, ct).ConfigureAwait(false) is { } withoutSnapshot)
+        {
+            // The change resolved to a ref move (a cherry-pick's fast-forward): no snapshot, and nothing written. What
+            // an earlier attempt wrote is unused whatever happens to this one.
+            _lastAttemptAddedNoSnapshot = true;
+            _lastManifestList = null;
+            return withoutSnapshot;
+        }
         // New files belong to the spec they were written for: their own spec id, or else the spec the change is bound
         // to (the base table's default, or the default when the change was first applied). A retry keeps it even if
         // the default has changed since. Every spec must still be in the table, and fit its files.
@@ -1126,6 +1150,11 @@ public abstract partial class SnapshotProducer
             summary[property.Key] = property.Value;
         foreach (var property in _properties)
             summary[property.Key] = property.Value;
+        if (ChangeSummaryProperties is { } own)
+        {
+            foreach (var property in own)
+                summary[property.Key] = property.Value;
+        }
         return summary;
     }
 

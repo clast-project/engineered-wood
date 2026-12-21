@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using EngineeredWood.Iceberg.Serialization;
 using EngineeredWood.Iceberg.Tests.Corpus;
 using EngineeredWood.Iceberg.Tests.Lineage;
+using EngineeredWood.IO;
 
 namespace EngineeredWood.Iceberg.Tests.Commits;
 
@@ -374,7 +375,7 @@ public class TableCommitDiffTests
     }
 
     [Fact]
-    public void RollbackAndCherryPick_MoveMain()
+    public async Task RollbackAndCherryPick_MoveMain()
     {
         var md = Table(refs: new Dictionary<string, SnapshotRef> { ["main"] = SnapshotRef.Branch(2, minSnapshotsToKeep: 5) });
 
@@ -384,13 +385,12 @@ public class TableCommitDiffTests
         Assert.Equal(1, rolledBack.SnapshotLog[^1].SnapshotId);
         CommitRoundTrip.Check(md, rolledBack);
 
-        var picked = TimeTravel.CherryPick(rolledBack, 2);
-        Assert.Equal(picked.CurrentSnapshotId, picked.Refs["main"].SnapshotId);
-        Assert.Equal(5, picked.Refs["main"].MinSnapshotsToKeep);
-        Assert.Equal(picked.CurrentSnapshotId, picked.SnapshotLog[^1].SnapshotId);
-        // Logged at the snapshot's own timestamp, as a server logs a snapshot the commit adds.
-        Assert.Equal(picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId).TimestampMs,
-            picked.SnapshotLog[^1].TimestampMs);
+        // Snapshot 2's parent is main's head again, so picking it fast-forwards main, reading no file.
+        var picked = await new CherryPick(new StorageResolver(), 2).ApplyAsync(rolledBack);
+        Assert.Equal(2, picked.CurrentSnapshotId);
+        Assert.Equal(SnapshotRef.Branch(2, minSnapshotsToKeep: 5), picked.Refs["main"]);
+        Assert.Equal(2, picked.SnapshotLog[^1].SnapshotId);
+        Assert.Equal(md.Snapshots, picked.Snapshots);
         CommitRoundTrip.Check(rolledBack, picked);
     }
 

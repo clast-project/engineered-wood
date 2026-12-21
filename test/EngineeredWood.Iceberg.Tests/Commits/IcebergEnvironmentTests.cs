@@ -137,32 +137,38 @@ public sealed class IcebergEnvironmentTests : IDisposable
         Assert.Equal(IcebergEnvironment.IcebergVersion, IcebergEnvironment.Properties[IcebergEnvironment.IcebergVersionKey]);
     }
 
-    /// <summary>A cherry-picked snapshot is EW's, so it names EW and the host, not the source's writer.</summary>
+    /// <summary>
+    /// A cherry-picked snapshot is EW's, so it names EW and the host, and nothing from the picked snapshot's summary:
+    /// not its engine, nor a key only its writer knew (Spark's <c>app-id</c>), as Java's <c>CherryPickOperation</c>
+    /// copies nothing from it (#1265).
+    /// </summary>
     [Fact]
-    public async Task ACherryPick_RecordsThisLibraryAndTheHost()
+    public async Task ACherryPick_RecordsThisLibraryAndTheHost_AndNothingOfThePickedSnapshot()
     {
         var catalog = await CreateAsync();
         var first = await new AppendFiles(_resolver).AppendFile(File("a")).CommitAsync(catalog, _id);
-        var second = await new AppendFiles(_resolver).AppendFile(File("b"))
+        await new AppendFiles(_resolver).AppendFile(File("b")).CommitAsync(catalog, _id);
+        var third = await new AppendFiles(_resolver).AppendFile(File("c"))
             .Set(IcebergEnvironment.EngineNameKey, "other").Set(IcebergEnvironment.EngineVersionKey, "9.9")
-            .CommitAsync(catalog, _id);
-        long source = second.Metadata.CurrentSnapshotId!.Value;
-        var rolledBack = TimeTravel.Rollback(second.Metadata, first.Metadata.CurrentSnapshotId!.Value);
-        IReadOnlyDictionary<string, string> Picked()
+            .Set("app-id", "local-1").CommitAsync(catalog, _id);
+        long source = third.Metadata.CurrentSnapshotId!.Value;
+        var rolledBack = TimeTravel.Rollback(third.Metadata, first.Metadata.CurrentSnapshotId!.Value);
+        async Task<IReadOnlyDictionary<string, string>> PickedAsync()
         {
-            var picked = TimeTravel.CherryPick(rolledBack, source);
+            var picked = await new CherryPick(_resolver, source).ApplyAsync(rolledBack);
             return picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId).Summary;
         }
 
         // With no host engine, the source's engine does not carry over.
-        var bare = Picked();
+        var bare = await PickedAsync();
         Assert.Equal(IcebergEnvironment.IcebergVersion, bare[IcebergEnvironment.IcebergVersionKey]);
         Assert.False(bare.ContainsKey(IcebergEnvironment.EngineNameKey));
         Assert.False(bare.ContainsKey(IcebergEnvironment.EngineVersionKey));
+        Assert.False(bare.ContainsKey("app-id"));
 
         // A host engine name is not paired with the source's engine version.
         IcebergEnvironment.Set(IcebergEnvironment.EngineNameKey, "host");
-        var hosted = Picked();
+        var hosted = await PickedAsync();
         Assert.Equal("host", hosted[IcebergEnvironment.EngineNameKey]);
         Assert.False(hosted.ContainsKey(IcebergEnvironment.EngineVersionKey));
     }

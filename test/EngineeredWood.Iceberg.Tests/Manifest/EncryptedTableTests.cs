@@ -165,7 +165,7 @@ public class EncryptedTableTests : IDisposable
     }
 
     [Fact]
-    public async Task CherryPick_KeepsTheSourceSnapshotsKey()
+    public async Task CherryPick_IsRefused_AsEveryCommitToAnEncryptedTableIs()
     {
         var md = await TableWithOneSnapshotAsync();
         md = await new TestTableOps(TestResolvers.For(_fs)).AppendFilesAsync(md, [File1 with { FilePath = "s3://bucket/t/data/file2.parquet" }]);
@@ -176,14 +176,9 @@ public class EncryptedTableTests : IDisposable
             CurrentSnapshotId = md.Snapshots[0].SnapshotId,
         };
 
-        var picked = TimeTravel.CherryPick(md, source.SnapshotId);
-        var current = picked.Snapshots.Single(s => s.SnapshotId == picked.CurrentSnapshotId);
-        Assert.Equal(source.ManifestList, current.ManifestList);
-        Assert.Equal("k1", current.KeyId);
-        // v3 lineage comes across with the manifest list it describes.
-        Assert.Equal((source.FirstRowId, source.AddedRows), (current.FirstRowId, current.AddedRows));
+        // Even the fast-forward, which would read nothing: the table cannot be written.
         await Assert.ThrowsAsync<UnsupportedTableFeatureException>(
-            async () => await new TableScan(picked, TestResolvers.For(_fs)).PlanFilesAsync());
+            async () => await new CherryPick(TestResolvers.For(_fs), source.SnapshotId).ApplyAsync(md));
     }
 
     [Theory]
