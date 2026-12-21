@@ -47,9 +47,11 @@ namespace EngineeredWood.Iceberg;
 /// </summary>
 public abstract partial class SnapshotProducer
 {
-    // The summary keys this class computes; Set may not override them (Iceberg Java refuses a duplicate too).
+    // The summary keys this class computes; Set may not override them (Iceberg Java refuses a duplicate too). The
+    // iceberg-version is IcebergEnvironment's, and names the code that chose the files' bounds.
     private static readonly HashSet<string> ComputedSummaryKeys = new(StringComparer.Ordinal)
     {
+        IcebergEnvironment.IcebergVersionKey,
         "operation", "manifests-created", "manifests-kept", "manifests-replaced",
         "added-data-files", "deleted-data-files", "added-equality-delete-files", "removed-equality-delete-files",
         "added-position-delete-files", "removed-position-delete-files", "added-delete-files",
@@ -300,6 +302,10 @@ public abstract partial class SnapshotProducer
     /// <summary>The data sequence number given to <paramref name="file"/>, or null when it takes the snapshot's.</summary>
     private long? DataSequenceNumberOf(DataFile file) =>
         _dataSequenceNumbers.TryGetValue(file, out long value) ? value : null;
+
+    /// <summary>Whether a commit computes the summary property <paramref name="key"/>, which neither a change nor the
+    /// host may set.</summary>
+    internal static bool IsComputedSummaryKey(string key) => ComputedSummaryKeys.Contains(key);
 
     private protected void SetProperty(string key, string value)
     {
@@ -1115,6 +1121,9 @@ public abstract partial class SnapshotProducer
         Total("total-position-deletes", m.AddedPositionDeletes, m.RemovedPositionDeletes);
         Total("total-equality-deletes", m.AddedEqualityDeletes, m.RemovedEqualityDeletes);
 
+        // Who wrote the snapshot, as Java adds its EnvironmentContext. A property the change set wins over the host's.
+        foreach (var property in IcebergEnvironment.Properties)
+            summary[property.Key] = property.Value;
         foreach (var property in _properties)
             summary[property.Key] = property.Value;
         return summary;

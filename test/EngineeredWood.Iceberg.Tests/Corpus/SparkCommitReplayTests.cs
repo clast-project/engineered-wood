@@ -109,7 +109,9 @@ public class SparkCommitReplayTests : IDisposable
             string at = $"{table} snapshot {snapshot.SnapshotId} ({operation})";
 
             var expected = snapshot.Summary.Where(kv => ProducerKey(kv.Key)).OrderBy(kv => kv.Key, StringComparer.Ordinal);
-            var actual = ours.Summary.OrderBy(kv => kv.Key, StringComparer.Ordinal);
+            // Spark's iceberg-version names Iceberg Java, EW's names EW.
+            Assert.Equal(IcebergEnvironment.IcebergVersion, ours.Summary[IcebergEnvironment.IcebergVersionKey]);
+            var actual = ours.Summary.Where(kv => ProducerKey(kv.Key)).OrderBy(kv => kv.Key, StringComparer.Ordinal);
             Assert.True(expected.SequenceEqual(actual),
                 $"{at}: summary{Environment.NewLine}  Spark: {Show(expected)}{Environment.NewLine}  EW:    {Show(actual)}");
             Assert.True((snapshot.FirstRowId, snapshot.AddedRows) == (ours.FirstRowId, ours.AddedRows),
