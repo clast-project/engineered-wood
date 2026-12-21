@@ -1686,6 +1686,13 @@ Java:
   built. EW chooses at every commit attempt, so a retry after a concurrent
   commit may fast-forward where the first attempt could not, or the reverse.
 - It commits to `main` only, as Java's `ManageSnapshots.cherrypick` does.
+- A snapshot those releases recorded as picked (`cherry-pick-snapshot-id`)
+  is not picked again.
+- When expired snapshots break `main`'s history, Java checks only what it
+  can still reach. EW refuses a pick it cannot check: one no newer than the
+  oldest snapshot `main` still reaches (it may be an ancestor behind the
+  gap), and a dynamic overwrite with no parent, whose check covers the whole
+  history.
 
 **Views, materialized views.** Not implemented.
 

@@ -361,4 +361,126 @@ public sealed class CherryPickTests : IDisposable
             (picked.Summary["added-data-files"], picked.Summary["deleted-data-files"], picked.Summary["added-records"],
              picked.Summary["total-records"]));
     }
+
+    [Fact]
+    public async Task ASnapshotAnEarlierReleasePicked_IsNotPickedAgain()
+    {
+        var (catalog, _) = await CreateAsync();
+        var s1 = Current((await AppendAsync(catalog, File("a"))).Metadata).SnapshotId;
+        await AppendAsync(catalog, File("b"));
+        var s3 = Current((await AppendAsync(catalog, File("c"))).Metadata).SnapshotId;
+        await RollbackAsync(catalog, s1);
+        // A pick made before 0.5.0 recorded its source under cherry-pick-snapshot-id.
+        var table = await new AppendFiles(_resolver).AppendFile(File("c"))
+            .Set(CherryPick.LegacyCherryPickSnapshotIdKey, s3.ToString()).CommitAsync(catalog, _id);
+
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(async () => await new CherryPick(_resolver, s3).ApplyAsync(table.Metadata));
+        Assert.Contains("already picked to create ancestor", ex.Message);
+    }
+
+    [Fact]
+    public async Task ASnapshotMainMayReachBehindExpiredHistory_IsRefused()
+    {
+        var (catalog, _) = await CreateAsync();
+        var s1 = Current((await AppendAsync(catalog, File("a"))).Metadata).SnapshotId;
+        var s2 = Current((await AppendAsync(catalog, File("b"))).Metadata).SnapshotId;
+        var md = (await AppendAsync(catalog, File("c"))).Metadata;
+
+        // s2 is expired while s1 is kept (by a tag, say): main no longer reaches s1, which it already holds.
+        var expired = md with { Snapshots = md.Snapshots.Where(s => s.SnapshotId != s2).ToList() };
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(async () => await new CherryPick(_resolver, s1).ApplyAsync(expired));
+        Assert.Contains("has been expired", ex.Message);
+    }
+
+    [Fact]
+    public async Task AParentlessDynamicOverwrite_IsRefused_WhenMainsHistoryIsIncomplete()
+    {
+        var (catalog, created) = await CreateAsync(partitioned: true);
+        var md = created.Metadata;
+        long stagedId = Head(await new OverwriteFiles(_resolver).AddFile(File("p0-new", partition: Bucket(md, 0)))
+            .Set("replace-partitions", "true").ToBranch("audit").CommitAsync(catalog, _id), "audit");
+        await AppendAsync(catalog, File("p1", partition: Bucket(md, 1)));
+        var s2 = Current((await AppendAsync(catalog, File("p2", partition: Bucket(md, 2)))).Metadata).SnapshotId;
+        md = (await AppendAsync(catalog, File("p3", partition: Bucket(md, 3)))).Metadata;
+        var expired = md with { Snapshots = md.Snapshots.Where(s => s.SnapshotId != s2).ToList() };
+
+        // Staged before main's appends, the overwrite is refused as one main may already reach behind the gap.
+        var ex = await Assert.ThrowsAsync<CommitValidationException>(async () => await new CherryPick(_resolver, stagedId).ApplyAsync(expired));
+        Assert.Contains("has been expired", ex.Message);
+
+        // Made after them, as Java's ReplacePartitions (which always records an overwrite) makes one on a branch of
+        // its own (by hand: this library records an add-only overwrite as an append, and stages on main's head), it
+        // cannot be an ancestor, but with no parent it is checked against the whole history, which the gap leaves
+        // incomplete.
+        var newer = expired with
+        {
+            Snapshots = expired.Snapshots.Select(s => s.SnapshotId != stagedId ? s : s with
+            {
+                SequenceNumber = md.LastSequenceNumber + 1,
+                Summary = s.Summary.Where(e => e.Key != "operation").Append(new("operation", "overwrite")).ToDictionary(e => e.Key, e => e.Value),
+            }).ToList(),
+        };
+        ex = await Assert.ThrowsAsync<CommitValidationException>(async () => await new CherryPick(_resolver, stagedId).ApplyAsync(newer));
+        Assert.Contains("has no parent", ex.Message);
+    }
+
+    [Fact]
+    public async Task AnAttemptThatLosesToARollback_AndThenFastForwards_DeletesWhatItWrote()
+    {
+        var (inner, _) = await CreateAsync();
+        var s1 = Current((await AppendAsync(inner, File("a"))).Metadata).SnapshotId;
+        var s2 = Current((await AppendAsync(inner, File("b"))).Metadata).SnapshotId;
+        var s3 = Current((await AppendAsync(inner, File("c"))).Metadata).SnapshotId;
+        await RollbackAsync(inner, s1);
+
+        // The first attempt applies s3's change to s1 and writes a manifest and a list; before it commits, main is
+        // rolled back to s2, s3's parent, so the retry fast-forwards instead.
+        var pick = new CherryPick(_resolver, s3);
+        List<string>? abandoned = null;
+        var catalog = new RacingCatalog(inner)
+        {
+            BeforeFirstCommit = async () =>
+            {
+                abandoned = pick.WrittenMetadata.ToList();
+                await RollbackAsync(inner, s2);
+            },
+        };
+        var table = await pick.CommitAsync(catalog, _id);
+
+        Assert.Equal(s3, Head(table, "main"));
+        Assert.NotNull(abandoned);
+        Assert.NotEmpty(abandoned!);
+        Assert.All(abandoned!, path => Assert.False(System.IO.File.Exists(TestResolvers.LocalPath(path)), path));
+        Assert.Equal(["a.parquet", "b.parquet", "c.parquet"], await LiveFilesAsync(table.Metadata));
+        foreach (var snapshot in table.Metadata.Snapshots)
+            await new TableScan(table.Metadata, _resolver).UseSnapshot(snapshot.SnapshotId).PlanFilesAsync();
+    }
+
+    /// <summary>A catalog that runs <see cref="BeforeFirstCommit"/> before forwarding its first commit.</summary>
+    private sealed class RacingCatalog(ICatalog inner) : ValidatingCatalog(inner, null)
+    {
+        public Func<Task>? BeforeFirstCommit { get; set; }
+
+        private async Task RaceAsync()
+        {
+            if (BeforeFirstCommit is { } race)
+            {
+                BeforeFirstCommit = null;
+                await race();
+            }
+        }
+
+        public override async Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default)
+        {
+            await RaceAsync();
+            return await Inner.CommitTableAsync(baseTable, newMetadata, ct);
+        }
+
+        public override async Task<Table> CommitTableAsync(
+            Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements, CancellationToken ct = default)
+        {
+            await RaceAsync();
+            return await Inner.CommitTableAsync(baseTable, newMetadata, requirements, ct);
+        }
+    }
 }

@@ -46,6 +46,8 @@ public sealed class CherryPick : SnapshotProducer
     internal const string PublishedWapIdKey = "published-wap-id";
     internal const string StagedWapIdKey = "wap.id";
     internal const string ReplacePartitionsKey = "replace-partitions";
+    // What this library's cherry-pick recorded before 0.5.0, when it published the picked snapshot's whole table.
+    internal const string LegacyCherryPickSnapshotIdKey = "cherry-pick-snapshot-id";
 
     private readonly long _sourceId;
     private readonly List<DataFile> _added = [];
@@ -89,10 +91,12 @@ public sealed class CherryPick : SnapshotProducer
 
     private protected override async ValueTask<TableMetadata?> PrepareAttemptAsync(TableMetadata current, CancellationToken ct)
     {
-        var source = current.Snapshots.FirstOrDefault(s => s.SnapshotId == _sourceId)
-            ?? throw new CommitValidationException($"Cannot cherry-pick unknown snapshot ID: {Format(_sourceId)}");
+        var snapshots = current.Snapshots.ToDictionary(s => s.SnapshotId);
+        if (!snapshots.TryGetValue(_sourceId, out var source))
+            throw new CommitValidationException($"Cannot cherry-pick unknown snapshot ID: {Format(_sourceId)}");
         var main = current.CurrentSnapshotOrNull();
-        var ancestors = AncestorIds(current, main);
+        var ancestors = Ancestors(snapshots, main);
+        var ancestorIds = new HashSet<long>(ancestors.Select(s => s.SnapshotId));
         bool fastForward = main is not null
             ? source.ParentSnapshotId == main.SnapshotId
             : source.ParentSnapshotId is null;
@@ -111,24 +115,33 @@ public sealed class CherryPick : SnapshotProducer
         }
 
         // An overwrite can be checked against what has changed since its parent only from an ancestor of main.
-        if (dynamicOverwrite && source.ParentSnapshotId is { } overwriteParent && !ancestors.Contains(overwriteParent))
+        if (dynamicOverwrite && source.ParentSnapshotId is { } overwriteParent && !ancestorIds.Contains(overwriteParent))
             throw new CommitValidationException(
                 $"Cannot cherry-pick overwrite not based on an ancestor of the current state: {Format(_sourceId)}");
-        string? wapId = ThrowIfWapPublished(current, source, ancestors);
+        string? wapId = ThrowIfWapPublished(source, ancestors);
         if (fastForward)
             return FastForward(current, source);
 
-        // Java's validate: a new snapshot must not publish what main already holds.
-        if (ancestors.Contains(_sourceId))
+        // Java's validate: a new snapshot must not publish what main already holds. Behind expired history, the source
+        // could be an ancestor this check cannot see: a snapshot no newer than the oldest one main still reaches is
+        // refused rather than picked again on top of itself.
+        if (ancestorIds.Contains(_sourceId))
             throw new CommitValidationException($"Cannot cherrypick snapshot {Format(_sourceId)}: already an ancestor");
+        if (ancestors.Count > 0 && ancestors[^1] is { ParentSnapshotId: { } expired } oldest && !IsNewerThan(source, oldest))
+            throw new CommitValidationException(
+                $"Cannot cherry-pick snapshot {Format(_sourceId)}: main's history before snapshot " +
+                $"{Format(oldest.SnapshotId)} has been expired (its parent {Format(expired)} is gone), so whether it is " +
+                "already an ancestor cannot be checked");
         string sourceIdText = Format(_sourceId);
-        foreach (long id in ancestors)
+        foreach (var ancestor in ancestors)
         {
-            var ancestor = current.Snapshots.First(s => s.SnapshotId == id);
-            if (ancestor.Summary.TryGetValue(SourceSnapshotIdKey, out var picked)
-                && string.Equals(picked, sourceIdText, StringComparison.Ordinal))
+            // Before 0.5.0 this library recorded a pick under its own key.
+            if ((ancestor.Summary.TryGetValue(SourceSnapshotIdKey, out var picked)
+                 && string.Equals(picked, sourceIdText, StringComparison.Ordinal))
+                || (ancestor.Summary.TryGetValue(LegacyCherryPickSnapshotIdKey, out var legacy)
+                    && string.Equals(legacy, sourceIdText, StringComparison.Ordinal)))
                 throw new CommitValidationException(
-                    $"Cannot cherrypick snapshot {sourceIdText}: already picked to create ancestor {Format(id)}");
+                    $"Cannot cherrypick snapshot {sourceIdText}: already picked to create ancestor {Format(ancestor.SnapshotId)}");
         }
 
         // The picked snapshot never changes, so its files are read once, by the first attempt that needs them.
@@ -138,7 +151,7 @@ public sealed class CherryPick : SnapshotProducer
             _filesLoaded = true;
         }
         if (dynamicOverwrite && main is not null)
-            await ThrowIfReplacedPartitionsChangedAsync(current, main, source.ParentSnapshotId, ct).ConfigureAwait(false);
+            await ThrowIfReplacedPartitionsChangedAsync(current, ancestors, source.ParentSnapshotId, ct).ConfigureAwait(false);
 
         _operation = operation!;
         _summary.Clear();
@@ -157,14 +170,14 @@ public sealed class CherryPick : SnapshotProducer
     /// Java's <c>WapUtil.validateWapPublish</c>: refuses a snapshot staged under a <c>wap.id</c> that an ancestor of
     /// <c>main</c> has staged or published already, and returns its id (null for none).
     /// </summary>
-    private static string? ThrowIfWapPublished(TableMetadata current, Snapshot source, List<long> ancestors)
+    private static string? ThrowIfWapPublished(Snapshot source, List<Snapshot> ancestors)
     {
         source.Summary.TryGetValue(StagedWapIdKey, out var wapId);
         if (string.IsNullOrEmpty(wapId))
             return wapId;
-        foreach (long id in ancestors)
+        foreach (var ancestor in ancestors)
         {
-            var summary = current.Snapshots.First(s => s.SnapshotId == id).Summary;
+            var summary = ancestor.Summary;
             if ((summary.TryGetValue(StagedWapIdKey, out var staged) && string.Equals(staged, wapId, StringComparison.Ordinal))
                 || (summary.TryGetValue(PublishedWapIdKey, out var published) && string.Equals(published, wapId, StringComparison.Ordinal)))
                 throw new CommitValidationException(
@@ -215,20 +228,28 @@ public sealed class CherryPick : SnapshotProducer
 
     /// <summary>
     /// Java's <c>validateReplacedPartitions</c>: refuses when a snapshot between <paramref name="parentId"/> (not
-    /// included; the whole history when null) and <paramref name="main"/> added a data file to a partition the picked
-    /// overwrite replaces, which publishing it would silently drop.
+    /// included; the whole history when null) and main, given by its <paramref name="ancestors"/>, added a data file
+    /// to a partition the picked overwrite replaces, which publishing it would silently drop.
     /// </summary>
     private async ValueTask ThrowIfReplacedPartitionsChangedAsync(
-        TableMetadata current, Snapshot main, long? parentId, CancellationToken ct)
+        TableMetadata current, List<Snapshot> ancestors, long? parentId, CancellationToken ct)
     {
         var replaced = new HashSet<(int, PartitionData)>(
             _added.Select(f => (f.SpecId!.Value, f.Partition ?? PartitionData.Empty)));
         if (replaced.Count == 0)
             return;
-        for (Snapshot? snapshot = main;
-             snapshot is not null && snapshot.SnapshotId != parentId;
-             snapshot = snapshot.ParentSnapshotId is { } id ? current.Snapshots.FirstOrDefault(s => s.SnapshotId == id) : null)
+
+        // An overwrite with a parent was refused unless main reaches it. One without a parent is checked against the
+        // whole history, which expired snapshots leave incomplete.
+        if (parentId is null && ancestors[^1].ParentSnapshotId is { } expired)
+            throw new CommitValidationException(
+                $"Cannot cherry-pick replace partitions from snapshot {Format(_sourceId)}: it has no parent, and main's " +
+                $"history before snapshot {Format(ancestors[^1].SnapshotId)} has been expired (its parent " +
+                $"{Format(expired)} is gone), so what main added to the partitions it replaces cannot be checked");
+        foreach (var snapshot in ancestors)
         {
+            if (snapshot.SnapshotId == parentId)
+                break;
             var manifests = await ManifestIO.ReadSnapshotManifestListAsync(FileSystem, current, snapshot, ct).ConfigureAwait(false);
             foreach (var manifest in manifests)
             {
@@ -246,16 +267,25 @@ public sealed class CherryPick : SnapshotProducer
         }
     }
 
-    /// <summary>The ids of <paramref name="head"/> and its ancestors the table still holds, newest first.</summary>
-    private static List<long> AncestorIds(TableMetadata current, Snapshot? head)
+    /// <summary><paramref name="head"/> and its ancestors the table still holds, newest first.</summary>
+    private static List<Snapshot> Ancestors(Dictionary<long, Snapshot> snapshots, Snapshot? head)
     {
-        var ids = new List<long>();
+        var ancestors = new List<Snapshot>();
         for (var snapshot = head;
              snapshot is not null;
-             snapshot = snapshot.ParentSnapshotId is { } id ? current.Snapshots.FirstOrDefault(s => s.SnapshotId == id) : null)
-            ids.Add(snapshot.SnapshotId);
-        return ids;
+             snapshot = snapshot.ParentSnapshotId is { } id && snapshots.TryGetValue(id, out var parent) ? parent : null)
+            ancestors.Add(snapshot);
+        return ancestors;
     }
+
+    /// <summary>
+    /// Whether <paramref name="snapshot"/> was made after <paramref name="other"/>, so cannot be its ancestor: by
+    /// sequence number, or in a v1 table, which has none, by timestamp.
+    /// </summary>
+    private static bool IsNewerThan(Snapshot snapshot, Snapshot other) =>
+        snapshot.SequenceNumber > 0 || other.SequenceNumber > 0
+            ? snapshot.SequenceNumber > other.SequenceNumber
+            : snapshot.TimestampMs > other.TimestampMs;
 
     private static string Format(long id) => id.ToString(CultureInfo.InvariantCulture);
 }
