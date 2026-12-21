@@ -316,14 +316,18 @@ internal static class VariantBounds
         if (buffer.Length < 1)
             return false;
 
-        // Metadata: header, dictionary size, size + 1 offsets, then the strings.
+        // Metadata: header, dictionary size, size + 1 offsets, then the strings. Sizes are checked, and each table
+        // must fit in the buffer before it is read: a malformed size must not wrap into a small, plausible one, nor
+        // go unnoticed because the key is found early (#1253 review). The caller treats overflow as malformed.
         byte header = buffer[0];
         if ((header & 0x0F) != 1)
             return false; // only version 1
         int offsetSize = ((header >> 6) & 0b11) + 1;
         int dictionarySize = ReadUnsigned(buffer, 1, offsetSize);
         int offsets = 1 + offsetSize;
-        int strings = offsets + ((dictionarySize + 1) * offsetSize);
+        int strings = checked(offsets + ((dictionarySize + 1) * offsetSize));
+        if (strings > buffer.Length)
+            return false; // the dictionary's offsets alone would overrun the buffer
         int metadataLength = checked(strings + ReadUnsigned(buffer, offsets + (dictionarySize * offsetSize), offsetSize));
         if (metadataLength > buffer.Length)
             return false;
@@ -332,8 +336,8 @@ internal static class VariantBounds
         int keyId = -1;
         for (int id = 0; id < dictionarySize; id++)
         {
-            int nameStart = strings + ReadUnsigned(buffer, offsets + (id * offsetSize), offsetSize);
-            int nameEnd = strings + ReadUnsigned(buffer, offsets + ((id + 1) * offsetSize), offsetSize);
+            int nameStart = checked(strings + ReadUnsigned(buffer, offsets + (id * offsetSize), offsetSize));
+            int nameEnd = checked(strings + ReadUnsigned(buffer, offsets + ((id + 1) * offsetSize), offsetSize));
             if (nameEnd < nameStart || nameEnd > metadataLength)
                 return false;
             if (buffer.AsSpan(nameStart, nameEnd - nameStart).SequenceEqual(wanted))
@@ -359,6 +363,8 @@ internal static class VariantBounds
         int ids = o + 1 + countSize;
         int fieldOffsets = checked(ids + (count * fieldIdSize));
         int values = checked(fieldOffsets + ((count + 1) * fieldOffsetSize));
+        if (values > buffer.Length)
+            return false; // the object's ids and offsets alone would overrun the buffer
         int dataSize = ReadUnsigned(buffer, fieldOffsets + (count * fieldOffsetSize), fieldOffsetSize);
         if (checked(values + dataSize) > buffer.Length)
             return false;
@@ -395,7 +401,7 @@ internal static class VariantBounds
 
     private static int ReadUnsigned(byte[] buffer, int offset, int size)
     {
-        if (offset < 0 || offset + size > buffer.Length)
+        if (offset < 0 || offset > buffer.Length - size)
             throw new IndexOutOfRangeException();
         uint value = 0;
         for (int i = 0; i < size; i++)

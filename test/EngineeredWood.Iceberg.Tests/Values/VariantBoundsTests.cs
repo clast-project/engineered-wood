@@ -229,6 +229,33 @@ public class VariantBoundsTests
     }
 
     [Fact]
+    public void ADictionarySizeThatWouldWrapDeclines()
+    {
+        var fields = new Dictionary<string, byte[]> { ["$['a']"] = VariantBounds.EncodeInteger(VariantBounds.Int8, 1) };
+        var (lo, _) = VariantBounds.Encode(fields, fields)!.Value;
+        Assert.True(VariantBounds.TryGetBound(lo, "$['a']", out _));
+
+        // Re-lay the metadata with 4-byte offsets and a dictionary size of 0x40000001. Unchecked, (size + 1) * 4
+        // wraps to 8 and size * 4 to 4: exactly a one-entry dictionary's layout. The size must be refused, not
+        // wrapped into that layout (#1253 review).
+        int nameLength = lo[3];
+        int metadataLength = 1 + 1 + 2 + nameLength;
+        byte[] Relaid(int size)
+        {
+            var bytes = new List<byte> { (byte)(0b11_000000 | 1) };
+            bytes.AddRange(BitConverter.GetBytes(size));
+            bytes.AddRange(BitConverter.GetBytes(0));
+            bytes.AddRange(BitConverter.GetBytes(nameLength));
+            bytes.AddRange(lo.Skip(4).Take(nameLength));
+            bytes.AddRange(lo.Skip(metadataLength));
+            return bytes.ToArray();
+        }
+
+        Assert.True(VariantBounds.TryGetBound(Relaid(1), "$['a']", out _)); // the honest re-lay reads
+        Assert.False(VariantBounds.TryGetBound(Relaid(0x40000001), "$['a']", out _));
+    }
+
+    [Fact]
     public void AnObjectWithAnyOffsetOutsideItsDataDeclines()
     {
         var fields = new Dictionary<string, byte[]>
