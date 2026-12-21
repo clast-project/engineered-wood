@@ -94,6 +94,20 @@ internal static class IcebergSpark
         string warehouse, string table, IReadOnlyList<string> statements, bool compute, IReadOnlyList<string>? columns = null) =>
         Driver.Invoke("table_stats", new { warehouse, table, statements, compute, columns });
 
+    /// <summary>Variant writes (#1252): runs <paramref name="statements"/> against <paramref name="table"/>
+    /// (<c>{t}</c> stands for its name), then returns, for each of <paramref name="filters"/>, the data files Iceberg
+    /// Java's <c>InclusiveMetricsEvaluator</c> keeps for an <c>extract</c> predicate on <paramref name="column"/> and the rows
+    /// <c>variant_get</c> matches (<c>plans</c>); every row as Spark reads it, id and JSON (<c>rows</c>); and the
+    /// table's data files (<c>files</c>).</summary>
+    public static JsonElement VariantPlan(
+        string warehouse, string table, string column, IReadOnlyList<string> statements,
+        IReadOnlyList<(string Path, string Type, string Op, object Value)> filters) =>
+        Driver.Invoke("variant_plan", new
+        {
+            warehouse, table, column, statements,
+            filters = filters.Select(f => new { path = f.Path, type = f.Type, op = f.Op, value = f.Value }).ToList(),
+        });
+
     /// <summary>What Spark reads of the target table now.</summary>
     public static JsonElement Describe(string warehouse, string scenario) =>
         Driver.Invoke("describe", new { warehouse, scenario });

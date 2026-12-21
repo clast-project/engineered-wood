@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Apache.Arrow;
+using Apache.Arrow.Operations.Shredding;
 using EngineeredWood.Arrow;
 using EngineeredWood.Compression;
 using EngineeredWood.IO;
@@ -22,7 +23,13 @@ namespace EngineeredWood.Iceberg.Data;
 /// batch does not have is written as its <c>write-default</c>, else null; a required one with no default is refused,
 /// as is a column the schema does not have. New rows leave the row lineage columns out, for readers to inherit. A
 /// column's Arrow type must be the one <see cref="IcebergArrowSchema"/> reads its Iceberg type as: nothing is cast.
-/// Variant, geometry, geography and unknown columns are not written yet.</para>
+/// Geometry, geography and unknown columns are not written yet.</para>
+/// <para><b>Variants.</b> A variant column is written as Iceberg Java writes it: a group annotated VARIANT carrying the
+/// column's field id, whose binary <c>metadata</c> and <c>value</c> have none. A shredded input is reassembled. Top-level
+/// variant columns are shredded when <c>write.parquet.shred-variants</c> is true (false by default), each file's layout
+/// inferred from its first <c>write.parquet.variant-inference-buffer-size</c> rows (100) as Java's
+/// <c>VariantShreddingAnalyzer</c> infers it. Java buffers those rows across batches; here they come from the batch that
+/// starts the file, so a file started by a smaller batch decides from the rows that batch has.</para>
 /// <para><b>Row lineage.</b> A writer created with <c>rowLineage</c> rewrites a v3 table's existing rows (a
 /// copy-on-write rewrite, or the rows a merge-on-read UPDATE or MERGE moves). Its batches may then also hold
 /// <c>_row_id</c> and <c>_last_updated_sequence_number</c> (<see cref="MetadataColumns"/>), matched like any column. Each
@@ -77,7 +84,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     private readonly WriteSchema _schema;
     private readonly PartitionKeys _partitions;
     private readonly FileMetrics _metrics;
-    private readonly ParquetWriteOptions _options;
+    private ParquetWriteOptions _options;
+    private readonly HashSet<string> _topLevelVariants;
+    private IReadOnlyDictionary<string, ShredSchema>? _variantShredSchemas;
     private readonly long _targetFileSize;
     private readonly string _dataLocation;
     private readonly string _operationId = Guid.NewGuid().ToString();
@@ -160,7 +169,38 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         if (targetFileSize is <= 0)
             throw new ArgumentOutOfRangeException(nameof(targetFileSize), targetFileSize, "The target file size must be positive.");
         _targetFileSize = targetFileSize ?? PositiveLong(properties, "write.target-file-size-bytes", DefaultTargetFileSize);
-        _options = ParquetOptions(properties);
+        _options = WithVariantShredding(ParquetOptions(properties), properties);
+        _topLevelVariants = new HashSet<string>(
+            schema.Fields.Where(f => f.Type is VariantType).Select(f => f.Name), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// An explicit shred layout for top-level variant columns, keyed by column name, used for every file in place of
+    /// the layout <c>write.parquet.shred-variants</c> would infer; <see cref="ShredSchema.Unshredded"/> leaves a column
+    /// unshredded. Columns it does not name are shredded, or not, as the table's properties say. A decimal leaf takes
+    /// its precision and scale from each file's first rows, as an inferred one does.
+    /// </summary>
+    /// <remarks>Iceberg Java has no such setting: it is for a writer that knows its data's shape, so that its files
+    /// agree on one layout whatever each file's first rows hold.</remarks>
+    /// <exception cref="ArgumentException">A name is not a top-level variant column of the table's current schema.</exception>
+    public IReadOnlyDictionary<string, ShredSchema>? VariantShredSchemas
+    {
+        get => _variantShredSchemas;
+        init
+        {
+            if (value is not null)
+            {
+                foreach (string name in value.Keys)
+                {
+                    if (!_topLevelVariants.Contains(name))
+                        throw new ArgumentException(
+                            $"'{name}' is not a top-level variant column of the table's current schema; only those are shredded.",
+                            nameof(VariantShredSchemas));
+                }
+            }
+            _variantShredSchemas = value;
+            _options = _options with { VariantShredSchemas = value };
+        }
     }
 
     /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
@@ -412,6 +452,35 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             // Iceberg Java's vectorized reader (Spark's default for Iceberg tables) refuses RLE booleans: "Cannot
             // support vectorized reads for column ... boolean ... with encoding RLE". Java's writer writes them PLAIN.
             BooleanEncoding = BooleanEncoding.Plain,
+        };
+    }
+
+    /// <summary>
+    /// <paramref name="options"/> shredding top-level variant columns as Iceberg Java's data writer does when
+    /// <c>write.parquet.shred-variants</c> is true (<c>Boolean.parseBoolean</c>: "true" in any case; false by default):
+    /// each file's layout from its first <c>write.parquet.variant-inference-buffer-size</c> rows (100), by
+    /// <see cref="VariantShreddingAnalyzer"/>. Java reads the buffer size only when it shreds. Delete files are never
+    /// shredded.
+    /// </summary>
+    internal static ParquetWriteOptions WithVariantShredding(ParquetWriteOptions options, IReadOnlyDictionary<string, string> properties)
+    {
+        if (!properties.TryGetValue("write.parquet.shred-variants", out string? shred)
+            || !string.Equals(shred, "true", StringComparison.OrdinalIgnoreCase))
+            return options;
+
+        const string bufferKey = "write.parquet.variant-inference-buffer-size";
+        int bufferSize = 100;
+        if (properties.TryGetValue(bufferKey, out string? text))
+        {
+            bufferSize = int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int parsed) && parsed > 0
+                ? parsed
+                : throw new ArgumentException($"{bufferKey} is '{text}', not a positive integer.");
+        }
+
+        return options with
+        {
+            VariantShredSchemaInference = static (_, sample) => VariantShreddingAnalyzer.Analyze(sample),
+            VariantShredSampleRows = bufferSize,
         };
     }
 

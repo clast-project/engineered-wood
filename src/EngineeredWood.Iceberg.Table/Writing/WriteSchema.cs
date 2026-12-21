@@ -221,11 +221,42 @@ internal sealed class WriteSchema
                 return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, [conformedEntries]);
             }
 
+            case VariantType:
+                return Variant(data, type, targetType, path);
+
             default:
                 if (!SameLeaf(data.DataType, targetType))
                     throw TypeMismatch(path, type, data.DataType, targetType);
                 return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, data.Children, data.Dictionary);
         }
+    }
+
+    /// <summary>
+    /// A variant column as its unshredded storage: a struct of binary <c>metadata</c> and <c>value</c>, taken by name. A
+    /// shredded input is reassembled first; the Parquet writer shreds it again only as the table asks.
+    /// </summary>
+    private static ArrayData Variant(ArrayData data, IcebergType type, A.IArrowType targetType, string path)
+    {
+        if (data.DataType is not Apache.Arrow.VariantType)
+            throw TypeMismatch(path, type, data.DataType, targetType);
+        var array = (VariantArray)ArrowArrayFactory.BuildArray(data);
+        if (array.IsShredded)
+            data = EngineeredWood.Parquet.VariantShredding.Reassemble(array).Data;
+
+        var storage = (A.StructType)((Apache.Arrow.VariantType)data.DataType).StorageType;
+        var targetStorage = (A.StructType)((Apache.Arrow.VariantType)targetType).StorageType;
+        var children = new ArrayData[targetStorage.Fields.Count];
+        for (int i = 0; i < children.Length; i++)
+        {
+            int index = storage.GetFieldIndex(targetStorage.Fields[i].Name);
+            if (storage.Fields.Count != children.Length || index < 0 || storage.Fields[index].DataType is not A.BinaryType)
+                throw TypeMismatch(path, type, data.DataType, targetType);
+            var child = data.Children[index];
+            children[i] = new ArrayData(
+                targetStorage.Fields[i].DataType, child.Length, child.NullCount, child.Offset, child.Buffers, []);
+        }
+
+        return new ArrayData(targetType, data.Length, data.NullCount, data.Offset, data.Buffers, children);
     }
 
     /// <summary>
@@ -330,7 +361,7 @@ internal sealed class WriteSchema
                 ThrowIfUnwritable(mt.KeyType, path + ".key");
                 ThrowIfUnwritable(mt.ValueType, path + ".value");
                 break;
-            case VariantType or GeometryType or GeographyType or UnknownType:
+            case GeometryType or GeographyType or UnknownType:
                 throw new NotSupportedException(
                     $"Column {path} is of type {type}, which this writer does not write yet.");
         }

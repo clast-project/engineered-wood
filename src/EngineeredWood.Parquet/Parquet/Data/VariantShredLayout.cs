@@ -216,7 +216,10 @@ internal sealed class VariantShredLayout
             WithChildTypes(type, children), storage.Length, storage.NullCount, 0, storage.Buffers, children,
             storage.Dictionary);
         // The extension type from the new storage: the old one's storage type has each placeholder's binary.
-        return new VariantArray(Apache.Arrow.ArrowArrayFactory.BuildArray(newStorage));
+        var built = new VariantArray(Apache.Arrow.ArrowArrayFactory.BuildArray(newStorage));
+        // Build reads validity bitmaps off shredded's buffers (IsValid); the result shares them besides.
+        GC.KeepAlive(shredded);
+        return built;
     }
 
     // One {value, typed_value} pair, its slots the original values at its path (null where none is: a missing field,
@@ -320,6 +323,7 @@ internal sealed class VariantShredLayout
             else
                 values.AppendNull();
         }
+        GC.KeepAlive(residual);
         return (values.Build().Data, typed.Build().Data);
     }
 

@@ -761,6 +761,65 @@ def cmd_table_stats(args):
             "files": _statistics_files(t)}
 
 
+def cmd_variant_plan(args):
+    """Variant writes (#1252): runs `statements` against `table` (each with {t} for its name); then, for each of
+    `filters` ({"path", "type", "op", "value"}), the data files Iceberg Java's InclusiveMetricsEvaluator keeps for
+    `op`(extract(`column`, path, type), value), with the rows `try_variant_get` matches among ALL rows; and every row
+    as Spark reads it: id and the variant as JSON (to_json), ordered by id.
+
+    The evaluator is Java's file pruning by column metrics, called directly on each live data file: Spark 4.1 does not
+    push variant_get down to Iceberg, and Java 1.12's own TableScan.filter(extract ...).planFiles() throws ("Unsupported
+    term"), because SnapshotScan logs the filter through ExpressionUtil.describe, which has no case for an extract. Each
+    file's bounds are re-wrapped little-endian first (see little_endian)."""
+    table = _plain(args["table"])
+    column = _plain(args["column"])
+    t = f"{_catalog(args['warehouse'])}.{NS}.{table}"
+    for statement in args.get("statements", []):
+        _sql(statement.replace("{t}", t))
+    spark = _spark()
+    jvm = spark._jvm
+    expressions = jvm.org.apache.iceberg.expressions.Expressions
+    jtable = jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, t)
+    little = jvm.java.nio.ByteOrder.LITTLE_ENDIAN
+
+    def little_endian(bounds):
+        # Java 1.12 parses a variant bound with Variant.from, which refuses a big-endian buffer, and a bound read from
+        # a manifest is one: the evaluator throws "Unsupported byte order: big endian" for every file, Spark's too
+        # (MEASURED, #1252).
+        out = jvm.java.util.HashMap()
+        if bounds is not None:
+            for key in bounds.keySet():
+                out.put(key, bounds.get(key).duplicate().order(little))
+        return out
+
+    live = []
+    it = jtable.newScan().includeColumnStats().planFiles().iterator()
+    while it.hasNext():
+        file = it.next().file()
+        metrics = jvm.org.apache.iceberg.Metrics(
+            file.recordCount(), file.columnSizes(), file.valueCounts(), file.nullValueCounts(), file.nanValueCounts(),
+            little_endian(file.lowerBounds()), little_endian(file.upperBounds()))
+        live.append(jvm.org.apache.iceberg.DataFiles.builder(jtable.specs().get(file.specId()))
+                    .copy(file).withMetrics(metrics).build())
+    plans = []
+    for f in args.get("filters", []):
+        term = expressions.extract(column, f["path"], f["type"])
+        value = f["value"]
+        if f["type"] == "long":
+            value = jvm.java.lang.Long.valueOf(int(value))
+        predicate = {"=": expressions.equal, "<": expressions.lessThan, ">": expressions.greaterThan}[f["op"]](term, value)
+        evaluator = jvm.org.apache.iceberg.expressions.InclusiveMetricsEvaluator(jtable.schema(), predicate)
+        files = [str(file.location()) for file in live if evaluator.eval(file)]
+        sql_type = {"int": "int", "long": "bigint", "string": "string"}[f["type"]]
+        literal = _sql_string(value) if f["type"] == "string" else str(int(f["value"]))
+        matching = _sql(f"SELECT count(*) AS n FROM {t} WHERE try_variant_get({column}, '{f['path']}', '{sql_type}') "
+                        f"{f['op']} {literal}").collect()[0].n
+        plans.append({"files": sorted(files), "matching": matching})
+    rows = [{"id": r.id, "v": r.v} for r in _sql(f"SELECT id, to_json({column}) AS v FROM {t} ORDER BY id").collect()]
+    files = sorted(str(r.file_path) for r in _sql(f"SELECT file_path FROM {t}.files").collect())
+    return {"plans": plans, "rows": rows, "files": files}
+
+
 FUZZ_COLUMNS = "id, s, part, n"
 
 
@@ -927,6 +986,7 @@ def cmd_scan_path(args):
 COMMANDS = {
     "partition_stats": cmd_partition_stats,
     "table_stats": cmd_table_stats,
+    "variant_plan": cmd_variant_plan,
     "create": cmd_create,
     "build": cmd_build,
     "files_in_order": cmd_files_in_order,

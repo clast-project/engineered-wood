@@ -297,13 +297,6 @@ public sealed class IcebergDataFileWriterTests : IDisposable
         Assert.Equal(2, file.RecordCount);
     }
 
-    [Fact]
-    public void AVariantColumnIsNotWrittenYet()
-    {
-        var schema = new Schema(0, [new NestedField(1, "v", IcebergType.Variant, false)]);
-        Assert.Throws<NotSupportedException>(() => new IcebergDataFileWriter(Table(schema, formatVersion: 3), _resolver));
-    }
-
     // ── Partitions ──
 
     [Fact]
