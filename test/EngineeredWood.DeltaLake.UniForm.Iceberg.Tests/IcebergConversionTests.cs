@@ -327,6 +327,17 @@ public sealed partial class IcebergConversionTests : IDisposable
             Assert.Equal(new object?[] { null, new System.Numerics.BigInteger(-1234567899), new System.Numerics.BigInteger(150) },
                 files.Select(f => f.Partition!.Values.Single().Value).OrderBy(v => (System.Numerics.BigInteger?)v));
 
+            // The manifest list's partition summary: a NULL among the values, and the least and greatest as
+            // Appendix D decimal binary (the unscaled integer, big-endian two's complement).
+            var resolved = _resolver.Resolve(metadata.Snapshots.Single(s => s.SnapshotId == metadata.CurrentSnapshotId).ManifestList);
+            var manifests = await IceManifest.ManifestIO.ReadManifestListAsync(resolved.FileSystem, resolved.Path);
+            var summary = Assert.Single(Assert.Single(manifests).Partitions!);
+            Assert.True(summary.ContainsNull);
+            Assert.True(Ice.Values.SingleValueBinary.TryDecodeBound(Ice.IcebergType.Decimal(10, 2), summary.LowerBound, out var lower));
+            Assert.True(Ice.Values.SingleValueBinary.TryDecodeBound(Ice.IcebergType.Decimal(10, 2), summary.UpperBound, out var upper));
+            Assert.Equal(LiteralValue.HighPrecisionDecimalOf(-1234567899, 2), lower);
+            Assert.Equal(LiteralValue.HighPrecisionDecimalOf(150, 2), upper);
+
             var onePointFive = Expressions.Equal("d", LiteralValue.Of(1.50m));
             var plan = await new IceExpressions.TableScan(metadata, _resolver).Filter(onePointFive).PlanFilesAsync();
             Assert.Single(plan.Tasks);
