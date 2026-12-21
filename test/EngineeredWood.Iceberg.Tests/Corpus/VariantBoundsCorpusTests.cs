@@ -147,6 +147,39 @@ public class VariantBoundsCorpusTests
         Assert.Equal(FilterResult.AlwaysFalse, Evaluate("$.i", "int", ComparisonOperator.GreaterThan, LiteralValue.Of(3)));
     }
 
+    [Fact]
+    public void AnEqualityDeleteIsNotPrunedByTheVariantBoundsOfANonKeyColumn()
+    {
+        // An equality delete keyed on id deletes every row with one of its ids, whatever v holds in the data file; v's
+        // stored bounds describe only the delete's own copy (#1253 review). Its key column still prunes it.
+        var schema = new ScanSchema(new Schema(0,
+            [new NestedField(1, "id", IcebergType.Long, true), new NestedField(2, "v", IcebergType.Variant, false)]));
+        var bounds = new Dictionary<string, byte[]> { ["$['n']"] = VariantBounds.EncodeInteger(VariantBounds.Int8, 20) };
+        var (lo, hi) = VariantBounds.Encode(bounds, bounds)!.Value;
+        var delete = new DataFile
+        {
+            Content = FileContent.EqualityDeletes,
+            FilePath = "d.parquet",
+            RecordCount = 1,
+            FileSizeInBytes = 100,
+            EqualityIds = [1],
+            LowerBounds = new Dictionary<int, byte[]> { [1] = BitConverter.GetBytes(7L), [2] = lo },
+            UpperBounds = new Dictionary<int, byte[]> { [1] = BitConverter.GetBytes(7L), [2] = hi },
+            ColumnLowerBounds = new Dictionary<int, LiteralValue> { [1] = LiteralValue.Of(7L) },
+            ColumnUpperBounds = new Dictionary<int, LiteralValue> { [1] = LiteralValue.Of(7L) },
+        };
+
+        FilterResult Evaluate(Predicate p) =>
+            StatisticsEvaluator.Evaluate(schema.Bind(p), TableScan.DeleteMetrics(delete), schema.Accessor);
+
+        Assert.NotEqual(FilterResult.AlwaysFalse, Evaluate(Compare(Get("$.n", "int"), ComparisonOperator.GreaterThan, LiteralValue.Of(20))));
+        Assert.Equal(FilterResult.AlwaysFalse, Evaluate(Ex.GreaterThan("id", 7L)));
+        // A data file, or a position delete, keeps all of its bounds.
+        Assert.Equal(FilterResult.AlwaysFalse, StatisticsEvaluator.Evaluate(
+            schema.Bind(Compare(Get("$.n", "int"), ComparisonOperator.GreaterThan, LiteralValue.Of(20))),
+            delete with { Content = FileContent.Data, EqualityIds = null }, schema.Accessor));
+    }
+
     private static async Task<DataFile> SingleDataFileAsync(TableMetadata md)
     {
         var current = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);

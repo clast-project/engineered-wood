@@ -6,6 +6,7 @@ using System.Numerics;
 using EngineeredWood.Iceberg.Values;
 using EngineeredWood.Parquet;
 using EngineeredWood.Parquet.Metadata;
+using EngineeredWood.Parquet.Schema;
 using ParquetLogicalType = EngineeredWood.Parquet.Metadata.LogicalType;
 
 namespace EngineeredWood.Iceberg.Data.Writing;
@@ -42,6 +43,10 @@ internal sealed record VariantColumnMetrics(long ValueCount, long? NullCount, by
 /// here the count decides, and a missing count is a possible NaN. A bound that left a NaN out would not hold for every
 /// value, as the spec requires.</item>
 /// <item>A string statistic that is not well-formed UTF-8 gives the path no bound.</item>
+/// <item>A leaf whose effective column order is neither type-defined nor IEEE 754 total order has no usable minimum or
+/// maximum: it keeps its counts, but gets no bound, and its residual nulls are not inferred from its extrema.</item>
+/// <item>A UUID gets no bound. Parquet orders a UUID's statistics as unsigned bytes and Java merges them as signed
+/// halves; merged across row groups, the result need not bound every value in either order.</item>
 /// <item>A time is bounded only in microseconds, the Variant time's unit. Java also bounds a nanosecond time, copying
 /// its raw value into a microsecond Variant time.</item>
 /// </list>
@@ -65,7 +70,7 @@ internal static class VariantFileMetrics
         if (Find(root, fieldId, repeated: false) is not { } variant || variant.Child("metadata") is not { IsLeaf: true } metadata)
             return null;
 
-        var walk = new Walk(footer, boundLength);
+        var walk = new Walk(footer, boundLength, UsableOrders(footer));
         if (walk.Counts(metadata) is not { } counts)
             return null;
         long? nullCount = counts.NullCount;
@@ -90,6 +95,25 @@ internal static class VariantFileMetrics
         return VariantBounds.Encode(lower, upper) is var (lo, hi)
             ? new VariantColumnMetrics(counts.ValueCount, nullCount, lo, hi)
             : new VariantColumnMetrics(counts.ValueCount, nullCount, null, null);
+    }
+
+    /// <summary>
+    /// For each leaf, whether its minimum and maximum may be read: its effective column order (as
+    /// <see cref="SchemaDescriptor"/> settles it from the footer's list) is type-defined, or IEEE 754 total order,
+    /// which only a float or double keeps. A schema the descriptor rejects gives no leaf usable extrema.
+    /// </summary>
+    private static bool[] UsableOrders(FileMetaData footer)
+    {
+        try
+        {
+            return new SchemaDescriptor(footer.Schema, footer.ColumnOrders).Columns
+                .Select(c => c.ColumnOrder is ColumnOrder.TypeDefined or ColumnOrder.Ieee754TotalOrder)
+                .ToArray();
+        }
+        catch (ParquetFormatException)
+        {
+            return [];
+        }
     }
 
     private static Node? Find(Node node, int fieldId, bool repeated)
@@ -143,8 +167,10 @@ internal static class VariantFileMetrics
     /// <summary>A path's counts, and its encoded bounds if it has them.</summary>
     private sealed record PathMetrics(List<string> Fields, long ValueCount, long? NullCount, byte[]? Lower, byte[]? Upper);
 
-    private sealed class Walk(FileMetaData footer, int boundLength)
+    private sealed class Walk(FileMetaData footer, int boundLength, bool[] usableOrders)
     {
+        private bool ExtremaUsable(Node leaf) => leaf.Column < usableOrders.Length && usableOrders[leaf.Column];
+
         /// <summary>A binary column's counts, or null when a chunk has no statistics (Java's <c>counts()</c>).</summary>
         public (long ValueCount, long? NullCount)? Counts(Node leaf)
         {
@@ -159,12 +185,12 @@ internal static class VariantFileMetrics
 
                 values += chunk.NumValues;
                 // Every value a variant null: the count does not depend on the footer's null count.
-                bool onlyNullVariants = stats!.MinValue is { Length: > 0 } min && stats.MaxValue is { Length: > 0 } max
+                bool onlyNullVariants = ExtremaUsable(leaf) && stats!.MinValue is { Length: > 0 } min && stats.MaxValue is { Length: > 0 } max
                     && min[0] == 0 && max[0] == 0;
                 if (onlyNullVariants)
                     nulls += chunk.NumValues;
                 else
-                    nulls = stats.NullCount is long n ? nulls + n : null;
+                    nulls = stats!.NullCount is long n ? nulls + n : null;
             }
 
             return (values, nulls);
@@ -224,6 +250,7 @@ internal static class VariantFileMetrics
             long? nulls = 0;
             byte[]? min = null, max = null;
             bool nan = false;
+            bool bounded = ExtremaUsable(leaf) && kind.Type != VariantBounds.Uuid;
             foreach (var rowGroup in footer.RowGroups)
             {
                 var chunk = Chunk(rowGroup, leaf);
@@ -233,6 +260,8 @@ internal static class VariantFileMetrics
 
                 nulls = stats!.NullCount is long n ? nulls + n : null;
                 values += chunk.NumValues;
+                if (!bounded)
+                    continue;
                 // Only a count of zero rules a NaN out: Parquet lets a writer leave the count out and NaN out of min/max.
                 if (kind.Type is VariantBounds.Float or VariantBounds.Double && stats.NanCount is not 0)
                     nan = true;
@@ -254,6 +283,8 @@ internal static class VariantFileMetrics
                     max = chunkMax;
             }
 
+            if (!bounded)
+                return new PathMetrics(fields, values, nulls, null, null);
             if (nan || (min is not null && kind.IsNaN(min)) || (max is not null && kind.IsNaN(max)))
                 return null;
             if (min is null || max is null)
@@ -264,17 +295,9 @@ internal static class VariantFileMetrics
             switch (kind.Type)
             {
                 case VariantBounds.String:
-                    try
-                    {
-                        lower = VariantBounds.EncodeString(BoundTruncation.StringLower(min, boundLength));
-                        upper = BoundTruncation.StringUpper(max, boundLength) is { } s ? VariantBounds.EncodeString(s) : null;
-                    }
-                    catch (FormatException)
-                    {
-                        // A statistic that is not UTF-8 bounds nothing; it must not fail the whole file's metrics.
-                        return new PathMetrics(fields, values, nulls, null, null);
-                    }
-
+                    // Both extrema passed WellFormed, a strict UTF-8 check, so truncation cannot meet a bad sequence.
+                    lower = VariantBounds.EncodeString(BoundTruncation.StringLower(min, boundLength));
+                    upper = BoundTruncation.StringUpper(max, boundLength) is { } s ? VariantBounds.EncodeString(s) : null;
                     break;
                 case VariantBounds.Binary:
                     lower = VariantBounds.EncodeBinary(BoundTruncation.BinaryLower(min, boundLength));
@@ -390,7 +413,28 @@ internal static class VariantFileMetrics
         public bool SignedOrder => Type is not (VariantBounds.String or VariantBounds.Binary or VariantBounds.Decimal16
             or VariantBounds.Uuid);
 
-        public bool WellFormed(byte[] bytes) => width < 0 ? Type != VariantBounds.Decimal16 || bytes.Length is > 0 and <= 16 : bytes.Length == width;
+        public bool WellFormed(byte[] bytes) => Type switch
+        {
+            VariantBounds.String => IsUtf8(bytes),
+            VariantBounds.Decimal16 when width < 0 => bytes.Length is > 0 and <= 16,
+            _ => width < 0 || bytes.Length == width,
+        };
+
+        private static readonly System.Text.UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        /// <summary>Whether <paramref name="bytes"/> is well-formed UTF-8: no cut, overlong or surrogate sequence.</summary>
+        private static bool IsUtf8(byte[] bytes)
+        {
+            try
+            {
+                StrictUtf8.GetCharCount(bytes);
+                return true;
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return false;
+            }
+        }
 
         public bool IsNaN(byte[] bytes) => Type switch
         {

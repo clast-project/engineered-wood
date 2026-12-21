@@ -332,8 +332,51 @@ public class VariantFileMetricsTests
         var footer = Footer(variant, 10,
             [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, cut, cut), AllNull(10), Stats(0, I32(1), I32(2))]);
         var m = Compute(footer, boundLength: 2);
+        // Two code points cover the whole cut sequence, so a lenient check would keep it; the path must be absent from
+        // the object, not merely unreadable (#1253 review).
+        Assert.Equal(1, Paths(m.Lower!));
         Assert.Null(Bound(m.Lower, "$['s']", "string"));
         Assert.Equal(LiteralValue.Of(1), Bound(m.Lower, "$['a']", "int"));
+    }
+
+    [Fact]
+    public void ALeafWithoutAUsableColumnOrderHasNoBound()
+    {
+        var variant = Variant(Residual(), Object(Int8Field("a"), Int8Field("b")));
+        var footer = Footer(variant, 10,
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, I32(1), I32(2)), AllNull(10), Stats(0, I32(3), I32(4))]);
+        int leaves = footer.Schema.Count(e => e.NumChildren is null or 0);
+        var orders = Enumerable.Repeat(ColumnOrder.TypeDefined, leaves).ToArray();
+        orders[leaves - 1] = ColumnOrder.Undefined; // b's typed_value
+
+        // A reader must not use min/max under an order it does not know (#1253 review); counts still hold.
+        FileMetaData WithOrders(ColumnOrder[] list) => new()
+        {
+            Version = footer.Version,
+            Schema = footer.Schema,
+            NumRows = footer.NumRows,
+            RowGroups = footer.RowGroups,
+            ColumnOrders = list,
+        };
+
+        var m = Compute(WithOrders(orders));
+        Assert.Equal(1, Paths(m.Lower!));
+        Assert.Equal(LiteralValue.Of(1), Bound(m.Lower, "$['a']", "int"));
+        Assert.Equal(10, m.ValueCount);
+
+        // A list that does not match the leaves leaves every order unknown.
+        Assert.Null(Compute(WithOrders(orders.Take(leaves - 1).ToArray())).Lower);
+    }
+
+    [Fact]
+    public void AUuidHasNoBound()
+    {
+        // Parquet orders UUID statistics as unsigned bytes, Java merges them as signed halves: 00.., 80.. and ff..
+        // in three row groups would merge to a maximum below 00.. (#1253 review).
+        var variant = Variant(Residual(), Object(Field("u", Typed(PhysicalType.FixedLenByteArray, new ParquetLogicalType.UuidType(), 16))));
+        byte[] uuid = new byte[16];
+        var footer = Footer(variant, 10, [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, uuid, uuid)]);
+        Assert.Null(Compute(footer).Lower);
     }
 
     [Fact]
