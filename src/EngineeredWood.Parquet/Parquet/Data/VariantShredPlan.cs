@@ -55,8 +55,16 @@ internal static class VariantShredPlan
                 continue;
             }
 
-            var (values, isNull, anyNull) = VariantShredding.Decode(sample);
-            decisions[name] = VariantShredLayout.For(schema, values, anyNull ? isNull : default);
+            // Only a decimal's precision and scale are read off the sample: decode it only for a layout that has one.
+            if (VariantShredLayout.NeedsSample(schema))
+            {
+                var (values, isNull, anyNull) = VariantShredding.Decode(sample);
+                decisions[name] = VariantShredLayout.For(schema, values, anyNull ? isNull : default);
+            }
+            else
+            {
+                decisions[name] = VariantShredLayout.For(schema, [], default);
+            }
         }
 
         return decisions;

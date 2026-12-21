@@ -37,7 +37,8 @@ internal static class ColumnMappingWriteOptions
             || (options.BloomFilterColumns is null && options.ColumnCodecs is null
                 && options.ColumnCompressionLevels is null && options.ColumnEncodings is null
                 && options.ColumnDictionaryEnabled is null && options.ColumnWriteStatistics is null
-                && extendedTimestampColumns is null && options.VariantShredSchemas is null))
+                && extendedTimestampColumns is null && options.VariantShredSchemas is null
+                && options.VariantShredSchemaInference is null))
         {
             return options;
         }
@@ -56,7 +57,25 @@ internal static class ColumnMappingWriteOptions
             ExtendedTimestampColumns = Keys(extendedTimestampColumns, Physical),
 #pragma warning restore EWPARQUET0004
             VariantShredSchemas = Map(options.VariantShredSchemas, Physical),
+            VariantShredSchemaInference = Logical(options.VariantShredSchemaInference, schema, mode),
         };
+    }
+
+    /// <summary>
+    /// The inference hook called with each column's LOGICAL name, as a caller names it: the writer calls it with the
+    /// file's top-level column name, a physical one under column mapping (#1254 review). A name that is no column's
+    /// physical name is passed as it is.
+    /// </summary>
+    private static Func<string, Apache.Arrow.VariantArray, Apache.Arrow.Operations.Shredding.ShredSchema?>? Logical(
+        Func<string, Apache.Arrow.VariantArray, Apache.Arrow.Operations.Shredding.ShredSchema?>? hook,
+        StructType schema, ColumnMappingMode mode)
+    {
+        if (hook is null)
+            return null;
+        var logical = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var field in schema.Fields)
+            logical[ColumnMapping.GetPhysicalName(field, mode)] = field.Name;
+        return (name, sample) => hook(logical.TryGetValue(name, out string? found) ? found : name, sample);
     }
 
     /// <summary>

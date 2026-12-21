@@ -175,6 +175,9 @@ internal sealed class VariantShredLayout
         return unscaled.ToString(System.Globalization.CultureInfo.InvariantCulture).Length - value.Scale;
     }
 
+    /// <summary>Whether <paramref name="schema"/> shreds a decimal, so that its layout needs the sample's values.</summary>
+    internal static bool NeedsSample(ShredSchema schema) => ContainsDecimal(schema);
+
     private static bool ContainsDecimal(ShredSchema node) => node.TypedValueType switch
     {
         ShredType.Decimal4 or ShredType.Decimal8 or ShredType.Decimal16 => true,
