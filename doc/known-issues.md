@@ -503,8 +503,8 @@ delta-spark 4.4.1 in these ways:
   delta-spark fails the conversion there instead. A REPLACE is replayed as an
   overwrite. `OnConverted` reports which and why. A file re-added with new
   statistics keeps its old metrics through a conversion in one snapshot.
-- Snapshot ids are the version + table-id hash delta-spark's generator
-  defines (it never calls it; its ids are random), and sequence numbers are
+- Snapshot ids are random, as delta-spark's are (4.5.0 removed the
+  version-derived generator it never called; #1204), and sequence numbers are
   the Delta versions, unless another Iceberg writer used one up. delta-spark
   numbers its snapshots one after another, skipping the commits that add
   none.

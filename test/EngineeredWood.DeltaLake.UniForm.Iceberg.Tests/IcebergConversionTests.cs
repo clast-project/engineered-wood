@@ -167,13 +167,11 @@ public sealed partial class IcebergConversionTests : IDisposable
             await table.WriteAsync([Rows((4, "d", 4.0, 4_000_000, "z"))], DeltaWriteMode.Overwrite);     // v4: overwrite
             await AssertConvertedAsync(table, failures);
 
-            // One snapshot per data-changing version: sequence number = version, id = the version's hash.
+            // One snapshot per data-changing version: sequence number = version; ids are Iceberg's random ones (#1204).
             var metadata = (await IcebergAsync()).Metadata;
-            var tableId = Guid.Parse(table.CurrentSnapshot.Metadata.Id);
             Assert.Equal(new long[] { 1, 2, 3, 4 }, metadata.Snapshots.Select(s => s.SequenceNumber));
-            Assert.Equal(
-                new long?[] { 1, 2, 3, 4 }.Select(v => IcebergSnapshotIds.For(v!.Value, tableId)),
-                metadata.Snapshots.Select(s => (long?)s.SnapshotId));
+            Assert.All(metadata.Snapshots, s => Assert.True(s.SnapshotId > 0));
+            Assert.Equal(4, metadata.Snapshots.Select(s => s.SnapshotId).Distinct().Count());
             Assert.Equal(4, metadata.LastSequenceNumber);
             Assert.Equal(new[] { "append", "append", "overwrite", "overwrite" },
                 metadata.Snapshots.Select(s => s.Summary["operation"]));
@@ -672,7 +670,7 @@ public sealed partial class IcebergConversionTests : IDisposable
 
         var snapshot = Assert.Single((await IcebergAsync()).Metadata.Snapshots);
         Assert.Equal(0, snapshot.SequenceNumber);
-        Assert.Equal(IcebergSnapshotIds.For(0, Guid.Parse(table.CurrentSnapshot.Metadata.Id)), snapshot.SnapshotId);
+        Assert.True(snapshot.SnapshotId > 0);
 
         await table.WriteAsync([Rows((2, "b", 2, 2, "x"))]);
         await AssertConvertedAsync(table, failures);
@@ -698,7 +696,7 @@ public sealed partial class IcebergConversionTests : IDisposable
         var metadata = (await IcebergAsync()).Metadata;
         Assert.Equal(firstId, metadata.TableUuid);
         Assert.Equal(2, metadata.Snapshots.Count);
-        Assert.Equal(IcebergSnapshotIds.For(2, Guid.Parse(firstId)), metadata.Snapshots[^1].SnapshotId);
+        Assert.Equal(2, metadata.Snapshots[^1].SequenceNumber);
     }
 
     // ── Versions ──
