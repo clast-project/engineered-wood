@@ -219,6 +219,78 @@ public sealed class IcebergVariantWriteTests : IDisposable
         Assert.Equal(["{\"a\":1}", "{\"a\":2}", null], await ReadAsync(file));
     }
 
+    /// <summary>
+    /// Shredded variants at offsets: a list's and a map's values, a struct's child and a top-level column, each a slice
+    /// of a shredded array, in a batch itself sliced. Each is reassembled into the values its parent indexes (#1254
+    /// review: a list's offsets index its child's logical values, which reassembly keeps).
+    /// </summary>
+    [Fact]
+    public async Task ShreddedVariantsAtOffsets_InListsMapsAndStructs_AreWrittenAsTheyRead()
+    {
+        var schema = new Schema(0,
+        [
+            new NestedField(1, "id", IcebergType.Long, true),
+            new NestedField(2, "v", IcebergType.Variant, false),
+            new NestedField(3, "l", new ListType(4, IcebergType.Variant, false), false),
+            new NestedField(5, "m", new MapType(6, IcebergType.String, 7, IcebergType.Variant, false), false),
+            new NestedField(8, "s", new StructType([new NestedField(9, "w", IcebergType.Variant, false)]), false),
+        ]);
+        string X(int i) => $"{{\"a\":{i}}}";
+        var all = VariantShredding.Shred(Variants(Enumerable.Range(0, 6).Select(X).ToArray()), ShredSchema.ForObject(
+            new Dictionary<string, ShredSchema> { ["a"] = ShredSchema.Primitive(ShredType.Int8) }));
+        Assert.True(all.IsShredded);
+        IArrowArray Slice(int offset, int length) => ArrowArrayFactory.Slice(all, offset, length);
+        var variantType = all.Data.DataType;
+
+        // Three rows; values x1..x5 under offsets [0, 1, 3, 5].
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange([0, 1, 3, 5]).Build();
+        var list = new ListArray(new A.ListType(new Field("element", variantType, true)), 3, offsets, Slice(1, 5),
+            ArrowBuffer.Empty, 0);
+        var keys = new StringArray.Builder().AppendRange(Enumerable.Range(0, 5).Select(i => "k" + i)).Build();
+        var mapType = new A.MapType(new Field("key", A.StringType.Default, false), new Field("value", variantType, true));
+        var entries = new StructArray(mapType.KeyValueType, 5, [keys, Slice(1, 5)], ArrowBuffer.Empty, 0);
+        var map = new MapArray(mapType, 3, offsets, entries, ArrowBuffer.Empty, 0);
+        var structType = new A.StructType([new Field("w", variantType, true)]);
+        var st = new StructArray(structType, 3, [Slice(2, 3)], ArrowBuffer.Empty, 0);
+        var ids = new Int64Array.Builder().AppendRange([0L, 1L, 2L]).Build();
+        var batch = new RecordBatch(new Apache.Arrow.Schema(
+        [
+            new Field("id", A.Int64Type.Default, false), new Field("v", variantType, true),
+            new Field("l", list.Data.DataType, true), new Field("m", mapType, true), new Field("s", structType, true),
+        ], null), [ids, Slice(3, 3), list, map, st], 3).Slice(1, 2);
+
+        var file = Assert.Single(await WriteAsync(Table(schema), batch));
+
+        var registry = new ExtensionTypeRegistry();
+        registry.Register(VariantExtensionDefinition.Instance);
+        var fs = new LocationFileSystem(_resolver);
+        using var reader = new ParquetFileReader(
+            await fs.OpenReadAsync(file.FilePath), ownsFile: true, new ParquetReadOptions { ExtensionRegistry = registry });
+        var read = new List<RecordBatch>();
+        await foreach (var b in reader.ReadAllAsync())
+            read.Add(b);
+        var rb = Assert.Single(read);
+        string J(IArrowArray values, int i) => Json(((VariantArray)values).GetLogicalVariantValue(i));
+        var top = rb.Column(rb.Schema.GetFieldIndex("v"));
+        var readList = (ListArray)rb.Column(rb.Schema.GetFieldIndex("l"));
+        var readMap = (MapArray)rb.Column(rb.Schema.GetFieldIndex("m"));
+        var readStruct = (StructArray)rb.Column(rb.Schema.GetFieldIndex("s"));
+        var rows = Enumerable.Range(0, rb.Length).Select(r =>
+        {
+            var l = Enumerable.Range(readList.ValueOffsets[r], readList.ValueOffsets[r + 1] - readList.ValueOffsets[r])
+                .Select(j => J(readList.Values, j));
+            var m = Enumerable.Range(readMap.ValueOffsets[r], readMap.ValueOffsets[r + 1] - readMap.ValueOffsets[r])
+                .Select(j => ((StringArray)readMap.Keys).GetString(j) + "=" + J(readMap.Values, j));
+            return $"{J(top, r)} [{string.Join(",", l)}] {{{string.Join(",", m)}}} {J(readStruct.Fields[0], r)}";
+        }).ToList();
+
+        Assert.Equal(
+        [
+            $"{X(4)} [{X(2)},{X(3)}] {{k1={X(2)},k2={X(3)}}} {X(3)}",
+            $"{X(5)} [{X(4)},{X(5)}] {{k3={X(4)},k4={X(5)}}} {X(4)}",
+        ], rows);
+    }
+
     [Fact]
     public async Task AStructThatIsNotAVariant_IsRefused()
     {
