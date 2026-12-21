@@ -314,6 +314,29 @@ public class VariantFileMetricsTests
     }
 
     [Fact]
+    public void ADoublePathWithoutANaNCountHasNoBound()
+    {
+        // Parquet lets a writer leave the NaN count out while leaving NaN out of min/max (#1253 review).
+        var variant = Variant(Residual(), Object(Field("d", Typed(PhysicalType.Double))));
+        var footer = Footer(variant, 10, [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, F64(1), F64(2), nans: null)]);
+        Assert.Null(Compute(footer).Lower);
+    }
+
+    [Fact]
+    public void AStringStatisticThatIsNotUtf8DropsOnlyItsPath()
+    {
+        var variant = Variant(Residual(), Object(
+            Field("s", Typed(PhysicalType.ByteArray, new ParquetLogicalType.StringType())),
+            Int8Field("a")));
+        byte[] cut = [(byte)'a', 0xE2, 0x82]; // a three-byte character cut after two bytes
+        var footer = Footer(variant, 10,
+            [MetadataStats(0), AllNull(10), AllNull(10), Stats(0, cut, cut), AllNull(10), Stats(0, I32(1), I32(2))]);
+        var m = Compute(footer, boundLength: 2);
+        Assert.Null(Bound(m.Lower, "$['s']", "string"));
+        Assert.Equal(LiteralValue.Of(1), Bound(m.Lower, "$['a']", "int"));
+    }
+
+    [Fact]
     public void StringBoundsAreTruncatedAndAMaximumThatCannotBeRoundedUpIsLeftOut()
     {
         var variant = Variant(Residual(), Object(

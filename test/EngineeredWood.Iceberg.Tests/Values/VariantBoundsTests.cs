@@ -229,6 +229,26 @@ public class VariantBoundsTests
     }
 
     [Fact]
+    public void AnObjectWithAnyOffsetOutsideItsDataDeclines()
+    {
+        var fields = new Dictionary<string, byte[]>
+        {
+            ["$['a']"] = VariantBounds.EncodeInteger(VariantBounds.Int8, 1),
+            ["$['b']"] = VariantBounds.EncodeInteger(VariantBounds.Int8, 2),
+            ["$['c']"] = VariantBounds.EncodeInteger(VariantBounds.Int8, 3),
+        };
+        var (lo, _) = VariantBounds.Encode(fields, fields)!.Value;
+        Assert.True(VariantBounds.TryGetBound(lo, "$['a']", out _));
+
+        // The offsets are 0, 2, 4 and the data size 6, before the 6 data bytes. Point c's past the data: a's slice is
+        // still sound, but the object is malformed, so nothing in it is a bound (#1253 review).
+        int cOffset = lo.Length - 6 - 2;
+        Assert.Equal(4, lo[cOffset]);
+        lo[cOffset] = 7;
+        Assert.False(VariantBounds.TryGetBound(lo, "$['a']", out _));
+    }
+
+    [Fact]
     public void AnObjectDeclaringMoreDataThanTheBufferHoldsDeclines()
     {
         // Spark's lower bound with two bytes of padding, then the object's data size raised past the buffer.

@@ -37,9 +37,11 @@ internal sealed record VariantColumnMetrics(long ValueCount, long? NullCount, by
 /// type gives no bound.</item>
 /// <item>A string or binary bound is truncated as a column's is; a maximum that cannot be rounded up is left out of
 /// the upper object only.</item>
-/// <item>A float or double path with a NaN gets no bound. Java drops one whose merged bound is NaN; EW's Parquet
-/// writer leaves NaN out of the statistics and counts it apart, so here the count decides. A bound that left the NaN
-/// out would not hold for every value, as the spec requires.</item>
+/// <item>A float or double path gets a bound only where every chunk's NaN count is zero. Java drops one whose merged
+/// bound is NaN; but Parquet leaves NaN out of min/max and counts it apart (EW's writer always records the count), so
+/// here the count decides, and a missing count is a possible NaN. A bound that left a NaN out would not hold for every
+/// value, as the spec requires.</item>
+/// <item>A string statistic that is not well-formed UTF-8 gives the path no bound.</item>
 /// </list>
 /// <para>Two departures from Java, both giving fewer bounds. Java takes the first result as the <c>metadata</c>
 /// counts, whatever it is, so when the <c>metadata</c> column has no statistics it would read a path's counts as the
@@ -229,7 +231,8 @@ internal static class VariantFileMetrics
 
                 nulls = stats!.NullCount is long n ? nulls + n : null;
                 values += chunk.NumValues;
-                if (kind.Type is VariantBounds.Float or VariantBounds.Double && stats.NanCount is > 0)
+                // Only a count of zero rules a NaN out: Parquet lets a writer leave the count out and NaN out of min/max.
+                if (kind.Type is VariantBounds.Float or VariantBounds.Double && stats.NanCount is not 0)
                     nan = true;
 
                 var (chunkMin, chunkMax) = MinMax(stats, kind);
@@ -259,8 +262,17 @@ internal static class VariantFileMetrics
             switch (kind.Type)
             {
                 case VariantBounds.String:
-                    lower = VariantBounds.EncodeString(BoundTruncation.StringLower(min, boundLength));
-                    upper = BoundTruncation.StringUpper(max, boundLength) is { } s ? VariantBounds.EncodeString(s) : null;
+                    try
+                    {
+                        lower = VariantBounds.EncodeString(BoundTruncation.StringLower(min, boundLength));
+                        upper = BoundTruncation.StringUpper(max, boundLength) is { } s ? VariantBounds.EncodeString(s) : null;
+                    }
+                    catch (FormatException)
+                    {
+                        // A statistic that is not UTF-8 bounds nothing; it must not fail the whole file's metrics.
+                        return new PathMetrics(fields, values, nulls, null, null);
+                    }
+
                     break;
                 case VariantBounds.Binary:
                     lower = VariantBounds.EncodeBinary(BoundTruncation.BinaryLower(min, boundLength));

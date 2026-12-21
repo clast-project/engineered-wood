@@ -308,7 +308,7 @@ internal static class VariantBounds
     /// <summary>
     /// The slice of a metadata-then-object buffer that the value of field <paramref name="key"/> may occupy: from its
     /// offset to the next greater offset in the object's list (the last being the data size). False when the object
-    /// declares more data than the buffer holds, or the field's offset lies outside it.
+    /// declares more data than the buffer holds, or any field's offset lies outside it.
     /// </summary>
     private static bool TryGetField(byte[] buffer, string key, out int start, out int end)
     {
@@ -362,6 +362,12 @@ internal static class VariantBounds
         int dataSize = ReadUnsigned(buffer, fieldOffsets + (count * fieldOffsetSize), fieldOffsetSize);
         if (checked(values + dataSize) > buffer.Length)
             return false;
+        // Every value must start inside the data: an object with any offset outside it is malformed throughout.
+        for (int i = 0; i < count; i++)
+        {
+            if (ReadUnsigned(buffer, fieldOffsets + (i * fieldOffsetSize), fieldOffsetSize) >= dataSize)
+                return false;
+        }
         for (int i = 0; i < count; i++)
         {
             if (ReadUnsigned(buffer, ids + (i * fieldIdSize), fieldIdSize) != keyId)
