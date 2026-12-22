@@ -94,6 +94,43 @@ public class FormatVersionTests : IDisposable
         Assert.Equal(9, Cases("load_v1").Count);
     }
 
+    /// <summary>
+    /// A required member given as null is present, so <c>required</c> lets it through; it is refused like a missing
+    /// one, with <see cref="JsonException"/>, on every framework (System.Text.Json 8 calls the metadata's
+    /// deserialization hook before its own required-property check).
+    /// </summary>
+    [Theory]
+    [InlineData("table-uuid")]
+    [InlineData("location")]
+    [InlineData("schemas")]
+    [InlineData("partition-specs")]
+    public void RequiredMemberGivenAsNull_IsRefused(string member)
+    {
+        var valid = new System.Text.Json.Nodes.JsonObject
+        {
+            ["format-version"] = 2,
+            ["table-uuid"] = "f2421770-dd06-4eff-b004-b1a4f73a0468",
+            ["location"] = "file:/t",
+            ["last-sequence-number"] = 0,
+            ["last-updated-ms"] = 1,
+            ["last-column-id"] = 1,
+            ["current-schema-id"] = 0,
+            ["schemas"] = System.Text.Json.Nodes.JsonNode.Parse(
+                """[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"id","required":true,"type":"int"}]}]"""),
+            ["default-spec-id"] = 0,
+            ["partition-specs"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"spec-id":0,"fields":[]}]"""),
+            ["last-partition-id"] = 999,
+            ["default-sort-order-id"] = 0,
+            ["sort-orders"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"order-id":0,"fields":[]}]"""),
+        };
+        // The document is valid as it stands, so the refusal below is the null's alone.
+        EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(valid.ToJsonString());
+
+        valid[member] = null;
+        Assert.ThrowsAny<JsonException>(() =>
+            EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(valid.ToJsonString()));
+    }
+
     public static TheoryData<int> LoadV1Cases()
     {
         var data = new TheoryData<int>();
