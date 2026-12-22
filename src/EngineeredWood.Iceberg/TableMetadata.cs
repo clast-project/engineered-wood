@@ -414,6 +414,12 @@ public sealed record TableMetadata : IJsonOnDeserialized, IJsonOnSerializing
 
     void IJsonOnDeserialized.OnDeserialized()
     {
+        // A required member is null here when the JSON gives it as null, which `required` (presence only) lets through,
+        // or, on System.Text.Json 8 (the net8.0 build's), when it is missing: 8 calls this before it refuses missing
+        // required properties, where 9 and later refuse first. Refuse both as the serializer refuses a missing one.
+        if (TableUuid is null || Location is null || Schemas is null || PartitionSpecs is null)
+            throw new JsonException(
+                "Table metadata is missing table-uuid, location, schemas or partition-specs, or gives one as null.");
         ThrowIfUnsupportedVersion("read");
         // Java writes -1 for no current snapshot (and its parser reads it so); it names no snapshot.
         if (_currentSnapshotId == -1)
