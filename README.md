@@ -2,13 +2,14 @@
 
 A pure-managed .NET library for columnar file formats (**Apache Parquet**, **Apache ORC**, **Apache Avro**, **Lance**, **Vortex**) and table formats (**Delta Lake**, **Apache Iceberg**, **Lance datasets**), all read and written as Apache Arrow `RecordBatch`es.
 
-> **Status: preliminary (0.4.0).** EngineeredWood is pre-1.0. **Every public API may change without notice
+> **Status: preliminary (0.5.0).** EngineeredWood is pre-1.0. **Every public API may change without notice
 > or a deprecation cycle until 1.0.0**, so pin an exact version. Feedback on the API is welcome.
 >
-> **The main breaking change in 0.4.0:** format writers publish a file only when it is closed (`CloseAsync` / `FinishAsync`),
-> and a streamed write publishes only on `ISequentialFile.CompleteAsync`. Disposing a writer without closing it
-> abandons the file. A custom `ISequentialFile` must implement `CompleteAsync`, and a custom
-> `ITableFileSystem` must implement `PathConstraints`. The package release notes list the rest.
+> **The main breaking changes in 0.5.0:** the Iceberg API changed widely as Iceberg gained data reads, writes and
+> DML. Storage is reached through a `StorageResolver`, `ICatalog` commits with `CommitTableAsync`, and files are
+> committed with the `AppendFiles`, `RowDelta`, `OverwriteFiles` and `CherryPick` snapshot producers. Delta Lake's
+> MERGE and row-delete types (`MergeOptions`, `MergeAction`, `MergeMetrics`, `RowDeleteMode` and others) moved to
+> the new `EngineeredWood.TableFormat` package, shared with Iceberg. The package release notes list the rest.
 
 ## Maturity
 

@@ -248,6 +248,13 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:EngineeredWood.Iceberg.TimeTravel.CherryPick(EngineeredWood.Iceberg.TableMetadata,System.Int64)</Target>
+    <Left>lib/net10.0/EngineeredWood.Iceberg.dll</Left>
+    <Right>lib/net10.0/EngineeredWood.Iceberg.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:EngineeredWood.Iceberg.ExpireResult.#ctor(EngineeredWood.Iceberg.TableMetadata,System.Collections.Generic.IReadOnlyList{System.String})</Target>
     <Left>lib/net8.0/EngineeredWood.Iceberg.dll</Left>
     <Right>lib/net8.0/EngineeredWood.Iceberg.dll</Right>
@@ -472,6 +479,13 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:EngineeredWood.Iceberg.TimeTravel.CherryPick(EngineeredWood.Iceberg.TableMetadata,System.Int64)</Target>
+    <Left>lib/net8.0/EngineeredWood.Iceberg.dll</Left>
+    <Right>lib/net8.0/EngineeredWood.Iceberg.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:EngineeredWood.Iceberg.ExpireResult.#ctor(EngineeredWood.Iceberg.TableMetadata,System.Collections.Generic.IReadOnlyList{System.String})</Target>
     <Left>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Left>
     <Right>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Right>
@@ -690,6 +704,13 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:EngineeredWood.Iceberg.TableMetadata.Create(EngineeredWood.Iceberg.Schema,EngineeredWood.Iceberg.PartitionSpec,EngineeredWood.Iceberg.SortOrder,System.String,System.Collections.Generic.IReadOnlyDictionary{System.String,System.String},System.Int32)</Target>
+    <Left>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Left>
+    <Right>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:EngineeredWood.Iceberg.TimeTravel.CherryPick(EngineeredWood.Iceberg.TableMetadata,System.Int64)</Target>
     <Left>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Left>
     <Right>lib/netstandard2.0/EngineeredWood.Iceberg.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
