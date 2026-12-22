@@ -162,8 +162,6 @@ public class CallerChosenSnapshotTests : IDisposable
         var ex = await Assert.ThrowsAsync<CommitValidationException>(() =>
             new AppendFiles(_resolver).AppendFile(File("b")).CommitAsync(catalog, _id));
         Assert.Contains("no sequence number is left", ex.Message);
-        Assert.Throws<CommitValidationException>(() =>
-            TimeTravel.CherryPick(table.Metadata, table.Metadata.CurrentSnapshotId!.Value));
         Assert.Single((await catalog.LoadTableAsync(_id)).Metadata.Snapshots);
     }
 

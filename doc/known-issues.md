@@ -1668,6 +1668,32 @@ from Delta.
 reorder, nested add, `FIRST`/`AFTER`, or required-making change
 (`requireColumn`), and sets defaults on top-level columns only.
 
+**Cherry-pick follows Iceberg Java 1.12's `CherryPickOperation` (#1265).**
+`CherryPick` fast-forwards `main` when the picked snapshot's parent is its
+head. Otherwise it commits the picked snapshot's own changes on top of
+`main`: an `append`'s added data files, or a dynamic partition overwrite's
+(`replace-partitions=true`) added and removed data files. It refuses
+anything else, a snapshot `main` already holds or was picked from, a
+`wap.id` already published, and an overwrite whose partitions `main` has
+changed since. The summary is computed as every commit's is, plus
+`source-snapshot-id` and `published-wap-id`. Releases up to 0.4.0 reused the
+picked snapshot's manifest list instead, so `main` became the table as the
+picked snapshot saw it: what `main` had gained since that snapshot's parent
+was dropped, and what a rollback had removed came back. Deviations from
+Java:
+
+- Java chooses between the cases once, from the table when the operation is
+  built. EW chooses at every commit attempt, so a retry after a concurrent
+  commit may fast-forward where the first attempt could not, or the reverse.
+- It commits to `main` only, as Java's `ManageSnapshots.cherrypick` does.
+- A snapshot those releases recorded as picked (`cherry-pick-snapshot-id`)
+  is not picked again.
+- When expired snapshots break `main`'s history, Java checks only what it
+  can still reach. EW refuses a pick it cannot check: one no newer than the
+  oldest snapshot `main` still reaches (it may be an ancestor behind the
+  gap), and a dynamic overwrite with no parent, whose check covers the whole
+  history.
+
 **Views, materialized views.** Not implemented.
 
 **Table encryption.** Not implemented. A table with `encryption-keys`, a

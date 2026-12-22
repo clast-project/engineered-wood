@@ -13,7 +13,7 @@ namespace EngineeredWood.Iceberg;
 /// (Spark sets <c>spark</c> and its version).</para>
 ///
 /// <para>The values go in the summary of every snapshot a <see cref="SnapshotProducer"/> commits, the Delta UniForm
-/// converter's included, and of a cherry-picked snapshot. A summary property the change itself sets (its <c>Set</c>
+/// converter's included, a <see cref="CherryPick"/>'s too. A summary property the change itself sets (its <c>Set</c>
 /// method) takes precedence over a host value for the same key; Iceberg Java refuses that commit instead.</para>
 ///
 /// <para>The context is process-wide, as Java's is: the engine is the application embedding EngineeredWood. It is

@@ -156,7 +156,7 @@ public class ManifestRewriteTests : IDisposable
     }
 
     /// <summary>The manifest with a populated <c>future_field</c> (field id 199) added to its data_file record.</summary>
-    private static byte[] WithExtraDataFileField(byte[] manifest)
+    internal static byte[] WithExtraDataFileField(byte[] manifest)
     {
         var decoded = ManifestCodec.DecodeManifest(manifest, "m.avro", partitionType: null);
         var json = System.Text.Encoding.UTF8.GetString(decoded.Metadata["avro.schema"]).Replace(

@@ -32,6 +32,8 @@ public abstract partial class SnapshotProducer
     private readonly Dictionary<string, IReadOnlyList<string>> _attempts = new(StringComparer.Ordinal);
     // The last attempt's manifest list.
     private string? _lastManifestList;
+    // Whether the last attempt committed no new snapshot (a cherry-pick's fast-forward), and so wrote nothing.
+    private bool _lastAttemptAddedNoSnapshot;
 
     /// <summary>Records <paramref name="path"/> as written by this change: before the write, as Java records a list,
     /// so that a write that fails part way is deleted too.</summary>
@@ -85,6 +87,9 @@ public abstract partial class SnapshotProducer
         var snapshot = committed.Metadata.Snapshots.FirstOrDefault(s => s.SnapshotId == _snapshotId);
         if (snapshot is not null && _attempts.ContainsKey(snapshot.ManifestList))
             await CleanUpAsync(keep: snapshot.ManifestList).ConfigureAwait(false);
+        else if (_lastAttemptAddedNoSnapshot)
+            // The committed attempt moved a ref and wrote nothing; every earlier attempt was refused.
+            await CleanUpAsync(keep: null).ConfigureAwait(false);
         else
             Forget();
         return committed;
@@ -129,6 +134,7 @@ public abstract partial class SnapshotProducer
         _writtenSet.Clear();
         _attempts.Clear();
         _lastManifestList = null;
+        _lastAttemptAddedNoSnapshot = false;
     }
 
     /// <summary>Drops every manifest this change cached for reuse by a later attempt.</summary>
