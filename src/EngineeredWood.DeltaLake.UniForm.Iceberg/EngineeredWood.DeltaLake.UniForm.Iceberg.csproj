@@ -5,8 +5,6 @@
     <LangVersion>preview</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <!-- New since the last release: there is no earlier package to validate the API against. -->
-    <PackageValidationBaselineVersion />
   </PropertyGroup>
 
   <!-- UniForm's Iceberg converter (#490, #1128) needs the Delta log and the Iceberg metadata library. Parquet is
