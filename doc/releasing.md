@@ -30,7 +30,13 @@ earlier step fails.
    release.
 2. **Update the release notes.** Edit `PackageReleaseNotes` and the status note at the top of
    `README.md`, which nuget.org shows as each package's page.
-3. **Wait for CI to pass on `main`.**
+3. **Wait for CI to pass on `main`, and run the net8.0 tests.** Pull requests don't run the net8.0 tests, and the
+   release does, so a net8.0-only failure first shows up as a failed release (0.5.0's did: System.Text.Json 8 calls
+   `IJsonOnDeserialized` before its required-property check). On Windows, on `main`:
+
+   ```
+   dotnet test engineered-wood.slnx -c Release -p:EwTestNet8=true
+   ```
 
 ## Tagging
 
@@ -48,5 +54,16 @@ The `engineered-wood` policy on nuget.org trusts `release.yml` in this repositor
 exchanges the workflow's OIDC token for an API key that lasts about an hour. No API key is stored in the
 repository. New versions take a few minutes to appear on nuget.org after the push.
 
-Entries left over from the previous baseline stop matching after a release. They are ignored, and the next
-regeneration removes them.
+## After releasing
+
+Once the packages appear on nuget.org (all of them: one can take a few minutes longer than the rest), on a branch:
+
+1. **Remove the opt-outs.** Delete `<PackageValidationBaselineVersion />` from each package that was new in this
+   release: it now has a baseline.
+2. **Regenerate the suppressions against this release.** Entries left over from the previous baseline no longer
+   match anything, and package validation fails on them ("Unnecessary suppressions found"). Run the command from
+   step 1 of *Before tagging* with this release's version as `ApiBaselineVersion`. It should only remove entries.
+   Then the next release's regeneration lists only that cycle's changes.
+
+Pack without `ApiCompatGenerateSuppressionFile` to check: `dotnet pack engineered-wood.slnx -c Release -o ../ew-apicheck -p:ApiBaselineVersion=X.Y.Z`
+must succeed. Open a pull request with the result.
