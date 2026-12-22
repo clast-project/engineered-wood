@@ -1808,6 +1808,14 @@ unreadable. Gaps:
   counts a data or delete file once for each manifest that lists it. A
   manifest that disappears between the passes (a concurrent snapshot expiry
   can delete one) is skipped.
+- A purge that fails partway through can't be resumed (#1029). It removes
+  the table's version files and hint first, so that a failure can never
+  leave a live table that references deleted files, and only then deletes
+  the files the metadata references. If one of those deletes fails (a
+  backend error, a cancellation, a crash), the table is already gone:
+  `PurgeTableAsync` and `DropTableAsync` throw `NoSuchTableException`, and
+  the files not yet deleted stay on storage with nothing referencing them.
+  Only a listing of the table's location finds them.
 - `RenameTableAsync` throws `NotSupportedException`, as Iceberg Java's
   `HadoopCatalog` does (#983). In the Hadoop layout a table is its directory.
   A rename that moved no files would leave the table's manifests and data in

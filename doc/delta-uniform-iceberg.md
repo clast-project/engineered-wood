@@ -147,7 +147,10 @@ What a conversion refuses, and why:
   [snapshot expiry](#snapshot-expiry)).
 - **A partition column renamed, then its old name given to another column.** Iceberg refuses the schema.
 - **A `variant` column**, which IcebergCompatV3 allows: the conversion has no mapping for it yet
-  (`NotSupportedException`).
+  (`NotSupportedException`, #1269).
+
+A column's default (`CURRENT_DEFAULT`) is not carried over: the Iceberg schema has no `write-default` for it
+(#1270). Delta writes each default into the data files, so Iceberg readers still see the right values.
 
 `IcebergConversionOptions.OnConverted` gets an `IcebergConversionResult` after each conversion that commits, or
 finds its version already converted:
