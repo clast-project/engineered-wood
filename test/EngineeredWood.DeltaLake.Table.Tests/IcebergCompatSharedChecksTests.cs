@@ -316,6 +316,44 @@ public class IcebergCompatSharedChecksTests : IDisposable
             DeltaWriteMode.Overwrite, repartitionTo: ["id"]));
     }
 
+    // A replacement's columns take new ids but may reuse physical names (preAssignedSchema), so the physical name alone
+    // does not make a rename.
+    [Theory]
+    [InlineData(IcebergCompat.EnableV1Key)]
+    [InlineData(IcebergCompat.EnableV2Key)]
+    public async Task ReplacingAPartitionColumn_WithOneThatReusesItsPhysicalName_IsRefused(string key)
+    {
+        int maxId;
+        string physicalName;
+        await using (var table = await CreateAsync(IdK, ["k"], key))
+        {
+            maxId = ColumnMapping.GetMaxColumnId(table.CurrentSnapshot.Schema);
+            physicalName = table.CurrentSnapshot.Schema.Fields.Single(f => f.Name == "k")
+                .Metadata![ColumnMapping.PhysicalNameKey];
+        }
+
+        StructField Column(string name, string type, int id, string physical) => new()
+        {
+            Name = name,
+            Type = new PrimitiveType { TypeName = type },
+            Nullable = true,
+            Metadata = new Dictionary<string, string>
+            {
+                [ColumnMapping.FieldIdKey] = id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                [ColumnMapping.PhysicalNameKey] = physical,
+            },
+        };
+        var ex = await RefusedAsync(async () => await DeltaTable.CreateOrReplaceAsync(
+            Fs, SchemaOf(new Field("k2", Int32Type.Default, true)), [], partitionColumns: ["k2"],
+            columnMappingMode: ColumnMappingMode.Name, configuration: Props(key),
+            preAssignedSchema: new DeltaLake.Schema.StructType
+            {
+                Fields = [Column("id", "long", maxId + 1, "col-new"), Column("k2", "integer", maxId + 2, physicalName)],
+            }));
+        Assert.Contains("partition columns", ex.Message);
+        Assert.Equal(0, await VersionAsync());
+    }
+
     // ---- Type changes --------------------------------------------------------------------------------------
 
     [Theory]

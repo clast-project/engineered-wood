@@ -316,19 +316,27 @@ public static class IcebergCompat
         }
     }
 
-    // Whether the partition columns are the previous ones under other names: a rename keeps the physical name.
+    // Whether the partition columns are the previous ones under other names: a rename keeps the column's id and its
+    // physical name. The physical name alone is not enough, since a replacement may reuse one under a new id.
     private static bool RenamesPartitionColumns(
         StructType schema, Actions.MetadataAction metadata, Actions.MetadataAction previousMetadata)
     {
-        static List<string?> PhysicalNames(StructType schema, IReadOnlyList<string> columns) =>
-        [
-            .. columns.Select(column => schema.Fields.FirstOrDefault(f => f.Name == column)?.Metadata is { } fieldMetadata
-                && fieldMetadata.TryGetValue(ColumnMapping.PhysicalNameKey, out string? name) ? name : null),
-        ];
+        static List<(int? Id, string? PhysicalName)> Identities(StructType schema, IReadOnlyList<string> columns)
+        {
+            var identities = new List<(int?, string?)>(columns.Count);
+            foreach (string column in columns)
+            {
+                var field = schema.Fields.FirstOrDefault(f => f.Name == column);
+                string? physicalName = null;
+                field?.Metadata?.TryGetValue(ColumnMapping.PhysicalNameKey, out physicalName);
+                identities.Add((field is null ? null : ColumnMapping.GetFieldId(field), physicalName));
+            }
+            return identities;
+        }
 
-        var physicalNames = PhysicalNames(schema, metadata.PartitionColumns);
-        return !physicalNames.Contains(null)
-            && physicalNames.SequenceEqual(PhysicalNames(
+        var identities = Identities(schema, metadata.PartitionColumns);
+        return identities.All(identity => identity is { Id: not null, PhysicalName: not null })
+            && identities.SequenceEqual(Identities(
                 DeltaSchemaSerializer.Parse(previousMetadata.SchemaString), previousMetadata.PartitionColumns));
     }
 
