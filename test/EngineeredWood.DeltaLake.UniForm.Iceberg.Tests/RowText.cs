@@ -48,7 +48,8 @@ internal static class RowText
             Date32Array a => a.GetValue(i)!.Value.ToString(CultureInfo.InvariantCulture),
             TimestampArray a => a.GetTimestamp(i)!.Value.UtcTicks.ToString(CultureInfo.InvariantCulture),
             Decimal128Array a => a.GetSqlDecimal(i)!.Value.ToString(),
-            VariantArray a => VariantJsonWriter.ToJson(a.GetLogicalVariantValue(i), indented: false),
+            // Tagged, so that a variant holding a JSON null is not taken for a null variant.
+            VariantArray a => "variant:" + VariantJsonWriter.ToJson(a.GetLogicalVariantValue(i), indented: false),
             MapArray a => "{" + Entries(a, i) + "}",
             ListArray a => "[" + string.Join(",", Range(a.ValueOffsets[i], a.ValueOffsets[i + 1]).Select(j => Value(a.Values, j))) + "]",
             StructArray a => "(" + string.Join(",", Enumerable.Range(0, a.Fields.Count)

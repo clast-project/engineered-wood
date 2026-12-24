@@ -338,6 +338,23 @@ public class VariantBoundsTests
         Assert.Equal("z", Assert.Single(paths).Value.Bound.AsString);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APathNamedTwiceIsRefused_EvenWhenOneOfItsValuesIsSkipped(bool skippedFirst)
+    {
+        // Two dictionary entries, both "$": one bounds it with an integer, the other with a NaN.
+        byte[] integer = VariantBounds.EncodeInteger(VariantBounds.Int8, 5);
+        byte[] nan = VariantBounds.EncodeDouble(double.NaN);
+        var (first, second) = skippedFirst ? (nan, integer) : (integer, nan);
+        byte[] bounds =
+        [
+            0x01, 2, 0, 1, 2, (byte)'$', (byte)'$',
+            0x02, 2, 0, 1, 0, (byte)first.Length, (byte)(first.Length + second.Length), .. first, .. second,
+        ];
+        Assert.False(VariantBounds.TryGetBounds(bounds, out _));
+    }
+
     [Fact]
     public void MalformedBoundsReadAsNone()
     {

@@ -324,11 +324,16 @@ internal static class VariantBounds
             var ordered = (int[])starts.Clone();
             Array.Sort(ordered);
 
-            var seen = new HashSet<int>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < layout.Count; i++)
             {
                 int id = layout.FieldId(bounds, i);
-                if (id >= layout.DictionarySize || !seen.Add(id) || !layout.TryName(bounds, id, out int nameStart, out int nameEnd))
+                if (id >= layout.DictionarySize || !layout.TryName(bounds, id, out int nameStart, out int nameEnd))
+                    return false;
+                // Checked before the value is decoded: a path named twice is ambiguous even when one of its bounds is
+                // left out below (#1279 review).
+                string name = Utf8(bounds.AsSpan(nameStart, nameEnd - nameStart));
+                if (!seen.Add(name))
                     return false;
 
                 // The value ends at the next greater offset (the last at the data's end), as in TryGetField. Two
@@ -340,9 +345,6 @@ internal static class VariantBounds
                 var encoded = bounds.AsSpan(layout.Values + starts[i], end - starts[i]);
                 if (!TryDecodeOrDecline(encoded, out var bound))
                     continue;
-                string name = Utf8(bounds.AsSpan(nameStart, nameEnd - nameStart));
-                if (paths.ContainsKey(name))
-                    return false;
                 paths.Add(name, (bound, encoded.ToArray()));
             }
 
