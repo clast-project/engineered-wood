@@ -678,7 +678,6 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         if (configuration is { Count: > 0 })
         {
             var none = new Dictionary<string, string>();
-            EnsureSingleIcebergCompatVersion(none, configuration);
             EnsureRetentionOrder(none, configuration);
         }
 
@@ -1046,8 +1045,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // deletion vectors, V1 also array/map columns; V3 requires row tracking, declared above) so that an
         // external converter — UniForm — can generate Iceberg metadata over the very same parquet files.
         // Declaring it is what tells a foreign writer it must honor them too; the full constraint set is
-        // validated against the finished commit-0 actions below. Only one version can be enabled: V1 with V2 was
-        // refused above (EnsureSingleIcebergCompatVersion), and Validate refuses any pair with V3 in it.
+        // validated against the finished commit-0 actions below. Only one version can be enabled: Validate
+        // refuses any two together.
         if (icebergCompatVersion != IcebergCompatVersion.None)
         {
             minWriterVersion = 7;
@@ -8299,7 +8298,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var icebergVersion = Schema.IcebergCompat.GetVersion(snapshot.Metadata.Configuration);
         if (icebergVersion != Schema.IcebergCompatVersion.None)
         {
-            Schema.IcebergCompat.Validate(icebergVersion, snapshot.Metadata, snapshot.Protocol);
+            // With the new partition columns of a repartitioning overwrite, which IcebergCompat refuses on a
+            // partitioned table.
+            Schema.IcebergCompat.Validate(
+                icebergVersion,
+                repartitioned ? snapshot.Metadata with { PartitionColumns = repartitionTo! } : snapshot.Metadata,
+                snapshot.Protocol, snapshot.Metadata, snapshot.Protocol);
         }
 
         var actions = new List<DeltaAction>();

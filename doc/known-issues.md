@@ -610,11 +610,19 @@ in data files, on appends, compaction and DML rewrites (#756). Gaps:
   `spark.databricks.delta.uniform.iceberg.v3.enabled` is set; EW has no such
   switch.
 - V3's geospatial types are not modelled.
-- For V1/V2, EW checks only column mapping, types (`void`, and V1's arrays
-  and maps) and deletion vectors. delta-spark's V2 also refuses `variant`,
-  partition evolution, a type change Iceberg cannot follow, and V1 + V2
-  together. (A decimal partition column is allowed under V2 and V3, as in
-  delta-spark 4.5.0; 4.4.1 and earlier refused it, #1198.)
+
+*`delta.enableIcebergCompatV1` / `V2`* (#1276) make delta-spark's checks: one
+version at a time, column mapping, types (V1 refuses arrays, maps and `void`;
+V2 has an allow-list, without `variant`), no deletion vectors, no change to a
+partitioned table's partition columns, and no type change Iceberg cannot
+follow. As in delta-spark they run on every commit, so a table that already
+breaks one refuses every commit but the one that fixes it: a V2 table with a
+`variant` column can drop the column or turn V2 off. V1 lets `variant`
+through, as delta-spark's does, though no conversion supports it. A decimal
+partition column is allowed under V2 and V3, as in delta-spark 4.5.0; 4.4.1
+and earlier refused it (#1198). One difference: V1 and V2 let a partition
+column be renamed. delta-spark refuses that, because it compares the partition
+columns by name; the protocol blocks only replacing the table with other ones.
 
 *`delta.feature.<name>`* (#601) and *`delta.minReaderVersion` /
 `delta.minWriterVersion`* (#639) are consumed at `CreateAsync` /

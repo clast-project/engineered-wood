@@ -20,8 +20,8 @@ public enum IcebergCompatVersion
     V1,
 
     /// <summary>
-    /// V2: column mapping required, no deletion vectors, Map/Array types allowed with nested field IDs,
-    /// partition columns materialized in Parquet files, numRecords required in stats.
+    /// V2: column mapping required, no deletion vectors, an allow-list of types (no variant or void) that has
+    /// Map/Array with nested field IDs, partition columns materialized in Parquet files, numRecords required in stats.
     /// </summary>
     V2,
 
@@ -87,7 +87,7 @@ public static class IcebergCompat
     /// <summary>
     /// Returns the active Iceberg compatibility version for the table,
     /// or <see cref="IcebergCompatVersion.None"/> if none is enabled.
-    /// The highest version wins if several are enabled; <see cref="Validate"/> refuses that when V3 is one of them.
+    /// The highest version wins if several are enabled; <see cref="Validate"/> refuses that.
     /// </summary>
     public static IcebergCompatVersion GetVersion(IReadOnlyDictionary<string, string>? configuration)
     {
@@ -136,16 +136,37 @@ public static class IcebergCompat
         if (version == IcebergCompatVersion.None)
             return;
 
+        ValidateSingleVersion(metadata.Configuration);
+        ValidateColumnMapping(metadata.Configuration);
         if (version == IcebergCompatVersion.V3)
+            ValidateRowTracking(metadata, protocol, previousMetadata, previousProtocol, altersTable);
+
+        var schema = DeltaSchemaSerializer.Parse(metadata.SchemaString);
+        if (version == IcebergCompatVersion.V1)
         {
-            ValidateV3(metadata, protocol, previousMetadata, previousProtocol, altersTable);
-            return;
+            ValidateV1Types(schema.Fields);
+        }
+        else
+        {
+            foreach (var field in schema.Fields)
+                ValidateAllowedType(field.Type, field.Name, version);
+            ValidatePartitionTypes(schema, metadata.PartitionColumns, version);
         }
 
-        ValidateColumnMapping(metadata.Configuration);
-        ValidateSchema(metadata, version);
+        ValidateNoPartitionEvolution(version, schema, metadata, previousMetadata);
 
-        ValidateNoDeletionVectors(version, metadata, protocol, previousMetadata, previousProtocol);
+        // CheckTypeWideningSupported: on a table that supports type widening, every type change recorded in the
+        // schema must be one Iceberg can follow.
+        if (protocol.WriterFeatures is { } writerFeatures
+            && (writerFeatures.Contains("typeWidening") || writerFeatures.Contains("typeWidening-preview")))
+        {
+            ValidateTypeChanges(schema.Fields, version);
+        }
+
+        if (version == IcebergCompatVersion.V3)
+            ValidateColumnDefaults(schema);
+        else
+            ValidateNoDeletionVectors(version, metadata, protocol, previousMetadata, previousProtocol);
     }
 
     /// <summary>
@@ -209,77 +230,130 @@ public static class IcebergCompat
         }
     }
 
-    private static void ValidateSchema(Actions.MetadataAction metadata, IcebergCompatVersion version)
-    {
-        var schema = DeltaSchemaSerializer.Parse(metadata.SchemaString);
-        ValidateFieldTypes(schema.Fields, version);
-    }
+    // ---- Checks more than one version makes --------------------------------------------------------------------
+    //
+    // Each is delta-spark's IcebergCompat check of the same name. Which version makes which was read with javap from
+    // the 4.0.0 and 4.4.1 jars and measured on both (#1276). delta-spark runs them on every commit to the table, so a
+    // table that already breaks one takes only the commit that puts it right: dropping the column, say, or turning
+    // V1 or V2 off.
 
-    private static void ValidateFieldTypes(IReadOnlyList<StructField> fields, IcebergCompatVersion version)
+    // CheckOnlySingleVersionEnabled.
+    private static void ValidateSingleVersion(IReadOnlyDictionary<string, string>? configuration)
     {
-        foreach (var field in fields)
-            ValidateFieldType(field, version);
-    }
-
-    private static void ValidateFieldType(StructField field, IcebergCompatVersion version)
-    {
-        switch (field.Type)
+        var enabled = new[] { EnableV1Key, EnableV2Key, EnableV3Key }.Where(key => IsTrue(configuration, key)).ToList();
+        if (enabled.Count > 1)
         {
-            case ArrayType a when version == IcebergCompatVersion.V1:
-                throw new DeltaFormatException(
-                    DeltaErrorCodes.IcebergCompatViolation,
-                    $"IcebergCompatV1 does not allow array types. " +
-                    $"Field '{field.Name}' has type array.");
-
-            case MapType m when version == IcebergCompatVersion.V1:
-                throw new DeltaFormatException(
-                    DeltaErrorCodes.IcebergCompatViolation,
-                    $"IcebergCompatV1 does not allow map types. " +
-                    $"Field '{field.Name}' has type map.");
-
-            case PrimitiveType p when p.TypeName == "void":
-                throw new DeltaFormatException(
-                    DeltaErrorCodes.IcebergCompatViolation,
-                    $"Iceberg compatibility does not allow void types. " +
-                    $"Field '{field.Name}' has type void.");
-
-            case StructType s:
-                ValidateFieldTypes(s.Fields, version);
-                break;
-
-            case ArrayType a when version == IcebergCompatVersion.V2:
-                ValidateFieldTypeRecursive(a.ElementType, field.Name + ".element", version);
-                break;
-
-            case MapType m when version == IcebergCompatVersion.V2:
-                ValidateFieldTypeRecursive(m.KeyType, field.Name + ".key", version);
-                ValidateFieldTypeRecursive(m.ValueType, field.Name + ".value", version);
-                break;
+            throw Violation(
+                "Only one IcebergCompat version can be enabled: " +
+                $"{string.Join(" and ", enabled.Select(key => $"'{key}'"))} are true.");
         }
     }
 
-    private static void ValidateFieldTypeRecursive(
-        DeltaDataType type, string path, IcebergCompatVersion version)
+    // CheckNoListMapNullType, V1's only type check: it refuses arrays, maps and void at any depth and lets every
+    // other type through, variant included.
+    private static void ValidateV1Types(IReadOnlyList<StructField> fields)
+    {
+        foreach (var field in fields)
+        {
+            string? refused = field.Type switch
+            {
+                ArrayType => "array",
+                MapType => "map",
+                PrimitiveType { TypeName: "void" } => "void",
+                _ => null,
+            };
+            if (refused is not null)
+            {
+                throw Violation(
+                    $"IcebergCompatV1 does not allow {refused} types. Field '{field.Name}' has type {refused}.");
+            }
+            if (field.Type is StructType s)
+                ValidateV1Types(s.Fields);
+        }
+    }
+
+    // CheckTypeInV2AllowList, and CheckTypeInV3AllowList, which adds variant: at every depth.
+    private static void ValidateAllowedType(DeltaDataType type, string path, IcebergCompatVersion version)
     {
         switch (type)
         {
-            case PrimitiveType p when p.TypeName == "void":
-                throw new DeltaFormatException(
-                    DeltaErrorCodes.IcebergCompatViolation,
-                    $"Iceberg compatibility does not allow void types at '{path}'.");
-
             case StructType s:
-                ValidateFieldTypes(s.Fields, version);
+                foreach (var field in s.Fields)
+                    ValidateAllowedType(field.Type, path + "." + field.Name, version);
                 break;
-
             case ArrayType a:
-                ValidateFieldTypeRecursive(a.ElementType, path + ".element", version);
+                ValidateAllowedType(a.ElementType, path + ".element", version);
                 break;
-
             case MapType m:
-                ValidateFieldTypeRecursive(m.KeyType, path + ".key", version);
-                ValidateFieldTypeRecursive(m.ValueType, path + ".value", version);
+                ValidateAllowedType(m.KeyType, path + ".key", version);
+                ValidateAllowedType(m.ValueType, path + ".value", version);
                 break;
+            case PrimitiveType p when !IsAllowedPrimitive(p.TypeName)
+                && !(version == IcebergCompatVersion.V3 && p.TypeName == "variant"):
+                throw Violation(
+                    $"IcebergCompat{version} does not support the data type {p.TypeName} at '{path}'." +
+                    (version == IcebergCompatVersion.V2
+                        ? $" A table that already has the column can drop it, or turn '{EnableV2Key}' off."
+                        : ""));
+        }
+    }
+
+    // CheckPartitionDataTypeInV2AllowList: the allow-list's primitives, decimal among them, under V2 and V3.
+    // delta-spark through 4.4.1 refused a decimal partition column (its list held DecimalType's companion object,
+    // which no decimal column is); 4.5.0 allows it (delta-io/delta#7429, #1198).
+    private static void ValidatePartitionTypes(
+        StructType schema, IReadOnlyList<string> partitionColumns, IcebergCompatVersion version)
+    {
+        foreach (string partitionColumn in partitionColumns)
+        {
+            var field = schema.Fields.FirstOrDefault(f => f.Name == partitionColumn);
+            if (field?.Type is not PrimitiveType p || !IsAllowedPrimitive(p.TypeName))
+            {
+                throw Violation(
+                    $"IcebergCompat{version} does not support the data type {field?.Type.ToString() ?? "(unknown)"} " +
+                    $"for partition column '{partitionColumn}'.");
+            }
+        }
+    }
+
+    // Whether the partition columns are the previous ones under other names: a rename keeps the physical name.
+    private static bool RenamesPartitionColumns(
+        StructType schema, Actions.MetadataAction metadata, Actions.MetadataAction previousMetadata)
+    {
+        static List<string?> PhysicalNames(StructType schema, IReadOnlyList<string> columns) =>
+        [
+            .. columns.Select(column => schema.Fields.FirstOrDefault(f => f.Name == column)?.Metadata is { } fieldMetadata
+                && fieldMetadata.TryGetValue(ColumnMapping.PhysicalNameKey, out string? name) ? name : null),
+        ];
+
+        var physicalNames = PhysicalNames(schema, metadata.PartitionColumns);
+        return !physicalNames.Contains(null)
+            && physicalNames.SequenceEqual(PhysicalNames(
+                DeltaSchemaSerializer.Parse(previousMetadata.SchemaString), previousMetadata.PartitionColumns));
+    }
+
+    private static bool IsAllowedPrimitive(string typeName) => typeName is
+        "byte" or "short" or "integer" or "long" or "float" or "double" or "string" or "binary" or "boolean"
+        or "timestamp" or "timestamp_ntz" or "date"
+        || typeName.StartsWith("decimal(", StringComparison.Ordinal);
+
+    // CheckNoPartitionEvolution: a partitioned table keeps its partition columns, through a REPLACE too. A table that
+    // was not partitioned may become so.
+    // delta-spark compares the names, so it also refuses to RENAME a partition column, under every version (measured).
+    // The protocol only blocks replacing the table with a differently-named partition spec, and a rename converts
+    // correctly, so V1 and V2 allow it here; V3 follows delta-spark.
+    private static void ValidateNoPartitionEvolution(
+        IcebergCompatVersion version, StructType schema,
+        Actions.MetadataAction metadata, Actions.MetadataAction? previousMetadata)
+    {
+        if (previousMetadata is { PartitionColumns.Count: > 0 }
+            && !previousMetadata.PartitionColumns.SequenceEqual(metadata.PartitionColumns, StringComparer.Ordinal)
+            && (version == IcebergCompatVersion.V3 || !RenamesPartitionColumns(schema, metadata, previousMetadata)))
+        {
+            throw Violation(
+                $"IcebergCompat{version} does not allow changing the partition columns of a partitioned table: " +
+                $"[{string.Join(", ", previousMetadata.PartitionColumns)}] to " +
+                $"[{string.Join(", ", metadata.PartitionColumns)}].");
         }
     }
 
@@ -322,10 +396,10 @@ public static class IcebergCompat
 
     // ---- IcebergCompatV3 -------------------------------------------------------------------------------------
     //
-    // Each rule below is delta-spark's IcebergCompatV3 check of the same name, read with javap from the 4.3.1 and
-    // 4.4.1 jars (the two are the same apart from the geospatial types, which this library does not model) and
-    // measured against Spark 4.2.0 + delta-spark 4.4.1. delta-spark 4.3.1 declares the feature but leaves V3 out of
-    // IcebergCompat.knownVersions, so it enforces none of them (measured on Spark 4.1.2): this follows 4.4.
+    // The rules only V3 has. Each is delta-spark's IcebergCompatV3 check of the same name, read with javap from the
+    // 4.3.1 and 4.4.1 jars (the two are the same apart from the geospatial types, which this library does not model)
+    // and measured against Spark 4.2.0 + delta-spark 4.4.1. delta-spark 4.3.1 declares the feature but leaves V3 out
+    // of IcebergCompat.knownVersions, so it enforces none of them (measured on Spark 4.1.2): this follows 4.4.
 
     // CheckCannotDisableCompat: an existing table that has V3 on must keep it, through ALTER, REPLACE and RESTORE
     // alike ("IcebergCompat cannot be disabled", measured for ALTER and REPLACE).
@@ -340,7 +414,7 @@ public static class IcebergCompat
         }
     }
 
-    private static void ValidateV3(
+    private static void ValidateRowTracking(
         Actions.MetadataAction metadata,
         Actions.ProtocolAction protocol,
         Actions.MetadataAction? previousMetadata,
@@ -348,17 +422,6 @@ public static class IcebergCompat
         bool altersTable)
     {
         var configuration = metadata.Configuration;
-
-        // CheckOnlySingleVersionEnabled.
-        if (IsTrue(configuration, EnableV1Key) || IsTrue(configuration, EnableV2Key))
-        {
-            throw Violation(
-                "Only one IcebergCompat version can be enabled: IcebergCompatV3 is, so " +
-                $"'{EnableV1Key}' and '{EnableV2Key}' must not be.");
-        }
-
-        // RequireColumnMapping: name or id.
-        ValidateColumnMapping(configuration);
 
         // RequireRowTracking: delta.enableRowTracking = true, and the rowTracking feature the V3 feature requires.
         // Spark sets the property when the caller leaves it out; a caller's 'false' is refused (measured).
@@ -383,47 +446,11 @@ public static class IcebergCompat
                 "IcebergCompatV3 cannot be enabled on an existing table whose row tracking is already enabled. " +
                 "Disable row tracking first.");
         }
+    }
 
-        var schema = DeltaSchemaSerializer.Parse(metadata.SchemaString);
-
-        // CheckTypeInV3AllowList: V2's allow-list plus variant, at every depth.
-        foreach (var field in schema.Fields)
-            ValidateV3Type(field.Type, field.Name);
-
-        // CheckPartitionDataTypeInV2AllowList: V2's primitives, decimal among them. delta-spark through 4.4.1
-        // refused a decimal partition column (its list held DecimalType's companion object, which no decimal column
-        // is); 4.5.0 allows it (delta-io/delta#7429, #1198).
-        foreach (string partitionColumn in metadata.PartitionColumns)
-        {
-            var field = schema.Fields.FirstOrDefault(f => f.Name == partitionColumn);
-            if (field?.Type is not PrimitiveType p || !(IsV3PartitionType(p.TypeName) || IsDecimal(p.TypeName)))
-            {
-                throw Violation(
-                    $"IcebergCompatV3 does not support the data type {field?.Type.ToString() ?? "(unknown)"} " +
-                    $"for partition column '{partitionColumn}'.");
-            }
-        }
-
-        // CheckNoPartitionEvolution: a partitioned table keeps its partition columns, through a REPLACE too. A
-        // table that was not partitioned may become so.
-        if (previousMetadata is { PartitionColumns.Count: > 0 }
-            && !previousMetadata.PartitionColumns.SequenceEqual(metadata.PartitionColumns, StringComparer.Ordinal))
-        {
-            throw Violation(
-                "IcebergCompatV3 does not allow changing the partition columns of a partitioned table: " +
-                $"[{string.Join(", ", previousMetadata.PartitionColumns)}] to " +
-                $"[{string.Join(", ", metadata.PartitionColumns)}].");
-        }
-
-        // CheckTypeWideningSupported: on a table that supports type widening, every type change recorded in the
-        // schema must be one Iceberg can follow.
-        if (protocol.WriterFeatures is { } writerFeatures
-            && (writerFeatures.Contains("typeWidening") || writerFeatures.Contains("typeWidening-preview")))
-        {
-            ValidateV3TypeChanges(schema.Fields);
-        }
-
-        // CheckColumnDefaultIsLiteral: a top-level column's default must be a literal of its type.
+    // CheckColumnDefaultIsLiteral: a top-level column's default must be a literal of its type.
+    private static void ValidateColumnDefaults(StructType schema)
+    {
         foreach (var field in schema.Fields)
         {
             if (field.Metadata is not null
@@ -437,38 +464,7 @@ public static class IcebergCompat
         }
     }
 
-    private static void ValidateV3Type(DeltaDataType type, string path)
-    {
-        switch (type)
-        {
-            case StructType s:
-                foreach (var field in s.Fields)
-                    ValidateV3Type(field.Type, path + "." + field.Name);
-                break;
-            case ArrayType a:
-                ValidateV3Type(a.ElementType, path + ".element");
-                break;
-            case MapType m:
-                ValidateV3Type(m.KeyType, path + ".key");
-                ValidateV3Type(m.ValueType, path + ".value");
-                break;
-            case PrimitiveType p when !IsV3Type(p.TypeName):
-                throw Violation($"IcebergCompatV3 does not support the data type {p.TypeName} at '{path}'.");
-        }
-    }
-
-    // CheckTypeInV2AllowList's primitives, which CheckTypeInV3AllowList extends with variant.
-    private static bool IsV3Type(string typeName) =>
-        typeName == "variant" || IsV3PartitionType(typeName) || IsDecimal(typeName);
-
-    private static bool IsV3PartitionType(string typeName) => typeName is
-        "byte" or "short" or "integer" or "long" or "float" or "double" or "string" or "binary" or "boolean"
-        or "timestamp" or "timestamp_ntz" or "date";
-
-    private static bool IsDecimal(string typeName) =>
-        typeName.StartsWith("decimal(", StringComparison.Ordinal);
-
-    private static void ValidateV3TypeChanges(IReadOnlyList<StructField> fields)
+    private static void ValidateTypeChanges(IReadOnlyList<StructField> fields, IcebergCompatVersion version)
     {
         foreach (var field in fields)
         {
@@ -484,11 +480,11 @@ public static class IcebergCompat
                 if (deltaSupports && !IsIcebergTypeChange(change.FromType, change.ToType))
                 {
                     throw Violation(
-                        $"IcebergCompatV3 is incompatible with a type change applied to column '{field.Name}': " +
+                        $"IcebergCompat{version} is incompatible with a type change applied to column '{field.Name}': " +
                         $"{change.FromType} to {change.ToType}.");
                 }
             }
-            ValidateV3TypeChanges(NestedFields(field.Type));
+            ValidateTypeChanges(NestedFields(field.Type), version);
         }
     }
 
