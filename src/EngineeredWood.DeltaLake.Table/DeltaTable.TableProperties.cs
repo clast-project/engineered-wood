@@ -223,7 +223,6 @@ public sealed partial class DeltaTable
             if (!configuration.ContainsKey(rowTrackingKey))
                 configuration[rowTrackingKey] = "true";
         }
-        EnsureSingleIcebergCompatVersion(baseConfiguration, configuration);
         var formats = UniversalFormat.GetEnabledFormats(configuration);
         if (baseCompat != IcebergCompatVersion.None && compat == IcebergCompatVersion.None
             && formats.Contains(IcebergFormat))
@@ -414,31 +413,6 @@ public sealed partial class DeltaTable
             !c.TryGetValue(key, out string? raw) ? fallback
             : IntervalParser.TryParse(raw, out var parsed) ? parsed
             : null;
-    }
-
-    /// <summary>
-    /// Refuses IcebergCompat V1 and V2 together, as delta-spark's CheckOnlySingleVersionEnabled does at creation and on
-    /// every property change (measured on 4.0.0 and 4.4.1). <see cref="IcebergCompat.Validate"/> covers the pairs with
-    /// V3 in them. Only where <paramref name="configuration"/> makes the pair, so that a table already holding one is
-    /// not stopped from being altered.
-    /// </summary>
-    private static void EnsureSingleIcebergCompatVersion(
-        IReadOnlyDictionary<string, string> baseConfiguration, IReadOnlyDictionary<string, string> configuration)
-    {
-        if (EnablesBothV1AndV2(configuration) && !EnablesBothV1AndV2(baseConfiguration))
-        {
-            throw new DeltaFormatException(
-                DeltaErrorCodes.IcebergCompatViolation,
-                $"Only one IcebergCompat version can be enabled: '{IcebergCompat.EnableV1Key}' and "
-                + $"'{IcebergCompat.EnableV2Key}' are both true.");
-        }
-    }
-
-    private static bool EnablesBothV1AndV2(IReadOnlyDictionary<string, string> configuration)
-    {
-        static bool On(IReadOnlyDictionary<string, string> c, string key) =>
-            c.TryGetValue(key, out string? value) && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
-        return On(configuration, IcebergCompat.EnableV1Key) && On(configuration, IcebergCompat.EnableV2Key);
     }
 
     private static string ModeName(ColumnMappingMode mode) => mode switch

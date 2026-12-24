@@ -25,7 +25,8 @@ UniForm is two table properties:
 
 IcebergCompat keeps the data files readable as Iceberg's: column mapping, field ids in the Parquet files, and
 partition values written into the files. V1 and V2 also forbid deletion vectors: enabling
-`delta.enableDeletionVectors` is refused, as delta-spark refuses it. Choose a version as follows:
+`delta.enableDeletionVectors` is refused, as delta-spark refuses it. V2 also refuses a `variant` column, and no
+version lets a partitioned table change which columns it is partitioned by. Choose a version as follows:
 
 - **V2** is the usual choice. It produces an Iceberg format-version 2 table. DELETE, UPDATE and MERGE rewrite files
   (copy-on-write).
@@ -82,6 +83,9 @@ tables cannot be converted this way:
 
 - V1 and V2 are refused while deletion vectors are enabled, or while any data file still carries one. Turn
   `delta.enableDeletionVectors` off, and rewrite those files (OPTIMIZE) first.
+- V2 is refused on a table with a `variant` column, at any depth. A V2 table that already has one refuses every
+  commit, as in delta-spark, until you drop the column or turn V2 off.
+- Every version is refused after a type change Iceberg cannot follow, `int` to `double` for example.
 - V3 needs row tracking, which EngineeredWood turns on only for a table whose every data file already has row ids: an
   empty table, or one that supported row tracking from its creation. delta-spark backfills the ids instead.
 - A table with column mapping in `id` mode stays as it is; a change of mode is refused, as delta-spark refuses it.
