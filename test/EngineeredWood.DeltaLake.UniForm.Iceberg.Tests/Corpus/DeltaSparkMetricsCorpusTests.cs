@@ -136,7 +136,7 @@ public sealed class DeltaSparkMetricsCorpusTests : IDisposable
         var fs = new LocalTableFileSystem(directory);
         var resolver = new StorageResolver().Register(fs);
         await using var table = await DeltaTable.OpenAsync(fs, new DeltaTableOptions());
-        var schema = IcebergSchemaConversion.Convert(table.CurrentSnapshot.Schema, Delta.ColumnMappingMode.Name);
+        var schema = IcebergSchemaConversion.Convert(table.CurrentSnapshot.Schema, Delta.ColumnMappingMode.Name, formatVersion: 2);
 
         var counts = new List<(long? Logged, long Converted)>();
         foreach (var add in table.CurrentSnapshot.ActiveFiles.Values)

@@ -569,8 +569,10 @@ delta-spark 4.4.1 in these ways:
   vectorized Parquet reader (Spark's default for Iceberg) refuses RLE
   booleans, so Spark could not read a UniForm table with a boolean column.
 - Column defaults are not converted, not even to a format-version 3 table.
-- A `variant` column stops the conversion (`NotSupportedException`), though
-  IcebergCompatV3 allows the type.
+- A `variant` column converts under IcebergCompatV3 (#1269), with the
+  per-path bounds Delta's statistics hold. A file without them gets none: the
+  conversion does not read its footer. pyiceberg 0.12 has no `variant` type
+  and refuses such a table.
 - `delta.universalformat.config.iceberg.<key>` is copied to Iceberg as
   `<key>`, and removed from Iceberg once Delta no longer sets it, as
   delta-spark removes it (#1147). So is the

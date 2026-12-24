@@ -181,7 +181,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
                 $"The Delta table's id '{metadata.Id}' is not a UUID; the Iceberg table takes it as its table-uuid.");
         }
 
-        var target = Target.Of(snapshot);
+        var target = Target.Of(snapshot, formatVersion);
         var properties = await PropertiesAsync(context, target.Schema, formatVersion, cancellationToken).ConfigureAwait(false);
         string location = _location.ToString();
 
@@ -253,9 +253,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     private sealed record Target(
         DeltaSnapshot Snapshot, IcebergSchemaConversion Schema, IReadOnlyList<string> PartitionColumns)
     {
-        public static Target Of(DeltaSnapshot snapshot) => new(
+        public static Target Of(DeltaSnapshot snapshot, int formatVersion) => new(
             snapshot,
-            IcebergSchemaConversion.Convert(snapshot.Schema, Delta.ColumnMapping.GetMode(snapshot.Metadata.Configuration)),
+            IcebergSchemaConversion.Convert(
+                snapshot.Schema, Delta.ColumnMapping.GetMode(snapshot.Metadata.Configuration), formatVersion),
             snapshot.Metadata.PartitionColumns ?? []);
     }
 
@@ -485,7 +486,8 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             if (commit.Metadata is { } changed)
             {
                 schema = IcebergSchemaConversion.Convert(
-                    Delta.DeltaSchemaSerializer.Parse(changed.SchemaString), Delta.ColumnMapping.GetMode(changed.Configuration));
+                    Delta.DeltaSchemaSerializer.Parse(changed.SchemaString), Delta.ColumnMapping.GetMode(changed.Configuration),
+                    metadata.FormatVersion);
                 partitionColumns = changed.PartitionColumns ?? [];
                 metadata = ApplyTableUpdates(
                     metadata, schema, partitionColumns, CopiedProperties(changed, schema), full: false,
@@ -887,7 +889,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (!SameVectors(live, WantedDataFiles(target)))
             return (null, IcebergFullConversionReason.ReplayDiverged, before.Metadata);
 
-        return (new Replay(commits, Target.Of(before)), default, before.Metadata);
+        return (new Replay(commits, Target.Of(before, current.FormatVersion)), default, before.Metadata);
     }
 
     /// <summary>Whether <paramref name="live"/> (each data file with its deletion vector's cardinality) lists the

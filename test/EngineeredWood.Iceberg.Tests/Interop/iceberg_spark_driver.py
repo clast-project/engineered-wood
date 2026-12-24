@@ -934,15 +934,16 @@ def _local_path(uri):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _arrow_rows(table):
+def _arrow_rows(table, variants=()):
     """A pyarrow table as the iceberg-go, DuckDB and pyiceberg drivers report one: columns with their types, then rows
-    of JSON-native values, with timestamps and dates as integers in the column's own unit."""
+    of JSON-native values, with timestamps and dates as integers in the column's own unit. The columns named in
+    `variants` hold a variant's JSON text."""
     import pyarrow as pa
 
     columns = []
     arrays = []
     for field, column in zip(table.schema, table.columns):
-        columns.append({"name": field.name, "type": str(field.type)})
+        columns.append({"name": field.name, "type": "variant" if field.name in variants else str(field.type)})
         if pa.types.is_timestamp(field.type) or pa.types.is_date32(field.type):
             column = column.cast(pa.int64() if pa.types.is_timestamp(field.type) else pa.int32())
         arrays.append(column.to_pylist())
@@ -955,7 +956,8 @@ def cmd_scan_path(args):
     `metadata_location` names the metadata file the caller expects to be current; a table whose version hint leads
     elsewhere is an error. With `where`, a Spark SQL predicate, only the rows it keeps, with Spark's own pruning. With
     `snapshot_id`, the rows of that snapshot (Spark's `versionAsOf`, with the snapshot's schema) rather than the current one.
-    With `row_lineage`, the v3 metadata columns _row_id and _last_updated_sequence_number as well.
+    With `row_lineage`, the v3 metadata columns _row_id and _last_updated_sequence_number as well. A top-level variant
+    column comes as its JSON text (to_json).
 
     The table directory is the metadata file's grandparent (<table>/metadata/vN.metadata.json), as in the Hadoop
     layout. UniForm writes there, and nothing here needs a catalog.
@@ -980,7 +982,12 @@ def cmd_scan_path(args):
         df = df.where(args["where"])
     if args.get("row_lineage"):
         df = df.select("*", "_row_id", "_last_updated_sequence_number")
-    return _arrow_rows(df.toArrow())
+    variants = [f.name for f in df.schema.fields if f.dataType.typeName() == "variant"]
+    if variants:
+        from pyspark.sql import functions as F
+
+        df = df.withColumns({name: F.to_json(F.col(name)) for name in variants})
+    return _arrow_rows(df.toArrow(), variants)
 
 
 COMMANDS = {

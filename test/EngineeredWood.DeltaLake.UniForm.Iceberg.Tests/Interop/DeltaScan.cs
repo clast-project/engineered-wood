@@ -5,6 +5,8 @@ namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.Interop;
 
 using System.Text.Json;
 using Apache.Arrow;
+using Apache.Arrow.Operations.Shredding;
+using Apache.Arrow.Operations.VariantJson;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.Expressions;
@@ -78,6 +80,7 @@ internal static class DeltaScan
         StringType or StringViewType or LargeStringType => "string",
         BinaryType or LargeBinaryType => "binary",
         Date32Type => "date32[day]",
+        VariantType => "variant",
         TimestampType t => t.Timezone is null ? "timestamp[us]" : "timestamp[us, tz=UTC]",
         Decimal128Type d => $"decimal128({d.Precision}, {d.Scale})",
         MapType m => $"map<{TypeName(m.KeyField.DataType)}, {TypeName(m.ValueField.DataType)}>",
@@ -119,6 +122,9 @@ internal static class DeltaScan
                 break;
             }
 
+            case VariantArray a:
+                writer.WriteStringValue(VariantJsonWriter.ToJson(a.GetLogicalVariantValue(row), indented: false));
+                break;
             case Decimal128Array a: writer.WriteStringValue(a.GetSqlDecimal(row)!.Value.ToString()); break;
             case MapArray m:
             {

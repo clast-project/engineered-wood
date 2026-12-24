@@ -149,6 +149,8 @@ internal sealed class ScanRows
             case "string": case "large_string": case "utf8": case "large_utf8": case "string_view": return "string";
             case "binary": case "large_binary": case "binary_view": return "binary";
             case "date32": case "date32[day]": return "date";
+            // Spelled so by the DuckDB and Spark drivers, and as its Arrow extension by arrow-go; values are JSON text.
+            case "variant": case "extension<arrow.parquet.variant>": return "variant";
         }
 
         if (Timestamp.Match(t) is { Success: true } ts)

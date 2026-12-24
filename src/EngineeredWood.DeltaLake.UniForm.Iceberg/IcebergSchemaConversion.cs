@@ -19,9 +19,12 @@ internal sealed class IcebergSchemaConversion
     private readonly Dictionary<string, Column> _topLevelByName = new(StringComparer.Ordinal);
     private readonly Dictionary<int, string> _physicalById = [];
 
-    private IcebergSchemaConversion(Delta.ColumnMappingMode mode)
+    private readonly int _formatVersion;
+
+    private IcebergSchemaConversion(Delta.ColumnMappingMode mode, int formatVersion)
     {
         Mode = mode;
+        _formatVersion = formatVersion;
     }
 
     /// <summary>The column-mapping mode the physical paths were read under.</summary>
@@ -55,12 +58,13 @@ internal sealed class IcebergSchemaConversion
     public bool TryGetTopLevel(string name, out Column column) =>
         _topLevelByName.TryGetValue(name, out column!);
 
-    /// <summary>Converts <paramref name="schema"/>.</summary>
+    /// <summary>Converts <paramref name="schema"/> for an Iceberg table of <paramref name="formatVersion"/>.</summary>
     /// <exception cref="NotSupportedException">A column has a type Iceberg cannot hold, or no column-mapping id.
     /// </exception>
-    public static IcebergSchemaConversion Convert(Delta.StructType schema, Delta.ColumnMappingMode mode)
+    public static IcebergSchemaConversion Convert(
+        Delta.StructType schema, Delta.ColumnMappingMode mode, int formatVersion)
     {
-        var conversion = new IcebergSchemaConversion(mode);
+        var conversion = new IcebergSchemaConversion(mode, formatVersion);
         var fields = new List<Ice.NestedField>(schema.Fields.Count);
         foreach (var field in schema.Fields)
             fields.Add(conversion.ConvertField(field, physicalPrefix: null, topLevel: true, underCollection: false));
@@ -109,7 +113,7 @@ internal sealed class IcebergSchemaConversion
         switch (type)
         {
             case Delta.PrimitiveType primitive:
-                return ConvertPrimitive(primitive.TypeName, columnName);
+                return ConvertPrimitive(primitive.TypeName, columnName, _formatVersion);
             case Delta.StructType st:
             {
                 var fields = new List<Ice.NestedField>(st.Fields.Count);
@@ -156,9 +160,10 @@ internal sealed class IcebergSchemaConversion
 
     /// <summary>
     /// delta-spark's <c>IcebergSchemaUtils.convertAtomic</c>: byte and short widen to int, Delta's timestamp (which is
-    /// UTC-adjusted) is <c>timestamptz</c>, and <c>timestamp_ntz</c> is <c>timestamp</c>.
+    /// UTC-adjusted) is <c>timestamptz</c>, and <c>timestamp_ntz</c> is <c>timestamp</c>. A <c>variant</c> is
+    /// <c>variant</c>, which Iceberg has from format version 3 (IcebergCompatV3).
     /// </summary>
-    internal static Ice.IcebergType ConvertPrimitive(string typeName, string columnName)
+    internal static Ice.IcebergType ConvertPrimitive(string typeName, string columnName, int formatVersion)
     {
         switch (typeName)
         {
@@ -172,14 +177,18 @@ internal sealed class IcebergSchemaConversion
             case "date": return Ice.IcebergType.Date;
             case "timestamp": return Ice.IcebergType.Timestamptz;
             case "timestamp_ntz": return Ice.IcebergType.Timestamp;
+            case "variant" when formatVersion >= 3: return Ice.IcebergType.Variant;
+            case "variant":
+                throw new NotSupportedException(
+                    $"Column '{columnName}' is a variant, which an Iceberg table below format version 3 cannot hold: " +
+                    "variant columns convert with IcebergCompatV3.");
         }
 
         if (TryParseDecimal(typeName, out int precision, out int scale))
             return Ice.IcebergType.Decimal(precision, scale);
 
         throw new NotSupportedException(
-            $"Column '{columnName}' has the Delta type '{typeName}', which this converter does not map to Iceberg " +
-            "(IcebergCompatV1 and V2 do not allow it either).");
+            $"Column '{columnName}' has the Delta type '{typeName}', which this converter does not map to Iceberg.");
     }
 
     /// <summary>The precision and scale of a Delta <c>decimal(p,s)</c> type name.</summary>

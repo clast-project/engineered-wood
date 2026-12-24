@@ -309,4 +309,40 @@ public class VariantBoundsTests
             v |= b[offset + i] << (8 * i);
         return v;
     }
+
+    [Fact]
+    public void EveryPathReadsBack_WithItsEncodedPrimitive()
+    {
+        Assert.True(VariantBounds.TryGetBounds(SparkLower, out var spark));
+        Assert.All(spark, p =>
+        {
+            Assert.True(VariantBounds.TryGetBound(SparkLower, p.Key, out var one));
+            Assert.Equal(one, p.Value.Bound);
+        });
+        Assert.Contains("$['price']", spark.Keys);
+
+        // A bound VariantBound does not hold is left out; the others, and an upper object lacking a path, read.
+        var lower = new Dictionary<string, byte[]>
+        {
+            ["$['a']"] = VariantBounds.EncodeInteger(VariantBounds.Int16, 300),
+            ["$['b']"] = VariantBounds.EncodeBinary([1, 2]),
+            ["$['c']"] = VariantBounds.EncodeString(new byte[70]),
+        };
+        var upper = new Dictionary<string, byte[]> { ["$['c']"] = VariantBounds.EncodeString("z"u8) };
+        var (lo, hi) = VariantBounds.Encode(lower, upper)!.Value;
+        Assert.True(VariantBounds.TryGetBounds(lo, out var paths));
+        Assert.Equal(["$['a']", "$['c']"], paths.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        Assert.Equal(lower["$['a']"], paths["$['a']"].Encoded);
+        Assert.Equal(lower["$['c']"], paths["$['c']"].Encoded);
+        Assert.True(VariantBounds.TryGetBounds(hi, out paths));
+        Assert.Equal("z", Assert.Single(paths).Value.Bound.AsString);
+    }
+
+    [Fact]
+    public void MalformedBoundsReadAsNone()
+    {
+        Assert.False(VariantBounds.TryGetBounds([], out _));
+        for (int length = 0; length < SparkLower.Length; length++)
+            Assert.False(VariantBounds.TryGetBounds(SparkLower.Take(length).ToArray(), out _));
+    }
 }
