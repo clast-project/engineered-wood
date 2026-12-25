@@ -139,7 +139,8 @@ schema changes. A failed conversion **does not fail the write**:
   with `Step = UniversalFormatConversion`, `Format = "iceberg"`, the Delta `Version`, and the `Exception`. Keep
   the listener synchronous: an `async` lambda is `async void`, and what it throws is lost.
 - Iceberg readers keep seeing the last version that converted.
-- The next commit's conversion catches up, replaying every commit since that version.
+- The next commit's conversion catches up, replaying every commit since that version. If one of them cannot be
+  converted but the table as it is now can (a refused column added, then dropped), it catches up in one snapshot.
 
 What a conversion refuses, and why:
 
@@ -166,6 +167,7 @@ finds its version already converted:
 | `FullConversionReason` | Why the conversion was `Full` (below), or `None` |
 | `SnapshotsAdded` | The Iceberg snapshots committed |
 | `SnapshotsExpired` | The snapshots expired after an OPTIMIZE |
+| `ReplayFailure` | The exception that stopped the replay, when `FullConversionReason` is `CommitNotConvertible`; otherwise null |
 
 The `FullConversionReason` values:
 
@@ -177,6 +179,7 @@ The `FullConversionReason` values:
 | `UniversalFormatEnabled` | UniForm or IcebergCompat was off at some commit in between |
 | `RowTrackingEnabled` | Row tracking was turned on for a V3 table whose Iceberg table predates format version 3 |
 | `ReplayDiverged` | The Iceberg table's files are not the ones the last conversion left: another writer changed them |
+| `CommitNotConvertible` | Replaying the commits failed, but the table as it is now converts: a commit in between set a schema Iceberg refuses, since undone, or added a file that is gone since |
 
 A `Full` conversion is correct, only coarser: the Iceberg history shows one snapshot where Delta has several
 commits. Frequent `ReplayDiverged` means something other than a converter is writing to the Iceberg table.

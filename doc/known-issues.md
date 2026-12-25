@@ -500,7 +500,9 @@ delta-spark 4.4.1 in these ways:
   delete file (another writer changed it; a conversion in one snapshot
   removes such delete files). Where a commit file to replay, or the Delta table at
   the last converted version, is gone (log cleanup), it does too;
-  delta-spark fails the conversion there instead. A REPLACE is replayed as an
+  delta-spark fails the conversion there instead. EW also uses one snapshot when replaying a
+  commit fails but the table as it is now converts (#1280): a refused column
+  added, then dropped, or a file VACUUM has deleted since. A REPLACE is replayed as an
   overwrite. `OnConverted` reports which and why. A file re-added with new
   statistics keeps its old metrics through a conversion in one snapshot.
 - Snapshot ids are random, as delta-spark's are (4.5.0 removed the

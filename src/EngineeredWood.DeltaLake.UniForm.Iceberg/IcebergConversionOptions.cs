@@ -47,6 +47,12 @@ public sealed record IcebergConversionResult(
     /// delta-spark's converter expires them. Their files under the table's <c>metadata/</c> directory are deleted.
     /// </summary>
     public int SnapshotsExpired { get; init; }
+
+    /// <summary>
+    /// The exception that stopped the replay of the commits, when <see cref="FullConversionReason"/> is
+    /// <see cref="IcebergFullConversionReason.CommitNotConvertible"/>; otherwise null. The conversion itself succeeded.
+    /// </summary>
+    public Exception? ReplayFailure { get; init; }
 }
 
 /// <summary>How a conversion brought the Iceberg table up to date.</summary>
@@ -91,4 +97,9 @@ public enum IcebergFullConversionReason
     /// another writer committed, or replaying the commits would not leave it listing the Delta table's files: its files
     /// were changed by something other than this conversion.</summary>
     ReplayDiverged,
+
+    /// <summary>Replaying the commits failed, but the Delta table as it is now converts: a commit since the last
+    /// conversion set a schema Iceberg cannot take, say, which a later one undid, or added a file that is gone since.
+    /// <see cref="IcebergConversionResult.ReplayFailure"/> is the failure.</summary>
+    CommitNotConvertible,
 }

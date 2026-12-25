@@ -11,6 +11,7 @@ using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.Expressions;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
+using EngineeredWood.TableFormat;
 using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
 using IceData = global::EngineeredWood.Iceberg.Data;
@@ -440,6 +441,131 @@ public sealed partial class IcebergConversionTests
 
             Assert.Equal(new IcebergConversionResult(1, 4, IcebergConversionMode.Full,
                 IcebergFullConversionReason.UniversalFormatEnabled, 1), Assert.Single(results));
+        }
+    }
+
+    [Fact]
+    public async Task AColumnIcebergRefuses_AddedThenDropped_IsConvertedInOneSnapshot()
+    {
+        // #1280: the replay of the commit that added the column failed again at every later conversion.
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(
+            configuration: UniForm(Delta.IcebergCompat.EnableV1Key), converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);                                      // v1
+            await AssertConvertedAsync(table, failures);
+            await table.AddColumnAsync(new Field("v", VariantType.Default, true));                     // v2: refused
+            Assert.IsType<NotSupportedException>(Assert.Single(failures).Exception);
+            // While the table holds the column, every conversion is refused, and none is converted in part.
+            await table.DeleteAsync(b => Equals(b, "id", 1));                                         // v3: refused
+            Assert.Equal(2, failures.Count);
+            Assert.IsType<NotSupportedException>(failures[1].Exception);
+            Assert.Equal("1", (await IcebergAsync()).Metadata.Properties[IcebergUniversalFormatConverter.DeltaVersionProperty]);
+            failures.Clear();
+            results.Clear();
+
+            await table.DropColumnAsync("v");                                                         // v4
+            await AssertConvertedAsync(table, failures);
+            var result = Assert.Single(results);
+            Assert.Equal((1L, 4L, IcebergConversionMode.Full, IcebergFullConversionReason.CommitNotConvertible),
+                (result.FromVersion!.Value, result.ToVersion, result.Mode, result.FullConversionReason));
+            Assert.Contains("'v'", Assert.IsType<NotSupportedException>(result.ReplayFailure).Message);
+
+            // And the next commit is replayed as usual.
+            await table.WriteAsync([Rows((2, "b", 2, 2, "x"))]);                                      // v5
+            await AssertConvertedAsync(table, failures);
+            Assert.Equal(new IcebergConversionResult(4, 5, IcebergConversionMode.Incremental,
+                IcebergFullConversionReason.None, 1), results[^1]);
+        }
+    }
+
+    [Fact]
+    public async Task APartitionNameTakenOnlyByTheReplaysOwnSpec_IsConvertedInOneSnapshot()
+    {
+        // Replayed, the first rename writes a partition spec whose field name the new column then takes; the target's
+        // schema clashes only with that spec, which a conversion in one snapshot never writes.
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(partitionColumns: ["part"], converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);
+            converter.On = false;
+            await table.RenameColumnAsync("part", "between");
+            await table.RenameColumnAsync("between", "last");
+            failures.Clear();
+            converter.On = true;
+            await table.AddColumnAsync(new Field("between", StringType.Default, true));
+            await AssertConvertedAsync(table, failures);
+            Assert.Equal(IcebergFullConversionReason.CommitNotConvertible, results[^1].FullConversionReason);
+            Assert.Contains("has the name of partition field 'between'", results[^1].ReplayFailure!.Message);
+        }
+    }
+
+    [Fact]
+    public async Task ADeletionVectorTheReplayWrote_IsListedUnderTheTargetsPartitionSpec()
+    {
+        // Each REPLACE gives the columns new ids, so the replay writes a partition spec for each. It copies the vector
+        // under the second, then fails; the conversion in one snapshot reuses the copy, in a table whose only new spec
+        // is the second REPLACE's.
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateV3Async(converter);
+        await using (table)
+            await table.WriteAsync([Ids(0, 10)]);
+        converter.On = false;
+        var configuration = UniForm(Delta.IcebergCompat.EnableV3Key);
+        await using (await DeltaTable.CreateOrReplaceAsync(_fs, Events, [Ids(0, 10)], Options(failures, converter),
+            partitionColumns: ["part"], configuration: configuration, enableDeletionVectors: true))
+        {
+        }
+        await using var replaced = await DeltaTable.CreateOrReplaceAsync(_fs, Events, [Ids(0, 10)],
+            Options(failures, converter), partitionColumns: ["part"], configuration: configuration,
+            enableDeletionVectors: true);
+        await replaced.DeleteAsync(b => Equals(b, "id", 3), RowDeleteMode.DeletionVector);
+        var add = replaced.CurrentSnapshot.ActiveFiles.Values.First();
+        // The deletion vector of gone.parquet cannot be read, so the replay stops there.
+        var vector = new DeletionVector
+        {
+            StorageType = "p",
+            PathOrInlineDv = _location + "/gone.bin",
+            Offset = 1,
+            SizeInBytes = 40,
+            Cardinality = 1,
+        };
+        await StageAsync(replaced, add with { Path = "gone.parquet", DeletionVector = vector });
+        await StageAsync(replaced, new RemoveFile
+        {
+            Path = "gone.parquet", DeletionVector = vector, DeletionTimestamp = 1, DataChange = true,
+        });
+        failures.Clear();
+        converter.On = true;
+        await replaced.WriteAsync([Ids(100, 2)]);
+        await AssertConvertedV3Async(replaced, failures);
+        Assert.Equal(IcebergFullConversionReason.CommitNotConvertible, results[^1].FullConversionReason);
+        Assert.IsAssignableFrom<IOException>(results[^1].ReplayFailure);
+        Assert.Equal(2, (await IcebergAsync()).Metadata.PartitionSpecs.Count);
+    }
+
+    [Fact]
+    public async Task AFileOfAMissedCommit_GoneSince_IsConvertedInOneSnapshot()
+    {
+        // Its row count is not in the log, so the replay reads the file's footer; a later commit removed the file, and
+        // VACUUM has deleted it.
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Rows((1, "a", 1, 1, "x"))]);
+            var add = table.CurrentSnapshot.ActiveFiles.Values.Single();
+            converter.On = false;
+            await StageAsync(table, add with { Path = "gone.parquet", Stats = null });
+            await StageAsync(table, new RemoveFile { Path = "gone.parquet", DeletionTimestamp = 1, DataChange = true });
+            failures.Clear();
+            converter.On = true;
+            await table.WriteAsync([Rows((2, "b", 2, 2, "x"))]);
+            await AssertConvertedAsync(table, failures);
+            Assert.Equal(IcebergFullConversionReason.CommitNotConvertible, results[^1].FullConversionReason);
+            Assert.IsAssignableFrom<IOException>(results[^1].ReplayFailure);
         }
     }
 
