@@ -1505,8 +1505,23 @@ manifest EW rewrote. Remaining gaps:
       `double`, `uuid`, `boolean`, binary or `time` type are not bounded, so such a MERGE reads every file.
     - Spark's copy-on-write writes a target row twice when duplicate source keys match it in a MERGE with
       only not-matched-by-source clauses (measured on #1108); EW keeps it once.
-  - **Limits:** schema evolution (`MergeOptions.MergeSchema`) is not supported yet and throws
-    `NotSupportedException` (#1121); only key-equality ON conditions; the source is read into memory.
+  - **Schema evolution (`MergeOptions.MergeSchema`, #1121)** follows Spark's `MERGE WITH SCHEMA EVOLUTION`
+    (measured on Spark 4.1.2 with Iceberg 1.12): which source columns evolve the schema, the order and field ids of
+    what is added, the type promotions, and no evolution when `write.spark.auto-schema-evolution.enabled` is
+    `false` (`Data/MergeSchemaEvolutionTests`, and live in `Interop/IcebergSparkInteropTests.MergeSchema`).
+    It differs on purpose:
+    - The schema and the rows are one commit. Spark commits the schema first, so it stays changed when the MERGE
+      then fails.
+    - A source type the column cannot be promoted to (an `int` into a `long` column, say) is stored by ANSI store
+      assignment, as without evolution. Spark 4.1 refuses the MERGE.
+    - Once a clause adds a column, any clause may assign it any value. Spark refuses a matched or not-matched
+      clause that assigns a new column anything but the source's own.
+    - A column or field whose name differs from the table's only in case is refused. Spark matches it, or, when
+      case-sensitive, adds it, and then cannot read the table by default.
+    - A retry is refused when another writer changed the schema, unless it made the same change: the data files
+      already hold the new columns' field ids.
+  - **Limits:** only key-equality ON conditions; the source is read into memory. A new column of Arrow's null type
+    is refused.
 - **A failed write deletes its files, under Spark's rule, with Spark's job-level gap closed (#1123).**
   `IcebergTable`'s writes (append, overwrite, row-level DELETE and UPDATE, MERGE) and `RewriteDataFiles`
   delete the data files, deletion vectors and position-delete files they wrote when they fail before the
@@ -1617,7 +1632,7 @@ and a table that sets `write.object-storage.enabled`.
 
 **Row-level operations.** DELETE, UPDATE and MERGE are
 `IcebergTable.DeleteAsync` / `UpdateAsync` / `MergeAsync` (above). No
-equality deletes are written, and MERGE has no schema evolution (#1121).
+equality deletes are written.
 
 **Catalogs.** `FileSystemCatalog`, `InMemoryCatalog` and an Iceberg REST client
 (`EngineeredWood.Iceberg.Rest`; see above). No Glue, Hive or

@@ -172,6 +172,134 @@ internal static class StoreAssignment
         };
     }
 
+    /// <summary>
+    /// A nested source column <paramref name="value"/> as a new array of <paramref name="column"/>'s type, its struct fields
+    /// matched by name at every depth and its primitive values converted as <see cref="Store"/> converts them, as Spark's
+    /// store assignment does (measured, #1121). A field the column lacks, or one the value lacks, is refused, as Spark
+    /// refuses it; so is a map key whose conversion could make two keys equal.
+    /// </summary>
+    public static IArrowArray Conform(IArrowArray value, NestedField column, A.IArrowType target, string verb)
+    {
+        var made = new List<IArrowArray>(); // the converted parts, copied into the result
+        try
+        {
+            var data = ConformData(value, column.Type, target, column.Name, isKey: false, verb, made);
+            // The mapped array shares buffers with the source's rows and the converted parts; a copy is this method's own.
+            var copy = ArrowCompute.Take(ArrowArrayFactory.BuildArray(data), Enumerable.Range(0, value.Length).ToList());
+            if (SameType(copy.Data.DataType, target))
+                return copy;
+            copy.Dispose();
+            throw new NotSupportedException($"{verb} cannot yet store a nested value in column '{column.Name}', of type {target}.");
+        }
+        finally
+        {
+            foreach (var array in made)
+                array.Dispose();
+        }
+    }
+
+    private static ArrayData ConformData(
+        IArrowArray value, IcebergType type, A.IArrowType target, string path, bool isKey, string verb, List<IArrowArray> made)
+    {
+        var source = value.Data.DataType;
+        if (SameType(source, target))
+            return value.Data;
+        switch (value)
+        {
+            case StructArray rows when type is StructType st && target is A.StructType ts && source is A.StructType from:
+            {
+                foreach (var field in from.Fields)
+                {
+                    if (!st.Fields.Any(f => f.Name == field.Name))
+                        throw new ArgumentException(
+                            $"{verb} cannot store the source's field '{field.Name}' in '{path}', of type {Describe(type)}, which " +
+                            "has no such field: Spark refuses it (INCOMPATIBLE_DATA_FOR_TABLE.EXTRA_STRUCT_FIELDS).", "assignments");
+                }
+                var children = new ArrayData[st.Fields.Count];
+                for (int i = 0; i < children.Length; i++)
+                {
+                    string name = st.Fields[i].Name;
+                    int at = from.Fields.ToList().FindIndex(f => f.Name == name);
+                    if (at < 0)
+                        throw new ArgumentException(
+                            $"{verb}: the source has no field for '{path}.{name}', and a struct is written whole: Spark refuses it " +
+                            "(INCOMPATIBLE_DATA_FOR_TABLE.CANNOT_FIND_DATA). Add the field to the source.", "assignments");
+                    var child = ArrowArrayFactory.BuildArray(rows.Data.Children[at].Slice(rows.Data.Offset, rows.Length));
+                    if (rows.NullCount > 0 && !SameType(child.Data.DataType, ts.Fields[i].DataType))
+                        child = Under(rows, child, made);
+                    children[i] = ConformData(child, st.Fields[i].Type, ts.Fields[i].DataType, $"{path}.{name}", isKey, verb, made);
+                }
+                return new ArrayData(ts, rows.Length, rows.NullCount, 0, [Validity(rows)], children);
+            }
+            case MapArray map when type is MapType mt && target is A.MapType tm:
+            {
+                var entries = map.Data.Children[0];
+                var entryType = (A.StructType)tm.Fields[0].DataType;
+                var key = ArrowArrayFactory.BuildArray(entries.Children[0].Slice(entries.Offset, entries.Length));
+                var item = ArrowArrayFactory.BuildArray(entries.Children[1].Slice(entries.Offset, entries.Length));
+                var children = new[]
+                {
+                    ConformData(key, mt.KeyType, entryType.Fields[0].DataType, path + ".key", isKey: true, verb, made),
+                    ConformData(item, mt.ValueType, entryType.Fields[1].DataType, path + ".value", isKey, verb, made),
+                };
+                var rebuilt = new ArrayData(entryType, entries.Length, 0, 0, [ArrowBuffer.Empty], children);
+                return new ArrayData(tm, map.Length, map.NullCount, map.Data.Offset, map.Data.Buffers, [rebuilt]);
+            }
+            case ListArray list and not MapArray when type is ListType lt && target is A.ListType tl:
+            {
+                var elements = ArrowArrayFactory.BuildArray(list.Data.Children[0]);
+                var child = ConformData(elements, lt.ElementType, tl.ValueDataType, path + ".element", isKey, verb, made);
+                return new ArrayData(tl, list.Length, list.NullCount, list.Data.Offset, list.Data.Buffers, [child]);
+            }
+        }
+
+        if (type is NestedType || source is A.NestedType || (isKey && !IsLossless(source, target)))
+            throw new ArgumentException(
+                $"{verb} cannot store the source's '{path}', of Arrow type {source}, as {Describe(type)}: Spark refuses it.",
+                "assignments");
+        var stored = Store(value, new NestedField(0, path, type, IsRequired: false), target, verb);
+        made.Add(stored);
+        return stored.Data;
+    }
+
+    /// <summary>Whether every value of <paramref name="source"/> has its own value in <paramref name="target"/>.</summary>
+    private static bool IsLossless(A.IArrowType source, A.IArrowType target) => (source, target) switch
+    {
+        (A.Int8Type or A.Int16Type or A.UInt8Type or A.UInt16Type, A.Int32Type or A.Int64Type) => true,
+        (A.Int32Type or A.UInt32Type, A.Int64Type) => true,
+        (A.HalfFloatType, A.FloatType or A.DoubleType) or (A.FloatType, A.DoubleType) => true,
+        (A.LargeStringType or A.StringViewType, A.StringType) => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// <paramref name="child"/>, a field of <paramref name="parent"/>, null wherever the parent is: what a null struct's
+    /// field holds is undefined, and must not fail its conversion. Copied, so a null list keeps no elements either.
+    /// </summary>
+    private static IArrowArray Under(StructArray parent, IArrowArray child, List<IArrowArray> made)
+    {
+        // An index the rows do not have cannot be taken, so the rows under a null parent are left out and put back null.
+        var present = Enumerable.Range(0, parent.Length).Where(i => !parent.IsNull(i)).ToList();
+        using var taken = ArrowCompute.Take(child, present);
+        var masked = ArrowCompute.Scatter(taken, present, parent.Length);
+        made.Add(masked);
+        return masked;
+    }
+
+    /// <summary>An array's validity as a bitmap from bit 0; empty when it has no nulls.</summary>
+    private static ArrowBuffer Validity(IArrowArray array)
+    {
+        if (array.NullCount == 0)
+            return ArrowBuffer.Empty;
+        var validity = new byte[(array.Length + 7) / 8];
+        for (int i = 0; i < array.Length; i++)
+        {
+            if (!array.IsNull(i))
+                validity[i / 8] |= (byte)(1 << (i % 8));
+        }
+        return new ArrowBuffer(validity);
+    }
+
     private static IArrowArray ToFixed(BinaryArray value, A.FixedSizeBinaryType type, NestedField? column, string verb)
     {
         int width = type.ByteWidth;

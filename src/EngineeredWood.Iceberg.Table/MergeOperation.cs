@@ -46,20 +46,13 @@ internal static class MergeOperation
     /// <summary>The error class Spark 4.1 reports a MERGE cardinality violation in an Iceberg table under.</summary>
     internal const string CardinalityErrorClass = "MERGE_CARDINALITY_VIOLATION";
 
-    private const string TargetName = "target", SourceName = "source";
+    internal const string TargetName = "target", SourceName = "source";
 
     public static async Task<IcebergMergeResult> RunAsync(
         ICatalog catalog, TableIdentifier identifier, StorageResolver resolver, IReadOnlyList<RecordBatch> source,
         MergeOptions options, IsolationLevel? isolation, string? branch, CommitRetryOptions? retry,
         CancellationToken cancellationToken)
     {
-        if (options.MergeSchema)
-        {
-            throw new NotSupportedException(
-                "MERGE with schema evolution (MergeOptions.MergeSchema) is not supported for Iceberg tables yet " +
-                "(https://github.com/clast-project/engineered-wood/issues/1121).");
-        }
-
         // Clock words in the conditions and values name one instant for the whole operation, as Spark resolves them once
         // per query (see RowLevelOperation).
         var now = OperationClock.Now;
@@ -70,10 +63,16 @@ internal static class MergeOperation
         var (sourceRows, ownsSource) = PrepareSource(source, schema);
         try
         {
-            var plan = MergePlan.Create(options, schema, sourceRows.Schema, now);
+            // The MERGE reads, plans and writes against the evolved schema, which its commit then adds with the snapshot.
+            var evolution = options.MergeSchema && MergeSchemaEvolution.IsEnabled(metadata)
+                ? MergeSchemaEvolution.Create(options, metadata, schema, sourceRows.Schema)
+                : null;
+            if (evolution is not null)
+                (metadata, schema) = (evolution.Metadata, evolution.Schema);
+            var plan = MergePlan.Create(options, schema, sourceRows.Schema, now, evolution);
             return await RunAsync(
                 catalog, identifier, resolver, metadata, schema, sourceRows, plan, options.DeleteMode, isolation, branch,
-                retry, cancellationToken).ConfigureAwait(false);
+                retry, evolution is null ? null : evolution.Apply, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -85,7 +84,7 @@ internal static class MergeOperation
     private static async Task<IcebergMergeResult> RunAsync(
         ICatalog catalog, TableIdentifier identifier, StorageResolver resolver, TableMetadata metadata, Schema schema,
         RecordBatch source, MergePlan plan, RowDeleteMode? mode, IsolationLevel? isolation, string? branch,
-        CommitRetryOptions? retry, CancellationToken cancellationToken)
+        CommitRetryOptions? retry, Func<TableMetadata, TableMetadata>? schemaChange, CancellationToken cancellationToken)
     {
         bool insertOnly = plan.Matched.Count == 0 && plan.NotMatchedBySource.Count == 0;
         var chosenMode = RowLevelOperation.Mode(metadata, RowLevelCommand.Merge, mode);
@@ -349,6 +348,7 @@ internal static class MergeOperation
             // A MERGE that changed nothing still commits, as Spark's does (measured): an empty overwrite, or an empty
             // append for an insert-only MERGE.
             producer.CommitsEmptyChange = true;
+            producer.SchemaChange = schemaChange;
             var committed = await producer.CommitAsync(catalog, identifier, retry, cancellationToken).ConfigureAwait(false);
             uncommitted.Committed();
             var metrics = new MergeMetrics(
@@ -485,7 +485,7 @@ internal static class MergeOperation
             ? int.Parse(id, System.Globalization.CultureInfo.InvariantCulture)
             : null;
 
-    private static Schema CurrentSchema(TableMetadata metadata) =>
+    internal static Schema CurrentSchema(TableMetadata metadata) =>
         metadata.Schemas.FirstOrDefault(s => s.SchemaId == metadata.CurrentSchemaId)
         ?? throw new InvalidDataException(
             $"Table {metadata.TableUuid}'s current-schema-id {metadata.CurrentSchemaId} names no schema in its metadata.");
@@ -684,7 +684,11 @@ internal static class MergeOperation
     }
 
     /// <summary>One column an update or insert writes, with its value resolved over the clause's pair view.</summary>
-    internal sealed class MergeAssignment(int index, NestedField column, Expression value, ResidualEvaluation view)
+    /// <remarks>A nested column can take a source column whose type is not quite its own (under schema evolution, a field in
+    /// another order, or narrower): <c>conformed</c> is then where that column is in the pair view, and the value is
+    /// matched to the column by field name rather than evaluated.</remarks>
+    internal sealed class MergeAssignment(
+        int index, NestedField column, Expression value, ResidualEvaluation view, (int Side, int Column)? conformed = null)
     {
         /// <summary>The column's position in the table's schema.</summary>
         public int Index { get; } = index;
@@ -697,6 +701,12 @@ internal static class MergeOperation
         /// </summary>
         public IArrowArray Compute(RecordBatch pair, A.IArrowType target)
         {
+            if (conformed is { } from)
+            {
+                var side = (StructArray)pair.Column(from.Side);
+                return StoreAssignment.Conform(side.Fields[from.Column], Column, target, "MERGE");
+            }
+
             // A bare reference evaluates to the view's own array, over the rows' buffers: it is shared, not taken over.
             var computed = Evaluator.EvaluateExpression(value, view.View(pair));
             bool owned = value is not (UnboundReference or BoundReference);
@@ -786,7 +796,10 @@ internal static class MergeOperation
         /// <exception cref="ArgumentException">A key or clause the table or source cannot take, or a condition or value
         /// that names a column its rows do not have or of a type its column cannot store.</exception>
         /// <exception cref="NotSupportedException">A condition or value this library cannot evaluate.</exception>
-        public static MergePlan Create(MergeOptions options, Schema schema, Apache.Arrow.Schema source, DateTimeOffset now)
+        /// <remarks><paramref name="schema"/> is the evolved one when there is an <paramref name="evolution"/>.</remarks>
+        public static MergePlan Create(
+            MergeOptions options, Schema schema, Apache.Arrow.Schema source, DateTimeOffset now,
+            MergeSchemaEvolution? evolution = null)
         {
             var table = schema.AsStruct();
             if (options.Keys is not { Count: > 0 } keys)
@@ -829,7 +842,7 @@ internal static class MergeOperation
 
             var views = new Dictionary<ClauseKind, PairView>
             {
-                [ClauseKind.Matched] = PairView.Create(schema.Fields, sourceFields),
+                [ClauseKind.Matched] = PairView.Create(schema.Fields, sourceFields, evolution?.AddedColumns),
                 [ClauseKind.NotMatchedBySource] = PairView.Create(schema.Fields, null),
                 [ClauseKind.NotMatched] = PairView.Create(null, sourceFields),
             };
@@ -898,6 +911,22 @@ internal static class MergeOperation
                         int index = schema.Fields.ToList().FindIndex(f => f.Name == column);
                         var field = schema.Fields[index];
                         var resolved = Resolve(value, $"{name}'s value for '{column}'");
+                        // A nested source column is matched to the table's by field name: under evolution whatever its shape,
+                        // else when only its Arrow spelling differs (a list's element named "item", say).
+                        if (field.Type is NestedType && kind != ClauseKind.NotMatchedBySource
+                            && MergeSchemaEvolution.SourceColumn(resolved, evolution?.Base ?? schema, source) is { } from
+                            && !StoreAssignment.SameType(
+                                source.GetFieldByIndex(from).DataType, IcebergArrowSchema.ToArrowType(field.Type))
+                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[from].Type, field.Type)))
+                        {
+                            // Its fields and types, over no rows of the source's own type, as below.
+                            var none = ArrowCompute.MakeNullArray(source.GetFieldByIndex(from).DataType, 0);
+                            using var conformed = StoreAssignment.Conform(
+                                none, field, IcebergArrowSchema.ToArrowType(field.Type), "MERGE");
+                            int side = kind == ClauseKind.Matched ? 1 : 0; // the view's `source` struct
+                            assignments.Add(new MergeAssignment(index, field, resolved, evaluation, (side, from)));
+                            continue;
+                        }
                         if (field.Type is NestedType)
                             StoreAssignment.CheckNested(view.Schema, field, resolved, "MERGE");
                         var bound = evaluation.Value(resolved);
@@ -967,7 +996,10 @@ internal static class MergeOperation
                             $"MERGE: {name} {verb} '{a.Column}', which is not a top-level column of the table (names are " +
                             "compared case-sensitively).", nameof(options))).ToList();
                 }
-                var columns = action.Columns ?? schema.Fields.Select(f => f.Name).ToList();
+                // Under schema evolution the table has every source column by now, and `*` is the columns the source has:
+                // an update keeps the others as they are, and an insert leaves them to their defaults (measured).
+                var columns = action.Columns ?? schema.Fields.Select(f => f.Name)
+                    .Where(c => evolution is null || source.FieldsList.Any(f => f.Name == c)).ToList();
                 var written = new List<(string, Expression)>();
                 foreach (string column in columns)
                 {
@@ -1040,7 +1072,7 @@ internal static class MergeOperation
         /// The Iceberg type a source column of Arrow type <paramref name="type"/> is evaluated as. Its ids are assigned when
         /// the pair view is built.
         /// </summary>
-        private static IcebergType SourceType(A.IArrowType type, string name) => type switch
+        internal static IcebergType SourceType(A.IArrowType type, string name) => type switch
         {
             A.BooleanType => new BooleanType(),
             A.Int8Type or A.Int16Type or A.Int32Type or A.UInt8Type or A.UInt16Type => new IntegerType(),
@@ -1086,7 +1118,10 @@ internal static class MergeOperation
 
         public IReadOnlyList<(int Side, int Column)> Columns { get; }
 
-        public static PairView Create(IReadOnlyList<NestedField>? target, IReadOnlyList<NestedField>? source)
+        /// <remarks>A target column in <paramref name="added"/> is one the MERGE itself adds, which has no bare name: that
+        /// still names the source's column, as Spark resolves it (measured).</remarks>
+        public static PairView Create(
+            IReadOnlyList<NestedField>? target, IReadOnlyList<NestedField>? source, ISet<string>? added = null)
         {
             int nextId = 0;
             var fields = new List<NestedField>();
@@ -1106,14 +1141,15 @@ internal static class MergeOperation
             // A name both sides have is ambiguous bare, and must be qualified; the side names themselves are taken.
             var shared = new HashSet<string>(StringComparer.Ordinal) { TargetName, SourceName };
             if (target is not null && source is not null)
-                shared.UnionWith(target.Select(f => f.Name).Intersect(source.Select(f => f.Name), StringComparer.Ordinal));
+                shared.UnionWith(target.Select(f => f.Name)
+                    .Where(n => added is null || !added.Contains(n)).Intersect(source.Select(f => f.Name), StringComparer.Ordinal));
             for (int s = 0; s < 2; s++)
             {
                 if (sides[s] is not { } side)
                     continue;
                 for (int c = 0; c < side.Count; c++)
                 {
-                    if (shared.Contains(side[c].Name))
+                    if (shared.Contains(side[c].Name) || (s == 0 && added is not null && added.Contains(side[c].Name)))
                         continue;
                     fields.Add(side[c] with { Id = ++nextId, Type = Fresh(side[c].Type), IsRequired = false });
                     columns.Add((s, c));

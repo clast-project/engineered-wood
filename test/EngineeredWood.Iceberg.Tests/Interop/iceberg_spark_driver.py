@@ -612,7 +612,7 @@ def cmd_steps(args):
     the filter matches whole), {"kind": "delete", "where": predicate} (DELETE FROM, in the table's own
     write.delete.mode), {"kind": "update", "set": assignments, "where": predicate} (UPDATE, in write.update.mode) or
     {"kind": "merge", "source": query, "clauses": clauses} (MERGE INTO t USING (query) s ON t.id = s.id clauses, in
-    write.merge.mode). An overwrite's query names its columns as the table does: writeTo resolves them by name."""
+    write.merge.mode, and WITH SCHEMA EVOLUTION when "evolve" is true). An overwrite's query names its columns as the table does: writeTo resolves them by name."""
     from pyspark.sql import functions as F
 
     table = args["table"]
@@ -630,7 +630,8 @@ def cmd_steps(args):
         elif kind == "update":
             _sql(f"UPDATE {t} SET {op['set']} WHERE {op['where']}")
         elif kind == "merge":
-            _sql(f"MERGE INTO {t} t USING ({op['source']}) s ON t.id = s.id {op['clauses']}")
+            evolve = "WITH SCHEMA EVOLUTION " if op.get("evolve") else ""
+            _sql(f"MERGE {evolve}INTO {t} t USING ({op['source']}) s ON t.id = s.id {op['clauses']}")
         else:
             raise ValueError(f"unknown operation {kind}")
     return _describe(args["warehouse"], table, _Alternating(args["lineage"]))

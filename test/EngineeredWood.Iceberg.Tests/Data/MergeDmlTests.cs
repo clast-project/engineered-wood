@@ -130,20 +130,6 @@ public sealed class MergeDmlTests : IDisposable
         Assert.Equal(["1:v1", "2:z", "3:v3", "4:y"], await RowsAsync(updated.Table, lineage: false));
     }
 
-    [Fact]
-    public async Task SchemaEvolutionIsNotSupportedYet()
-    {
-        var table = await CreateAsync(3, null, [1]);
-        int before = await SnapshotCountAsync();
-        var options = new MergeOptions
-        {
-            Keys = ["id"], WhenMatched = [MergeAction.Update], WhenNotMatched = [MergeAction.Insert], MergeSchema = true,
-        };
-        var e = await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync([Source((1, "x"))], options));
-        Assert.Contains("issues/1121", e.Message);
-        Assert.Equal(before, await SnapshotCountAsync());
-    }
-
     // ── Cardinality ──
 
     [Theory]

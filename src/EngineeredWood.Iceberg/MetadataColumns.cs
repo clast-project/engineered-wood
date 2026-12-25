@@ -133,6 +133,10 @@ public static class MetadataColumns
     /// <summary>Whether <paramref name="fieldId"/> is reserved for a metadata column.</summary>
     public static bool IsMetadataColumn(int fieldId) => fieldId > MaxTableFieldId;
 
+    /// <summary>Whether <paramref name="name"/> is a metadata column's.</summary>
+    internal static bool IsReservedName(string name) => name is "_file" or "_pos" or "_deleted" or "_spec_id"
+        or "_partition" or "_row_id" or "_last_updated_sequence_number";
+
     // Java's equivalentIgnoringNames: one source, and one transform unless either is void (a v1 dropped field).
     private static bool Equivalent(PartitionField a, PartitionField b) =>
         a.SourceId == b.SourceId &&

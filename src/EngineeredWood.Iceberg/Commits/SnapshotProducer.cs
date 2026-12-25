@@ -163,6 +163,13 @@ public abstract partial class SnapshotProducer
     /// </summary>
     internal bool CommitsEmptyChange { get; set; }
 
+    /// <summary>
+    /// A schema change committed with the snapshot, or null: every attempt applies it to the table it finds, before
+    /// anything else, so the snapshot records the new schema and one commit holds both. It throws
+    /// <see cref="CommitValidationException"/> when it no longer applies.
+    /// </summary>
+    internal Func<TableMetadata, TableMetadata>? SchemaChange { get; set; }
+
     /// <summary>The data files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
 
@@ -355,6 +362,8 @@ public abstract partial class SnapshotProducer
                 $"The change was made for table {_tableUuid}, but the table is now {current.TableUuid}: it was dropped " +
                 "and re-created, and the change was not applied to the new table.");
         current.ThrowIfNotWritable();
+        if (SchemaChange is { } schemaChange)
+            current = schemaChange(current);
         _lastAttemptAddedNoSnapshot = false;
         if (await PrepareAttemptAsync(current, ct).ConfigureAwait(false) is { } withoutSnapshot)
         {
