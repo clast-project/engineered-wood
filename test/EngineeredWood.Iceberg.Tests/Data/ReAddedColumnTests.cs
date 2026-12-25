@@ -344,6 +344,55 @@ public sealed class ReAddedColumnTests : IDisposable
             () => _catalog.CommitWithRetryAsync(_id, producer.ApplyAsync));
     }
 
+    /// <summary>One writer's files can be committed apart, so each is checked for its own rows' columns only: a batch with
+    /// no <c>v</c> that went to another partition's file, or to the next file, does not answer for one that had it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EachFileIsCheckedForTheColumnsOfItsOwnRows(bool partitioned)
+    {
+        var spec = partitioned
+            ? new PartitionSpec(0, [new PartitionField(1, 1000, "id", Transform.Identity)])
+            : PartitionSpec.Unpartitioned;
+        await CreateAsync(spec, IdVW);
+        // Unpartitioned, every batch fills a row group and a file.
+        var metadata = await MetadataAsync();
+        metadata = metadata with
+        {
+            Properties = new Dictionary<string, string>(metadata.Properties.ToDictionary(kv => kv.Key, kv => kv.Value))
+            {
+                ["write.parquet.row-group-size-bytes"] = "1", ["write.target-file-size-bytes"] = "1",
+            },
+        };
+        IReadOnlyList<DataFile> files;
+        await using (var writer = new IcebergDataFileWriter(metadata, _catalog.Resolver))
+        {
+            await writer.WriteAsync(Batch([("id", Long), ("w", Str)], [1L, "x"]));
+            await writer.WriteAsync(Batch([("id", Long), ("v", Str)], [2L, "b"]));
+            await writer.WriteAsync(Batch([("id", Long), ("w", Str)], [3L, "z"]));
+            files = await writer.CompleteAsync();
+        }
+        Assert.Equal(3, files.Count);
+        await ReAddAsync("v");
+
+        var refused = new List<int>();
+        for (int i = 0; i < files.Count; i++)
+        {
+            try
+            {
+                await new AppendFiles(_catalog.Resolver).AppendFile(files[i]).CommitAsync(_catalog, _id);
+            }
+            catch (CommitValidationException)
+            {
+                refused.Add(i);
+            }
+        }
+        Assert.Equal("b", Assert.Single(refused.Select(i => files[i])) is { } f && f.LowerBounds!.TryGetValue(2, out var v)
+            ? System.Text.Encoding.UTF8.GetString(v)
+            : null);
+        Assert.Equal(["1|x|null", "3|z|null"], await RowsAsync());
+    }
+
     /// <summary>A record made by hand does not say what its file holds, so it is committed unchecked, as in Java.</summary>
     [Fact]
     public async Task AFileOfUnknownSchemaIsNotChecked()
@@ -461,12 +510,15 @@ public sealed class ReAddedColumnTests : IDisposable
 
     private async Task<List<string>> RowsAsync() => await ReadAsync(await MetadataAsync(), _catalog.Resolver);
 
-    private async Task CreateAsync(NestedField[] fields, params object?[][] rows)
+    private Task CreateAsync(NestedField[] fields, params object?[][] rows) =>
+        CreateAsync(PartitionSpec.Unpartitioned, fields, rows);
+
+    private async Task CreateAsync(PartitionSpec spec, NestedField[] fields, params object?[][] rows)
     {
         if (!await _catalog.NamespaceExistsAsync(Namespace.Of("db")))
             await _catalog.CreateNamespaceAsync(Namespace.Of("db"));
         await _catalog.CreateTableAsync(
-            _id, new Schema(0, fields), PartitionSpec.Unpartitioned, properties: TestCatalogs.FormatVersion(3));
+            _id, new Schema(0, fields), spec, properties: TestCatalogs.FormatVersion(3));
         if (rows.Length > 0)
             await new IcebergTable(_catalog, _id, _catalog.Resolver).AppendAsync(
                 [Batch(fields.Select(f => (f.Name, IcebergArrowSchema.ToArrowType(f.Type))).ToArray(), rows)]);

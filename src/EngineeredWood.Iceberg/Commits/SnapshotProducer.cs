@@ -188,7 +188,7 @@ public abstract partial class SnapshotProducer
     /// </summary>
     private protected virtual bool ChecksSuppliedColumns => true;
 
-    /// <summary>What the added data files were given values for, one per writer; empty when nothing is to be checked.</summary>
+    /// <summary>What the added data files were given values for, each distinct set once; empty when nothing is to be checked.</summary>
     private IEnumerable<SuppliedColumns> CheckedColumns => ChecksSuppliedColumns
         ? AddedDataFiles.Select(f => f.Supplied).OfType<SuppliedColumns>().Distinct()
         : [];
