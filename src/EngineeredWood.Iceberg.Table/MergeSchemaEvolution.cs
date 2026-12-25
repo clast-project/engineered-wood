@@ -47,6 +47,10 @@ internal sealed class MergeSchemaEvolution
     /// <summary>The table's schema before the change.</summary>
     public Schema Base => _base;
 
+    /// <summary>Whether the schema changes; if not, the MERGE commits as a plain one, which does not look at the schema it
+    /// lands on (#1284).</summary>
+    public bool ChangesSchema => !ReferenceEquals(Schema, _base);
+
     /// <summary>The top-level columns the evolution adds.</summary>
     public ISet<string> AddedColumns { get; }
 
@@ -115,8 +119,6 @@ internal sealed class MergeSchemaEvolution
     /// <exception cref="CommitValidationException">Another writer changed the table's schema to something else.</exception>
     public TableMetadata Apply(TableMetadata current)
     {
-        if (ReferenceEquals(Schema, _base))
-            return current; // nothing evolved: a plain MERGE, which does not look at the schema it lands on
         var schema = MergeOperation.CurrentSchema(current);
         if (MetadataBuilder.SameSchema(schema, Schema))
             return current; // another MERGE made the same change, ids included

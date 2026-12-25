@@ -72,7 +72,7 @@ internal static class MergeOperation
             var plan = MergePlan.Create(options, schema, sourceRows.Schema, now, evolution);
             return await RunAsync(
                 catalog, identifier, resolver, metadata, schema, sourceRows, plan, options.DeleteMode, isolation, branch,
-                retry, evolution is null ? null : evolution.Apply, cancellationToken).ConfigureAwait(false);
+                retry, evolution is { ChangesSchema: true } ? evolution.Apply : null, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

@@ -647,8 +647,15 @@ public abstract partial class SnapshotProducer
     {
         if (catalog is null) throw new ArgumentNullException(nameof(catalog));
         return CommitAndCleanUpAsync(() => CatalogCommitExtensions.CommitWithRetryCoreAsync(
-            identifier, token => catalog.LoadTableAsync(identifier, token), catalog.CommitTableAsync, ApplyAsync, options,
-            ct, Progress));
+            identifier, token => catalog.LoadTableAsync(identifier, token),
+            (table, pending, token) => pending.Requirements.Count == 0
+                ? catalog.CommitTableAsync(table, pending.Metadata, token)
+                : catalog.CommitTableAsync(table, pending.Metadata, pending.Requirements, token),
+            // An attempt that finds its schema change already made sends none, and must still name the schema it needs.
+            async (metadata, token) => new PendingCommit(
+                await ApplyAsync(metadata, token).ConfigureAwait(false),
+                SchemaChange is null ? [] : [new TableRequirement.AssertCurrentSchemaId(metadata.CurrentSchemaId)]),
+            options, ct, Progress));
     }
 
     /// <summary>Where <see cref="CommitAsync(ICatalog, TableIdentifier, CommitRetryOptions?, CancellationToken)"/> has

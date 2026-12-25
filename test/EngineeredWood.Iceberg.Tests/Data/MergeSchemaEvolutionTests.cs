@@ -734,6 +734,26 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
     }
 
     [Fact]
+    public void ANullStructAddsNoElements()
+    {
+        // One struct of 4096 is there, with a list too long for its elements to be copied for each of the others.
+        const int rows = 4096, elements = 600_000;
+        var type = Struct(("l", List(Int)));
+        var offsets = new ArrowBuffer.Builder<int>().Append(0).AppendRange(Enumerable.Repeat(elements, rows)).Build();
+        var list = new ListArray((A.ListType)type.Fields[0].DataType, rows, offsets,
+            new Int32Array.Builder().AppendRange(Enumerable.Range(0, elements)).Build(), ArrowBuffer.Empty);
+        var validity = new byte[rows / 8];
+        validity[0] = 1;
+        var column = new NestedField(2, "s", new StructType([new NestedField(3, "l", new ListType(4, IcebergType.Long, false), false)]), false);
+        using var stored = (StructArray)StoreAssignment.Conform(
+            new StructArray(type, rows, [list], new ArrowBuffer(validity), rows - 1), column, IcebergArrowSchema.ToArrowType(column.Type), "MERGE");
+        Assert.Equal(rows - 1, stored.NullCount);
+        var values = Assert.IsType<Int64Array>(((ListArray)stored.Fields[0]).Values);
+        Assert.Equal(elements, values.Length);
+        Assert.Equal(elements - 1L, values.GetValue(elements - 1));
+    }
+
+    [Fact]
     public async Task WhatANullStructHoldsIsNotConverted()
     {
         // Row 1's struct is null over a long its int column could not hold; the field is not a promotion (it goes narrower).
@@ -767,6 +787,44 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         var after = await MetadataAsync();
         Assert.Equal("1:id long, 2:v string, 3:w int, 4:z string", Show(after));
         Assert.Equal([insertOnly ? "1|a|null|null" : "1|s1|10|x", "3|s3|30|y", "9|rival|null|null"], await RowsAsync(after));
+    }
+
+    /// <summary>Records the requirements of each commit, after a rival's.</summary>
+    private sealed class RecordingCatalog(ICatalog inner, Func<ICatalog, Task> rival) : ValidatingCatalog(inner, null)
+    {
+        public List<TableRequirement[]> Requirements { get; } = [];
+
+        public override Task<Table> CommitTableAsync(Table baseTable, TableMetadata newMetadata, CancellationToken ct = default) =>
+            CommitTableAsync(baseTable, newMetadata, [], ct);
+
+        public override async Task<Table> CommitTableAsync(
+            Table baseTable, TableMetadata newMetadata, IReadOnlyList<TableRequirement> requirements, CancellationToken ct = default)
+        {
+            Requirements.Add([.. requirements]);
+            if (Requirements.Count == 1)
+                await rival(Inner);
+            return await Inner.CommitTableAsync(baseTable, newMetadata, requirements, ct);
+        }
+    }
+
+    [Fact]
+    public async Task AnEvolvingCommitRequiresTheSchemaItWasDecidedFrom()
+    {
+        // The second attempt finds the rival's identical change and adds no schema, so nothing else in it says that the
+        // new columns' ids must still be the table's when a REST server applies it.
+        await CreateAsync(IdV, [[1L, "a"]]);
+        int first = (await MetadataAsync()).CurrentSchemaId;
+        var catalog = new RecordingCatalog(_catalog, async inner => await new IcebergTable(inner, _id, _catalog.Resolver).MergeAsync(
+            [Batch([("id", Long), ("w", Int), ("z", Str)], [9L, 90, "r"])], NotMatched(MergeAction.Insert)));
+        await new IcebergTable(catalog, _id, _catalog.Resolver).MergeAsync([SourceWZ()], Upsert, IsolationLevel.Snapshot);
+        int second = (await MetadataAsync()).CurrentSchemaId;
+        Assert.NotEqual(first, second);
+        Assert.Equal([first, second], catalog.Requirements.Select(r => Assert.IsType<TableRequirement.AssertCurrentSchemaId>(Assert.Single(r)).CurrentSchemaId));
+
+        // One that evolves nothing commits as a plain MERGE does.
+        catalog.Requirements.Clear();
+        await new IcebergTable(catalog, _id, _catalog.Resolver).MergeAsync([SourceWZ()], Matched(MergeAction.UpdateColumns("v")));
+        Assert.All(catalog.Requirements, Assert.Empty);
     }
 
     [Fact]

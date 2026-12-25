@@ -1523,6 +1523,10 @@ manifest EW rewrote. Remaining gaps:
       `WHEN NOT MATCHED BY SOURCE THEN DELETE` removes every row the table had.
     - A retry is refused when another writer changed the schema, unless it made the same change: the data files
       already hold the new columns' field ids.
+  - **Schema evolution over REST:** another writer that changes the schema and then changes it back between the MERGE's last load of the
+    table and its commit leaves the MERGE's snapshot naming the schema in between, so time travel to it shows that
+    schema's columns. The table's own schema and rows are right. The server numbers the new schema after the snapshot
+    has named it, and no REST requirement covers the schemas a table has had; Iceberg Java's requirements are the same.
   - **Limits:** only key-equality ON conditions; the source is read into memory. A new column of Arrow's null type
     is refused.
 - **A failed write deletes its files, under Spark's rule, with Spark's job-level gap closed (#1123).**

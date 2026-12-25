@@ -316,12 +316,26 @@ internal static class StoreAssignment
     /// </summary>
     private static IArrowArray Under(StructArray parent, IArrowArray child, List<IArrowArray> made)
     {
-        // An index the rows do not have cannot be taken, so the rows under a null parent are left out and put back null.
-        var present = Enumerable.Range(0, parent.Length).Where(i => !parent.IsNull(i)).ToList();
-        using var taken = ArrowCompute.Take(child, present);
-        var masked = ArrowCompute.Scatter(taken, present, parent.Length);
-        made.Add(masked);
-        return masked;
+        var data = child.Data;
+        if (data.DataType is A.NullType)
+            return child; // null already, and with no validity to say so
+        // Made null before the copy, which then gathers none of their elements.
+        var validity = new byte[(data.Offset + data.Length + 7) / 8];
+        int nulls = 0;
+        for (int i = 0; i < data.Length; i++)
+        {
+            int slot = data.Offset + i;
+            if (parent.IsNull(i) || child.IsNull(i))
+                nulls++;
+            else
+                validity[slot / 8] |= (byte)(1 << (slot % 8));
+        }
+        var masked = ArrowArrayFactory.BuildArray(new ArrayData(
+            data.DataType, data.Length, nulls, data.Offset, [new ArrowBuffer(validity), .. data.Buffers.Skip(1)], data.Children,
+            data.Dictionary));
+        var copy = ArrowCompute.Take(masked, Enumerable.Range(0, data.Length).ToList());
+        made.Add(copy);
+        return copy;
     }
 
     /// <summary>An array's validity as a bitmap from bit 0; empty when it has no nulls.</summary>
