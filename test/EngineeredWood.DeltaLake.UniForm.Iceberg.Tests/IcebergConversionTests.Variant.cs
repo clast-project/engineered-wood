@@ -181,6 +181,34 @@ public sealed partial class IcebergConversionTests
     }
 
     [Fact]
+    public async Task V3AndAVariantColumn_AmongMissedCommits_UpgradeAConvertedV2Table()
+    {
+        // The missed commits hold a schema version 2 cannot. They are not replayed: an Iceberg table below the target's
+        // format version is converted in one snapshot, which upgrades it first (#1279 review).
+        var (converter, results) = Replaying();
+        var (table, failures) = await CreateAsync(converter: converter);
+        await using (table)
+        {
+            await table.WriteAsync([Ids(0, 10)]);
+            await AssertConvertedAsync(table, failures);
+            Assert.Equal(2, (await IcebergAsync()).Metadata.FormatVersion);
+
+            converter.On = false;
+            await EnableV3Async(table);
+            await table.AddColumnAsync(new Field("v", VariantType.Default, true));
+            Assert.Equal(2, failures.Count);
+            failures.Clear();
+
+            converter.On = true;
+            await table.WriteAsync([new RecordBatch(
+                new Apache.Arrow.Schema([.. Events.FieldsList, new Field("v", VariantType.Default, true)], null),
+                [.. Ids(100, 1).Arrays, Variants("""{"n":3}""")], 1)]);
+            await AssertConvertedV3Async(table, failures);
+            Assert.Equal(IcebergFullConversionReason.RowTrackingEnabled, results[^1].FullConversionReason);
+        }
+    }
+
+    [Fact]
     public async Task AVariantUnderIcebergCompatV1_IsReported_AsNeedingV3()
     {
         // IcebergCompatV1 lets a variant through, as delta-spark's does, but its Iceberg table is format version 2.

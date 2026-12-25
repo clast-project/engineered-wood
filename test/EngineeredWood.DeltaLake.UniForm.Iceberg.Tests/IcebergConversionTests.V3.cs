@@ -287,6 +287,41 @@ public sealed partial class IcebergConversionTests
         }
     }
 
+    /// <summary>Spark's ALTER TABLE: IcebergCompatV3 and row tracking, with the files (of up to 10 rows) given row ids (a
+    /// backfill).</summary>
+    private async Task EnableV3Async(DeltaTable table)
+    {
+        var protocol = table.CurrentSnapshot.Protocol;
+        var (rowIdName, rowVersionName) = RowTrackingConfig.GenerateMaterializedColumnNames();
+        var configuration = table.CurrentSnapshot.Metadata.Configuration!.ToDictionary(e => e.Key, e => e.Value);
+        configuration[Delta.IcebergCompat.EnableV3Key] = "true";
+        configuration[RowTrackingConfig.EnableKey] = "true";
+        configuration[RowTrackingConfig.MaterializedRowIdColumnNameKey] = rowIdName;
+        configuration[RowTrackingConfig.MaterializedRowCommitVersionColumnNameKey] = rowVersionName;
+        configuration[Delta.IcebergCompat.EnableV2Key] = "false";
+        var upgrade = new List<DeltaAction>
+        {
+            protocol with
+            {
+                WriterFeatures = [.. protocol.WriterFeatures!, "rowTracking", "domainMetadata", "icebergCompatV3"],
+            },
+            table.CurrentSnapshot.Metadata with { Configuration = configuration },
+        };
+        long nextRowId = 0, version = table.CurrentSnapshot.Version + 1;
+        foreach (var add in table.CurrentSnapshot.ActiveFiles.Values)
+        {
+            upgrade.Add(add with { DataChange = false, BaseRowId = nextRowId, DefaultRowCommitVersion = version });
+            nextRowId += 10;
+        }
+        upgrade.Add(new DomainMetadata
+        {
+            Domain = RowTrackingConfig.DomainName,
+            Configuration = "{\"rowIdHighWaterMark\":" + (nextRowId - 1).ToString(CultureInfo.InvariantCulture) + "}",
+            Removed = false,
+        });
+        await StageAsync(table, "SET TBLPROPERTIES", [.. upgrade]);
+    }
+
     [Fact]
     public async Task EnablingV3_OnAConvertedV2Table_UpgradesTheIcebergTable_AndListsItsFilesWithDeltasRowIds()
     {
@@ -298,36 +333,7 @@ public sealed partial class IcebergConversionTests
             await AssertConvertedAsync(table, failures);
             Assert.Equal(2, (await IcebergAsync()).Metadata.FormatVersion);
 
-            // Spark's ALTER TABLE: IcebergCompatV3 and row tracking, with the files given row ids (a backfill).
-            var protocol = table.CurrentSnapshot.Protocol;
-            var (rowIdName, rowVersionName) = RowTrackingConfig.GenerateMaterializedColumnNames();
-            var configuration = table.CurrentSnapshot.Metadata.Configuration!.ToDictionary(e => e.Key, e => e.Value);
-            configuration[Delta.IcebergCompat.EnableV3Key] = "true";
-            configuration[RowTrackingConfig.EnableKey] = "true";
-            configuration[RowTrackingConfig.MaterializedRowIdColumnNameKey] = rowIdName;
-            configuration[RowTrackingConfig.MaterializedRowCommitVersionColumnNameKey] = rowVersionName;
-            configuration[Delta.IcebergCompat.EnableV2Key] = "false";
-            var upgrade = new List<DeltaAction>
-            {
-                protocol with
-                {
-                    WriterFeatures = [.. protocol.WriterFeatures!, "rowTracking", "domainMetadata", "icebergCompatV3"],
-                },
-                table.CurrentSnapshot.Metadata with { Configuration = configuration },
-            };
-            long nextRowId = 0, version = table.CurrentSnapshot.Version + 1;
-            foreach (var add in table.CurrentSnapshot.ActiveFiles.Values)
-            {
-                upgrade.Add(add with { DataChange = false, BaseRowId = nextRowId, DefaultRowCommitVersion = version });
-                nextRowId += 10;
-            }
-            upgrade.Add(new DomainMetadata
-            {
-                Domain = RowTrackingConfig.DomainName,
-                Configuration = "{\"rowIdHighWaterMark\":" + (nextRowId - 1).ToString(CultureInfo.InvariantCulture) + "}",
-                Removed = false,
-            });
-            await StageAsync(table, "SET TBLPROPERTIES", [.. upgrade]);
+            await EnableV3Async(table);
             Assert.All(table.CurrentSnapshot.ActiveFiles.Values, a => Assert.NotNull(a.BaseRowId));
             await table.WriteAsync([Ids(100, 5)]);
             await AssertConvertedV3Async(table, failures);
