@@ -32,6 +32,8 @@ public sealed class SchemaUpdate
     private readonly Dictionary<string, string> _renamedColumns = []; // old -> new
     private readonly Dictionary<string, IcebergType> _typeUpdates = [];
     private readonly HashSet<string> _madeOptional = [];
+    // Existing column -> its nested type with the fields UnionByName added or widened inside it.
+    private readonly Dictionary<string, IcebergType> _nestedUpdates = [];
     // Existing column -> new write-default, and the type it is a value of: the column's type when it was set, so a
     // promotion in the same update converts a default set before it and leaves one set after it as it is.
     private readonly Dictionary<string, (JsonElement? Json, IcebergType Type)> _writeDefaults = [];
@@ -273,6 +275,143 @@ public sealed class SchemaUpdate
         return this;
     }
 
+    /// <summary>
+    /// <para>Changes the schema to take rows of <paramref name="source"/>'s columns, matched by name, as Spark 4.1 changes
+    /// an Iceberg 1.12 table for <c>MERGE WITH SCHEMA EVOLUTION</c> (measured, #1121). For an update of nothing else.</para>
+    /// <list type="bullet">
+    /// <item>A column the table lacks is added at the end, optional, in <paramref name="source"/>'s order; so is a field a
+    /// struct lacks, at any depth outside a map's key (whose fields Iceberg does not let change). Ids go to the new fields
+    /// inside existing columns first, in the table's order, then to the new columns.</item>
+    /// <item>A column or nested field takes the source's type where Iceberg allows the promotion
+    /// (<see cref="UpdateColumnType"/>). Where it does not, the type is kept, and the writer decides whether the value can
+    /// be stored; Spark refuses the MERGE instead, even for an <c>int</c> into a <c>long</c>.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="source">The columns; their ids are ignored.</param>
+    /// <exception cref="ArgumentException">A name differs from one the table has only in case, or is a metadata
+    /// column's.</exception>
+    internal SchemaUpdate UnionByName(IReadOnlyList<NestedField> source)
+    {
+        foreach (var field in _current.Fields)
+        {
+            if (Match(source, field.Name) is not { } from)
+                continue;
+            if (field.Type is NestedType)
+            {
+                var merged = Union(field.Type, from.Type, field.Name);
+                if (!ReferenceEquals(merged, field.Type))
+                    _nestedUpdates[field.Name] = merged;
+            }
+            else if (from.Type != field.Type && IsPromotion(field.Type, from.Type))
+            {
+                UpdateColumnType(field.Name, from.Type);
+            }
+        }
+        foreach (var added in Missing(_current.Fields, source, null))
+        {
+            if (MetadataColumns.IsReservedName(added.Name))
+                throw new ArgumentException($"Cannot add column '{added.Name}': it is the name of a metadata column.", nameof(source));
+            AddColumn(added.Name, added.Type);
+        }
+        return this;
+    }
+
+    private static NestedField? Match(IReadOnlyList<NestedField> fields, string name) =>
+        fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.Ordinal));
+
+    /// <summary>The fields of <paramref name="source"/> that <paramref name="table"/> has none of the name of.</summary>
+    private static List<NestedField> Missing(
+        IReadOnlyList<NestedField> table, IReadOnlyList<NestedField> source, string? path)
+    {
+        var missing = new List<NestedField>();
+        foreach (var field in source)
+        {
+            if (Match(table, field.Name) is not null)
+                continue;
+            // Two names that differ only in case would make the table unreadable to Spark, which ignores case.
+            if (table.Concat(missing).FirstOrDefault(f => string.Equals(f.Name, field.Name, StringComparison.OrdinalIgnoreCase)) is { } like)
+            {
+                string prefix = path is null ? "" : path + ".";
+                throw new ArgumentException(
+                    $"Cannot add '{prefix}{field.Name}': " + (like.Name == field.Name
+                        ? "the source has two fields of that name." : $"its name differs from '{prefix}{like.Name}' only in case."),
+                    nameof(source));
+            }
+            CheckAdded(field.Type, path is null ? field.Name : $"{path}.{field.Name}");
+            missing.Add(field);
+        }
+        return missing;
+    }
+
+    /// <summary>Refuses a new column or field that at any depth has a struct with a name twice or in two cases, or the
+    /// unknown type, which the data-file writer does not write.</summary>
+    private static void CheckAdded(IcebergType type, string path)
+    {
+        switch (type)
+        {
+            case StructType s:
+                Missing([], s.Fields, path);
+                break;
+            case ListType l:
+                CheckAdded(l.ElementType, path + ".element");
+                break;
+            case MapType m:
+                CheckAdded(m.KeyType, path + ".key");
+                CheckAdded(m.ValueType, path + ".value");
+                break;
+            case UnknownType:
+                throw new NotSupportedException($"Cannot add '{path}': the source gives it no type, only nulls.");
+        }
+    }
+
+    /// <summary><paramref name="table"/> changed to take <paramref name="source"/>; the same instance if nothing changes.</summary>
+    private IcebergType Union(IcebergType table, IcebergType source, string path)
+    {
+        switch (table, source)
+        {
+            case (StructType t, StructType s):
+            {
+                bool changed = false;
+                var fields = new List<NestedField>(t.Fields.Count);
+                foreach (var field in t.Fields)
+                {
+                    var type = Match(s.Fields, field.Name) is { } from ? Union(field.Type, from.Type, $"{path}.{field.Name}") : field.Type;
+                    if (ReferenceEquals(type, field.Type))
+                    {
+                        fields.Add(field);
+                        continue;
+                    }
+                    changed = true;
+                    fields.Add(field with
+                    {
+                        Type = type,
+                        InitialDefault = Promote(field.Type, type, field.InitialDefault),
+                        WriteDefault = Promote(field.Type, type, field.WriteDefault),
+                    });
+                }
+                foreach (var added in Missing(t.Fields, s.Fields, path))
+                {
+                    changed = true;
+                    int id = ++_nextColumnId;
+                    fields.Add(new NestedField(id, added.Name, AssignFreshIds(added.Type), IsRequired: false));
+                }
+                return changed ? new StructType(fields) : table;
+            }
+            case (ListType t, ListType s):
+            {
+                var element = Union(t.ElementType, s.ElementType, path + ".element");
+                return ReferenceEquals(element, t.ElementType) ? table : t with { ElementType = element };
+            }
+            case (MapType t, MapType s):
+            {
+                var value = Union(t.ValueType, s.ValueType, path + ".value");
+                return ReferenceEquals(value, t.ValueType) ? table : t with { ValueType = value };
+            }
+            default:
+                return table != source && IsPromotion(table, source) ? source : table;
+        }
+    }
+
     /// <summary>Whether the table's current schema has a top-level column of this name.</summary>
     private bool InTable(string name) => _current.Fields.Any(f => f.Name == name);
 
@@ -340,6 +479,9 @@ public sealed class SchemaUpdate
                     WriteDefault = Promote(writeDefaultType, newType, updated.WriteDefault),
                 };
             }
+
+            if (_nestedUpdates.TryGetValue(field.Name, out var nested))
+                updated = updated with { Type = nested };
 
             if (_madeOptional.Contains(field.Name))
                 updated = updated with { IsRequired = false };
@@ -520,16 +662,18 @@ public sealed class SchemaUpdate
     /// </summary>
     internal static void ValidateTypePromotion(string name, IcebergType from, IcebergType to)
     {
-        var valid = from == to || (from, to) switch
-        {
-            (IntegerType, LongType) => true,
-            (FloatType, DoubleType) => true,
-            (DecimalType d1, DecimalType d2) => d2.Precision > d1.Precision && d2.Scale == d1.Scale,
-            _ => false,
-        };
-
-        if (!valid)
+        if (from != to && !IsPromotion(from, to))
             throw new ArgumentException(
                 $"Cannot change column type: {name}: {IcebergLiterals.TypeName(from)} -> {IcebergLiterals.TypeName(to)}");
     }
+
+    /// <summary>Whether <paramref name="to"/> is a wider type <paramref name="from"/> may be promoted to (see
+    /// <see cref="ValidateTypePromotion"/>); the same type is none.</summary>
+    internal static bool IsPromotion(IcebergType from, IcebergType to) => (from, to) switch
+    {
+        (IntegerType, LongType) => true,
+        (FloatType, DoubleType) => true,
+        (DecimalType d1, DecimalType d2) => d2.Precision > d1.Precision && d2.Scale == d1.Scale,
+        _ => false,
+    };
 }

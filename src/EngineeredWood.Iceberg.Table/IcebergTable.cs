@@ -360,10 +360,29 @@ public sealed class IcebergTable
     /// <c>append</c> when it only removes or only adds), checked as <see cref="UpdateAsync"/> is, at
     /// <paramref name="isolation"/>, over the rows the source keys can match. A MERGE that changes nothing still commits
     /// an empty snapshot.</para>
+    /// <para><b>Schema evolution</b> (<see cref="MergeOptions.MergeSchema"/>, Spark's <c>MERGE WITH SCHEMA EVOLUTION</c>).
+    /// The source columns an update or insert writes under their own name evolve the schema: every one for
+    /// <see cref="MergeAction.Update"/> and <see cref="MergeAction.Insert"/>, those of a column list, and an assignment
+    /// <c>c = source.c</c>.</para>
+    /// <list type="bullet">
+    /// <item>One the table lacks is added at the end, optional, and so is a new field of a struct, also inside a list or a
+    /// map's value. Rows the MERGE does not write read NULL for it.</item>
+    /// <item>An <c>int</c>, <c>float</c> or <c>decimal</c> column or field is widened to the source's <c>long</c>,
+    /// <c>double</c> or more precise <c>decimal</c> of the same scale. Any other difference in type leaves the column's type
+    /// alone, and the value is converted as without evolution (Spark refuses such a MERGE).</item>
+    /// <item>A column the source lacks is kept by an update of every column and left to its <c>write-default</c>, else
+    /// NULL, by such an insert. A struct is matched by field name and must have every field of its column's.</item>
+    /// <item>A name that differs from the table's only in case is refused.</item>
+    /// <item>The schema evolves even when no row reaches the clause. It is committed with the rows, in one commit, so a
+    /// MERGE that fails leaves it alone. If another writer changes the schema first, the MERGE is refused, unless it
+    /// made the same change.</item>
+    /// <item>A table whose <c>write.spark.auto-schema-evolution.enabled</c> is <c>false</c> does not evolve: the MERGE runs
+    /// as if <see cref="MergeOptions.MergeSchema"/> were off, as Spark runs it.</item>
+    /// </list>
     /// </summary>
     /// <param name="source">The source rows: batches with the same columns. A key column must compare with its table
     /// column (an integer key with an integer column, a decimal with a decimal, and so on).</param>
-    /// <param name="options">The keys and the clauses. <see cref="MergeOptions.MergeSchema"/> is not supported yet.</param>
+    /// <param name="options">The keys and the clauses, and whether the schema may evolve.</param>
     /// <param name="isolation">The conflict checks; null for the table's <c>write.merge.isolation-level</c>,
     /// serializable if it has none.</param>
     /// <param name="branch">The branch to change; <c>main</c> when null.</param>
@@ -373,11 +392,14 @@ public sealed class IcebergTable
     /// added, and what the scan pruned.</returns>
     /// <exception cref="ArgumentException">A key or clause the table or source cannot take, or a condition or value
     /// that names a column its rows do not have or of a type its column cannot store.</exception>
-    /// <exception cref="NotSupportedException">Schema evolution, merge-on-read on a format-version 1 table, or a file,
-    /// condition or value this library cannot read, evaluate or convert.</exception>
+    /// <exception cref="NotSupportedException">Merge-on-read on a format-version 1 table, or a file, condition, value or
+    /// source column type this library cannot read, evaluate or convert.</exception>
+    /// <exception cref="InvalidOperationException">Schema evolution would add a column of a type the table's format version
+    /// does not have.</exception>
     /// <exception cref="MergeCardinalityException">A target row matched more than one source row.</exception>
     /// <exception cref="OverflowException">A value does not fit its column.</exception>
-    /// <exception cref="CommitValidationException">A conflict check failed.</exception>
+    /// <exception cref="CommitValidationException">A conflict check failed, or another writer changed the schema a MERGE
+    /// evolves.</exception>
     public Task<IcebergMergeResult> MergeAsync(
         IReadOnlyList<RecordBatch> source, MergeOptions options, IsolationLevel? isolation = null,
         string? branch = null, CommitRetryOptions? retry = null, CancellationToken cancellationToken = default)

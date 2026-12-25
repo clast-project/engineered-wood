@@ -222,7 +222,7 @@ public sealed class MergeOptions
     /// Evolves the table's schema to take the source columns the MERGE writes, in the same commit, as Spark's
     /// <c>MERGE WITH SCHEMA EVOLUTION</c> does. Off by default, as in Spark: a typo in a column name should not
     /// silently add a column. Which columns evolve, and how, is the format's own: see Delta Lake's
-    /// <c>DeltaTable.MergeAsync</c>. Iceberg does not support it yet, and refuses it.
+    /// <c>DeltaTable.MergeAsync</c> and Iceberg's <c>IcebergTable.MergeAsync</c>.
     /// </summary>
     public bool MergeSchema { get; init; }
 
