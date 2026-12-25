@@ -99,7 +99,17 @@ internal sealed class IcebergSchemaConversion
         string? doc = field.Metadata is not null && field.Metadata.TryGetValue("comment", out string? comment)
             ? comment
             : null;
-        return new Ice.NestedField(id, field.Name, type, IsRequired: !field.Nullable, Doc: doc);
+        // As delta-spark does, a default becomes a write-default from format version 3, and never an initial-default: that
+        // is what a file without the column reads as, and Delta reads null there. It adds no column with a default, and
+        // one set later applies to later writes only.
+        JsonElement? writeDefault = _formatVersion >= 3
+            && field.Type is Delta.PrimitiveType primitive
+            && field.Metadata is not null
+            && field.Metadata.TryGetValue(Delta.IcebergCompat.CurrentDefaultKey, out string? defaultText)
+                ? IcebergWriteDefault.Convert(defaultText, primitive, type)
+                : null;
+        return new Ice.NestedField(
+            id, field.Name, type, IsRequired: !field.Nullable, Doc: doc, WriteDefault: writeDefault);
     }
 
     private Ice.IcebergType ConvertType(

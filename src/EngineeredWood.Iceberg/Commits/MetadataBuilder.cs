@@ -844,7 +844,8 @@ internal sealed class MetadataBuilder
         SameFields(a.Fields, b.Fields) &&
         new HashSet<int>(a.IdentifierFieldIds ?? []).SetEquals(b.IdentifierFieldIds ?? []);
 
-    private static bool SameFields(IReadOnlyList<NestedField> a, IReadOnlyList<NestedField> b)
+    /// <summary>The same fields in the same order: ids, names, nullability, types, docs and defaults.</summary>
+    internal static bool SameFields(IReadOnlyList<NestedField> a, IReadOnlyList<NestedField> b)
     {
         if (a.Count != b.Count)
             return false;

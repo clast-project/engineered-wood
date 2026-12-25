@@ -1017,13 +1017,13 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         Ice.TableMetadata current, IcebergSchemaConversion schema, List<Ice.TableUpdate> updates)
     {
         var currentSchema = current.Schemas.First(s => s.SchemaId == current.CurrentSchemaId);
-        if (SameFields(currentSchema.Fields, schema.Fields))
+        if (Ice.MetadataBuilder.SameFields(currentSchema.Fields, schema.Fields))
             return;
 
         // An earlier schema can come back (a column dropped and the drop undone by a RESTORE): Iceberg reuses its id.
         foreach (var earlier in current.Schemas)
         {
-            if (SameFields(earlier.Fields, schema.Fields))
+            if (Ice.MetadataBuilder.SameFields(earlier.Fields, schema.Fields))
             {
                 updates.Add(new Ice.TableUpdate.SetCurrentSchema(earlier.SchemaId));
                 return;
@@ -1034,34 +1034,6 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         updates.Add(new Ice.TableUpdate.AddSchema(new Ice.Schema(schemaId, schema.Fields)));
         updates.Add(new Ice.TableUpdate.SetCurrentSchema(Ice.TableUpdate.LastAdded));
     }
-
-    private static bool SameFields(IReadOnlyList<Ice.NestedField> a, IReadOnlyList<Ice.NestedField> b)
-    {
-        if (a.Count != b.Count)
-            return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            var (x, y) = (a[i], b[i]);
-            if (x.Id != y.Id || x.Name != y.Name || x.IsRequired != y.IsRequired || x.Doc != y.Doc
-                || x.InitialDefault is not null || x.WriteDefault is not null || !SameType(x.Type, y.Type))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool SameType(Ice.IcebergType a, Ice.IcebergType b) => (a, b) switch
-    {
-        (Ice.StructType x, Ice.StructType y) => SameFields(x.Fields, y.Fields),
-        (Ice.ListType x, Ice.ListType y) =>
-            x.ElementId == y.ElementId && x.ElementRequired == y.ElementRequired && SameType(x.ElementType, y.ElementType),
-        (Ice.MapType x, Ice.MapType y) =>
-            x.KeyId == y.KeyId && x.ValueId == y.ValueId && x.ValueRequired == y.ValueRequired
-            && SameType(x.KeyType, y.KeyType) && SameType(x.ValueType, y.ValueType),
-        (Ice.PrimitiveType x, Ice.PrimitiveType y) => x.Equals(y),
-        _ => false,
-    };
 
     // ── Partitioning ──
 
