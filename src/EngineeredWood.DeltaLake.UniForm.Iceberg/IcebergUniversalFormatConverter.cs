@@ -52,7 +52,8 @@ using IceManifest = global::EngineeredWood.Iceberg.Manifest;
 /// <para><b>In one snapshot.</b> Instead of replaying, a conversion brings the Iceberg table to the Delta snapshot in
 /// one snapshot, adding the data files Iceberg does not list and removing those Delta no longer does, when the table
 /// was never converted, more commits are pending than <see cref="IcebergConversionOptions.MaxPendingCommits"/>, a
-/// commit file is gone, UniForm or IcebergCompat was off at a commit in between, or the replay would not end at the
+/// commit file is gone, UniForm or IcebergCompat was off at a commit in between, a commit in between cannot be
+/// converted (a column type Iceberg has no counterpart for, dropped since), or the replay would not end at the
 /// Delta table's files. (A REPLACE of the Delta table is replayed like any commit: an overwrite, after its schema.) <see cref="IcebergConversionOptions.OnConverted"/> says which; see
 /// <see cref="IcebergFullConversionReason"/>.</para>
 ///
@@ -324,9 +325,26 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (previous is null && from is { } lastConverted)
             previous = await MetadataAtAsync(conversion.Context.Log, lastConverted, cancellationToken).ConfigureAwait(false);
 
-        (Ice.TableMetadata Metadata, int Snapshots) updated = replay is not null
-            ? await ReplayAsync(current, replay, listed, conversion, cancellationToken).ConfigureAwait(false)
-            : await ConvertFullAsync(current, listed, conversion, previous, cancellationToken).ConfigureAwait(false);
+        (Ice.TableMetadata Metadata, int Snapshots) updated = (current, 0);
+        Exception? replayFailure = null;
+        if (replay is not null)
+        {
+            try
+            {
+                updated = await ReplayAsync(current, replay, listed, conversion, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // A commit on the way cannot be converted: a schema Iceberg refuses, a file VACUUM has deleted since.
+                // Every later conversion would replay it again and fail again, though the target itself may convert. Any
+                // failure counts, since a missing file has no common exception across object stores; if it is one the
+                // target shares, the conversion below fails too, and reports it. What the replay wrote is left for
+                // orphan-file removal, as a lost attempt's files are.
+                (replay, reason, replayFailure) = (null, IcebergFullConversionReason.CommitNotConvertible, ex);
+            }
+        }
+        if (replay is null)
+            updated = await ConvertFullAsync(current, listed, conversion, previous, cancellationToken).ConfigureAwait(false);
 
         // Delta has given out every row id up to its high-water mark, some perhaps to rows Iceberg never listed (added
         // and removed in commits a full conversion passes over): Iceberg must not give them out again.
@@ -346,7 +364,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
             from, snapshot.Version,
             replay is not null ? IcebergConversionMode.Incremental : IcebergConversionMode.Full,
             reason, updated.Snapshots)
-        { SnapshotsExpired = expired };
+        {
+            SnapshotsExpired = expired,
+            ReplayFailure = replayFailure,
+        };
         return updated.Metadata;
     }
 
@@ -470,7 +491,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     {
         // The table as it was at the last conversion, before the first replayed snapshot: another Iceberg writer may
         // have changed its schema since.
-        var initial = replay.Initial;
+        var initial = Target.Of(replay.Initial, current.FormatVersion);
         var schema = initial.Schema;
         IReadOnlyList<string> partitionColumns = initial.PartitionColumns;
         var metadata = ApplyTableUpdates(
@@ -625,8 +646,10 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         var missing = new List<(IceManifest.DataFile Data, AddFile Add)>();
         foreach (var vector in vectors)
         {
+            // Listed under the data file's partitioning now: an earlier attempt, or a replay given up, may have numbered
+            // the partition specs otherwise.
             if (conversion.Vectors.TryGetValue((vector.Data.FilePath, vector.Add.DeletionVector!.UniqueId), out var done))
-                result[vector.Data.FilePath] = done;
+                result[vector.Data.FilePath] = done with { SpecId = vector.Data.SpecId, Partition = vector.Data.Partition };
             else
                 missing.Add(vector);
         }
@@ -808,7 +831,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
     // ── Planning a replay ──
 
     /// <summary>The commits to replay, and the Delta table at the last conversion, which the first was written on.</summary>
-    private sealed record Replay(IReadOnlyList<IcebergCommitReplay> Commits, Target Initial);
+    private sealed record Replay(IReadOnlyList<IcebergCommitReplay> Commits, DeltaSnapshot Initial);
 
     /// <summary>
     /// The commits after <paramref name="from"/> to replay onto <paramref name="current"/>, or null and the reason to
@@ -889,7 +912,7 @@ public sealed class IcebergUniversalFormatConverter : IUniversalFormatConverter
         if (!SameVectors(live, WantedDataFiles(target)))
             return (null, IcebergFullConversionReason.ReplayDiverged, before.Metadata);
 
-        return (new Replay(commits, Target.Of(before, current.FormatVersion)), default, before.Metadata);
+        return (new Replay(commits, before), default, before.Metadata);
     }
 
     /// <summary>Whether <paramref name="live"/> (each data file with its deletion vector's cardinality) lists the
