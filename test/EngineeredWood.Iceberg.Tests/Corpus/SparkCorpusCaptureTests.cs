@@ -26,6 +26,8 @@ public class SparkCorpusCaptureTests
         // Java compares UUIDs as signed 64-bit halves; Parquet's bounds are unsigned bytes (#978,
         // apache/iceberg#14216), so the file holding row 1 (and 123e4567-...) is pruned.
         ("t_javatypes", "u = 'f79c3e09-677c-4bbd-a479-3f349cb785e7'"),
+        // The same signed order when a file's row groups are merged: the bounds hold in neither order (#1263).
+        ("uuid_row_groups", "u = '80000000-0000-4000-8000-000000000003'"),
     ];
 
     [Theory]

@@ -30,6 +30,7 @@
   "t_javatypes",
   "t_temporal",
   "t_truncate",
+  "uuid_row_groups",
   "v1",
   "v1_v2",
   "v2_eqdel",

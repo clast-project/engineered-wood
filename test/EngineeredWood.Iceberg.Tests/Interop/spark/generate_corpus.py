@@ -363,6 +363,35 @@ def defaults():
     sql(f"INSERT INTO {t} (id, c_int, c_string) VALUES (100, 1, 'explicit')")
 
 
+def uuid_row_groups():
+    """A data file of three row groups whose uuid bounds hold in neither order (#1263). Parquet orders each row
+    group's uuid statistics as unsigned bytes; Iceberg Java then merges them as pairs of signed longs. So the
+    file's lower bound is the signed-least of the unsigned-least values (9..., where the unsigned minimum is 1...
+    and the signed one 80...), and its upper bound the signed-greatest of the unsigned-greatest (70..., not c... or
+    7f...). The size check runs from the third row of a row group on, and any group is over a size of 1 byte."""
+    T = jvm.org.apache.iceberg.types.Types
+    fields = jvm.java.util.ArrayList()
+    fields.add(T.NestedField.required(1, "id", T.LongType.get()))
+    fields.add(T.NestedField.optional(2, "u", T.UUIDType.get()))
+    schema = jvm.org.apache.iceberg.Schema(fields)
+    props = jvm.java.util.HashMap()
+    props.put("format-version", "2")
+    props.put("write.parquet.row-group-size-bytes", "1")
+    props.put("write.parquet.row-group-check-min-record-count", "3")
+    props.put("write.parquet.row-group-check-max-record-count", "3")
+    catalog().createTable(identifier("uuid_row_groups"), schema, jvm.org.apache.iceberg.PartitionSpec.unpartitioned(), props)
+    sql(f"""INSERT INTO {fq('uuid_row_groups')} VALUES
+            (1, '10000000-0000-4000-8000-000000000001'),
+            (2, '7f000000-0000-4000-8000-000000000002'),
+            (3, '80000000-0000-4000-8000-000000000003'),
+            (4, '90000000-0000-4000-8000-000000000004'),
+            (5, 'a0000000-0000-4000-8000-000000000005'),
+            (6, 'c0000000-0000-4000-8000-000000000006'),
+            (7, '20000000-0000-4000-8000-000000000007'),
+            (8, '30000000-0000-4000-8000-000000000008'),
+            (9, '70000000-0000-4000-8000-000000000009')""")
+
+
 def bytes_array(values):
     # py4j sends a Python bytes object as a Java byte[].
     return bytes(values)
@@ -710,6 +739,7 @@ TABLES = [
     variant, variant_shred, branches, compacted,
     v1, v1_v2, promote, evolve, nested, namemap, hivepart, spec_evo, eqdel_ranges, rewrite_lineage,
     avro_v3, orc_v3, avro_types, orc_types, avro_variant, namemap_avro, avro_v2_deletes, orc_v2_deletes,
+    uuid_row_groups,
 ]
 
 
@@ -804,6 +834,10 @@ FILTERS = {
     "avro_v2_deletes": [("eq", "part", 0), ("eq", "part", 1), ("eq", "id", 4)],
     "orc_v2_deletes": [("eq", "part", 0), ("eq", "part", 1), ("eq", "id", 4)],
     "orc_types": [("eq", "u", ("uuid", "f79c3e09-677c-4bbd-a479-3f349cb785e7")), ("eq", "fx", ("bytes", "ffffffff"))],
+    # bounds that hold in neither order: the signed minimum is outside them as Java compares, and the unsigned
+    # minimum is inside them as Java compares but outside them as unsigned bytes.
+    "uuid_row_groups": [("eq", "u", ("uuid", "80000000-0000-4000-8000-000000000003")),
+                        ("eq", "u", ("uuid", "10000000-0000-4000-8000-000000000001"))],
     "eqdel_ranges": [("eq", "k", 1), ("ge", "id", 50), ("lt", "id", 50), ("is_null", "id"), ("eq", "s", "row5"),
                      ("starts_with", "s", "prefix")],
 }

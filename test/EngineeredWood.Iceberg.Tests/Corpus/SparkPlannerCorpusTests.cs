@@ -20,7 +20,7 @@ namespace EngineeredWood.Iceberg.Tests.Corpus;
 /// <item>A filter Java refuses (a column the snapshot's schema does not have) is refused.</item>
 /// <item>The scan's schema is the snapshot's.</item>
 /// <item>The data files planned are Java's, plus every file <c>missed_files</c> says Java wrongly left out, and
-/// the data-side counters are Java's. Where Java's plan is unsound (the UUID plan of <c>t_javatypes</c>; see
+/// the data-side counters are Java's. Where Java's plan is unsound (a UUID plan of <c>t_javatypes</c> and one of <c>uuid_row_groups</c>; see
 /// the corpus README), EW only has to plan a superset.</item>
 /// <item>Each task's residual keeps the filter leaves Java's keeps. Java's residual is compared by the columns
 /// it names, not parsed: no corpus filter names a column twice.</item>
