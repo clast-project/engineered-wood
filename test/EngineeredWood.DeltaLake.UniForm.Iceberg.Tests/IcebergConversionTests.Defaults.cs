@@ -11,8 +11,9 @@ using Ice = global::EngineeredWood.Iceberg;
 /// <summary>#1270: column defaults of an IcebergCompatV3 table are <c>write-default</c>s of its Iceberg schema.</summary>
 public sealed partial class IcebergConversionTests
 {
-    /// <summary>Commits the change Spark's <c>ALTER COLUMN ... SET DEFAULT</c> makes, or DROP DEFAULT for null.</summary>
-    private static async Task SetDefaultAsync(DeltaTable table, string column, string? text)
+    /// <summary>Commits the change Spark's <c>ALTER COLUMN ... SET DEFAULT</c> makes, or DROP DEFAULT for null; and the
+    /// widening of the column from an integer to <paramref name="widenTo"/>, when given.</summary>
+    private static async Task SetDefaultAsync(DeltaTable table, string column, string? text, string? widenTo = null)
     {
         var metadata = table.CurrentSnapshot.Metadata;
         var fields = table.CurrentSnapshot.Schema.Fields.Select(f =>
@@ -23,7 +24,13 @@ public sealed partial class IcebergConversionTests
             entries.Remove(Delta.IcebergCompat.CurrentDefaultKey);
             if (text is not null)
                 entries[Delta.IcebergCompat.CurrentDefaultKey] = text;
-            return new Delta.StructField { Name = f.Name, Type = f.Type, Nullable = f.Nullable, Metadata = entries };
+            if (widenTo is not null)
+            {
+                entries[Delta.TypeWidening.TypeChangesKey] = Delta.TypeWidening.SerializeTypeChanges(
+                    [new Delta.TypeChange { FromType = "integer", ToType = widenTo }]);
+            }
+            var type = widenTo is null ? f.Type : new Delta.PrimitiveType { TypeName = widenTo };
+            return new Delta.StructField { Name = f.Name, Type = type, Nullable = f.Nullable, Metadata = entries };
         }).ToList();
         await table.CommitDataFilesAsync(System.Array.Empty<WrittenDataFile>(), extraActions:
             [metadata with { SchemaString = Delta.DeltaSchemaSerializer.Serialize(new Delta.StructType { Fields = fields }) }]);
@@ -66,6 +73,28 @@ public sealed partial class IcebergConversionTests
             metadata = (await IcebergAsync()).Metadata;
             Assert.Null(CurrentField(metadata, "extra").WriteDefault);
             Assert.Equal(schemas + 2, metadata.Schemas.Count);
+        }
+    }
+
+    /// <summary>The new default is no value of the type the column had in an earlier schema, which the conversion compares
+    /// the new schema with (#1282 review).</summary>
+    [Fact]
+    public async Task ADefaultPastTheOldType_AfterAWidening_Converts()
+    {
+        var configuration = UniForm(Delta.IcebergCompat.EnableV3Key);
+        configuration[Delta.TypeWidening.EnableKey] = "true";
+        var (table, failures) = await CreateAsync(configuration: configuration);
+        await using (table)
+        {
+            await table.AddColumnAsync(new Apache.Arrow.Field("extra", Int32Type.Default, true));
+            await SetDefaultAsync(table, "extra", "1");
+            await SetDefaultAsync(table, "extra", "1", widenTo: "long");
+            await SetDefaultAsync(table, "extra", "2147483648");
+
+            await AssertConvertedV3Async(table, failures);
+            var field = CurrentField((await IcebergAsync()).Metadata, "extra");
+            Assert.Equal(Ice.IcebergType.Long, field.Type);
+            Assert.Equal("2147483648", field.WriteDefault!.Value.GetRawText());
         }
     }
 }

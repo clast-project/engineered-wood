@@ -853,8 +853,9 @@ internal sealed class MetadataBuilder
         {
             var (x, y) = (a[i], b[i]);
             if (x.Id != y.Id || x.Name != y.Name || x.IsRequired != y.IsRequired || x.Doc != y.Doc ||
-                !SameDefault(x.Type, x.InitialDefault, y.InitialDefault) || !SameDefault(x.Type, x.WriteDefault, y.WriteDefault) ||
-                !SameType(x.Type, y.Type))
+                // The types first: a default is read as a value of its field's type, and need not be one of the other's.
+                !SameType(x.Type, y.Type) ||
+                !SameDefault(x.Type, x.InitialDefault, y.InitialDefault) || !SameDefault(x.Type, x.WriteDefault, y.WriteDefault))
                 return false;
         }
         return true;
