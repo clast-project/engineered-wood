@@ -666,6 +666,73 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         Assert.Equal(["1|null", "2|[3=30,4=null]", "3|[]", "4|[5=50]"], await RowsAsync(await MetadataAsync()));
     }
 
+    public static TheoryData<string, bool> UntypedNulls()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (string column in new[] { "v", "s", "s.b", "l", "l.element", "m", "m.value", "other name", "unused" })
+        {
+            data.Add(column, false);
+            data.Add(column, true);
+        }
+        return data;
+    }
+
+    /// <summary>A source column, or a field in one, of Arrow's null type is NULL in whatever column takes it, as in Spark's
+    /// plain MERGE (measured). Spark refuses it under schema evolution; here a type that is no promotion is stored.</summary>
+    [Theory]
+    [MemberData(nameof(UntypedNulls))]
+    public async Task AnUntypedNullIsStoredAsNull(string column, bool evolve)
+    {
+        var table = await CreateAsync(
+            [
+                IdV[0], new NestedField(2, "v", IcebergType.String, false), new NestedField(3, "s", new StructType(
+                    [new NestedField(4, "a", IcebergType.Int, false), new NestedField(5, "b", IcebergType.String, false)]), false),
+                new NestedField(6, "l", new ListType(7, IcebergType.Int, false), false),
+                new NestedField(8, "m", new MapType(9, IcebergType.String, 10, IcebergType.Int, false), false),
+            ],
+            [[1L, "a", new object?[] { 1, "x" }, new object?[] { 1 }, new object?[] { ("k", 1) }]]);
+        var none = A.NullType.Default;
+        (A.IArrowType, object?[]?, string, string) test = column switch
+        {
+            "s.b" => (Struct(("a", Int), ("b", none)), new object?[] { 5, null }, "s", "1|a|{5,null}|[1]|[k=1]"),
+            "l.element" => (List(none), new object?[] { null, null }, "l", "1|a|{1,x}|[null,null]|[k=1]"),
+            "m.value" => (new A.MapType(new Field("key", Str, false), new Field("value", none, true)),
+                new object?[] { ("j", (object?)null) }, "m", "1|a|{1,x}|[1]|[j=null]"),
+            "v" or "other name" => ((A.IArrowType)none, null, "v", "1|null|{1,x}|[1]|[k=1]"),
+            "s" => (none, null, "s", "1|a|null|[1]|[k=1]"),
+            "l" => (none, null, "l", "1|a|{1,x}|null|[k=1]"),
+            "m" => (none, null, "m", "1|a|{1,x}|[1]|null"),
+            _ => (none, null, "v", "1|z|{1,x}|[1]|[k=1]"),
+        };
+        var (type, value, field, stored) = test;
+        string name = column is "other name" or "unused" ? "q" : field;
+        Expression assigned = column == "unused" ? new LiteralExpression(LiteralValue.Of("z")) : Side("source", name);
+        string schema = Show(await MetadataAsync());
+        await table.MergeAsync([Batch([("id", Long), (name, type)], [1L, value])], new MergeOptions
+        {
+            Keys = ["id"], WhenMatched = [MergeAction.UpdateSet((field, assigned))], MergeSchema = evolve,
+        });
+        var after = await MetadataAsync();
+        Assert.Equal(schema, Show(after));
+        Assert.Equal([stored], await RowsAsync(after));
+    }
+
+    [Fact]
+    public async Task AnUntypedNullIsNoKeyAndNoNewField()
+    {
+        var none = A.NullType.Default;
+        var table = await CreateAsync([IdV[0], new NestedField(2, "s", AB, false), new NestedField(5, "r", IcebergType.Int, true)],
+            [[1L, null, 1]]);
+        await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Batch([("id", none), ("r", Int)])], Upsert));
+        foreach (var column in new (string, A.IArrowType)[]
+            { ("w", none), ("w", List(none)), ("w", Struct(("n", none))), ("s", Struct(("a", Int), ("b", Str), ("n", none))) })
+            await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync([Batch([("id", Long), column, ("r", Int)])], Upsert));
+        // A required column takes no null.
+        await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync(
+            [Batch([("id", Long), ("r", none)], [1L, null])], Matched(MergeAction.Update)));
+        Assert.Equal(["1|null|1"], await RowsAsync(await MetadataAsync()));
+    }
+
     [Fact]
     public async Task WhatANullStructHoldsIsNotConverted()
     {

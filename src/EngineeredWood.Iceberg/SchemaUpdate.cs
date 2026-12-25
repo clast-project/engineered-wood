@@ -337,14 +337,15 @@ public sealed class SchemaUpdate
                         ? "the source has two fields of that name." : $"its name differs from '{prefix}{like.Name}' only in case."),
                     nameof(source));
             }
-            CheckNames(field.Type, path is null ? field.Name : $"{path}.{field.Name}");
+            CheckAdded(field.Type, path is null ? field.Name : $"{path}.{field.Name}");
             missing.Add(field);
         }
         return missing;
     }
 
-    /// <summary>Refuses a new column or field with a struct, at any depth, that has a name twice or in two cases.</summary>
-    private static void CheckNames(IcebergType type, string path)
+    /// <summary>Refuses a new column or field that at any depth has a struct with a name twice or in two cases, or the
+    /// unknown type, which the data-file writer does not write.</summary>
+    private static void CheckAdded(IcebergType type, string path)
     {
         switch (type)
         {
@@ -352,12 +353,14 @@ public sealed class SchemaUpdate
                 Missing([], s.Fields, path);
                 break;
             case ListType l:
-                CheckNames(l.ElementType, path + ".element");
+                CheckAdded(l.ElementType, path + ".element");
                 break;
             case MapType m:
-                CheckNames(m.KeyType, path + ".key");
-                CheckNames(m.ValueType, path + ".value");
+                CheckAdded(m.KeyType, path + ".key");
+                CheckAdded(m.ValueType, path + ".value");
                 break;
+            case UnknownType:
+                throw new NotSupportedException($"Cannot add '{path}': the source gives it no type, only nulls.");
         }
     }
 

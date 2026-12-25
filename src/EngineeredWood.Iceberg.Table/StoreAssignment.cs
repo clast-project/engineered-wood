@@ -62,17 +62,21 @@ internal static class StoreAssignment
         }
     }
 
-    /// <summary>Whether two Iceberg types are the same, names included, field ids not, and optionality only if
-    /// <paramref name="optionality"/>.</summary>
-    public static bool SameShape(IcebergType a, IcebergType b, bool optionality = true) => (a, b) switch
+    /// <summary>
+    /// Whether two Iceberg types are the same, names and optionality included, field ids not. With
+    /// <paramref name="assignable"/>, optionality is not compared (the data-file writer refuses a null where the column
+    /// takes none), and an unknown type, which holds only nulls, in <paramref name="a"/> is the same as any.
+    /// </summary>
+    public static bool SameShape(IcebergType a, IcebergType b, bool assignable = false) => (a, b) switch
     {
+        (UnknownType, _) when assignable => true,
         (StructType s, StructType t) => s.Fields.Count == t.Fields.Count && s.Fields.Zip(t.Fields, (f, g) =>
-            f.Name == g.Name && (!optionality || f.IsRequired == g.IsRequired)
-            && SameShape(f.Type, g.Type, optionality)).All(same => same),
-        (ListType s, ListType t) => (!optionality || s.ElementRequired == t.ElementRequired)
-            && SameShape(s.ElementType, t.ElementType, optionality),
-        (MapType s, MapType t) => (!optionality || s.ValueRequired == t.ValueRequired)
-            && SameShape(s.KeyType, t.KeyType, optionality) && SameShape(s.ValueType, t.ValueType, optionality),
+            f.Name == g.Name && (assignable || f.IsRequired == g.IsRequired)
+            && SameShape(f.Type, g.Type, assignable)).All(same => same),
+        (ListType s, ListType t) => (assignable || s.ElementRequired == t.ElementRequired)
+            && SameShape(s.ElementType, t.ElementType, assignable),
+        (MapType s, MapType t) => (assignable || s.ValueRequired == t.ValueRequired)
+            && SameShape(s.KeyType, t.KeyType, assignable) && SameShape(s.ValueType, t.ValueType, assignable),
         (NestedType, _) or (_, NestedType) => false,
         _ => a == b,
     };
@@ -207,6 +211,12 @@ internal static class StoreAssignment
         var source = value.Data.DataType;
         if (SameType(source, target))
             return Relabel(value.Data, target);
+        if (source is A.NullType)
+        {
+            var nulls = ArrowCompute.MakeNullArray(target, value.Length);
+            made.Add(nulls);
+            return nulls.Data;
+        }
         switch (value)
         {
             case StructArray rows when type is StructType st && target is A.StructType ts && source is A.StructType from:

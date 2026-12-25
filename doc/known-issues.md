@@ -1518,6 +1518,7 @@ manifest EW rewrote. Remaining gaps:
       clause that assigns a new column anything but the source's own.
     - A column or field whose name differs from the table's only in case is refused. Spark matches it, or, when
       case-sensitive, adds it, and then cannot read the table by default.
+    - A source column of Arrow's null type is NULL in whatever column takes it, as in a plain MERGE. Spark refuses it.
     - A key the table lacks is refused. Spark adds the column, so no row matches: every source row is inserted, and
       `WHEN NOT MATCHED BY SOURCE THEN DELETE` removes every row the table had.
     - A retry is refused when another writer changed the schema, unless it made the same change: the data files

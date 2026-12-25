@@ -932,7 +932,7 @@ internal static class MergeOperation
                         // else when only its Arrow spelling differs (a list's element named "item", say). Arrow says nothing
                         // here of what is required: the data-file writer refuses a null where the column takes none.
                         if (field.Type is NestedType && from is { } nested
-                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[nested].Type, field.Type, optionality: false)))
+                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[nested].Type, field.Type, assignable: true)))
                         {
                             // Its fields and types, over no rows of the source's own type, as below.
                             var none = ArrowCompute.MakeNullArray(source.GetFieldByIndex(nested).DataType, 0);
@@ -1106,6 +1106,7 @@ internal static class MergeOperation
             A.BinaryType or A.LargeBinaryType or A.BinaryViewType => new BinaryType(),
             A.FixedSizeBinaryType f => new FixedType(f.ByteWidth),
             Apache.Arrow.VariantType => new VariantType(),
+            A.NullType => IcebergType.Unknown, // NULL, in whatever column takes it
             A.StructType s => new StructType(
                 s.Fields.Select(f => new NestedField(0, f.Name, SourceType(f.DataType, name), IsRequired: false)).ToList()),
             A.ListType l => new ListType(0, SourceType(l.ValueDataType, name), ElementRequired: false),
