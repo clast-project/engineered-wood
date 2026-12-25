@@ -321,7 +321,8 @@ internal static class VariantBounds
             var starts = new int[layout.Count];
             for (int i = 0; i < starts.Length; i++)
                 starts[i] = layout.ValueOffset(bounds, i);
-            var ordered = (int[])starts.Clone();
+            // Distinct, so that fields sharing one value do not each step over all the others' offsets (#1279 review).
+            int[] ordered = starts.Distinct().ToArray();
             Array.Sort(ordered);
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -338,10 +339,8 @@ internal static class VariantBounds
 
                 // The value ends at the next greater offset (the last at the data's end), as in TryGetField. Two
                 // fields may share one value.
-                int at = Array.BinarySearch(ordered, starts[i]);
-                while (at < ordered.Length && ordered[at] == starts[i])
-                    at++;
-                int end = at < ordered.Length ? ordered[at] : layout.DataSize;
+                int next = Array.BinarySearch(ordered, starts[i]) + 1;
+                int end = next < ordered.Length ? ordered[next] : layout.DataSize;
                 var encoded = bounds.AsSpan(layout.Values + starts[i], end - starts[i]);
                 if (!TryDecodeOrDecline(encoded, out var bound))
                     continue;

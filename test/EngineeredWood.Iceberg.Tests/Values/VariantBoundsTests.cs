@@ -356,6 +356,26 @@ public class VariantBoundsTests
     }
 
     [Fact]
+    public void PathsSharingAValueEachReadIt()
+    {
+        // a and c share the int32, which ends where the int8 starts; b and d share that, which ends with the data.
+        byte[] first = VariantBounds.EncodeInteger(VariantBounds.Int32, 70_000);
+        byte[] last = VariantBounds.EncodeInteger(VariantBounds.Int8, 5);
+        byte at = (byte)first.Length;
+        byte[] bounds =
+        [
+            0x01, 4, 0, 1, 2, 3, 4, .. "abcd"u8,
+            0x02, 4, 0, 1, 2, 3, 0, at, 0, at, (byte)(first.Length + last.Length), .. first, .. last,
+        ];
+        Assert.True(VariantBounds.TryGetBounds(bounds, out var paths));
+        Assert.Equal(4, paths.Count);
+        Assert.Equal(first, paths["a"].Encoded);
+        Assert.Equal(last, paths["b"].Encoded);
+        Assert.Equal(first, paths["c"].Encoded);
+        Assert.Equal(last, paths["d"].Encoded);
+    }
+
+    [Fact]
     public void MalformedBoundsReadAsNone()
     {
         Assert.False(VariantBounds.TryGetBounds([], out _));

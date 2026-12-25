@@ -305,15 +305,17 @@ public sealed class UniFormReaderInteropTests : IDisposable
 
     // ── Variants ──
 
-    private static readonly Apache.Arrow.Schema Documents = new Apache.Arrow.Schema.Builder()
+    private static Apache.Arrow.Schema Documents(string column) => new Apache.Arrow.Schema.Builder()
         .Field(new Field("id", Int64Type.Default, false))
-        .Field(new Field("v", VariantType.Default, true))
+        .Field(new Field(column, VariantType.Default, true))
         .Build();
 
     /// <summary>A row per id, <c>n</c> ten times the id, with a null variant where the id is a multiple of 4. The keys are
     /// in order, as every reader writes them. No variant holds a JSON null, which DuckDB and iceberg-go report as they do
     /// a null variant.</summary>
-    private static RecordBatch Docs(params long[] ids)
+    private static RecordBatch Docs(params long[] ids) => DocsIn("v", ids);
+
+    private static RecordBatch DocsIn(string column, params long[] ids)
     {
         var id = new Int64Array.Builder().AppendRange(ids).Build();
         var v = new VariantArray.Builder();
@@ -327,11 +329,11 @@ public sealed class UniFormReaderInteropTests : IDisposable
             var (metadata, value) = VariantJsonReader.Parse($$$"""{"n":{{{i * 10}}},"o":{"x":{{{i}}}.5},"s":"s{{{i}}}"}""");
             v.Append(new VariantReader(metadata, value).ToVariantValue());
         }
-        return new RecordBatch(Documents, [id, v.Build(allocator: null)], ids.Length);
+        return new RecordBatch(Documents(column), [id, v.Build(allocator: null)], ids.Length);
     }
 
     private static async Task<(DeltaTable Table, List<PostCommitMaintenanceFailure> Failures)> CreateDocumentsAsync(
-        LocalTableFileSystem fs, bool shredded)
+        LocalTableFileSystem fs, bool shredded, string column = "v")
     {
         var failures = new List<PostCommitMaintenanceFailure>();
         var configuration = UniForm(Delta.IcebergCompat.EnableV3Key);
@@ -347,7 +349,7 @@ public sealed class UniFormReaderInteropTests : IDisposable
             configuration["delta.enableVariantShredding"] = "true";
             options = options with { ParquetWriteOptions = ParquetWriteOptions.Default with { ShredVariants = ShredOptions.Default } };
         }
-        return (await DeltaTable.CreateAsync(fs, Documents, options, configuration: configuration), failures);
+        return (await DeltaTable.CreateAsync(fs, Documents(column), options, configuration: configuration), failures);
     }
 
     public static TheoryData<string, bool> ReadersByShredding()
@@ -394,6 +396,24 @@ public sealed class UniFormReaderInteropTests : IDisposable
                     "try_variant_get(v, '$.n', 'int') > 135", r => N(r) > 135,
                     new Dictionary<string, string> { ["duckdb"] = "TRY_CAST(v.n AS INTEGER) > 135" }));
             }
+        }
+    }
+
+    /// <summary>A variant column whose name needs quoting in SQL reads as any other (#1279 review).</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AVariantColumnWhoseNameNeedsQuoting_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        Skip.If(reader == IcebergReader.PyIcebergReader, "pyiceberg 0.12 has no variant type");
+        reader.Require();
+
+        const string column = "a.b`c\"d";
+        var (table, failures) = await CreateDocumentsAsync(_fs, shredded: false, column);
+        await using (table)
+        {
+            await table.WriteAsync([DocsIn(column, 13, 14, 16)]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
         }
     }
 

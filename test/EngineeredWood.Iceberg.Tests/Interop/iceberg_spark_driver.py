@@ -986,7 +986,8 @@ def cmd_scan_path(args):
     if variants:
         from pyspark.sql import functions as F
 
-        df = df.withColumns({name: F.to_json(F.col(name)) for name in variants})
+        # Quoted: F.col reads a dot in a bare name as a nested field.
+        df = df.withColumns({name: F.to_json(F.col("`" + name.replace("`", "``") + "`")) for name in variants})
     return _arrow_rows(df.toArrow(), variants)
 
 
