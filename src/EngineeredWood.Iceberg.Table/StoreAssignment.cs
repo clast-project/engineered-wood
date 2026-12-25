@@ -62,14 +62,17 @@ internal static class StoreAssignment
         }
     }
 
-    /// <summary>Whether two Iceberg types are the same, names and optionality included, field ids not.</summary>
-    public static bool SameShape(IcebergType a, IcebergType b) => (a, b) switch
+    /// <summary>Whether two Iceberg types are the same, names included, field ids not, and optionality only if
+    /// <paramref name="optionality"/>.</summary>
+    public static bool SameShape(IcebergType a, IcebergType b, bool optionality = true) => (a, b) switch
     {
         (StructType s, StructType t) => s.Fields.Count == t.Fields.Count && s.Fields.Zip(t.Fields, (f, g) =>
-            f.Name == g.Name && f.IsRequired == g.IsRequired && SameShape(f.Type, g.Type)).All(same => same),
-        (ListType s, ListType t) => s.ElementRequired == t.ElementRequired && SameShape(s.ElementType, t.ElementType),
-        (MapType s, MapType t) => s.ValueRequired == t.ValueRequired && SameShape(s.KeyType, t.KeyType)
-            && SameShape(s.ValueType, t.ValueType),
+            f.Name == g.Name && (!optionality || f.IsRequired == g.IsRequired)
+            && SameShape(f.Type, g.Type, optionality)).All(same => same),
+        (ListType s, ListType t) => (!optionality || s.ElementRequired == t.ElementRequired)
+            && SameShape(s.ElementType, t.ElementType, optionality),
+        (MapType s, MapType t) => (!optionality || s.ValueRequired == t.ValueRequired)
+            && SameShape(s.KeyType, t.KeyType, optionality) && SameShape(s.ValueType, t.ValueType, optionality),
         (NestedType, _) or (_, NestedType) => false,
         _ => a == b,
     };
@@ -99,7 +102,7 @@ internal static class StoreAssignment
         if (source.TypeId == A.ArrowTypeId.Null)
             return ArrowCompute.MakeNullArray(target, value.Length);
         if (SameType(source, target))
-            return value;
+            return target is A.NestedType ? ArrowArrayFactory.BuildArray(Relabel(value.Data.SliceShared(0, value.Length), target)) : value;
         if (column.Type is StructType && source is A.StructType)
             return Unview(value, column.Type, target, verb);
         // The evaluator sees a fixed or uuid column as binary (ResidualEvaluation.View); its own values go back.
@@ -203,7 +206,7 @@ internal static class StoreAssignment
     {
         var source = value.Data.DataType;
         if (SameType(source, target))
-            return value.Data;
+            return Relabel(value.Data, target);
         switch (value)
         {
             case StructArray rows when type is StructType st && target is A.StructType ts && source is A.StructType from:
@@ -269,7 +272,17 @@ internal static class StoreAssignment
         (A.Int32Type or A.UInt32Type, A.Int64Type) => true,
         (A.HalfFloatType, A.FloatType or A.DoubleType) or (A.FloatType, A.DoubleType) => true,
         (A.LargeStringType or A.StringViewType, A.StringType) => true,
-        _ => false,
+        _ => Decimal(source) is { } s && Decimal(target) is { } t
+            && t.Scale >= s.Scale && t.Precision - t.Scale >= s.Precision - s.Scale,
+    };
+
+    private static (int Precision, int Scale)? Decimal(A.IArrowType type) => type switch
+    {
+        A.Decimal32Type d => (d.Precision, d.Scale),
+        A.Decimal64Type d => (d.Precision, d.Scale),
+        A.Decimal128Type d => (d.Precision, d.Scale),
+        A.Decimal256Type d => (d.Precision, d.Scale),
+        _ => null,
     };
 
     /// <summary>
@@ -365,9 +378,20 @@ internal static class StoreAssignment
                 // Copied out of the binary view, whatever its offsets, at the child's own positions.
                 return ToFixed((BinaryArray)ArrowArrayFactory.BuildArray(data), fixedType, null, "").Data;
             default:
-                return data;
+                return SameType(data.DataType, target) ? Relabel(data, target) : data;
         }
     }
+
+    /// <summary>
+    /// <paramref name="data"/>, of the <see cref="SameType"/> as <paramref name="target"/>, with that type at every depth.
+    /// Its own nested fields can carry field ids, of another table or of another column, and the data-file writer matches
+    /// by id before name: left in place, they put a value in the wrong field. The result has the same buffers.
+    /// </summary>
+    private static ArrayData Relabel(ArrayData data, A.IArrowType target) => target is not A.NestedType nested
+        ? data
+        : new ArrayData(
+            target, data.Length, data.NullCount, data.Offset, data.Buffers,
+            data.Children.Select((child, i) => Relabel(child, nested.Fields[i].DataType)).ToArray());
 
     /// <summary>
     /// Whether two Arrow types hold the same values: nested field names, units, and decimal precision and scale

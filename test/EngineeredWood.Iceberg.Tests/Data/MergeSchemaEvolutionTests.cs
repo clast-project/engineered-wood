@@ -421,6 +421,100 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         Assert.Equal(["1|[2=5000000000]"], await RowsAsync(await MetadataAsync()));
     }
 
+    // A list of structs as another Iceberg table's reader gives it: with that table's field ids, here the wrong way round.
+    private static IcebergType Pairs(int element, int a, int b) => new ListType(element, new StructType(
+        [new NestedField(a, "a", IcebergType.Int, false), new NestedField(b, "b", IcebergType.Int, false)]), false);
+
+    public static TheoryData<string, bool> ForeignIds() => new()
+    {
+        { "list", false }, { "list", true }, { "list named item", false }, { "list named item", true },
+        { "struct of list", false }, { "struct of list", true }, { "map", false }, { "map", true },
+    };
+
+    [Theory]
+    [MemberData(nameof(ForeignIds))]
+    public async Task ASourcesOwnFieldIdsAreNotTheTables(string shape, bool evolve)
+    {
+        IcebergType Shape(int a, int b) => shape switch
+        {
+            "struct of list" => new StructType([new NestedField(3, "l", Pairs(4, a, b), false)]),
+            "map" => new MapType(3, IcebergType.Int, 4, ((ListType)Pairs(9, a, b)).ElementType, false),
+            _ => Pairs(3, a, b),
+        };
+        int first = shape.StartsWith("list", StringComparison.Ordinal) ? 4 : 5;
+        var source = IcebergArrowSchema.ToArrowType(Shape(first + 1, first));
+        if (shape == "list named item")
+            source = List(((A.ListType)source).ValueDataType);
+        object?[] pair = [1, 2];
+        object?[] value = shape switch { "struct of list" => [new object?[] { pair }], "map" => [(7, (object?)pair)], _ => [pair] };
+        string stored = shape switch { "struct of list" => "{[{1,2}]}", "map" => "[7={1,2}]", _ => "[{1,2}]" };
+
+        var table = await CreateAsync([IdV[0], new NestedField(2, "c", Shape(first, first + 1), false)], [[1L, null]]);
+        await table.MergeAsync([Batch([("id", Long), ("c", source)], [1L, value], [3L, value])], UpsertWith(evolve));
+        Assert.Equal([$"1|{stored}", $"3|{stored}"], await RowsAsync(await MetadataAsync()));
+    }
+
+    [Fact]
+    public async Task AnUpdateMayAssignOneNestedColumnToAnother()
+    {
+        var table = await CreateAsync(
+            [IdV[0], new NestedField(2, "l", Pairs(4, 5, 6), false), new NestedField(3, "m", Pairs(7, 8, 9), false)],
+            [[1L, null, new object?[] { new object?[] { 1, 2 } }]]);
+        await table.UpdateAsync(X.Equal("id", LiteralValue.Of(1L)), [("l", X.Ref("m"))]);
+        Assert.Equal(["1|[{1,2}]|[{1,2}]"], await RowsAsync(await MetadataAsync()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AListOfRequiredElementsTakesOneArrowCallsItem_ButNoNull(bool evolve)
+    {
+        var element = new StructType([new NestedField(4, "a", IcebergType.Int, true)]);
+        var table = await CreateAsync([IdV[0], new NestedField(2, "l", new ListType(3, element, true), false)], [[1L, null]]);
+        var options = UpsertWith(evolve);
+        RecordBatch Source(object? a) => Batch(
+            [("id", Long), ("l", List(Struct(("a", Int))))], [1L, new object?[] { new object?[] { a } }]);
+        await table.MergeAsync([Source(5)], options);
+        Assert.Equal(["1|[{5}]"], await RowsAsync(await MetadataAsync()));
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Source(null)], options));
+        Assert.Contains("is required", e.Message);
+    }
+
+    [Fact]
+    public async Task ABareNameInAnInsertIsTheSourcesColumn()
+    {
+        // An insert sees only the source row, so the name evolves the schema though the table has the column too.
+        var table = await CreateAsync(
+            [IdV[0], new NestedField(2, "n", IcebergType.Int, false), new NestedField(3, "s", new StructType([new NestedField(4, "a", IcebergType.Int, false)]), false)],
+            [[1L, 1, new object?[] { 1 }]]);
+        var source = Batch(
+            [("id", Long), ("n", Long), ("s", Struct(("a", Long), ("b", Int)))], [3L, 6_000_000_000L, new object?[] { 5_000_000_000L, 7 }]);
+        await table.MergeAsync([source], NotMatched(MergeAction.InsertValues(("id", X.Ref("id")), ("n", X.Ref("n")), ("s", X.Ref("s")))));
+        var after = await MetadataAsync();
+        Assert.Equal("1:id long, 2:n long, 3:s struct<4:a long, 5:b int>", Show(after));
+        Assert.Equal(["1|1|{1,null}", "3|6000000000|{5000000000,7}"], await RowsAsync(after));
+    }
+
+    [Theory]
+    [InlineData(5, 2, true)]
+    [InlineData(4, 1, true)]
+    [InlineData(10, 1, false)] // nine digits before the point, and the key holds eight
+    [InlineData(5, 3, false)]
+    public async Task AMapsDecimalKeyIsStoredWhenNoDigitIsLost(int precision, int scale, bool stored)
+    {
+        var table = await CreateAsync(
+            [IdV[0], new NestedField(2, "m", new MapType(3, new DecimalType(10, 2), 4, IcebergType.Int, false), false)], [[1L, null]]);
+        var map = new A.MapType(new Field("key", new A.Decimal128Type(precision, scale), false), new Field("value", Int, true));
+        var merge = table.MergeAsync([Batch([("id", Long), ("m", map)], [1L, new object?[] { (2.5m, 5) }])], Upsert);
+        if (stored)
+            await merge;
+        else
+            await Assert.ThrowsAsync<ArgumentException>(() => merge);
+        var after = await MetadataAsync();
+        Assert.Equal("1:id long, 2:m map<3: decimal(10, 2), 4: int>", Show(after));
+        Assert.Equal([stored ? "1|[2.50=5]" : "1|null"], await RowsAsync(after));
+    }
+
     [Fact]
     public async Task WhatANullStructHoldsIsNotConverted()
     {
@@ -527,9 +621,11 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
 
     // ── Helpers ──
 
-    private static readonly MergeOptions Upsert = new()
+    private static readonly MergeOptions Upsert = UpsertWith(evolve: true);
+
+    private static MergeOptions UpsertWith(bool evolve) => new()
     {
-        Keys = ["id"], WhenMatched = [MergeAction.Update], WhenNotMatched = [MergeAction.Insert], MergeSchema = true,
+        Keys = ["id"], WhenMatched = [MergeAction.Update], WhenNotMatched = [MergeAction.Insert], MergeSchema = evolve,
     };
 
     private static MergeOptions Matched(MergeAction action) => new() { Keys = ["id"], WhenMatched = [action], MergeSchema = true };

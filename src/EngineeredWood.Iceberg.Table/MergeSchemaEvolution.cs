@@ -67,12 +67,13 @@ internal sealed class MergeSchemaEvolution
     {
         // MergePlan.Create refuses what is malformed here (a null list or action, an unknown column).
         var written = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var action in (options.WhenMatched ?? []).Concat(options.WhenNotMatched ?? []))
+        foreach (var (action, table) in (options.WhenMatched ?? []).Select(a => (a, (Schema?)schema))
+            .Concat((options.WhenNotMatched ?? []).Select(a => (a, (Schema?)null))))
         {
             if (action is null || action.Kind == MergeActionKind.Delete)
                 continue;
             written.UnionWith(
-                action.Assignments?.Where(a => SourceColumn(a.Value, schema, source) is { } from
+                action.Assignments?.Where(a => SourceColumn(a.Value, table, source) is { } from
                     && source.GetFieldByIndex(from).Name == a.Column).Select(a => a.Column)
                 ?? action.Columns
                 ?? source.FieldsList.Select(f => f.Name));
@@ -92,9 +93,10 @@ internal sealed class MergeSchemaEvolution
 
     /// <summary>
     /// The position of the source column <paramref name="value"/> is (<c>source.c</c>, or a bare <c>c</c> that
-    /// <paramref name="table"/>, the schema before the MERGE, does not have), or null when it is anything else.
+    /// <paramref name="table"/>, the schema before the MERGE, does not have), or null when it is anything else. An insert
+    /// sees no target row, so its <paramref name="table"/> is null: every bare name is the source's (measured).
     /// </summary>
-    public static int? SourceColumn(Expression value, Schema table, Apache.Arrow.Schema source)
+    public static int? SourceColumn(Expression value, Schema? table, Apache.Arrow.Schema source)
     {
         if (value is not UnboundReference reference)
             return null;
@@ -102,7 +104,7 @@ internal sealed class MergeSchemaEvolution
         {
             [MergeOperation.SourceName, var column] => column,
             [var column] when column is not (MergeOperation.SourceName or MergeOperation.TargetName)
-                && !table.Fields.Any(f => f.Name == column) => column,
+                && table?.Fields.Any(f => f.Name == column) != true => column,
             _ => null,
         };
         int index = name is null ? -1 : source.FieldsList.ToList().FindIndex(f => f.Name == name);

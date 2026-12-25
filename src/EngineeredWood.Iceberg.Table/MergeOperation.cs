@@ -912,12 +912,14 @@ internal static class MergeOperation
                         var field = schema.Fields[index];
                         var resolved = Resolve(value, $"{name}'s value for '{column}'");
                         // A nested source column is matched to the table's by field name: under evolution whatever its shape,
-                        // else when only its Arrow spelling differs (a list's element named "item", say).
+                        // else when only its Arrow spelling differs (a list's element named "item", say). Arrow says nothing
+                        // here of what is required: the data-file writer refuses a null where the column takes none.
                         if (field.Type is NestedType && kind != ClauseKind.NotMatchedBySource
-                            && MergeSchemaEvolution.SourceColumn(resolved, evolution?.Base ?? schema, source) is { } from
+                            && MergeSchemaEvolution.SourceColumn(
+                                resolved, kind == ClauseKind.NotMatched ? null : evolution?.Base ?? schema, source) is { } from
                             && !StoreAssignment.SameType(
                                 source.GetFieldByIndex(from).DataType, IcebergArrowSchema.ToArrowType(field.Type))
-                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[from].Type, field.Type)))
+                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[from].Type, field.Type, optionality: false)))
                         {
                             // Its fields and types, over no rows of the source's own type, as below.
                             var none = ArrowCompute.MakeNullArray(source.GetFieldByIndex(from).DataType, 0);
