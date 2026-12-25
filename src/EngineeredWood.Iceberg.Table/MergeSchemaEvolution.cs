@@ -150,9 +150,11 @@ internal sealed class MergeSchemaEvolution
                     ValueRequired: !m.ValueField.IsNullable);
         }
         var primitive = MergeOperation.MergePlan.SourceType(type, name);
-        if (primitive is DecimalType { Precision: > 38 } d)
+        // Arrow allows a scale below zero or above the precision; table metadata that names one cannot be read.
+        if (primitive is DecimalType d && (d.Precision is < 1 or > 38 || d.Scale < 0 || d.Scale > d.Precision))
             throw new NotSupportedException(
-                $"MERGE cannot take source column '{name}', a decimal({d.Precision}, {d.Scale}): Iceberg's hold 38 digits.");
+                $"MERGE cannot take source column '{name}', a decimal({d.Precision}, {d.Scale}): Iceberg's hold 1 to 38 digits, " +
+                "with a scale from 0 to that number.");
         return primitive;
     }
 }

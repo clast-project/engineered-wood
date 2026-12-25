@@ -326,6 +326,19 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         Assert.Equal(before, (await MetadataAsync()).MetadataLog.Count);
     }
 
+    [Theory]
+    [InlineData(5, -1)]
+    [InlineData(5, 6)]
+    public async Task ADecimalIcebergCannotNameIsRefused_EvenWithNoRows(int precision, int scale)
+    {
+        // Its type would be written to the metadata, which could then not be read.
+        var table = await CreateAsync(IdV, [[1L, "a"]]);
+        var type = new A.Decimal128Type(precision, scale);
+        foreach (var column in new A.IArrowType[] { type, List(type), Struct(("d", type)) })
+            await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync([Batch([("id", Long), ("d", column)])], Upsert));
+        Assert.Equal(["1|a"], await RowsAsync(await MetadataAsync()));
+    }
+
     // ── Nested fields ──
 
     private static readonly StructType AB = new([new NestedField(3, "a", IcebergType.Int, false), new NestedField(4, "b", IcebergType.String, false)]);
