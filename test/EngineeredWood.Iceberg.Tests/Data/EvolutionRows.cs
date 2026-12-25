@@ -136,6 +136,8 @@ internal static class EvolutionRows
         _ => value.ToString()!,
     };
 
+    public static string Cell(IArrowArray array, int i) => Text(array, i);
+
     private static string Text(IArrowArray array, int i)
     {
         if (array.IsNull(i))

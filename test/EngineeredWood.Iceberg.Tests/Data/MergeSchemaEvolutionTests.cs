@@ -318,7 +318,7 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync([Batch([("id", Long), ("n", A.NullType.Default)])], Upsert));
         await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync(
             [Batch([("id", Long), ("d", new A.Decimal256Type(50, 2))])], Upsert));
-        foreach (var name in new[] { "V", "_row_id", "_file" })
+        foreach (var name in new[] { "V", "_row_id", "_file", "_ROW_ID", "_File" })
         {
             var e = await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Batch([("id", Long), (name, Long)])], Upsert));
             Assert.Contains(name, e.Message);
@@ -621,6 +621,36 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         else
             await Assert.ThrowsAsync<ArgumentException>(() => merge);
         Assert.Equal([stored is null ? "1|null" : $"1|[{stored}=5]"], await RowsAsync(await MetadataAsync()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASlicedMapKeepsItsRows(bool widened)
+    {
+        // Slices at each level: the map's rows, its entries within their struct, and the key and value arrays.
+        var type = new A.MapType(new Field("key", A.Int16Type.Default, false), new Field("value", Int, true));
+        var whole = Batch([("m", type)],
+            [new object?[] { ((short)1, 10), ((short)2, 20) }], [null], [new object?[] { ((short)3, 30), ((short)4, (object?)null) }],
+            [new object?[0]], [new object?[] { ((short)5, 50) }]).Column(0).Data;
+        var entries = whole.Children[0];
+        // The entries again behind two more, which the struct's offset skips, one of them skipped by the children's own.
+        var keys = new Int16Array.Builder().Append(97).Append(98).Append(99).AppendRange([1, 2, 3, 4, 5]).Build().Data.Slice(1, 7);
+        var values = new Int32Array.Builder().Append(97).Append(98).Append(99).Append(10).Append(20).Append(30).AppendNull().Append(50)
+            .Build().Data.Slice(1, 7);
+        var shifted = new ArrayData(entries.DataType, 5, 0, 2, [ArrowBuffer.Empty], [keys, values]);
+        var map = ArrowArrayFactory.BuildArray(
+            new ArrayData(type, whole.Length, whole.NullCount, whole.Offset, whole.Buffers, [shifted]).Slice(1, 4));
+
+        var column = new NestedField(2, "m", new MapType(3, widened ? IcebergType.Long : IcebergType.Int, 4, widened ? IcebergType.Long : IcebergType.Int, false), false);
+        using var stored = StoreAssignment.Conform(map, column, IcebergArrowSchema.ToArrowType(column.Type), "MERGE");
+        Assert.Equal(["null", "[3=30,4=null]", "[]", "[5=50]"], Enumerable.Range(0, stored.Length).Select(i => Cell(stored, i)));
+
+        var table = await CreateAsync([IdV[0], column], []);
+        var source = new RecordBatch(new Apache.Arrow.Schema([new Field("id", Long, true), new Field("m", type, true)], null),
+            [new Int64Array.Builder().AppendRange([1L, 2L, 3L, 4L]).Build(), map], 4);
+        await table.MergeAsync([source], Upsert);
+        Assert.Equal(["1|null", "2|[3=30,4=null]", "3|[]", "4|[5=50]"], await RowsAsync(await MetadataAsync()));
     }
 
     [Fact]
