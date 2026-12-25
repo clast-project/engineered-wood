@@ -11,7 +11,8 @@ namespace EngineeredWood.Iceberg;
 /// go into one new manifest per partition spec (see <see cref="DataFile.SpecId"/>), and every manifest of the base
 /// snapshot is carried over as it is. So each append adds a manifest; <see cref="MergeManifests"/> makes it Java's
 /// merging append instead, which merges small manifests as it commits.</para>
-/// <para>An append conflicts with nothing, so a retry after a concurrent commit always succeeds. See
+/// <para>An append conflicts with no other writer's files, so a retry after a concurrent commit succeeds unless a
+/// column the new files were given values for was dropped and added again. See
 /// <see cref="SnapshotProducer"/> for what a retry recomputes and for row lineage.</para>
 /// </summary>
 /// <example>

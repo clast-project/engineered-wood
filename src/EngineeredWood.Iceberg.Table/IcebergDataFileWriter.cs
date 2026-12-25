@@ -64,6 +64,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// more, smaller files rather than holding a file per partition; rows clustered by partition make one file each. What
 /// the open row groups hold together is capped at one row group's worth (<c>write.parquet.row-group-size-bytes</c>):
 /// past it, the largest is written out early.</para>
+/// <para><b>Committing.</b> Each file says which columns its rows' batches held, and a commit is refused with
+/// <see cref="CommitValidationException"/> if one of those was dropped and another of the same name added since the
+/// writer was made: its values would read as null (see <see cref="SnapshotProducer"/>).</para>
 /// <para>A failed write leaves the writer unusable: dispose it. Disposing without a successful <see cref="CompleteAsync"/>
 /// abandons the open files unpublished and deletes the files already closed, as a failed Spark task's writer does, so
 /// a write that fails or is cancelled leaves nothing behind (a delete that fails is ignored, and leaves the file for
@@ -96,6 +99,8 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     // did not complete. A file can be published and then fail (in its disposal, or as it is described) before it is
     // listed in _files; one never published is not there to delete.
     private readonly List<string> _created = new();
+    // The distinct sets of columns the files' rows gave new values for, so that files with the same columns share one.
+    private readonly List<(HashSet<int> Ids, SuppliedColumns Columns)> _supplied = new();
     private readonly int _maxOpenFiles;
     private readonly int? _sortOrderId;
     private int _fileCount;
@@ -205,7 +210,15 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
     /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
     /// <exception cref="ArgumentException">The batch's columns do not fit the table's schema.</exception>
-    public async ValueTask WriteAsync(RecordBatch batch, CancellationToken cancellationToken = default)
+    public ValueTask WriteAsync(RecordBatch batch, CancellationToken cancellationToken = default) =>
+        WriteAsync(batch, supplied: null, cancellationToken);
+
+    /// <summary>
+    /// Writes a batch's rows, of which only the top-level columns <paramref name="supplied"/> (by field id) hold new
+    /// values: the others are copied from the table, and a commit does not check them. Null when every column is new.
+    /// </summary>
+    internal async ValueTask WriteAsync(
+        RecordBatch batch, IReadOnlyCollection<int>? supplied, CancellationToken cancellationToken)
     {
         ThrowIfUnusable();
         if (batch is null)
@@ -215,11 +228,14 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         // A batch that does not fit is refused before anything is written, and leaves the writer usable.
         var rows = _schema.Conform(batch);
+        var suppliedIds = new HashSet<int>();
+        if (supplied is not { Count: 0 })
+            _schema.AddSupplied(batch.Schema.FieldsList, supplied, suppliedIds);
         try
         {
             if (!_partitions.IsPartitioned)
             {
-                await WriteAsync(PartitionData.Empty, rows, cancellationToken).ConfigureAwait(false);
+                await WriteAsync(PartitionData.Empty, rows, suppliedIds, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -242,13 +258,13 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
                 var indices = groups[key];
                 if (indices.Count == rows.Length)
                 {
-                    await WriteAsync(key, rows, cancellationToken).ConfigureAwait(false);
+                    await WriteAsync(key, rows, suppliedIds, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
                 // A copy of the partition's rows, released once written: the file writer keeps nothing of a batch.
                 using var part = ArrowCompute.Take(rows, rows.Schema, indices);
-                await WriteAsync(key, part, cancellationToken).ConfigureAwait(false);
+                await WriteAsync(key, part, suppliedIds, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception e)
@@ -309,7 +325,8 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             await UncommittedFiles.DeleteAsync(_fs, _created).ConfigureAwait(false);
     }
 
-    private async ValueTask WriteAsync(PartitionData partition, RecordBatch rows, CancellationToken cancellationToken)
+    private async ValueTask WriteAsync(
+        PartitionData partition, RecordBatch rows, HashSet<int> supplied, CancellationToken cancellationToken)
     {
         if (!_open.TryGetValue(partition, out var files))
         {
@@ -320,8 +337,15 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             _open[partition] = files;
         }
 
-        await files.Writer.WriteAsync(rows, (offset, count) => files.Bounds.Add(rows, offset, count), cancellationToken)
-            .ConfigureAwait(false);
+        // Called for each run of rows as it goes into the open file, before that file can close.
+        await files.Writer.WriteAsync(
+            rows,
+            (offset, count) =>
+            {
+                files.Bounds.Add(rows, offset, count);
+                files.Supplied.UnionWith(supplied);
+            },
+            cancellationToken).ConfigureAwait(false);
         files.LastWritten = ++_clock;
         await BoundOpenFilesAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -369,7 +393,23 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         return path;
     }
 
-    private DataFile Describe(PartitionData partition, RolledParquetFile file, ValueBounds bounds)
+    /// <summary>What a commit checks for a file whose rows gave values for the fields <paramref name="ids"/>; null for
+    /// none.</summary>
+    private SuppliedColumns? SuppliedColumnsOf(HashSet<int> ids)
+    {
+        if (ids.Count == 0)
+            return null;
+        foreach (var known in _supplied)
+        {
+            if (known.Ids.SetEquals(ids))
+                return known.Columns;
+        }
+        var columns = new SuppliedColumns(_schema.TableSchema, ids);
+        _supplied.Add((ids, columns));
+        return columns;
+    }
+
+    private DataFile Describe(PartitionData partition, RolledParquetFile file, ValueBounds bounds, HashSet<int> supplied)
     {
         var metrics = _metrics.Compute(file.Metadata, bounds);
         return new DataFile
@@ -391,6 +431,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             UpperBounds = metrics.UpperBounds,
             SplitOffsets = metrics.SplitOffsets,
             SortOrderId = _sortOrderId,
+            Supplied = SuppliedColumnsOf(supplied),
         };
     }
 
@@ -506,7 +547,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             ? value
             : throw new ArgumentException($"{key} is '{text}', not a positive integer.");
 
-    /// <summary>The files of one partition: the rolling writer, and the bounds of its open file's values.</summary>
+    /// <summary>The files of one partition: the rolling writer, and the bounds and columns of its open file's values.</summary>
     private sealed class PartitionFiles
     {
         public PartitionFiles(IcebergDataFileWriter owner, PartitionData partition, string directory)
@@ -520,8 +561,9 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
                 owner._targetFileSize,
                 (file, _) =>
                 {
-                    owner._files.Add(owner.Describe(partition, file, Bounds));
+                    owner._files.Add(owner.Describe(partition, file, Bounds, Supplied));
                     Bounds = new ValueBounds(owner._metrics.BoundedValueColumns);
+                    Supplied = new HashSet<int>();
                     return default;
                 },
                 retainFiles: false);
@@ -535,5 +577,8 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
         public long LastWritten { get; set; }
 
         public ValueBounds Bounds { get; private set; }
+
+        /// <summary>The ids of the fields the open file's rows gave new values for.</summary>
+        public HashSet<int> Supplied { get; private set; } = new();
     }
 }

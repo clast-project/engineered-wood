@@ -821,10 +821,13 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
         Assert.NotEqual(first, second);
         Assert.Equal([first, second], catalog.Requirements.Select(r => Assert.IsType<TableRequirement.AssertCurrentSchemaId>(Assert.Single(r)).CurrentSchemaId));
 
-        // One that evolves nothing commits as a plain MERGE does.
+        // One that evolves nothing commits as a plain MERGE does, which names the schema its columns were checked against
+        // (#1284).
         catalog.Requirements.Clear();
         await new IcebergTable(catalog, _id, _catalog.Resolver).MergeAsync([SourceWZ()], Matched(MergeAction.UpdateColumns("v")));
-        Assert.All(catalog.Requirements, Assert.Empty);
+        Assert.NotEmpty(catalog.Requirements);
+        Assert.All(catalog.Requirements, r => Assert.Equal(
+            second, Assert.IsType<TableRequirement.AssertCurrentSchemaId>(Assert.Single(r)).CurrentSchemaId));
     }
 
     [Fact]

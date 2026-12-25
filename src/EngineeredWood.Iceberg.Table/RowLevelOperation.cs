@@ -340,13 +340,13 @@ internal static class RowLevelOperation
                 {
                     using var kept = Rows(batch, other);
                     using var written = WithoutPositions(kept);
-                    await writer.WriteAsync(written, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(written, supplied: [], cancellationToken).ConfigureAwait(false);
                 }
                 if (update is not null && matched.Count > 0)
                 {
                     using var changing = Rows(batch, matched);
                     using var changed = update.Apply(changing, positionColumn);
-                    await writer.WriteAsync(changed, cancellationToken).ConfigureAwait(false);
+                    await writer.WriteAsync(changed, update.ColumnIds, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -470,6 +470,7 @@ internal static class RowLevelOperation
                 assigned.Add((column, assignment.Value));
             }
             _assigned = assigned;
+            ColumnIds = seen;
 
             // The values' types are checked over no rows, so a mistyped assignment is refused even when nothing
             // matches, as Spark refuses it when it analyzes the statement.
@@ -477,6 +478,9 @@ internal static class RowLevelOperation
             using var empty = Empty(tableSchema);
             using var checkedEmpty = Apply(empty, positionColumn: -1);
         }
+
+        /// <summary>The ids of the columns assigned; a changed row's others are copied.</summary>
+        public IReadOnlyCollection<int> ColumnIds { get; }
 
         /// <summary>Resolves the values against <paramref name="readSchema"/>, the rows they are computed over.</summary>
         public void Bind(Schema readSchema)

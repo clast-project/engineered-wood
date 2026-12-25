@@ -176,6 +176,63 @@ public sealed class RestFailedWriteCleanupTests(RestFixture fixture) : IClassFix
         Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
     }
 
+    /// <summary>
+    /// The schema changes after the append's last load, as the server gets its commit. Nothing else in the commit
+    /// conflicts with that, so the server would write it: the schema it names makes the server refuse (409), and the
+    /// retry finds the column dropped and added again (#1284), or unrelated to the change and commits.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASchemaChangedAsTheCommitIsSent_IsCheckedByTheRetry(bool readds)
+    {
+        var (table, hook) = await StartAsync();
+        var rival = await fixture.CatalogAsync(Resolver);
+        var before = DataFiles(await table.LoadAsync());
+        var metadataBefore = MetadataFiles(await table.LoadAsync());
+        async Task AlterAsync(Action<SchemaUpdate> alter)
+        {
+            var loaded = await rival.LoadTableAsync(table.Identifier);
+            var update = new SchemaUpdate(loaded.Metadata);
+            alter(update);
+            await rival.CommitTableAsync(loaded, update.Apply());
+        }
+        int calls = 0;
+        hook.OnCommit = async (send, _) =>
+        {
+            if (++calls == 1)
+            {
+                if (readds)
+                {
+                    string name = RowLevelRows.Schema().Fields[1].Name;
+                    await AlterAsync(u => u.DropColumn(name));
+                    await AlterAsync(u => u.AddColumn(name, IcebergType.String));
+                }
+                else
+                    await AlterAsync(u => u.AddColumn("other", IcebergType.Long));
+            }
+            return await send();
+        };
+        Task AppendAsync() => table.AppendAsync([RowLevelRows.Batch([(2, "b", null)])],
+            retry: new CommitRetryOptions(3, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+
+        if (readds)
+        {
+            await Assert.ThrowsAsync<CommitValidationException>(AppendAsync);
+            Assert.Equal(1, calls);
+            hook.OnCommit = null;
+            Assert.Equal(before, DataFiles(await table.LoadAsync()));
+        }
+        else
+        {
+            await AppendAsync();
+            Assert.Equal(2, calls);
+            hook.OnCommit = null;
+            Assert.Equal(2, (await table.LoadAsync()).Metadata.Snapshots.Count);
+        }
+        Assert.Empty(await UnreferencedMetadataAsync(table, metadataBefore));
+    }
+
     private StorageResolver Resolver => TestResolvers.For(new LocalTableFileSystem(fixture.Warehouse));
 
     private async Task<(IcebergTable Table, CommitHook Hook)> StartAsync()

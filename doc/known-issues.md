@@ -1529,6 +1529,24 @@ manifest EW rewrote. Remaining gaps:
     has named it, and no REST requirement covers the schemas a table has had; Iceberg Java's requirements are the same.
   - **Limits:** only key-equality ON conditions; the source is read into memory. A new column of Arrow's null type
     is refused.
+- **A write to a column that was dropped and re-added meanwhile is refused (#1284). Iceberg Java commits it.** Data files
+  hold columns by field id, and a re-added column gets a new one. So if another writer drops `v` and adds a new `v`
+  between a write's data files and its commit, the values written would read as null. Java 1.12's `newAppend`,
+  `newFastAppend`, `newOverwrite` and `newRowDelta` commit that with no error, conflict validation or not (measured,
+  nested fields too). Here each commit attempt throws `CommitValidationException`, which is not retried, and the write's
+  files are deleted; run the write again (`Data/ReAddedColumnTests`).
+  - **What is checked:** the columns and nested fields the write gave values for: an append's or overwrite's batch
+    columns, an UPDATE's or MERGE's assigned columns. The name is compared, case-sensitively, within the same parent.
+  - **What still commits:** a renamed column (it keeps its id), an added, widened or only dropped one (a dropped column's
+    values go with it, as in Java), and a write that only copies the column's old values: a copy-on-write copy, an UPDATE or
+    MERGE of other columns, a DELETE, `RewriteFiles` and `RewriteDataFiles`. Those values were lost with the column.
+  - **Over REST** such a commit also carries `assert-current-schema-id`, which Java's does not, so a schema changed between
+    the last load and the commit is caught too. Any schema change in that window costs one more attempt.
+  - **Not checked:** a `DataFile` that `IcebergDataFileWriter` did not return (made by hand, or read from a manifest, as
+    `CherryPick`'s are), since it does not say which columns it gives values for. A caller's own commit loop over
+    `ApplyAsync` checks each attempt, but sends no `assert-current-schema-id`.
+  - **Stricter than needed:** a file that `IcebergDataFileWriter` wrote for a caller's own copy-on-write counts every column
+    of its batches as given a value, copied or not, unless `RewriteFiles` commits it.
 - **A failed write deletes its files, under Spark's rule, with Spark's job-level gap closed (#1123).**
   `IcebergTable`'s writes (append, overwrite, row-level DELETE and UPDATE, MERGE) and `RewriteDataFiles`
   delete the data files, deletion vectors and position-delete files they wrote when they fail before the
