@@ -686,7 +686,8 @@ internal static class MergeOperation
     /// <summary>One column an update or insert writes, with its value resolved over the clause's pair view.</summary>
     /// <remarks>A nested column can take a source column whose type is not quite its own (under schema evolution, a field in
     /// another order, or narrower): <c>conformed</c> is then where that column is in the pair view, and the value is
-    /// matched to the column by field name rather than evaluated.</remarks>
+    /// matched to the column by field name rather than evaluated. So is a source column of the column's own type, which
+    /// is copied: the evaluator does not compute with every type (a <c>time</c>, say).</remarks>
     internal sealed class MergeAssignment(
         int index, NestedField column, Expression value, ResidualEvaluation view, (int Side, int Column)? conformed = null)
     {
@@ -703,8 +704,11 @@ internal static class MergeOperation
         {
             if (conformed is { } from)
             {
-                var side = (StructArray)pair.Column(from.Side);
-                return StoreAssignment.Conform(side.Fields[from.Column], Column, target, "MERGE");
+                var rows = ((StructArray)pair.Column(from.Side)).Fields[from.Column];
+                if (!StoreAssignment.SameType(rows.Data.DataType, target))
+                    return StoreAssignment.Conform(rows, Column, target, "MERGE");
+                var copied = StoreAssignment.Store(rows, Column, target, "MERGE");
+                return ReferenceEquals(copied, rows) ? RowLevelOperation.Share(rows) : copied;
             }
 
             // A bare reference evaluates to the view's own array, over the rows' buffers: it is shared, not taken over.
@@ -820,8 +824,11 @@ internal static class MergeOperation
 
             foreach (string key in keys)
             {
-                var field = schema.Fields.FirstOrDefault(f => f.Name == key)
-                    ?? throw new ArgumentException(
+                // Under evolution too: no row has a value of a key the MERGE adds, so nothing would match, every source row
+                // would be inserted again, and a not-matched-by-source delete would empty the table. Spark does so (measured).
+                var field = (evolution?.Base ?? schema).Fields.Any(f => f.Name == key)
+                    ? schema.Fields.First(f => f.Name == key)
+                    : throw new ArgumentException(
                         $"MERGE: key '{key}' is not a top-level column of the table (names are compared case-sensitively).",
                         nameof(options));
                 var sourceField = sourceFields.FirstOrDefault(f => f.Name == key)
@@ -910,23 +917,28 @@ internal static class MergeOperation
                     {
                         int index = schema.Fields.ToList().FindIndex(f => f.Name == column);
                         var field = schema.Fields[index];
+                        // The source column the value is, if it is nothing else: an ambiguous name is none, and Resolve refuses it.
+                        int? from = kind == ClauseKind.NotMatchedBySource ? null : MergeSchemaEvolution.SourceColumn(
+                            value, kind == ClauseKind.NotMatched ? null : evolution?.Base ?? schema, source);
+                        int side = kind == ClauseKind.Matched ? 1 : 0; // the view's `source` struct
+                        var type = IcebergArrowSchema.ToArrowType(field.Type);
+                        if (from is { } same && StoreAssignment.SameType(source.GetFieldByIndex(same).DataType, type))
+                        {
+                            assignments.Add(new MergeAssignment(index, field, value, evaluation, (side, same)));
+                            continue;
+                        }
                         var resolved = Resolve(value, $"{name}'s value for '{column}'");
                         // A nested source column is matched to the table's by field name: under evolution whatever its shape,
                         // else when only its Arrow spelling differs (a list's element named "item", say). Arrow says nothing
                         // here of what is required: the data-file writer refuses a null where the column takes none.
-                        if (field.Type is NestedType && kind != ClauseKind.NotMatchedBySource
-                            && MergeSchemaEvolution.SourceColumn(
-                                resolved, kind == ClauseKind.NotMatched ? null : evolution?.Base ?? schema, source) is { } from
-                            && !StoreAssignment.SameType(
-                                source.GetFieldByIndex(from).DataType, IcebergArrowSchema.ToArrowType(field.Type))
-                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[from].Type, field.Type, optionality: false)))
+                        if (field.Type is NestedType && from is { } nested
+                            && (evolution is not null || StoreAssignment.SameShape(sourceFields[nested].Type, field.Type, optionality: false)))
                         {
                             // Its fields and types, over no rows of the source's own type, as below.
-                            var none = ArrowCompute.MakeNullArray(source.GetFieldByIndex(from).DataType, 0);
+                            var none = ArrowCompute.MakeNullArray(source.GetFieldByIndex(nested).DataType, 0);
                             using var conformed = StoreAssignment.Conform(
-                                none, field, IcebergArrowSchema.ToArrowType(field.Type), "MERGE");
-                            int side = kind == ClauseKind.Matched ? 1 : 0; // the view's `source` struct
-                            assignments.Add(new MergeAssignment(index, field, resolved, evaluation, (side, from)));
+                                none, field, type, "MERGE");
+                            assignments.Add(new MergeAssignment(index, field, resolved, evaluation, (side, nested)));
                             continue;
                         }
                         if (field.Type is NestedType)
@@ -935,7 +947,7 @@ internal static class MergeOperation
                         var assignment = new MergeAssignment(index, field, bound, evaluation);
                         // Its type, and its conversion to the column, over no rows.
                         var empty = view.Empty();
-                        using var stored = assignment.Compute(empty, IcebergArrowSchema.ToArrowType(field.Type));
+                        using var stored = assignment.Compute(empty, type);
                         assignments.Add(assignment);
                     }
                     if (action.Kind == MergeActionKind.Insert)
@@ -1093,6 +1105,7 @@ internal static class MergeOperation
             A.StringType or A.LargeStringType or A.StringViewType => new StringType(),
             A.BinaryType or A.LargeBinaryType or A.BinaryViewType => new BinaryType(),
             A.FixedSizeBinaryType f => new FixedType(f.ByteWidth),
+            Apache.Arrow.VariantType => new VariantType(),
             A.StructType s => new StructType(
                 s.Fields.Select(f => new NestedField(0, f.Name, SourceType(f.DataType, name), IsRequired: false)).ToList()),
             A.ListType l => new ListType(0, SourceType(l.ValueDataType, name), ElementRequired: false),

@@ -516,6 +516,114 @@ public sealed class MergeSchemaEvolutionTests : IDisposable
     }
 
     [Fact]
+    public async Task AKeyTheTableLacksIsRefused()
+    {
+        // Spark adds the column and matches nothing: every source row is inserted, and a not-matched-by-source delete
+        // removes every row the table had.
+        var table = await CreateAsync(IdV, [[1L, "a"], [2L, "b"]]);
+        int before = (await MetadataAsync()).MetadataLog.Count;
+        var e = await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([SourceWZ()], new MergeOptions
+        {
+            Keys = ["w"], WhenMatched = [MergeAction.Update], WhenNotMatched = [MergeAction.Insert],
+            WhenNotMatchedBySource = [MergeAction.Delete], MergeSchema = true,
+        }));
+        Assert.Contains("key 'w' is not a top-level column of the table", e.Message);
+        Assert.Equal(before, (await MetadataAsync()).MetadataLog.Count);
+    }
+
+    public static TheoryData<string, A.IArrowType> RepeatedNames()
+    {
+        var data = new TheoryData<string, A.IArrowType> { { "s", Struct(("a", Int), ("a", Int)) }, { "s", Struct(("a", Int), ("b", Str), ("b", Str)) } };
+        foreach (string second in new[] { "x", "X" })
+        {
+            var pair = Struct(("x", Int), (second, Int));
+            foreach (var type in new A.IArrowType[] { pair, List(pair), Struct(("n", pair)),
+                new A.MapType(new Field("key", Str, false), new Field("value", pair, true)),
+                new A.MapType(new Field("key", pair, false), new Field("value", Int, true)) })
+                data.Add("new", type);
+            data.Add("s", Struct(("a", Int), ("b", Str), ("n", pair)));
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(RepeatedNames))]
+    public async Task AStructWithARepeatedFieldNameIsRefused(string column, A.IArrowType type)
+    {
+        var table = await CreateAsync([IdV[0], new NestedField(2, "s", AB, false)], [[1L, null]]);
+        int before = (await MetadataAsync()).MetadataLog.Count;
+        await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Batch([("id", Long), (column, type)], [1L, null])],
+            Matched(MergeAction.Update)));
+        // The same struct by another name, which adds nothing.
+        if (column == "s")
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => table.MergeAsync([Batch([("id", Long), ("t", type)], [1L, null])],
+                Matched(MergeAction.UpdateSet(("s", Side("source", "t"))))));
+        }
+        Assert.Equal(before, (await MetadataAsync()).MetadataLog.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimesAndNanosecondsAreCopied(bool evolve)
+    {
+        // The evaluator computes with neither, but copying the source's column computes nothing.
+        var time = new A.Time64Type(A.TimeUnit.Microsecond);
+        var ns = new A.TimestampType(A.TimeUnit.Nanosecond, (string?)null);
+        var nsUtc = new A.TimestampType(A.TimeUnit.Nanosecond, "UTC");
+        NestedField[] times = [new(2, "t", IcebergType.Time, false), new(3, "n", new TimestampNsType(), false), new(4, "z", new TimestamptzNsType(), false)];
+        var table = await CreateAsync(evolve ? [IdV[0]] : [IdV[0], .. times], [evolve ? [1L] : [1L, null, null, null]]);
+        await table.MergeAsync([Batch([("id", Long), ("t", time), ("n", ns), ("z", nsUtc)],
+            [1L, 7L, 1_234_567_891L, 1_234_567_893L], [3L, null, 5L, null])], UpsertWith(evolve));
+        var after = await MetadataAsync();
+        Assert.Equal(times.Select(t => t.Type), MergeOperation.CurrentSchema(after).Fields.Skip(1).Select(f => f.Type));
+        Assert.Equal(["1|7|1234567891|1234567893", "3|null|5|null"], await RowsAsync(after));
+        // Computing with one is still refused.
+        await Assert.ThrowsAsync<NotSupportedException>(() => table.MergeAsync([Batch([("id", Long), ("t", time)])],
+            Matched(MergeAction.UpdateSet(("t", new FunctionCall("coalesce", [Side("source", "t"), Side("source", "t")]))))));
+    }
+
+    [Fact]
+    public async Task NestedVariantsAreStored()
+    {
+        var table = await CreateAsync(
+            [
+                IdV[0], new NestedField(2, "l", new ListType(3, new VariantType(), false), false),
+                new NestedField(4, "s", new StructType([new NestedField(5, "a", IcebergType.Int, false), new NestedField(6, "v", new VariantType(), false)]), false),
+            ], []);
+        await table.MergeAsync([Batch([("id", Long), ("l", List(Apache.Arrow.VariantType.Default)), ("s", Struct(("v", Apache.Arrow.VariantType.Default), ("a", Int)))],
+            [1L, new object?[] { 5, null }, new object?[] { 6, 7 }], [2L, null, null])], Upsert);
+        Assert.Equal(["1|[variant 5,null]|{7,variant 6}", "2|null|null"], await RowsAsync(await MetadataAsync()));
+    }
+
+    public static TheoryData<IcebergType, A.IArrowType, object, string?> MapKeys() => new()
+    {
+        { IcebergType.Double, Int, int.MaxValue, "2147483647" },
+        { IcebergType.Float, A.Int16Type.Default, (short)3, "3" },
+        { new DecimalType(12, 2), Int, 3, "3.00" },
+        // Two of these can become one key.
+        { IcebergType.Float, Int, 3, null },
+        { IcebergType.Double, Long, 3L, null },
+        { new DecimalType(10, 2), Int, 3, null }, // an int has ten digits, and the key holds eight before the point
+    };
+
+    [Theory]
+    [MemberData(nameof(MapKeys))]
+    public async Task AMapsIntegerKeyIsStoredWhenNoDigitIsLost(IcebergType key, A.IArrowType source, object value, string? stored)
+    {
+        var table = await CreateAsync(
+            [IdV[0], new NestedField(2, "m", new MapType(3, key, 4, IcebergType.Int, false), false)], [[1L, null]]);
+        var map = new A.MapType(new Field("key", source, false), new Field("value", Int, true));
+        var merge = table.MergeAsync([Batch([("id", Long), ("m", map)], [1L, new object?[] { (value, 5) }])], Upsert);
+        if (stored is not null)
+            await merge;
+        else
+            await Assert.ThrowsAsync<ArgumentException>(() => merge);
+        Assert.Equal([stored is null ? "1|null" : $"1|[{stored}=5]"], await RowsAsync(await MetadataAsync()));
+    }
+
+    [Fact]
     public async Task WhatANullStructHoldsIsNotConverted()
     {
         // Row 1's struct is null over a long its int column could not hold; the field is not a promotion (it goes narrower).

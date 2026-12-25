@@ -211,8 +211,13 @@ internal static class StoreAssignment
         {
             case StructArray rows when type is StructType st && target is A.StructType ts && source is A.StructType from:
             {
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var field in from.Fields)
                 {
+                    if (!names.Add(field.Name))
+                        throw new ArgumentException(
+                            $"{verb}: the source has two fields named '{path}.{field.Name}': Spark refuses it " +
+                            "(INCOMPATIBLE_DATA_FOR_TABLE.AMBIGUOUS_COLUMN_NAME).", "assignments");
                     if (!st.Fields.Any(f => f.Name == field.Name))
                         throw new ArgumentException(
                             $"{verb} cannot store the source's field '{field.Name}' in '{path}', of type {Describe(type)}, which " +
@@ -271,13 +276,23 @@ internal static class StoreAssignment
         (A.Int8Type or A.Int16Type or A.UInt8Type or A.UInt16Type, A.Int32Type or A.Int64Type) => true,
         (A.Int32Type or A.UInt32Type, A.Int64Type) => true,
         (A.HalfFloatType, A.FloatType or A.DoubleType) or (A.FloatType, A.DoubleType) => true,
+        // A float holds every integer of 24 bits, and a double every one of 53.
+        (A.Int8Type or A.Int16Type or A.UInt8Type or A.UInt16Type, A.FloatType or A.DoubleType) => true,
+        (A.Int32Type or A.UInt32Type, A.DoubleType) => true,
         (A.LargeStringType or A.StringViewType, A.StringType) => true,
+        (_, A.IntegerType) => false,
         _ => Decimal(source) is { } s && Decimal(target) is { } t
             && t.Scale >= s.Scale && t.Precision - t.Scale >= s.Precision - s.Scale,
     };
 
+    /// <summary>The digits a decimal or an integer can have; null for any other type.</summary>
     private static (int Precision, int Scale)? Decimal(A.IArrowType type) => type switch
     {
+        A.Int8Type or A.UInt8Type => (3, 0),
+        A.Int16Type or A.UInt16Type => (5, 0),
+        A.Int32Type or A.UInt32Type => (10, 0),
+        A.Int64Type => (19, 0),
+        A.UInt64Type => (20, 0),
         A.Decimal32Type d => (d.Precision, d.Scale),
         A.Decimal64Type d => (d.Precision, d.Scale),
         A.Decimal128Type d => (d.Precision, d.Scale),

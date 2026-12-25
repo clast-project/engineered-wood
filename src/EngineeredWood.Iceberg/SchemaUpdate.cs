@@ -333,11 +333,32 @@ public sealed class SchemaUpdate
             {
                 string prefix = path is null ? "" : path + ".";
                 throw new ArgumentException(
-                    $"Cannot add '{prefix}{field.Name}': its name differs from '{prefix}{like.Name}' only in case.", nameof(source));
+                    $"Cannot add '{prefix}{field.Name}': " + (like.Name == field.Name
+                        ? "the source has two fields of that name." : $"its name differs from '{prefix}{like.Name}' only in case."),
+                    nameof(source));
             }
+            CheckNames(field.Type, path is null ? field.Name : $"{path}.{field.Name}");
             missing.Add(field);
         }
         return missing;
+    }
+
+    /// <summary>Refuses a new column or field with a struct, at any depth, that has a name twice or in two cases.</summary>
+    private static void CheckNames(IcebergType type, string path)
+    {
+        switch (type)
+        {
+            case StructType s:
+                Missing([], s.Fields, path);
+                break;
+            case ListType l:
+                CheckNames(l.ElementType, path + ".element");
+                break;
+            case MapType m:
+                CheckNames(m.KeyType, path + ".key");
+                CheckNames(m.ValueType, path + ".value");
+                break;
+        }
     }
 
     /// <summary><paramref name="table"/> changed to take <paramref name="source"/>; the same instance if nothing changes.</summary>

@@ -148,8 +148,6 @@ internal sealed class MergeSchemaEvolution
                 return new MapType(
                     0, ColumnType(m.KeyField.DataType, name), 0, ColumnType(m.ValueField.DataType, name),
                     ValueRequired: !m.ValueField.IsNullable);
-            case Apache.Arrow.VariantType:
-                return new VariantType();
         }
         var primitive = MergeOperation.MergePlan.SourceType(type, name);
         if (primitive is DecimalType { Precision: > 38 } d)

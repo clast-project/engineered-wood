@@ -33,6 +33,13 @@ internal static class EvolutionRows
             case A.DoubleType: return Fill(new DoubleArray.Builder(), (b, v) => b.Append((double)v), b => b.AppendNull()).Build();
             case A.StringType: return Fill(new StringArray.Builder(), (b, v) => b.Append((string)v), b => b.AppendNull()).Build();
             case A.Decimal128Type d: return Fill(new Decimal128Array.Builder(d), (b, v) => b.Append((decimal)v), b => b.AppendNull()).Build();
+            case A.Time64Type or A.TimestampType: // from their raw values
+            {
+                var raw = Build(A.Int64Type.Default, values).Data;
+                return ArrowArrayFactory.BuildArray(new ArrayData(type, raw.Length, raw.NullCount, 0, raw.Buffers));
+            }
+            case Apache.Arrow.VariantType:
+                return Fill(new VariantArray.Builder(), (b, v) => b.Append(Apache.Arrow.Scalars.Variant.VariantValue.FromInt32((int)v)), b => b.AppendNull()).Build();
             case A.StructType s:
             {
                 var children = s.Fields.Select((f, i) => Build(f.DataType, values.Select(v => (v as object?[])?[i]).ToList())).ToList();
@@ -140,6 +147,9 @@ internal static class EvolutionRows
             case FloatArray a: return Text(a.GetValue(i));
             case DoubleArray a: return Text(a.GetValue(i));
             case Decimal128Array a: return Text(a.GetValue(i));
+            case Time64Array a: return Text(a.GetValue(i));
+            case TimestampArray a: return Text(a.GetValue(i));
+            case VariantArray a: return "variant " + Text(a.GetVariantValue(i).AsInt32());
             case StringArray a: return a.GetString(i);
             case StructArray a: return "{" + string.Join(",", a.Fields.Select(f => Text(f, i))) + "}";
             case MapArray a:
