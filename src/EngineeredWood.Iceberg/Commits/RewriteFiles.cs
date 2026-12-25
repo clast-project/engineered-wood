@@ -53,6 +53,7 @@ public sealed class RewriteFiles : SnapshotProducer
 
     private protected override string Operation => "replace";
     private protected override bool IsMerging => true;
+    private protected override bool ChecksSuppliedColumns => false;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => _addedDeletes;
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;

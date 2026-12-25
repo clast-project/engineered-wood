@@ -104,6 +104,12 @@ public sealed record DataFile
     /// <c>IcebergDataFileWriter</c> sets it on the files it writes. Not serialized.</para>
     /// </summary>
     [JsonIgnore] public int? SpecId { get; init; }
+    /// <summary>
+    /// What <c>IcebergDataFileWriter</c> was given values for in the file, which a commit checks the table still has
+    /// (<see cref="SuppliedColumns.ThrowIfReplaced"/>). <see langword="null"/> means unknown, or only rows copied from
+    /// the table: nothing is checked. Not stored in a manifest.
+    /// </summary>
+    internal SuppliedColumns? Supplied { get; init; }
     /// <summary>The v1 <c>block_size_in_bytes</c>, which v1 manifests require; <see langword="null"/> otherwise.</summary>
     public long? BlockSizeInBytes { get; init; }
     /// <summary>Per-column sizes in bytes, keyed by field ID.</summary>

@@ -266,7 +266,9 @@ internal static class MergeOperation
                         using var target = RowLevelOperation.Rows(batch, takenRows);
                         using var matched = takenSources is null ? null : Rows(source, takenSources);
                         using var post = PostImage(plan, clause, kind, target, schema.Fields.Count, matched, positionColumn);
-                        await Writer().WriteAsync(post, cancellationToken).ConfigureAwait(false);
+                        await Writer().WriteAsync(
+                            post, supplied: clause.Assignments.Select(a => a.Column.Id).ToList(), cancellationToken)
+                            .ConfigureAwait(false);
                     }
                 }
             }

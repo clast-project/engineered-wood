@@ -40,6 +40,7 @@ internal sealed class WriteSchema
         foreach (var field in schema.Fields)
             ThrowIfUnwritable(field.Type, field.Name);
         _rowLineage = rowLineage;
+        TableSchema = schema;
         FileSchema = rowLineage
             ? schema with { Fields = [.. schema.Fields, MetadataColumns.RowId, MetadataColumns.LastUpdatedSequenceNumber] }
             : schema;
@@ -47,11 +48,57 @@ internal sealed class WriteSchema
         ArrowSchema = IcebergArrowSchema.ToArrowSchema(FileSchema);
     }
 
+    /// <summary>The table's schema.</summary>
+    public Schema TableSchema { get; }
+
     /// <summary>The schema rows are written as: the table's, and the row lineage columns when rows carry them.</summary>
     public Schema FileSchema { get; }
 
     /// <summary>The Arrow schema rows are written as.</summary>
     public Apache.Arrow.Schema ArrowSchema { get; }
+
+    /// <summary>
+    /// Adds to <paramref name="into"/> the ids of the table's fields that a batch of <paramref name="columns"/> gives
+    /// values for, nested ones and those that hold them included; not the row lineage columns.
+    /// </summary>
+    /// <param name="columns">The batch's columns, which <see cref="Conform(RecordBatch)"/> has accepted.</param>
+    /// <param name="only">The top-level columns to consider, by id; all of them when null.</param>
+    /// <param name="into">The ids.</param>
+    public void AddSupplied(IReadOnlyList<Field> columns, IReadOnlyCollection<int>? only, HashSet<int> into)
+    {
+        var inputs = MatchFields(_fields, columns, "");
+        for (int i = 0; i < _fields.Count; i++)
+        {
+            if (inputs[i] is int index && !MetadataColumns.IsMetadataColumn(_fields[i].Id)
+                && only?.Contains(_fields[i].Id) != false)
+                AddSupplied(_fields[i].Id, _fields[i].Type, columns[index].DataType, into);
+        }
+    }
+
+    private static void AddSupplied(int id, IcebergType type, A.IArrowType input, HashSet<int> into)
+    {
+        into.Add(id);
+        switch (type, input)
+        {
+            case (StructType st, A.StructType from):
+            {
+                var inputs = MatchFields(st.Fields, from.Fields, "");
+                for (int i = 0; i < st.Fields.Count; i++)
+                {
+                    if (inputs[i] is int index)
+                        AddSupplied(st.Fields[i].Id, st.Fields[i].Type, from.Fields[index].DataType, into);
+                }
+                break;
+            }
+            case (ListType lt, A.ListType from):
+                AddSupplied(lt.ElementId, lt.ElementType, from.ValueDataType, into);
+                break;
+            case (MapType mt, A.MapType from):
+                AddSupplied(mt.KeyId, mt.KeyType, from.KeyField.DataType, into);
+                AddSupplied(mt.ValueId, mt.ValueType, from.ValueField.DataType, into);
+                break;
+        }
+    }
 
     public RecordBatch Conform(RecordBatch batch)
     {

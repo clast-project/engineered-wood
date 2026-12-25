@@ -47,8 +47,8 @@ internal sealed class MergeSchemaEvolution
     /// <summary>The table's schema before the change.</summary>
     public Schema Base => _base;
 
-    /// <summary>Whether the schema changes; if not, the MERGE commits as a plain one, which does not look at the schema it
-    /// lands on (#1284).</summary>
+    /// <summary>Whether the schema changes; if not, the MERGE commits as a plain one, which another writer's schema
+    /// change stops only if it replaced a column the MERGE wrote (#1284).</summary>
     public bool ChangesSchema => !ReferenceEquals(Schema, _base);
 
     /// <summary>The top-level columns the evolution adds.</summary>

@@ -43,6 +43,14 @@ namespace EngineeredWood.Iceberg;
 /// A file's partition tuple must fit its spec. That is checked when the file is added to a change already bound to a
 /// table, and again before any attempt writes a file.</para>
 ///
+/// <para><b>Dropped and re-added columns.</b> A data file holds its columns by field id. An attempt is refused with
+/// <see cref="CommitValidationException"/> when a column (or nested field) that a file <c>IcebergDataFileWriter</c>
+/// wrote was given values for has been dropped, and another of the same name added, since: the values would read as
+/// null. Iceberg Java commits it. <see cref="RewriteFiles"/>, which only moves rows the table has, is not checked, nor is
+/// a <see cref="DataFile"/> from anywhere else, which does not say what it holds. <c>CommitAsync</c> to a catalog also
+/// requires that the schema checked is still current when the commit is written; a caller's own loop over
+/// <see cref="ApplyAsync"/> on a REST catalog does not.</para>
+///
 /// <para>An instance is not thread-safe, and applies one change: build a new one for the next.</para>
 /// </summary>
 public abstract partial class SnapshotProducer
@@ -172,6 +180,18 @@ public abstract partial class SnapshotProducer
 
     /// <summary>The data files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDataFiles { get; }
+
+    /// <summary>
+    /// Whether an attempt checks that the table still has the columns the added data files were given values for
+    /// (<see cref="DataFile.Supplied"/>). A change that only moves rows the table already has loses nothing it still
+    /// had, so it need not.
+    /// </summary>
+    private protected virtual bool ChecksSuppliedColumns => true;
+
+    /// <summary>What the added data files were given values for, one per writer; empty when nothing is to be checked.</summary>
+    private IEnumerable<SuppliedColumns> CheckedColumns => ChecksSuppliedColumns
+        ? AddedDataFiles.Select(f => f.Supplied).OfType<SuppliedColumns>().Distinct()
+        : [];
 
     /// <summary>The delete files this change adds, each under its own spec (see <see cref="DataFile.SpecId"/>).</summary>
     private protected abstract IReadOnlyList<DataFile> AddedDeleteFiles { get; }
@@ -364,6 +384,8 @@ public abstract partial class SnapshotProducer
         current.ThrowIfNotWritable();
         if (SchemaChange is { } schemaChange)
             current = schemaChange(current);
+        foreach (var supplied in CheckedColumns)
+            supplied.ThrowIfReplaced(current);
         _lastAttemptAddedNoSnapshot = false;
         if (await PrepareAttemptAsync(current, ct).ConfigureAwait(false) is { } withoutSnapshot)
         {
@@ -651,10 +673,12 @@ public abstract partial class SnapshotProducer
             (table, pending, token) => pending.Requirements.Count == 0
                 ? catalog.CommitTableAsync(table, pending.Metadata, token)
                 : catalog.CommitTableAsync(table, pending.Metadata, pending.Requirements, token),
-            // An attempt that finds its schema change already made sends none, and must still name the schema it needs.
+            // An attempt that finds its schema change already made sends none, and must still name the schema it needs. So
+            // must one whose columns were checked against the schema: a REST server applies a commit to the table as it
+            // then stands, and nothing else in it refuses a schema changed since the load.
             async (metadata, token) => new PendingCommit(
                 await ApplyAsync(metadata, token).ConfigureAwait(false),
-                SchemaChange is null ? [] : [new TableRequirement.AssertCurrentSchemaId(metadata.CurrentSchemaId)]),
+                SchemaChange is null && !CheckedColumns.Any() ? [] : [new TableRequirement.AssertCurrentSchemaId(metadata.CurrentSchemaId)]),
             options, ct, Progress));
     }
 

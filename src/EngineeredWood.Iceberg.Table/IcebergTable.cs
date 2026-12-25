@@ -15,7 +15,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// writes them as data files with <see cref="IcebergDataFileWriter"/> and commits those with <see cref="AppendFiles"/>,
 /// retrying after a concurrent commit.</para>
 /// <para>The rows are written for the table as it is loaded when the append starts: its current schema and default
-/// partition spec. A retry commits the same files to the newer table. In a v3 table the new rows take row ids from the
+/// partition spec. A retry commits the same files to the newer table, unless a column the write gave values for was
+/// dropped and another of the same name added meanwhile: the values would read as null, so the write is refused with
+/// <see cref="CommitValidationException"/> (see <see cref="SnapshotProducer"/>). In a v3 table the new rows take row ids from the
 /// table's <c>next-row-id</c> as of the attempt that commits.</para>
 /// <para><b>Failed writes.</b> Every write here deletes the data and delete files it wrote when it fails before its commit
 /// (an error writing, a refused batch, a cancellation) or when its commit is known not to have been written: a conflict

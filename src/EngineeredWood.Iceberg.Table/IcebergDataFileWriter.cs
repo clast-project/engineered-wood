@@ -64,6 +64,9 @@ namespace EngineeredWood.Iceberg.Data;
 /// more, smaller files rather than holding a file per partition; rows clustered by partition make one file each. What
 /// the open row groups hold together is capped at one row group's worth (<c>write.parquet.row-group-size-bytes</c>):
 /// past it, the largest is written out early.</para>
+/// <para><b>Committing.</b> The files say which columns the batches held, and a commit is refused with
+/// <see cref="CommitValidationException"/> if one of those was dropped and another of the same name added since the
+/// writer was made: its values would read as null (see <see cref="SnapshotProducer"/>).</para>
 /// <para>A failed write leaves the writer unusable: dispose it. Disposing without a successful <see cref="CompleteAsync"/>
 /// abandons the open files unpublished and deletes the files already closed, as a failed Spark task's writer does, so
 /// a write that fails or is cancelled leaves nothing behind (a delete that fails is ignored, and leaves the file for
@@ -96,6 +99,8 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
     // did not complete. A file can be published and then fail (in its disposal, or as it is described) before it is
     // listed in _files; one never published is not there to delete.
     private readonly List<string> _created = new();
+    // The ids of the fields the batches gave new values for: see SuppliedColumns.
+    private readonly HashSet<int> _supplied = new();
     private readonly int _maxOpenFiles;
     private readonly int? _sortOrderId;
     private int _fileCount;
@@ -205,7 +210,15 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
     /// <summary>Writes a batch's rows, each to a file of its partition.</summary>
     /// <exception cref="ArgumentException">The batch's columns do not fit the table's schema.</exception>
-    public async ValueTask WriteAsync(RecordBatch batch, CancellationToken cancellationToken = default)
+    public ValueTask WriteAsync(RecordBatch batch, CancellationToken cancellationToken = default) =>
+        WriteAsync(batch, supplied: null, cancellationToken);
+
+    /// <summary>
+    /// Writes a batch's rows, of which only the top-level columns <paramref name="supplied"/> (by field id) hold new
+    /// values: the others are copied from the table, and a commit does not check them. Null when every column is new.
+    /// </summary>
+    internal async ValueTask WriteAsync(
+        RecordBatch batch, IReadOnlyCollection<int>? supplied, CancellationToken cancellationToken)
     {
         ThrowIfUnusable();
         if (batch is null)
@@ -215,6 +228,8 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
 
         // A batch that does not fit is refused before anything is written, and leaves the writer usable.
         var rows = _schema.Conform(batch);
+        if (supplied is not { Count: 0 })
+            _schema.AddSupplied(batch.Schema.FieldsList, supplied, _supplied);
         try
         {
             if (!_partitions.IsPartitioned)
@@ -273,7 +288,10 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
                 await files.Writer.DisposeAsync().ConfigureAwait(false);
             _open.Clear();
             _completed = true;
-            return _files.ToArray();
+            if (_supplied.Count == 0)
+                return _files.ToArray();
+            var columns = new SuppliedColumns(_schema.TableSchema, _supplied);
+            return _files.Select(f => f with { Supplied = columns }).ToArray();
         }
         catch (Exception e)
         {
