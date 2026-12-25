@@ -844,7 +844,8 @@ internal sealed class MetadataBuilder
         SameFields(a.Fields, b.Fields) &&
         new HashSet<int>(a.IdentifierFieldIds ?? []).SetEquals(b.IdentifierFieldIds ?? []);
 
-    private static bool SameFields(IReadOnlyList<NestedField> a, IReadOnlyList<NestedField> b)
+    /// <summary>The same fields in the same order: ids, names, nullability, types, docs and defaults.</summary>
+    internal static bool SameFields(IReadOnlyList<NestedField> a, IReadOnlyList<NestedField> b)
     {
         if (a.Count != b.Count)
             return false;
@@ -852,8 +853,9 @@ internal sealed class MetadataBuilder
         {
             var (x, y) = (a[i], b[i]);
             if (x.Id != y.Id || x.Name != y.Name || x.IsRequired != y.IsRequired || x.Doc != y.Doc ||
-                !SameDefault(x.Type, x.InitialDefault, y.InitialDefault) || !SameDefault(x.Type, x.WriteDefault, y.WriteDefault) ||
-                !SameType(x.Type, y.Type))
+                // The types first: a default is read as a value of its field's type, and need not be one of the other's.
+                !SameType(x.Type, y.Type) ||
+                !SameDefault(x.Type, x.InitialDefault, y.InitialDefault) || !SameDefault(x.Type, x.WriteDefault, y.WriteDefault))
                 return false;
         }
         return true;

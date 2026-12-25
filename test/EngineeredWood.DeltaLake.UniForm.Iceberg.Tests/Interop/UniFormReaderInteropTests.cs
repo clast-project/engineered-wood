@@ -303,6 +303,62 @@ public sealed class UniFormReaderInteropTests : IDisposable
         }
     }
 
+    // ── Column defaults ──
+
+    /// <summary>
+    /// #1270: a table whose Iceberg schema has <c>write-default</c>s reads as the Delta table: a NULL written explicitly,
+    /// and a column added after a file was written, stay null.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task ColumnDefaults_ReadAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var defaults = new Dictionary<string, string>
+        {
+            ["name"] = "'it\\'s é'", ["score"] = "5", ["amount"] = "1.5", ["flag"] = "true", ["small"] = "-3",
+            ["ts"] = "'2024-01-01 00:00:00'", ["local"] = "'2024-01-01T00:00:00.5'", ["day"] = "'2024-02-29'",
+            ["late"] = "'2024-02-29'",
+        };
+
+        var (table, failures) = await CreateAsync(configuration: UniForm(Delta.IcebergCompat.EnableV3Key));
+        await using (table)
+        {
+            await table.WriteAsync([Rows([1, 2, 3, 4])]);
+            var late = new Field("late", Date32Type.Default, true);
+            await table.AddColumnAsync(late); // The first file has no such column: null there, not the default.
+            var fields = table.CurrentSnapshot.Schema.Fields.Select(f => defaults.TryGetValue(f.Name, out string? text)
+                ? new Delta.StructField
+                {
+                    Name = f.Name, Type = f.Type, Nullable = f.Nullable,
+                    Metadata = new Dictionary<string, string>(f.Metadata!.ToDictionary(p => p.Key, p => p.Value))
+                    {
+                        [Delta.IcebergCompat.CurrentDefaultKey] = text,
+                    },
+                }
+                : f).ToList();
+            await table.CommitDataFilesAsync(System.Array.Empty<WrittenDataFile>(), extraActions:
+            [
+                table.CurrentSnapshot.Metadata with
+                {
+                    SchemaString = Delta.DeltaSchemaSerializer.Serialize(new Delta.StructType { Fields = fields }),
+                },
+            ]);
+            var lates = new Date32Array.Builder().Append(new DateTime(2024, 2, 29)).AppendNull().Build();
+            await table.WriteAsync([new RecordBatch(
+                new Apache.Arrow.Schema([.. Events.FieldsList, late], null), [.. Rows([5, 6]).Arrays, lates], 2)]);
+
+            var metadata = (await new Ice.FileSystemTables(_resolver).LoadTableAsync(_location)).Metadata;
+            Assert.Equal(defaults.Keys.OrderBy(k => k, StringComparer.Ordinal),
+                metadata.Schemas.Single(s => s.SchemaId == metadata.CurrentSchemaId).Fields
+                    .Where(f => f.WriteDefault is not null).Select(f => f.Name).OrderBy(k => k, StringComparer.Ordinal));
+
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+        }
+    }
+
     // ── Variants ──
 
     private static Apache.Arrow.Schema Documents(string column) => new Apache.Arrow.Schema.Builder()

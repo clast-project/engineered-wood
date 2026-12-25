@@ -154,9 +154,6 @@ What a conversion refuses, and why:
 - **A `variant` column under IcebergCompatV1**, which lets one through, as delta-spark does (`NotSupportedException`).
   An Iceberg table holds variants from format version 3, so it needs IcebergCompatV3.
 
-A column's default (`CURRENT_DEFAULT`) is not carried over: the Iceberg schema has no `write-default` for it
-(#1270). Delta writes each default into the data files, so Iceberg readers still see the right values.
-
 `IcebergConversionOptions.OnConverted` gets an `IcebergConversionResult` after each conversion that commits, or
 finds its version already converted:
 
@@ -194,6 +191,21 @@ are, shredded (`delta.enableVariantShredding`) or not: both formats follow the P
   delta-spark records none by default. The conversion does not read a file's footer to find them.
 - **Readers.** Spark (Iceberg 1.12), DuckDB 2.0 and iceberg-go 0.8 read such a table. pyiceberg 0.12 has no `variant`
   type, and refuses the whole table, its other columns included.
+
+## Column defaults
+
+Under IcebergCompatV3, a column's default (`CURRENT_DEFAULT`) becomes the Iceberg field's `write-default`, as in
+delta-spark, and follows a later `SET DEFAULT` or `DROP DEFAULT`. V1 and V2 tables carry none, also as in delta-spark.
+
+- **Rows.** The default describes the schema only. Delta writes each default into the data files, so readers never need
+  it. No `initial-default` is written: Delta refuses to add a column with a default, and rows older than the column
+  read as null.
+- **Defaults left out.** The field gets no `write-default` when the default is not a plain literal of the column's
+  type, is `NULL`, or has no Iceberg value (a NaN or an infinity). The conversion goes on.
+- **Timestamps.** A `TIMESTAMP` default without an offset is taken as UTC, as delta-spark takes it. Spark's own
+  `INSERT` takes it in the session's time zone, which the table does not record.
+- **Writing.** EngineeredWood does not write to a table with the `allowColumnDefaults` feature, so its conversions of
+  such a table are of commits other engines made.
 
 ## Snapshot expiry
 
@@ -243,6 +255,7 @@ from Iceberg at the next conversion, as delta-spark does. Properties set on the 
 | **Files with no row count in the log** | Refused ("Record count is required") | The count is read from the Parquet footer |
 | **Commits that are gone** | The conversion fails | Converts in one snapshot (`CommitsMissing`) |
 | **`variant` columns** (V3) | 4.4.1 maps them, with the bounds in Delta's statistics; 4.3.1 has no mapping for them | As 4.4.1, dropping a NaN bound and widening a zero one, as for other columns |
+| **Column defaults** (V3) | A default its converter cannot parse fails the conversion. It misreads a few: `BOOLEAN DEFAULT NULL` as `false`, `'a' \|\| 'b'` as one string, `X'ABC'` as `BC00` | Left out when it is not a plain literal; `X'ABC'` is `0ABC`, as Spark writes it |
 | **Name mapping** | Logical names | Logical and physical names, so files written before column mapping still read after a rename |
 | **`delta-timestamp`** | `-1` without in-commit timestamps | The in-commit or `commitInfo` timestamp |
 | **CTAS, then any write** (V3, 4.4.1) | Every later conversion fails ("Invalid minimum data sequence number: -1") | Converts |

@@ -82,7 +82,7 @@ public static class IcebergCompat
 
     // delta-spark's DeltaColumnDefaults reads a column's default from this field-metadata key
     // (ResolveDefaultColumns.CURRENT_DEFAULT_COLUMN_METADATA_KEY).
-    private const string CurrentDefaultKey = "CURRENT_DEFAULT";
+    internal const string CurrentDefaultKey = "CURRENT_DEFAULT";
 
     /// <summary>
     /// Returns the active Iceberg compatibility version for the table,
