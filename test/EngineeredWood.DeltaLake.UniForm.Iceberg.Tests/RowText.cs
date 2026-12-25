@@ -6,6 +6,8 @@ namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests;
 using System.Globalization;
 using System.Text;
 using Apache.Arrow;
+using Apache.Arrow.Operations.Shredding;
+using Apache.Arrow.Operations.VariantJson;
 
 /// <summary>
 /// A batch's rows as text, one string per row with its columns in name order, so that a Delta read and an Iceberg
@@ -46,6 +48,8 @@ internal static class RowText
             Date32Array a => a.GetValue(i)!.Value.ToString(CultureInfo.InvariantCulture),
             TimestampArray a => a.GetTimestamp(i)!.Value.UtcTicks.ToString(CultureInfo.InvariantCulture),
             Decimal128Array a => a.GetSqlDecimal(i)!.Value.ToString(),
+            // Tagged, so that a variant holding a JSON null is not taken for a null variant.
+            VariantArray a => "variant:" + VariantJsonWriter.ToJson(a.GetLogicalVariantValue(i), indented: false),
             MapArray a => "{" + Entries(a, i) + "}",
             ListArray a => "[" + string.Join(",", Range(a.ValueOffsets[i], a.ValueOffsets[i + 1]).Select(j => Value(a.Values, j))) + "]",
             StructArray a => "(" + string.Join(",", Enumerable.Range(0, a.Fields.Count)

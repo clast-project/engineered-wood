@@ -309,4 +309,77 @@ public class VariantBoundsTests
             v |= b[offset + i] << (8 * i);
         return v;
     }
+
+    [Fact]
+    public void EveryPathReadsBack_WithItsEncodedPrimitive()
+    {
+        Assert.True(VariantBounds.TryGetBounds(SparkLower, out var spark));
+        Assert.All(spark, p =>
+        {
+            Assert.True(VariantBounds.TryGetBound(SparkLower, p.Key, out var one));
+            Assert.Equal(one, p.Value.Bound);
+        });
+        Assert.Contains("$['price']", spark.Keys);
+
+        // A bound VariantBound does not hold is left out; the others, and an upper object lacking a path, read.
+        var lower = new Dictionary<string, byte[]>
+        {
+            ["$['a']"] = VariantBounds.EncodeInteger(VariantBounds.Int16, 300),
+            ["$['b']"] = VariantBounds.EncodeBinary([1, 2]),
+            ["$['c']"] = VariantBounds.EncodeString(new byte[70]),
+        };
+        var upper = new Dictionary<string, byte[]> { ["$['c']"] = VariantBounds.EncodeString("z"u8) };
+        var (lo, hi) = VariantBounds.Encode(lower, upper)!.Value;
+        Assert.True(VariantBounds.TryGetBounds(lo, out var paths));
+        Assert.Equal(["$['a']", "$['c']"], paths.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        Assert.Equal(lower["$['a']"], paths["$['a']"].Encoded);
+        Assert.Equal(lower["$['c']"], paths["$['c']"].Encoded);
+        Assert.True(VariantBounds.TryGetBounds(hi, out paths));
+        Assert.Equal("z", Assert.Single(paths).Value.Bound.AsString);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APathNamedTwiceIsRefused_EvenWhenOneOfItsValuesIsSkipped(bool skippedFirst)
+    {
+        // Two dictionary entries, both "$": one bounds it with an integer, the other with a NaN.
+        byte[] integer = VariantBounds.EncodeInteger(VariantBounds.Int8, 5);
+        byte[] nan = VariantBounds.EncodeDouble(double.NaN);
+        var (first, second) = skippedFirst ? (nan, integer) : (integer, nan);
+        byte[] bounds =
+        [
+            0x01, 2, 0, 1, 2, (byte)'$', (byte)'$',
+            0x02, 2, 0, 1, 0, (byte)first.Length, (byte)(first.Length + second.Length), .. first, .. second,
+        ];
+        Assert.False(VariantBounds.TryGetBounds(bounds, out _));
+    }
+
+    [Fact]
+    public void PathsSharingAValueEachReadIt()
+    {
+        // a and c share the int32, which ends where the int8 starts; b and d share that, which ends with the data.
+        byte[] first = VariantBounds.EncodeInteger(VariantBounds.Int32, 70_000);
+        byte[] last = VariantBounds.EncodeInteger(VariantBounds.Int8, 5);
+        byte at = (byte)first.Length;
+        byte[] bounds =
+        [
+            0x01, 4, 0, 1, 2, 3, 4, .. "abcd"u8,
+            0x02, 4, 0, 1, 2, 3, 0, at, 0, at, (byte)(first.Length + last.Length), .. first, .. last,
+        ];
+        Assert.True(VariantBounds.TryGetBounds(bounds, out var paths));
+        Assert.Equal(4, paths.Count);
+        Assert.Equal(first, paths["a"].Encoded);
+        Assert.Equal(last, paths["b"].Encoded);
+        Assert.Equal(first, paths["c"].Encoded);
+        Assert.Equal(last, paths["d"].Encoded);
+    }
+
+    [Fact]
+    public void MalformedBoundsReadAsNone()
+    {
+        Assert.False(VariantBounds.TryGetBounds([], out _));
+        for (int length = 0; length < SparkLower.Length; length++)
+            Assert.False(VariantBounds.TryGetBounds(SparkLower.Take(length).ToArray(), out _));
+    }
 }

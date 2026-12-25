@@ -38,7 +38,12 @@ using IceValues = global::EngineeredWood.Iceberg.Values;
 /// <para>A truncated string maximum passes through unchanged: delta-spark's (the prefix plus U+007F or U+10FFFF) and
 /// this library's (the prefix with its last character raised) are both above every string with that prefix, which
 /// is what an Iceberg upper bound must be. A bound that cannot be encoded for its Iceberg type is left out, which
-/// costs pruning and never correctness. Partition columns get no bounds; Delta's statistics hold none for them.</para>
+/// costs pruning and never correctness.</para>
+/// <para><b>Variants.</b> Delta's statistics bound a variant per shredded path, under the keys Iceberg's bounds use
+/// (<c>$['a']['b']</c>) and with the same condition (every value at the path has one type). They are carried over,
+/// as delta-spark 4.4.1 carries them, re-encoded as Iceberg Java lays a bound out. A file whose Delta statistics hold
+/// no variant bounds gets none: its footer is not read for them.</para>
+/// <para>Partition columns get no bounds; Delta's statistics hold none for them.</para>
 /// </remarks>
 internal static class IcebergDataFileConversion
 {
@@ -59,6 +64,10 @@ internal static class IcebergDataFileConversion
         long recordCount = add.GetNumRecords()
             ?? await FooterRowCountAsync(location, resolver, cancellationToken).ConfigureAwait(false);
 
+        var lowerBounds = Bounds(stats?.MinValues, schema, upper: false);
+        var upperBounds = Bounds(stats?.MaxValues, schema, upper: true);
+        AddVariantBounds(stats, schema, ref lowerBounds, ref upperBounds);
+
         return new IceManifest.DataFile
         {
             Content = IceManifest.FileContent.Data,
@@ -69,8 +78,8 @@ internal static class IcebergDataFileConversion
             Partition = spec.Fields.Count == 0 ? null : Partition(add, schema, spec, partitionColumns),
             SpecId = spec.SpecId,
             NullValueCounts = NullCounts(stats, schema),
-            LowerBounds = Bounds(stats?.MinValues, schema, upper: false),
-            UpperBounds = Bounds(stats?.MaxValues, schema, upper: true),
+            LowerBounds = lowerBounds,
+            UpperBounds = upperBounds,
         };
     }
 
@@ -97,12 +106,58 @@ internal static class IcebergDataFileConversion
         Dictionary<int, byte[]>? result = null;
         foreach (var entry in values)
         {
-            if (!schema.TryGetByPhysicalPath(entry.Key, out var column))
+            if (!schema.TryGetByPhysicalPath(entry.Key, out var column) || column.Type is Ice.VariantType)
                 continue;
             if (Delta.DeltaLiteralDecoder.FromJson(entry.Value, column.DeltaTypeName) is not { } literal)
                 continue;
             if (Bound(column.Type, literal, upper) is { } bytes)
                 (result ??= [])[column.Id] = bytes;
+        }
+        return result;
+    }
+
+    /// <summary>Adds the bounds of the variant columns, whose lower and upper bound are encoded together.</summary>
+    private static void AddVariantBounds(
+        ColumnStats? stats, IcebergSchemaConversion schema,
+        ref Dictionary<int, byte[]>? lower, ref Dictionary<int, byte[]>? upper)
+    {
+        if (stats?.MinValues is not { } minimums || stats.MaxValues is not { } maximums)
+            return;
+        foreach (var entry in minimums)
+        {
+            if (!schema.TryGetByPhysicalPath(entry.Key, out var column) || column.Type is not Ice.VariantType
+                || !maximums.TryGetValue(entry.Key, out var maximum)
+                || VariantPaths(entry.Value, upper: false) is not { } min || VariantPaths(maximum, upper: true) is not { } max
+                || IceValues.VariantBounds.Encode(min, max) is not var (lowerBytes, upperBytes))
+            {
+                continue;
+            }
+            (lower ??= [])[column.Id] = lowerBytes;
+            (upper ??= [])[column.Id] = upperBytes;
+        }
+    }
+
+    /// <summary>The encoded bound of each path in a variant column's Delta statistic (<see cref="VariantStatsEncoding"/>),
+    /// or null when it is not one. As for a plain column, a NaN bounds nothing, and a zero is widened to cover both
+    /// zeros.</summary>
+    private static Dictionary<string, byte[]>? VariantPaths(System.Text.Json.JsonElement statistic, bool upper)
+    {
+        if (statistic.ValueKind != System.Text.Json.JsonValueKind.String
+            || !VariantStatsEncoding.TryDecode(statistic.GetString()!, out byte[] metadata, out byte[] value)
+            || !IceValues.VariantBounds.TryGetBounds([.. metadata, .. value], out var paths))
+        {
+            return null;
+        }
+
+        var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            result[path.Key] = path.Value.Bound switch
+            {
+                { Kind: VariantBoundKind.Float } f when f.AsReal == 0d => IceValues.VariantBounds.EncodeFloat(upper ? 0f : -0f),
+                { Kind: VariantBoundKind.Double } d when d.AsReal == 0d => IceValues.VariantBounds.EncodeDouble(upper ? 0d : -0d),
+                _ => path.Value.Encoded,
+            };
         }
         return result;
     }

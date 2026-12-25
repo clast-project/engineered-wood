@@ -306,6 +306,73 @@ internal static class VariantBounds
     }
 
     /// <summary>
+    /// Every path <paramref name="bounds"/> (as in <see cref="TryGetBound"/>) bounds, with its bound both decoded and as
+    /// the encoded primitive <see cref="Encode"/> takes. A path whose bound is not one <see cref="VariantBound"/> holds is
+    /// left out. False when the bytes are not a Variant object, or name a path twice.
+    /// </summary>
+    public static bool TryGetBounds(byte[] bounds, out Dictionary<string, (VariantBound Bound, byte[] Encoded)> paths)
+    {
+        paths = new Dictionary<string, (VariantBound, byte[])>(StringComparer.Ordinal);
+        try
+        {
+            if (!TryReadLayout(bounds, out var layout))
+                return false;
+
+            var starts = new int[layout.Count];
+            for (int i = 0; i < starts.Length; i++)
+                starts[i] = layout.ValueOffset(bounds, i);
+            // Distinct, so that fields sharing one value do not each step over all the others' offsets (#1279 review).
+            int[] ordered = starts.Distinct().ToArray();
+            Array.Sort(ordered);
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < layout.Count; i++)
+            {
+                int id = layout.FieldId(bounds, i);
+                if (id >= layout.DictionarySize || !layout.TryName(bounds, id, out int nameStart, out int nameEnd))
+                    return false;
+                // Checked before the value is decoded: a path named twice is ambiguous even when one of its bounds is
+                // left out below (#1279 review).
+                string name = Utf8(bounds.AsSpan(nameStart, nameEnd - nameStart));
+                if (!seen.Add(name))
+                    return false;
+
+                // The value ends at the next greater offset (the last at the data's end), as in TryGetField. Two
+                // fields may share one value.
+                int next = Array.BinarySearch(ordered, starts[i]) + 1;
+                int end = next < ordered.Length ? ordered[next] : layout.DataSize;
+                var encoded = bounds.AsSpan(layout.Values + starts[i], end - starts[i]);
+                if (!TryDecodeOrDecline(encoded, out var bound))
+                    continue;
+                paths.Add(name, (bound, encoded.ToArray()));
+            }
+
+            return true;
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or OverflowException
+            or DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary><see cref="TryDecodePrimitive"/>, a malformed primitive declined rather than thrown for: it costs its own
+    /// path's bound, not the others'.</summary>
+    private static bool TryDecodeOrDecline(ReadOnlySpan<byte> value, out VariantBound bound)
+    {
+        try
+        {
+            return TryDecodePrimitive(value, out bound);
+        }
+        catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or OverflowException
+            or DecoderFallbackException)
+        {
+            bound = default;
+            return false;
+        }
+    }
+
+    /// <summary>
     /// The slice of a metadata-then-object buffer that the value of field <paramref name="key"/> may occupy: from its
     /// offset to the next greater offset in the object's list (the last being the data size). False when the object
     /// declares more data than the buffer holds, or any field's offset lies outside it.
@@ -313,6 +380,74 @@ internal static class VariantBounds
     private static bool TryGetField(byte[] buffer, string key, out int start, out int end)
     {
         start = end = 0;
+        if (!TryReadLayout(buffer, out var layout))
+            return false;
+
+        byte[] wanted = Encoding.UTF8.GetBytes(key);
+        int keyId = -1;
+        for (int id = 0; id < layout.DictionarySize; id++)
+        {
+            if (!layout.TryName(buffer, id, out int nameStart, out int nameEnd))
+                return false;
+            if (buffer.AsSpan(nameStart, nameEnd - nameStart).SequenceEqual(wanted))
+            {
+                keyId = id;
+                break;
+            }
+        }
+
+        if (keyId < 0)
+            return false;
+
+        for (int i = 0; i < layout.Count; i++)
+        {
+            if (layout.FieldId(buffer, i) != keyId)
+                continue;
+            int offset = layout.ValueOffset(buffer, i);
+
+            // Values may be laid out in any order: the field's slice ends at the next value's start, or at the end.
+            int next = layout.DataSize;
+            for (int j = 0; j < layout.Count; j++)
+            {
+                int other = layout.ValueOffset(buffer, j);
+                if (other > offset && other < next)
+                    next = other;
+            }
+
+            start = layout.Values + offset;
+            end = layout.Values + next;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Where the parts of a metadata-then-object buffer lie.</summary>
+    private readonly record struct Layout(
+        int DictionarySize, int NameOffsets, int NameOffsetSize, int Names, int MetadataLength,
+        int Count, int Ids, int IdSize, int ValueOffsets, int ValueOffsetSize, int Values, int DataSize)
+    {
+        /// <summary>The dictionary id of the object's field <paramref name="i"/>.</summary>
+        public int FieldId(byte[] buffer, int i) => ReadUnsigned(buffer, Ids + (i * IdSize), IdSize);
+
+        /// <summary>The offset of the value of field <paramref name="i"/> from <see cref="Values"/>.</summary>
+        public int ValueOffset(byte[] buffer, int i) =>
+            ReadUnsigned(buffer, ValueOffsets + (i * ValueOffsetSize), ValueOffsetSize);
+
+        /// <summary>The bytes of the dictionary string <paramref name="id"/>; false when they lie outside it.</summary>
+        public bool TryName(byte[] buffer, int id, out int start, out int end)
+        {
+            start = checked(Names + ReadUnsigned(buffer, NameOffsets + (id * NameOffsetSize), NameOffsetSize));
+            end = checked(Names + ReadUnsigned(buffer, NameOffsets + ((id + 1) * NameOffsetSize), NameOffsetSize));
+            return end >= start && end <= MetadataLength;
+        }
+    }
+
+    /// <summary>Reads the headers of a metadata-then-object buffer. False when it is not one, when a table or the data
+    /// it declares would overrun the buffer, or when a field's value starts outside the data.</summary>
+    private static bool TryReadLayout(byte[] buffer, out Layout layout)
+    {
+        layout = default;
         if (buffer.Length < 1)
             return false;
 
@@ -329,26 +464,8 @@ internal static class VariantBounds
         if (strings > buffer.Length)
             return false; // the dictionary's offsets alone would overrun the buffer
         int metadataLength = checked(strings + ReadUnsigned(buffer, offsets + (dictionarySize * offsetSize), offsetSize));
-        if (metadataLength > buffer.Length)
-            return false;
-
-        byte[] wanted = Encoding.UTF8.GetBytes(key);
-        int keyId = -1;
-        for (int id = 0; id < dictionarySize; id++)
-        {
-            int nameStart = checked(strings + ReadUnsigned(buffer, offsets + (id * offsetSize), offsetSize));
-            int nameEnd = checked(strings + ReadUnsigned(buffer, offsets + ((id + 1) * offsetSize), offsetSize));
-            if (nameEnd < nameStart || nameEnd > metadataLength)
-                return false;
-            if (buffer.AsSpan(nameStart, nameEnd - nameStart).SequenceEqual(wanted))
-            {
-                keyId = id;
-                break;
-            }
-        }
-
-        if (keyId < 0)
-            return false;
+        if (metadataLength >= buffer.Length)
+            return false; // no room for the object's header
 
         // The object: header, element count, field ids, count + 1 offsets, then the values.
         int o = metadataLength;
@@ -374,29 +491,10 @@ internal static class VariantBounds
             if (ReadUnsigned(buffer, fieldOffsets + (i * fieldOffsetSize), fieldOffsetSize) >= dataSize)
                 return false;
         }
-        for (int i = 0; i < count; i++)
-        {
-            if (ReadUnsigned(buffer, ids + (i * fieldIdSize), fieldIdSize) != keyId)
-                continue;
-            int offset = ReadUnsigned(buffer, fieldOffsets + (i * fieldOffsetSize), fieldOffsetSize);
-            if (offset >= dataSize)
-                return false;
 
-            // Values may be laid out in any order: the field's slice ends at the next value's start, or at the end.
-            int next = dataSize;
-            for (int j = 0; j < count; j++)
-            {
-                int other = ReadUnsigned(buffer, fieldOffsets + (j * fieldOffsetSize), fieldOffsetSize);
-                if (other > offset && other < next)
-                    next = other;
-            }
-
-            start = values + offset;
-            end = values + next;
-            return true;
-        }
-
-        return false;
+        layout = new Layout(dictionarySize, offsets, offsetSize, strings, metadataLength,
+            count, ids, fieldIdSize, fieldOffsets, fieldOffsetSize, values, dataSize);
+        return true;
     }
 
     private static int ReadUnsigned(byte[] buffer, int offset, int size)

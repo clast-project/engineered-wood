@@ -5,6 +5,7 @@ namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests;
 
 using System.Buffers.Binary;
 using System.Numerics;
+using Apache.Arrow.Scalars.Variant;
 using EngineeredWood.Expressions;
 using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
@@ -139,7 +140,7 @@ public class ConversionUnitTests
     {
         var schema = IcebergSchemaConversion.Convert(
             new Delta.StructType { Fields = [Field("p", P("long"), 1), Field("q", P("string"), 2)] },
-            Delta.ColumnMappingMode.Name);
+            Delta.ColumnMappingMode.Name, formatVersion: 2);
         var spec = new Ice.PartitionSpec(0,
         [
             new Ice.PartitionField(1, 1000, "p", Ice.Transform.Identity),
@@ -253,7 +254,7 @@ public class ConversionUnitTests
             ],
         };
 
-        var converted = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name);
+        var converted = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name, formatVersion: 2);
 
         Assert.Equal(
             new Ice.NestedField(1, "b", Ice.IcebergType.Int, true, "a byte"), converted.Fields[0]);
@@ -293,7 +294,7 @@ public class ConversionUnitTests
             ],
         };
 
-        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name).NameMappingJson;
+        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name, formatVersion: 2).NameMappingJson;
 
         Assert.Equal(
             """[{"names":["a","col-a"],"field-id":1},{"names":["l","col-l"],"field-id":2,"fields":[{"names":["element"],"field-id":3,"fields":[{"names":["x","col-x"],"field-id":4}]}]}]""",
@@ -318,7 +319,7 @@ public class ConversionUnitTests
         };
         var schema = new Delta.StructType { Fields = [Renamed("a", "b", 1), Renamed("b", "a", 2), Renamed("c", "c", 3)] };
 
-        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name).NameMappingJson;
+        var json = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name, formatVersion: 2).NameMappingJson;
 
         Assert.Equal("""[{"names":["b"],"field-id":1},{"names":["a"],"field-id":2},{"names":["c"],"field-id":3}]""", json);
     }
@@ -327,13 +328,13 @@ public class ConversionUnitTests
     public void AColumnWithoutAnId_OrANestedId_IsRefused()
     {
         var noId = new Delta.StructType { Fields = [new Delta.StructField { Name = "a", Type = P("long"), Nullable = true }] };
-        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noId, Delta.ColumnMappingMode.Name));
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noId, Delta.ColumnMappingMode.Name, formatVersion: 2));
 
         var noNested = new Delta.StructType
         {
             Fields = [Field("l", new Delta.ArrayType { ElementType = P("long"), ContainsNull = true }, 1)],
         };
-        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noNested, Delta.ColumnMappingMode.Name));
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(noNested, Delta.ColumnMappingMode.Name, formatVersion: 2));
     }
 
     [Theory]
@@ -343,6 +344,94 @@ public class ConversionUnitTests
     public void ATypeIcebergV2CannotHold_IsRefused(string type)
     {
         var schema = new Delta.StructType { Fields = [Field("a", P(type), 1)] };
-        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name));
+        Assert.Throws<NotSupportedException>(() => IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name, formatVersion: 2));
+    }
+
+    [Fact]
+    public void AVariant_IsAnIcebergVariant_AtAnyDepth_FromFormatVersion3()
+    {
+        var schema = new Delta.StructType
+        {
+            Fields =
+            [
+                Field("v", P("variant"), 1),
+                Field("st", new Delta.StructType { Fields = [Field("x", P("variant"), 3)] }, 2),
+                Field("l", new Delta.ArrayType { ElementType = P("variant"), ContainsNull = true }, 4,
+                    nestedIds: """{"col-l.element": 5}"""),
+            ],
+        };
+        var fields = IcebergSchemaConversion.Convert(schema, Delta.ColumnMappingMode.Name, formatVersion: 3).Fields;
+        Assert.Equal(Ice.IcebergType.Variant, fields[0].Type);
+        Assert.Equal(Ice.IcebergType.Variant, Assert.IsType<Ice.StructType>(fields[1].Type).Fields[0].Type);
+        Assert.Equal(Ice.IcebergType.Variant, Assert.IsType<Ice.ListType>(fields[2].Type).ElementType);
+    }
+
+    // ── Variant bounds ──
+
+    private static async Task<(Dictionary<string, byte[]>? Lower, Dictionary<string, byte[]>? Upper)> VariantBoundsAsync(
+        string min, string max)
+    {
+        var schema = IcebergSchemaConversion.Convert(
+            new Delta.StructType { Fields = [Field("v", P("variant"), 1)] }, Delta.ColumnMappingMode.Name, formatVersion: 3);
+        var add = new EngineeredWood.DeltaLake.Actions.AddFile
+        {
+            Path = "f.parquet",
+            PartitionValues = new Dictionary<string, string>(),
+            Size = 1,
+            ModificationTime = 0,
+            DataChange = true,
+            Stats = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+            {
+                ["numRecords"] = 1,
+                ["minValues"] = new Dictionary<string, string> { ["col-v"] = min },
+                ["maxValues"] = new Dictionary<string, string> { ["col-v"] = max },
+            }),
+        };
+        var file = await IcebergDataFileConversion.ConvertAsync(
+            add, "file:/t/f.parquet", schema, Ice.PartitionSpec.Unpartitioned, [], new EngineeredWood.IO.StorageResolver(), default);
+
+        static Dictionary<string, byte[]>? Paths(IReadOnlyDictionary<int, byte[]>? bounds)
+        {
+            if (bounds is null)
+                return null;
+            Assert.True(Ice.Values.VariantBounds.TryGetBounds(bounds[1], out var paths));
+            return paths.ToDictionary(p => p.Key, p => p.Value.Encoded);
+        }
+        return (Paths(file.LowerBounds), Paths(file.UpperBounds));
+    }
+
+    private static string DeltaBound(params (string Path, VariantValue Value)[] paths)
+    {
+        var (metadata, value) = new VariantBuilder().Encode(
+            VariantValue.FromObject(paths.ToDictionary(p => p.Path, p => p.Value)));
+        return VariantStatsEncoding.Encode(metadata, value);
+    }
+
+    [Fact]
+    public async Task AVariantsDeltaBounds_KeepTheirTypes_CoverBothZeros_AndDropNaN()
+    {
+        var (lower, upper) = await VariantBoundsAsync(
+            DeltaBound(("$['i']", VariantValue.FromInt8(1)), ("$['d']", VariantValue.FromDouble(0d)),
+                ("$['f']", VariantValue.FromFloat(-1f)), ("$['m']", VariantValue.FromDecimal4(1.50m))),
+            DeltaBound(("$['i']", VariantValue.FromInt8(9)), ("$['d']", VariantValue.FromDouble(-0d)),
+                ("$['f']", VariantValue.FromFloat(float.NaN)), ("$['m']", VariantValue.FromDecimal4(2.50m))));
+
+        Assert.Equal(Ice.Values.VariantBounds.EncodeInteger(Ice.Values.VariantBounds.Int8, 1), lower!["$['i']"]);
+        Assert.Equal(Ice.Values.VariantBounds.EncodeInteger(Ice.Values.VariantBounds.Int8, 9), upper!["$['i']"]);
+        Assert.Equal(Ice.Values.VariantBounds.EncodeDouble(-0d), lower["$['d']"]);
+        Assert.Equal(Ice.Values.VariantBounds.EncodeDouble(0d), upper["$['d']"]);
+        Assert.Equal(Ice.Values.VariantBounds.EncodeDecimal(Ice.Values.VariantBounds.Decimal4, 250, 2), upper["$['m']"]);
+        Assert.True(lower.ContainsKey("$['f']"));
+        Assert.False(upper.ContainsKey("$['f']"));
+    }
+
+    [Theory]
+    [InlineData("not z85")]
+    [InlineData("0rr9300000")] // delta-spark's empty object, with limitPerVariant at its default of 0
+    public async Task AVariantBoundWithNoPaths_OrThatIsNotOne_IsLeftOut(string bound)
+    {
+        var (lower, upper) = await VariantBoundsAsync(bound, bound);
+        Assert.Null(lower);
+        Assert.Null(upper);
     }
 }

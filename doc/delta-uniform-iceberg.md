@@ -30,8 +30,8 @@ version lets a partitioned table change which columns it is partitioned by. Choo
 
 - **V2** is the usual choice. It produces an Iceberg format-version 2 table. DELETE, UPDATE and MERGE rewrite files
   (copy-on-write).
-- **V3** produces an Iceberg format-version 3 table, and is the version for deletion vectors: they become Iceberg
-  deletion vectors. Delta's row tracking (`delta.enableRowTracking`) becomes Iceberg's row lineage (`_row_id`,
+- **V3** produces an Iceberg format-version 3 table, and is the version for deletion vectors, which become Iceberg
+  deletion vectors, and for `variant` columns (see [below](#variant-columns)). Delta's row tracking (`delta.enableRowTracking`) becomes Iceberg's row lineage (`_row_id`,
   `_last_updated_sequence_number`). Readers need Iceberg v3 support.
 - **V1** is accepted for tables delta-spark created with it.
 
@@ -150,8 +150,8 @@ What a conversion refuses, and why:
 - **`history.expire.max-snapshot-age-ms` set longer than Delta keeps files** (see
   [snapshot expiry](#snapshot-expiry)).
 - **A partition column renamed, then its old name given to another column.** Iceberg refuses the schema.
-- **A `variant` column**, which IcebergCompatV3 allows: the conversion has no mapping for it yet
-  (`NotSupportedException`, #1269).
+- **A `variant` column under IcebergCompatV1**, which lets one through, as delta-spark does (`NotSupportedException`).
+  An Iceberg table holds variants from format version 3, so it needs IcebergCompatV3.
 
 A column's default (`CURRENT_DEFAULT`) is not carried over: the Iceberg schema has no `write-default` for it
 (#1270). Delta writes each default into the data files, so Iceberg readers still see the right values.
@@ -180,6 +180,17 @@ The `FullConversionReason` values:
 
 A `Full` conversion is correct, only coarser: the Iceberg history shows one snapshot where Delta has several
 commits. Frequent `ReplayDiverged` means something other than a converter is writing to the Iceberg table.
+
+## Variant columns
+
+Under IcebergCompatV3, a `variant` column, at any depth, becomes an Iceberg `variant`. Its data files are read as they
+are, shredded (`delta.enableVariantShredding`) or not: both formats follow the Parquet variant specs.
+
+- **Bounds.** Where Delta's statistics bound the paths of a shredded variant, the Iceberg metadata carries the same
+  bounds, so an Iceberg reader can prune files by them. EngineeredWood records them for the shredded files it writes.
+  delta-spark records none by default. The conversion does not read a file's footer to find them.
+- **Readers.** Spark (Iceberg 1.12), DuckDB 2.0 and iceberg-go 0.8 read such a table. pyiceberg 0.12 has no `variant`
+  type, and refuses the whole table, its other columns included.
 
 ## Snapshot expiry
 
@@ -228,6 +239,7 @@ from Iceberg at the next conversion, as delta-spark does. Properties set on the 
 | **Metrics** | 4.4.1: as below. 4.3.1: record counts only, no null counts or bounds | Adds BIGINT bounds, raises a timestamp maximum by 999 µs (Delta truncates to milliseconds), drops NaN bounds, widens a zero bound to cover both zeros, writes no null count under a list's or map's own field id |
 | **Files with no row count in the log** | Refused ("Record count is required") | The count is read from the Parquet footer |
 | **Commits that are gone** | The conversion fails | Converts in one snapshot (`CommitsMissing`) |
+| **`variant` columns** (V3) | 4.4.1 maps them, with the bounds in Delta's statistics; 4.3.1 has no mapping for them | As 4.4.1, dropping a NaN bound and widening a zero one, as for other columns |
 | **Name mapping** | Logical names | Logical and physical names, so files written before column mapping still read after a rename |
 | **`delta-timestamp`** | `-1` without in-commit timestamps | The in-commit or `commitInfo` timestamp |
 | **CTAS, then any write** (V3, 4.4.1) | Every later conversion fails ("Invalid minimum data sequence number: -1") | Converts |

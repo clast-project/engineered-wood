@@ -36,16 +36,16 @@ def _quote(text):
     return "'" + text.replace("'", "''") + "'"
 
 
-def _rows(table):
+def _rows(table, variants=()):
     """A pyarrow table as the iceberg-go driver reports one: columns with their types, then rows of
     JSON-native values. Timestamps and dates are integers in the column's own unit, so nanoseconds
-    survive the trip."""
+    survive the trip. The columns named in `variants` hold a variant's JSON text."""
     import pyarrow as pa
 
     columns = []
     arrays = []
     for field, column in zip(table.schema, table.columns):
-        columns.append({"name": field.name, "type": str(field.type)})
+        columns.append({"name": field.name, "type": "variant" if field.name in variants else str(field.type)})
         if pa.types.is_timestamp(field.type) or pa.types.is_date32(field.type):
             column = column.cast(pa.int64() if pa.types.is_timestamp(field.type) else pa.int32())
         arrays.append(column.to_pylist())
@@ -56,12 +56,18 @@ def cmd_scan(args):
     """Every row of the table whose metadata file is `metadata_location` (a file: URI), as of its
     current snapshot. With `row_lineage`, the v3 metadata columns _row_id and
     _last_updated_sequence_number come last, as they do in the iceberg-go driver's scan. With `where`, a SQL
-    predicate, only the rows it keeps (DuckDB prunes by it)."""
+    predicate, only the rows it keeps (DuckDB prunes by it). A top-level variant column comes as its JSON text."""
     con = _connect()
     source = f"iceberg_scan({_quote(args['metadata_location'])})"
     lineage = ", _row_id, _last_updated_sequence_number" if args.get("row_lineage") else ""
     where = f" WHERE {args['where']}" if args.get("where") else ""
-    return _rows(con.sql(f"SELECT *{lineage} FROM {source}{where}").to_arrow_table())
+    scan = con.sql(f"SELECT *{lineage} FROM {source}{where}")
+    variants = [name for name, kind in zip(scan.columns, scan.types) if str(kind) == "VARIANT"]
+    if variants:
+        # Cast above the filter, which reads the variant itself.
+        casts = ", ".join(f"{_ident(name)}::JSON::VARCHAR AS {_ident(name)}" for name in variants)
+        scan = con.sql(f"SELECT * REPLACE ({casts}) FROM (SELECT *{lineage} FROM {source}{where})")
+    return _rows(scan.to_arrow_table(), variants)
 
 
 def _attach(con, uri):

@@ -6,12 +6,16 @@ namespace EngineeredWood.DeltaLake.UniForm.Iceberg.Tests.Interop;
 using System.Globalization;
 using System.Text.Json;
 using Apache.Arrow;
+using Apache.Arrow.Operations.Shredding;
+using Apache.Arrow.Operations.VariantJson;
+using Apache.Arrow.Scalars.Variant;
 using Apache.Arrow.Types;
 using EngineeredWood.DeltaLake.Log;
 using EngineeredWood.DeltaLake.Table;
 using EngineeredWood.Iceberg.Tests.Interop;
 using EngineeredWood.IO;
 using EngineeredWood.IO.Local;
+using EngineeredWood.Parquet;
 using EngineeredWood.TableFormat;
 using Delta = global::EngineeredWood.DeltaLake.Schema;
 using Ice = global::EngineeredWood.Iceberg;
@@ -296,6 +300,162 @@ public sealed class UniFormReaderInteropTests : IDisposable
                 Assert.Equal(4, Tasks(PyIceberg.Plan(metadata, "amount > -60")));
                 Assert.Equal(1, Tasks(PyIceberg.Plan(metadata, "amount = 2.50")));
             }
+        }
+    }
+
+    // ── Variants ──
+
+    private static Apache.Arrow.Schema Documents(string column) => new Apache.Arrow.Schema.Builder()
+        .Field(new Field("id", Int64Type.Default, false))
+        .Field(new Field(column, VariantType.Default, true))
+        .Build();
+
+    /// <summary>A row per id, <c>n</c> ten times the id, with a null variant where the id is a multiple of 4. The keys are
+    /// in order, as every reader writes them. No variant holds a JSON null, which DuckDB and iceberg-go report as they do
+    /// a null variant.</summary>
+    private static RecordBatch Docs(params long[] ids) => DocsIn("v", ids);
+
+    private static RecordBatch DocsIn(string column, params long[] ids)
+    {
+        var id = new Int64Array.Builder().AppendRange(ids).Build();
+        var v = new VariantArray.Builder();
+        foreach (long i in ids)
+        {
+            if (i % 4 == 0)
+            {
+                v.AppendNull();
+                continue;
+            }
+            var (metadata, value) = VariantJsonReader.Parse($$$"""{"n":{{{i * 10}}},"o":{"x":{{{i}}}.5},"s":"s{{{i}}}"}""");
+            v.Append(new VariantReader(metadata, value).ToVariantValue());
+        }
+        return new RecordBatch(Documents(column), [id, v.Build(allocator: null)], ids.Length);
+    }
+
+    private static async Task<(DeltaTable Table, List<PostCommitMaintenanceFailure> Failures)> CreateDocumentsAsync(
+        LocalTableFileSystem fs, bool shredded, string column = "v")
+    {
+        var failures = new List<PostCommitMaintenanceFailure>();
+        var configuration = UniForm(Delta.IcebergCompat.EnableV3Key);
+        var options = new DeltaTableOptions
+        {
+            UniversalFormatConverters =
+                [new IcebergUniversalFormatConverter(new StorageResolver().Register(fs), fs.Location.ToString())],
+            OnPostCommitMaintenanceFailure = failures.Add,
+            CheckpointInterval = 0,
+        };
+        if (shredded)
+        {
+            configuration["delta.enableVariantShredding"] = "true";
+            options = options with { ParquetWriteOptions = ParquetWriteOptions.Default with { ShredVariants = ShredOptions.Default } };
+        }
+        return (await DeltaTable.CreateAsync(fs, Documents(column), options, configuration: configuration), failures);
+    }
+
+    public static TheoryData<string, bool> ReadersByShredding()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (string reader in ReaderNames)
+        {
+            data.Add(reader, false);
+            data.Add(reader, true);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// #1269: a variant column, as Delta writes it unshredded and shredded, reads as a variant, and a filter on one of
+    /// its paths keeps the rows it should, whatever the reader prunes by the converted bounds. pyiceberg 0.12 has no
+    /// variant type and refuses the table's metadata; when it no longer does, it can take the readers' path here.
+    /// </summary>
+    [SkippableTheory]
+    [MemberData(nameof(ReadersByShredding))]
+    public async Task AVariantColumn_ReadsAsTheDeltaTable(string readerName, bool shredded)
+    {
+        var reader = IcebergReader.Named(readerName);
+        reader.Require();
+
+        var (table, failures) = await CreateDocumentsAsync(_fs, shredded);
+        await using (table)
+        {
+            await table.WriteAsync([Docs(13, 14, 16)]);
+            await table.WriteAsync([Docs(101, 102, 104)]);
+            if (reader == IcebergReader.PyIcebergReader)
+            {
+                string metadata = await MetadataLocationAsync(table, failures);
+                var refused = Assert.ThrowsAny<Exception>(() => reader.Scan(metadata, rowLineage: false));
+                Assert.Contains("Unsupported field type: 'variant'", refused.Message);
+                return;
+            }
+
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+            if (reader.Filters)
+            {
+                await AssertReadsAsDeltaAsync(reader, table, failures, new ReaderFilter(
+                    "try_variant_get(v, '$.n', 'int') > 135", r => N(r) > 135,
+                    new Dictionary<string, string> { ["duckdb"] = "TRY_CAST(v.n AS INTEGER) > 135" }));
+            }
+        }
+    }
+
+    /// <summary>A variant column whose name needs quoting in SQL reads as any other (#1279 review).</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Readers))]
+    public async Task AVariantColumnWhoseNameNeedsQuoting_ReadsAsTheDeltaTable(string readerName)
+    {
+        var reader = IcebergReader.Named(readerName);
+        Skip.If(reader == IcebergReader.PyIcebergReader, "pyiceberg 0.12 has no variant type");
+        reader.Require();
+
+        const string column = "a.b`c\"d";
+        var (table, failures) = await CreateDocumentsAsync(_fs, shredded: false, column);
+        await using (table)
+        {
+            await table.WriteAsync([DocsIn(column, 13, 14, 16)]);
+            await AssertReadsAsDeltaAsync(reader, table, failures);
+        }
+    }
+
+    private static int? N(IReadOnlyDictionary<string, JsonElement> row)
+    {
+        if (row["v"].ValueKind != JsonValueKind.String)
+            return null;
+        using var doc = JsonDocument.Parse(row["v"].GetString()!);
+        return doc.RootElement.GetProperty("n").GetInt32();
+    }
+
+    /// <summary>#1269: Iceberg Java prunes a shredded table's files by the bounds converted from Delta's statistics
+    /// (<see cref="IcebergSpark.VariantPlan"/>, which needs the table where a Hadoop catalog has it). A theory of one case,
+    /// since the nightly selects the Spark cases by their argument.</summary>
+    [SkippableTheory]
+    [InlineData("spark")]
+    public async Task IcebergJava_PrunesByAVariantsConvertedBounds(string readerName)
+    {
+        IcebergReader.Named(readerName).Require();
+        string directory = Path.Combine(_root, "db", "docs");
+        Directory.CreateDirectory(directory);
+        var (table, failures) = await CreateDocumentsAsync(new LocalTableFileSystem(directory), shredded: true);
+        await using (table)
+        {
+            await table.WriteAsync([Docs(13, 14, 16)]);
+            await table.WriteAsync([Docs(101, 102, 104)]);
+            Assert.Empty(failures.Select(f => f.Exception.ToString()));
+
+            (string Path, string Type, string Op, object Value, int Kept)[] filters =
+            [
+                ("$.n", "int", "=", 130, 1),
+                ("$.n", "int", ">", 100, 2),
+                ("$.n", "int", ">", 140, 1),
+                ("$.n", "long", ">", 1020L, 0),
+                ("$.s", "string", "<", "s11", 1),
+                ("$.s", "string", ">", "s2", 0),
+            ];
+            var result = IcebergSpark.VariantPlan(_root, "docs", "v", [],
+                filters.Select(f => (f.Path, f.Type, f.Op, f.Value)).ToList());
+            var plans = result.GetProperty("plans").EnumerateArray().ToList();
+            Assert.Equal(filters.Select(f => f.Kept), plans.Select(p => p.GetProperty("files").GetArrayLength()));
+            Assert.Equal(filters.Select(f => f.Kept > 0), plans.Select(p => p.GetProperty("matching").GetInt64() > 0));
         }
     }
 

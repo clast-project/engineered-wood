@@ -28,6 +28,7 @@
     <InternalsVisibleTo Include="EngineeredWood.Iceberg.Table" />
     <!-- The Delta UniForm converter keeps write.metadata.path from moving the Hadoop-layout metadata it writes (#1172). -->
     <InternalsVisibleTo Include="EngineeredWood.DeltaLake.UniForm.Iceberg" />
+    <InternalsVisibleTo Include="EngineeredWood.DeltaLake.UniForm.Iceberg.Tests" />
   </ItemGroup>
 
   <ItemGroup>

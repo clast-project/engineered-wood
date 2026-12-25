@@ -398,7 +398,7 @@ public sealed partial class IcebergConversionTests : IDisposable
             await table.WriteAsync([Rows((1, "a", 1, 1, "x"), (2, "b", 2, 2, "x"))]);
             Assert.Empty(failures);
             var add = table.CurrentSnapshot.ActiveFiles.Values.Single() with { Stats = null };
-            var schema = IcebergSchemaConversion.Convert(table.CurrentSnapshot.Schema, Delta.ColumnMappingMode.Name);
+            var schema = IcebergSchemaConversion.Convert(table.CurrentSnapshot.Schema, Delta.ColumnMappingMode.Name, formatVersion: 2);
 
             var file = await IcebergDataFileConversion.ConvertAsync(
                 add, _fs.Location.Combine(add.Path).ToString(), schema, Ice.PartitionSpec.Unpartitioned, [], _resolver,
