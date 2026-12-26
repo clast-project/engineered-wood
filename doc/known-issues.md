@@ -870,10 +870,25 @@ manifest EW rewrote. Remaining gaps:
   the current schema, and scan planning prunes on them. A bound written
   before a type promotion is read by its length. A bound that can't be
   used safely (NaN, an unknown type, a field the schema no longer has) is
-  left out, so the file is kept. UUID bounds are left out too: Iceberg
-  Java orders UUIDs by their signed 64-bit halves, and the planner
-  compares them differently, so using them could prune a matching file. The raw bytes stay in
+  left out, so the file is kept. The raw bytes stay in
   `LowerBounds`/`UpperBounds` and are written back unchanged.
+- **UUID bounds (#1261).** Iceberg Java merges the UUID bounds of a file's
+  row groups by the UUIDs' signed 64-bit halves, over Parquet statistics in
+  unsigned byte order, so a bound can hold in neither order. A file's UUID
+  bounds are therefore used only when the `iceberg-version` of the snapshot
+  that added it names a library known to merge them as unsigned bytes:
+  iceberg-go (every version that writes the key, 0.7.0 on) or EngineeredWood
+  0.6.0 or later. (0.5.0 merged as Java does.) They stay unused for any other
+  writer, for iceberg-rust, which writes no version, when that snapshot has
+  expired, and for a cherry-picked file unless the snapshot it was picked
+  from qualifies too. The version names the library that committed the file,
+  not the one that computed its metrics, so an EW commit drops the UUID bounds
+  of a new file that EW's data file writer did not write, a host-built
+  `DataFile` for one.
+  EW writes UUID bounds only when they hold in Java's order as well, or Java
+  would skip files that match. A file whose UUIDs differ in their first bit,
+  as random (version 4) ones do, therefore usually has none; time-ordered
+  (version 7) ones do.
 - **Partition summaries.** A commit writes the manifest-list `partitions`
   of a new manifest: whether any value is null or NaN, and the least and
   greatest value. A UUID field gets no summary, because implementations
@@ -1204,7 +1219,8 @@ manifest EW rewrote. Remaining gaps:
       Java's check of the branch head falls back to the current snapshot for a missing branch (`latestSnapshot`), so
       Java would pass it and recreate the branch.
     - EW may keep an equality delete that Java removes as dangling, never the reverse. It does not rule out a float or
-      double key by its bounds when data and deletes may both hold NaN, and it does not decode UUID bounds (#978).
+      double key by its bounds when data and deletes may both hold NaN, and it uses UUID bounds only from known writers
+      (#1261).
     - The plan reads every delete file of the scanned snapshot. Java's filtered scan may prune equality deletes.
     - A tag given to `ToBranch` is refused when planning. Java writes the files first; its commit then refuses the tag
       and leaves them, as Java deletes only on a `CleanableFailure`. For the same reason Java leaves the files of a

@@ -432,6 +432,7 @@ public sealed class IcebergDataFileWriter : IAsyncDisposable
             SplitOffsets = metrics.SplitOffsets,
             SortOrderId = _sortOrderId,
             Supplied = SuppliedColumnsOf(supplied),
+            HasUnsignedUuidBounds = true,
         };
     }
 

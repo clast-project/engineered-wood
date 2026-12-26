@@ -22,15 +22,15 @@ public class ManifestValuesTests
     private static byte[] UuidBytes(string text) => IcebergAvroTypes.GuidToBigEndian(Guid.Parse(text));
 
     [Fact]
-    public void BoundColumnTypes_HoldStructLeavesButNotUuids()
+    public void BoundColumnTypes_HoldStructLeaves()
     {
         var types = ManifestValues.BoundColumnTypes(TableSchema);
-        Assert.Equal([1, 4], types.Keys.OrderBy(k => k));
+        Assert.Equal([1, 2, 4], types.Keys.OrderBy(k => k));
         Assert.Equal(IcebergType.Double, types[4]);
     }
 
     [Fact]
-    public async Task UuidBounds_AreNotUsedForPlanning()
+    public async Task UuidBoundsOfAnUnknownWriter_AreNotUsedForPlanning()
     {
         // Iceberg Java orders UUIDs by signed 64-bit halves: from its point of view this range holds
         // 00000000-0000-0000-0000-000000000000 (the low half 0 lies between 0x8000... and 0x0000...0001's
@@ -46,6 +46,11 @@ public class ManifestValuesTests
         Assert.False(decoded.ColumnLowerBounds!.ContainsKey(2));
         Assert.False(decoded.ColumnUpperBounds!.ContainsKey(2));
         Assert.True(decoded.ColumnLowerBounds.ContainsKey(1));
+
+        var known = ManifestValues.WithDecodedBounds(
+            file with { HasUnsignedUuidBounds = true }, ManifestValues.BoundColumnTypes(TableSchema));
+        Assert.Equal(Guid.Parse("00000000-0000-0000-8000-000000000000"), known.ColumnLowerBounds![2].AsGuid);
+        Assert.Equal(Guid.Parse("00000000-0000-0001-0000-000000000000"), known.ColumnUpperBounds![2].AsGuid);
 
         var filter = EngineeredWood.Iceberg.Expressions.Expressions.Equal(
             new UnboundReference("key"), new LiteralExpression(LiteralValue.Of(Guid.Empty)));

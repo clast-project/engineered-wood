@@ -319,6 +319,25 @@ public static class SingleValueBinary
         BinaryPrimitives.ReadInt16BigEndian(bytes.Slice(6)),
         bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 
+    /// <summary>
+    /// The UUID <paramref name="text"/> is the canonical text of: 36 characters, lower-case hex in 8-4-4-4-12 groups,
+    /// as Spark holds a uuid. False for any other text, even one <see cref="Guid"/> parses.
+    /// </summary>
+    internal static bool TryParseCanonicalUuid(string text, out Guid value)
+    {
+        value = default;
+        if (text.Length != 36)
+            return false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            bool ok = i is 8 or 13 or 18 or 23 ? ch == '-' : ch is (>= '0' and <= '9') or (>= 'a' and <= 'f');
+            if (!ok)
+                return false;
+        }
+        return Guid.TryParse(text, out value);
+    }
+
     /// <summary>A UUID's 16 RFC 4122 bytes. <see cref="Guid.ToByteArray()"/> stores its first three fields little-endian.</summary>
     internal static byte[] UuidBytes(Guid value)
     {

@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using System.Buffers.Binary;
 using System.Globalization;
 using Apache.Arrow;
 using EngineeredWood.Iceberg.Data;
@@ -19,7 +20,8 @@ namespace EngineeredWood.Iceberg.Tests.Writing;
 /// its order, under the schema and partition spec Spark wrote it with, and the <see cref="DataFile"/> EW makes must
 /// carry the metrics Spark's manifest entry does, byte for byte: value, null and NaN counts and lower and upper bounds
 /// (truncation, nested leaves, floats, decimals, UUIDs and every temporal type), and the same partition tuple in a
-/// directory of the same name. Column sizes are left out, since another Parquet writer's encodings differ.
+/// directory of the same name. EW leaves out UUID bounds that are inverted in Java's own order, as Java would skip
+/// files that match by them (#1261). Column sizes are left out, since another Parquet writer's encodings differ.
 /// </summary>
 public sealed class SparkWriterMetricsCorpusTests : IDisposable
 {
@@ -196,8 +198,14 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
         AssertCounts(spark.ValueCounts, ew.ValueCounts, where + " value_counts");
         AssertCounts(spark.NullValueCounts, ew.NullValueCounts, where + " null_value_counts");
         AssertCounts(spark.NanValueCounts, ew.NanValueCounts, where + " nan_value_counts");
-        AssertBounds(spark.LowerBounds, ew.LowerBounds, where + " lower_bounds");
-        AssertBounds(spark.UpperBounds, ew.UpperBounds, where + " upper_bounds");
+        var invertedUuids = ManifestValues.BoundColumnTypes(candidates[0]).Where(c => c.Value is UuidType)
+            .Select(c => c.Key)
+            .Where(id => spark.LowerBounds?.ContainsKey(id) == true && CompareAsJava(spark.LowerBounds[id], spark.UpperBounds![id]) > 0)
+            .ToHashSet();
+        AssertBounds(Except(spark.LowerBounds), ew.LowerBounds, where + " lower_bounds");
+        AssertBounds(Except(spark.UpperBounds), ew.UpperBounds, where + " upper_bounds");
+        Dictionary<int, byte[]>? Except(IReadOnlyDictionary<int, byte[]>? bounds) =>
+            bounds?.Where(b => !invertedUuids.Contains(b.Key)).ToDictionary(b => b.Key, b => b.Value);
         Assert.Equal(spark.ColumnSizes?.Keys.OrderBy(k => k), ew.ColumnSizes?.Keys.OrderBy(k => k));
 
         // A variant column is laid out as Spark's: unshredded, or shredded into the same typed_value (#1252).
@@ -228,6 +236,15 @@ public sealed class SparkWriterMetricsCorpusTests : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary><c>java.util.UUID.compareTo</c>: the high halves, signed, then the low ones.</summary>
+    private static int CompareAsJava(byte[] a, byte[] b)
+    {
+        int high = BinaryPrimitives.ReadInt64BigEndian(a).CompareTo(BinaryPrimitives.ReadInt64BigEndian(b));
+        return high != 0
+            ? high
+            : BinaryPrimitives.ReadInt64BigEndian(a.AsSpan(8)).CompareTo(BinaryPrimitives.ReadInt64BigEndian(b.AsSpan(8)));
     }
 
     /// <summary>Each variant column's schema elements, one line each: name, repetition, type, annotation, field id.</summary>

@@ -188,6 +188,12 @@ public abstract partial class SnapshotProducer
     /// </summary>
     private protected virtual bool ChecksSuppliedColumns => true;
 
+    /// <summary>
+    /// Whether the added files lose UUID bounds not known to be in unsigned order (#1261), which readers would take to
+    /// be, from the version this library writes in the snapshot.
+    /// </summary>
+    private protected virtual bool DropsUnknownUuidBounds => true;
+
     /// <summary>What the added data files were given values for, each distinct set once; empty when nothing is to be checked.</summary>
     private IEnumerable<SuppliedColumns> CheckedColumns => ChecksSuppliedColumns
         ? AddedDataFiles.Select(f => f.Supplied).OfType<SuppliedColumns>().Distinct()
@@ -749,6 +755,8 @@ public abstract partial class SnapshotProducer
             return cached.Entry;
 
         bool keepRowIds = _keepRowIds && content == ManifestContent.Data && current.FormatVersion >= 3;
+        if (DropsUnknownUuidBounds)
+            files = files.Select(f => UuidBoundWriters.WithoutUnknownBounds(f, current)).ToList();
         var entries = files.Select(f => new ManifestEntry
         {
             Status = ManifestEntryStatus.Added,

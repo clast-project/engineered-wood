@@ -64,9 +64,7 @@ internal static class ManifestValues
     /// struct depth. Built once per read, so typing a file's bounds costs a lookup per bound.
     /// </summary>
     /// <remarks>
-    /// UUID columns are left out. Iceberg Java orders UUIDs by their two signed 64-bit halves when it computes
-    /// a file's bounds, and the planner compares <see cref="Guid"/>s in another order, so a UUID bound could
-    /// prune a file that holds a match. Partition summaries leave UUIDs out for the same reason.
+    /// Whether a UUID column's bounds can be used depends on the file too: see <see cref="WithDecodedBounds"/>.
     /// </remarks>
     public static IReadOnlyDictionary<int, PrimitiveType> BoundColumnTypes(Schema schema)
     {
@@ -83,8 +81,6 @@ internal static class ManifestValues
                     case StructType s:
                         Collect(s.Fields);
                         break;
-                    case UuidType:
-                        break;
                     case PrimitiveType p:
                         types[field.Id] = p;
                         break;
@@ -100,26 +96,32 @@ internal static class ManifestValues
     /// column's type was promoted is read by its length. A bound that cannot be used safely, or a field with no
     /// usable type, is left out, and planning then treats it as unknown and keeps the file.
     /// </summary>
+    /// <remarks>
+    /// UUID bounds are left out unless the file's are known to be in unsigned byte order, the order planning compares
+    /// them in (<see cref="DataFile.HasUnsignedUuidBounds"/>). Iceberg Java merges a file's row groups by the UUIDs' two
+    /// signed 64-bit halves, so its bounds could prune a file that holds a match.
+    /// </remarks>
     public static DataFile WithDecodedBounds(DataFile file, IReadOnlyDictionary<int, PrimitiveType> columnTypes)
     {
         if (file.LowerBounds is null && file.UpperBounds is null)
             return file;
         return file with
         {
-            ColumnLowerBounds = Decode(file.LowerBounds, columnTypes) ?? file.ColumnLowerBounds,
-            ColumnUpperBounds = Decode(file.UpperBounds, columnTypes) ?? file.ColumnUpperBounds,
+            ColumnLowerBounds = Decode(file.LowerBounds, columnTypes, file.HasUnsignedUuidBounds) ?? file.ColumnLowerBounds,
+            ColumnUpperBounds = Decode(file.UpperBounds, columnTypes, file.HasUnsignedUuidBounds) ?? file.ColumnUpperBounds,
         };
     }
 
     private static Dictionary<int, LiteralValue>? Decode(
-        IReadOnlyDictionary<int, byte[]>? raw, IReadOnlyDictionary<int, PrimitiveType> columnTypes)
+        IReadOnlyDictionary<int, byte[]>? raw, IReadOnlyDictionary<int, PrimitiveType> columnTypes, bool uuids)
     {
         if (raw is null)
             return null;
         var decoded = new Dictionary<int, LiteralValue>(raw.Count);
         foreach (var (fieldId, bytes) in raw)
         {
-            if (columnTypes.TryGetValue(fieldId, out var type) && SingleValueBinary.TryDecodeBound(type, bytes, out var bound))
+            if (columnTypes.TryGetValue(fieldId, out var type) && (uuids || type is not UuidType)
+                && SingleValueBinary.TryDecodeBound(type, bytes, out var bound))
                 decoded[fieldId] = bound;
         }
         return decoded.Count > 0 ? decoded : null;

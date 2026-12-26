@@ -31,11 +31,12 @@ internal sealed record DataFileMetrics(
 /// <item>Value and null counts come from the chunks, and a float or double column also gets its NaN count, zero
 /// included. A column of a list or a map gets none of these, nor bounds; nor does a column any of whose chunks has
 /// no statistics.</item>
-/// <item>Bounds are recorded under <c>truncate(N)</c> and <c>full</c>. Those of a string, binary, float or double
-/// column come from the values written (see <see cref="ValueBounds"/>): the Parquet writer truncates a string's or
+/// <item>Bounds are recorded under <c>truncate(N)</c> and <c>full</c>. Those of a string, binary, float, double or
+/// UUID column come from the values written (see <see cref="ValueBounds"/>): the Parquet writer truncates a string's or
 /// binary's statistics to 64 bytes, and records a zero minimum as <c>-0.0</c> whichever zeros it saw, where Java's
-/// writer records the zero itself. The others come from the chunks' statistics, merged in the order Iceberg Java
-/// compares the type in (a UUID by its two signed 64-bit halves). A string or binary bound is then truncated to N code
+/// writer records the zero itself. UUID bounds are recorded only when they hold in both orders implementations
+/// compare UUIDs in (see <see cref="ValueKind.Uuid"/>). The others come from the chunks' statistics, merged in the order
+/// Iceberg Java compares the type in. A string or binary bound is then truncated to N code
 /// points or bytes; no other type is. A float's or double's bounds leave NaN out.</item>
 /// </list>
 /// <para>A <c>variant</c> column's counts and its path-keyed bounds come from its shredded columns, as
@@ -56,7 +57,7 @@ internal sealed class FileMetrics
         BoundedValueColumns = CollectValueColumns(schema);
     }
 
-    /// <summary>The string, binary, float and double columns, outside any list or map, whose bounds the written
+    /// <summary>The string, binary, float, double and UUID columns, outside any list or map, whose bounds the written
     /// values give.</summary>
     public IReadOnlyList<ValueColumn> BoundedValueColumns { get; }
 
@@ -101,11 +102,12 @@ internal sealed class FileMetrics
                     case StructType s:
                         Walk(s.Fields, path);
                         break;
-                    case StringType or BinaryType or FloatType or DoubleType when _config.ModeOf(_names[field.Id]).RecordsBounds:
+                    case StringType or BinaryType or FloatType or DoubleType or UuidType when _config.ModeOf(_names[field.Id]).RecordsBounds:
                         columns.Add(new ValueColumn(field.Id, path, field.Type switch
                         {
                             FloatType => ValueKind.Float,
                             DoubleType => ValueKind.Double,
+                            UuidType => ValueKind.Uuid,
                             _ => ValueKind.Bytes,
                         }));
                         break;
@@ -160,7 +162,7 @@ internal sealed class FileMetrics
                 if (type is FloatType or DoubleType)
                     Add(nans, id, stats.NanCount ?? 0);
 
-                if (mode.RecordsBounds && type is not (StringType or BinaryType or FloatType or DoubleType)
+                if (mode.RecordsBounds && type is not (StringType or BinaryType or FloatType or DoubleType or UuidType)
                     && (stats.MinValue ?? stats.Min) is { } min && (stats.MaxValue ?? stats.Max) is { } max)
                 {
                     var lowerBound = Bound(type, leaf.Element, min);
@@ -209,7 +211,8 @@ internal sealed class FileMetrics
                 continue;
             if (column.Kind != ValueKind.Bytes)
             {
-                // A float's or double's bounds are the values seen, NaN aside, -0.0 below +0.0: not truncated.
+                // A float's or double's bounds are the values seen, NaN aside, -0.0 below +0.0, and a UUID's the values
+                // seen: not truncated.
                 lower[column.FieldId] = min;
                 upper[column.FieldId] = max;
                 continue;
@@ -239,9 +242,9 @@ internal sealed class FileMetrics
     /// <summary>A chunk statistic as Appendix D single-value binary.</summary>
     private static byte[] Bound(IcebergType type, SchemaElement element, byte[] statistic) => type switch
     {
-        // Parquet stores these little-endian at the same widths, as Appendix D does; a UUID and a fixed are bytes.
+        // Parquet stores these little-endian at the same widths, as Appendix D does; a fixed is bytes.
         BooleanType or IntegerType or DateType or LongType or TimeType or TimestampType or TimestamptzType
-            or TimestampNsType or TimestamptzNsType or FloatType or DoubleType or UuidType or FixedType => statistic,
+            or TimestampNsType or TimestamptzNsType or FloatType or DoubleType or FixedType => statistic,
         DecimalType => SingleValueBinary.UnscaledBigEndian(Unscaled(element, statistic)),
         _ => throw new NotSupportedException($"A {type} column has no bound from a Parquet statistic."),
     };
@@ -265,7 +268,8 @@ internal sealed class FileMetrics
 #endif
     }
 
-    /// <summary>Two bounds of <paramref name="type"/> in Iceberg Java's order for it.</summary>
+    /// <summary>Two bounds of <paramref name="type"/> in Iceberg Java's order for it. UUID bounds never get here: they
+    /// come from the values written, not from the statistics.</summary>
     private static int Compare(IcebergType type, byte[] a, byte[] b) => type switch
     {
         BooleanType => a[0].CompareTo(b[0]),
@@ -277,10 +281,6 @@ internal sealed class FileMetrics
         DoubleType => JavaCompare(BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(a)),
             BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(b))),
         DecimalType => BigEndianSigned(a).CompareTo(BigEndianSigned(b)),
-        // java.util.UUID.compareTo: the most then the least significant 64 bits, each signed.
-        UuidType => BinaryPrimitives.ReadInt64BigEndian(a) is var am && BinaryPrimitives.ReadInt64BigEndian(b) is var bm && am != bm
-            ? am.CompareTo(bm)
-            : BinaryPrimitives.ReadInt64BigEndian(a.AsSpan(8)).CompareTo(BinaryPrimitives.ReadInt64BigEndian(b.AsSpan(8))),
         _ => a.AsSpan().SequenceCompareTo(b),
     };
 
@@ -337,6 +337,16 @@ internal enum ValueKind
 
     /// <summary>A double: Java's <c>Double.compare</c>, NaN left out.</summary>
     Double,
+
+    /// <summary>
+    /// A UUID. Implementations compare it as unsigned bytes, except Iceberg Java, which compares its two 64-bit halves
+    /// signed, and skips a file by bounds that do not hold in that order. So a column has bounds only when its least
+    /// value is the same in both orders, and its greatest too (#1261). For RFC 9562 UUIDs that is when the first bit of
+    /// all of them is alike, as for time-ordered (version 7) ones. EngineeredWood 0.5.0 merged the row groups'
+    /// statistics as Java does (#978), so readers use the UUID bounds of later versions only
+    /// (<see cref="Manifest.UuidBoundWriters"/>).
+    /// </summary>
+    Uuid,
 }
 
 /// <summary>
@@ -350,6 +360,7 @@ internal sealed class ValueBounds
     private readonly byte[]?[] _max;
     private readonly double[] _minNumber;
     private readonly double[] _maxNumber;
+    private readonly UuidRange[] _uuids;
     private readonly bool[] _seen;
 
     public ValueBounds(IReadOnlyList<ValueColumn> columns)
@@ -359,10 +370,12 @@ internal sealed class ValueBounds
         _max = new byte[]?[columns.Count];
         _minNumber = new double[columns.Count];
         _maxNumber = new double[columns.Count];
+        _uuids = new UuidRange[columns.Count];
         _seen = new bool[columns.Count];
     }
 
-    /// <summary>A column's least and greatest values, as single-value binary; false when it had none.</summary>
+    /// <summary>A column's least and greatest values, as single-value binary; false when it had none, or for a UUID
+    /// column when they depend on the order (see <see cref="ValueKind.Uuid"/>).</summary>
     public bool TryGet(int fieldId, out byte[] min, out byte[] max)
     {
         for (int i = 0; i < _columns.Count; i++)
@@ -378,6 +391,12 @@ internal sealed class ValueBounds
                 case ValueKind.Double:
                     min = LittleEndian(BitConverter.GetBytes(_minNumber[i]));
                     max = LittleEndian(BitConverter.GetBytes(_maxNumber[i]));
+                    return true;
+                case ValueKind.Uuid:
+                    if (!_uuids[i].OrdersAgree)
+                        break;
+                    min = _uuids[i].Min.ToBytes();
+                    max = _uuids[i].Max.ToBytes();
                     return true;
                 default:
                     min = _min[i]!;
@@ -439,6 +458,10 @@ internal sealed class ValueBounds
 
                     break;
                 }
+
+                case ValueKind.Uuid:
+                    AddUuids(c, (Apache.Arrow.Arrays.FixedSizeBinaryArray)array, ancestors, offset, count);
+                    break;
 
                 default:
                     AddBytes(c, (BinaryArray)array, ancestors, offset, count); // StringArray is a BinaryArray
@@ -503,6 +526,61 @@ internal sealed class ValueBounds
         if (minRow >= 0)
             _seen[c] = true;
         GC.KeepAlive(values);
+    }
+
+    private void AddUuids(int c, Apache.Arrow.Arrays.FixedSizeBinaryArray values, IArrowArray[] ancestors, int offset, int count)
+    {
+        var range = _uuids[c];
+        bool seen = _seen[c];
+        for (int row = offset; row < offset + count; row++)
+        {
+            if (values.IsNull(row) || NullAncestor(ancestors, row))
+                continue;
+            var bytes = values.GetBytes(row);
+            var value = new Uuid(BinaryPrimitives.ReadUInt64BigEndian(bytes), BinaryPrimitives.ReadUInt64BigEndian(bytes.Slice(8)));
+            if (!seen)
+            {
+                range = new UuidRange { Min = value, Max = value, SignedMin = value, SignedMax = value };
+                seen = true;
+                continue;
+            }
+            if (value.CompareTo(range.Min) < 0) range.Min = value;
+            if (value.CompareTo(range.Max) > 0) range.Max = value;
+            if (value.CompareSigned(range.SignedMin) < 0) range.SignedMin = value;
+            if (value.CompareSigned(range.SignedMax) > 0) range.SignedMax = value;
+        }
+
+        _uuids[c] = range;
+        _seen[c] = seen;
+        GC.KeepAlive(values);
+    }
+
+    /// <summary>A UUID's two big-endian halves.</summary>
+    private readonly record struct Uuid(ulong High, ulong Low)
+    {
+        /// <summary>The order of its bytes, unsigned.</summary>
+        public int CompareTo(Uuid other) => High != other.High ? High.CompareTo(other.High) : Low.CompareTo(other.Low);
+
+        /// <summary><c>java.util.UUID.compareTo</c>.</summary>
+        public int CompareSigned(Uuid other) => High != other.High
+            ? unchecked((long)High).CompareTo(unchecked((long)other.High))
+            : unchecked((long)Low).CompareTo(unchecked((long)other.Low));
+
+        public byte[] ToBytes()
+        {
+            var bytes = new byte[16];
+            BinaryPrimitives.WriteUInt64BigEndian(bytes, High);
+            BinaryPrimitives.WriteUInt64BigEndian(bytes.AsSpan(8), Low);
+            return bytes;
+        }
+    }
+
+    /// <summary>The least and greatest UUIDs of a column, in both orders.</summary>
+    private struct UuidRange
+    {
+        public Uuid Min, Max, SignedMin, SignedMax;
+
+        public readonly bool OrdersAgree => Min == SignedMin && Max == SignedMax;
     }
 
     private static bool NullAncestor(IArrowArray[] ancestors, int row)

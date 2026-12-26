@@ -114,8 +114,8 @@ public class UuidBoundsCorpusTests
     }
 
     /// <summary>
-    /// EngineeredWood uses no UUID bounds yet (#1261), so it plans every file; it must never plan fewer than iceberg-go.
-    /// Either way it reads the matching rows.
+    /// EngineeredWood uses the bounds of files iceberg-go added (#1261): it plans the files iceberg-go does, and reads the
+    /// matching rows.
     /// </summary>
     [Fact]
     public async Task EveryFilterReadsItsRows()
@@ -128,7 +128,7 @@ public class UuidBoundsCorpusTests
         {
             var plan = await new TableScan(md, corpus.Resolver)
                 .Filter(SparkPlannerCorpusTests.ParseFilter(goPlan.Name)).PlanFilesAsync();
-            Assert.Empty(PlannedByGo(goPlan).Except(plan.Tasks.Select(t => t.File.FilePath), StringComparer.Ordinal));
+            Assert.Equal(PlannedByGo(goPlan), plan.Tasks.Select(t => t.File.FilePath).OrderBy(p => p, StringComparer.Ordinal));
 
             var ids = new List<long>();
             await foreach (var batch in reader.ReadAsync(plan))
@@ -141,6 +141,30 @@ public class UuidBoundsCorpusTests
             Assert.Equal(
                 rows.Where(r => Admits(Unsigned, op, value, r.Value, r.Value)).Select(r => r.Id).OrderBy(i => i),
                 ids.OrderBy(i => i));
+        }
+    }
+
+    /// <summary>Java's bounds stay unused: the values its file holds outside them, in either order, are found.</summary>
+    [Fact]
+    public async Task JavasBoundsPruneNothing()
+    {
+        var corpus = IcebergCorpus.Spark;
+        var md = corpus.Metadata("uuid_row_groups");
+        var reader = new IcebergTableReader(md, corpus.Resolver);
+        var rows = corpus.Expected("uuid_row_groups").GetProperty("rows").EnumerateArray().ToList();
+        Assert.Equal(9, rows.Count);
+        foreach (var row in rows)
+        {
+            var plan = await new TableScan(md, corpus.Resolver)
+                .Filter(SparkPlannerCorpusTests.ParseFilter($"u = '{row.GetProperty("u").GetString()}'")).PlanFilesAsync();
+            Assert.False(Assert.Single(plan.Tasks).File.ColumnLowerBounds!.ContainsKey(UuidFieldId));
+            long read = 0;
+            await foreach (var batch in reader.ReadAsync(plan))
+            {
+                using (batch)
+                    read += batch.Length;
+            }
+            Assert.Equal(1, read);
         }
     }
 

@@ -269,26 +269,11 @@ internal sealed class ResidualEvaluation
                 return literal;
             if (value.Type == LiteralValue.Kind.Guid)
                 return new LiteralExpression(LiteralValue.Of(SingleValueBinary.UuidBytes(value.AsGuid)));
-            if (value.Type == LiteralValue.Kind.String && IsCanonical(value.AsString) && Guid.TryParse(value.AsString, out var g))
+            if (value.Type == LiteralValue.Kind.String && SingleValueBinary.TryParseCanonicalUuid(value.AsString, out var g))
                 return new LiteralExpression(LiteralValue.Of(SingleValueBinary.UuidBytes(g)));
             throw Refusal(
                 $"it compares uuid column '{Named(column)}' with {literal}, which is not a canonical UUID " +
                 "literal (lower-case, hyphenated) or a UUID");
-        }
-
-        /// <summary>36 characters, lower-case hex in 8-4-4-4-12 groups: the text Spark holds for a uuid.</summary>
-        private static bool IsCanonical(string text)
-        {
-            if (text.Length != 36)
-                return false;
-            for (int i = 0; i < text.Length; i++)
-            {
-                char ch = text[i];
-                bool ok = i is 8 or 13 or 18 or 23 ? ch == '-' : ch is (>= '0' and <= '9') or (>= 'a' and <= 'f');
-                if (!ok)
-                    return false;
-            }
-            return true;
         }
 
         private NotSupportedException Refusal(string reason) => new($"{residual} is not evaluated: {reason}.");
