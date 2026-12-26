@@ -176,7 +176,7 @@ internal sealed class DeleteIndex
     /// </summary>
     /// <remarks>
     /// <para>The bounds are the ones decoded for planning (<see cref="DataFile.ColumnLowerBounds"/>), which leave
-    /// out what cannot be compared safely, UUIDs among them (#978); a missing bound proves nothing. A truncated
+    /// out what cannot be compared safely, such as UUIDs from an unknown writer (#1261); a missing bound proves nothing. A truncated
     /// string or binary bound still bounds its values, so the overlap test stays sound.</para>
     /// <para>One departure from Java, for soundness: bounds leave NaN out, and a NaN key deletes a NaN row, so
     /// a float or double key whose data and deletes may both hold NaN is not ruled out by its range.</para>

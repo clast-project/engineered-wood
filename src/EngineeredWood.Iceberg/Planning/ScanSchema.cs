@@ -135,6 +135,8 @@ internal sealed class ScanSchema
     /// month and surrounding blanks, which Java's ISO parser refuses.</item>
     /// <item>A string against a <c>timestamp</c>: an ISO local date-time with no offset; against a
     /// <c>timestamptz</c>, one whose offset is zero. Spark reads a missing offset in the session's zone.</item>
+    /// <item>A string against a <c>uuid</c>: canonical text only (lower-case, hyphenated), which orders as the UUID's
+    /// unsigned bytes do. Spark compares the text and Java parses it, so any other text can match in one only.</item>
     /// <item>A decimal against a float or double: Spark compares the two as doubles, so a decimal a double holds
     /// exactly becomes that double.</item>
     /// </list>
@@ -167,6 +169,10 @@ internal sealed class ScanSchema
                     return null;
                 return IcebergLiterals.TryMicrosLiteral(days * 86_400_000_000L + nanos / 1000, out var ts) ? ts : (LiteralValue?)null;
             }
+            case UuidType when literal.Type == LiteralValue.Kind.String:
+                return SingleValueBinary.TryParseCanonicalUuid(literal.AsString, out var uuid)
+                    ? LiteralValue.Of(uuid)
+                    : (LiteralValue?)null;
             case FloatType or DoubleType when literal.Type is LiteralValue.Kind.Decimal or LiteralValue.Kind.HighPrecisionDecimal:
             {
                 var (unscaled, scale) = literal.Type == LiteralValue.Kind.Decimal

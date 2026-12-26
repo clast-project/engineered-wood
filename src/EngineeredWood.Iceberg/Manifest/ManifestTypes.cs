@@ -110,6 +110,12 @@ public sealed record DataFile
     /// the table: nothing is checked. Not stored in a manifest.
     /// </summary>
     internal SuppliedColumns? Supplied { get; init; }
+    /// <summary>
+    /// Whether the file's UUID bounds are known to hold in unsigned byte order, so that planning can use them: set when
+    /// a manifest is read through a snapshot (<see cref="UuidBoundWriters"/>), and by <c>IcebergDataFileWriter</c>. Not
+    /// stored in a manifest.
+    /// </summary>
+    internal bool HasUnsignedUuidBounds { get; init; }
     /// <summary>The v1 <c>block_size_in_bytes</c>, which v1 manifests require; <see langword="null"/> otherwise.</summary>
     public long? BlockSizeInBytes { get; init; }
     /// <summary>Per-column sizes in bytes, keyed by field ID.</summary>
@@ -128,6 +134,9 @@ public sealed record DataFile
     /// <summary>
     /// Per-column lower bounds exactly as the manifest stores them (Appendix D single-value binary), keyed by
     /// field ID. Kept so that a rewrite writes them back unchanged.
+    /// <para>A file added by a commit must have UUID bounds that hold in unsigned big-endian byte order, or none:
+    /// readers take a snapshot EngineeredWood wrote to have such bounds. Iceberg Java's do not, for a file of more than
+    /// one row group.</para>
     /// </summary>
     public IReadOnlyDictionary<int, byte[]>? LowerBounds { get; init; }
     /// <summary>Per-column upper bounds as the manifest stores them; see <see cref="LowerBounds"/>.</summary>

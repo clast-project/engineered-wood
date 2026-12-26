@@ -265,7 +265,12 @@ internal sealed class FileMetrics
 #endif
     }
 
-    /// <summary>Two bounds of <paramref name="type"/> in Iceberg Java's order for it.</summary>
+    /// <summary>
+    /// Two bounds of <paramref name="type"/> in Iceberg Java's order for it, except a UUID's: Java orders those by their
+    /// signed 64-bit halves, but the row groups' statistics are in Parquet's order, unsigned bytes, and merging them in
+    /// any other gives a bound that can hold in neither (#978). EngineeredWood 0.5.0 did as Java does, so readers use
+    /// the UUID bounds of later versions only (<see cref="Manifest.UuidBoundWriters"/>).
+    /// </summary>
     private static int Compare(IcebergType type, byte[] a, byte[] b) => type switch
     {
         BooleanType => a[0].CompareTo(b[0]),
@@ -277,10 +282,6 @@ internal sealed class FileMetrics
         DoubleType => JavaCompare(BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(a)),
             BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(b))),
         DecimalType => BigEndianSigned(a).CompareTo(BigEndianSigned(b)),
-        // java.util.UUID.compareTo: the most then the least significant 64 bits, each signed.
-        UuidType => BinaryPrimitives.ReadInt64BigEndian(a) is var am && BinaryPrimitives.ReadInt64BigEndian(b) is var bm && am != bm
-            ? am.CompareTo(bm)
-            : BinaryPrimitives.ReadInt64BigEndian(a.AsSpan(8)).CompareTo(BinaryPrimitives.ReadInt64BigEndian(b.AsSpan(8))),
         _ => a.AsSpan().SequenceCompareTo(b),
     };
 

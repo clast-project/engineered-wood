@@ -260,6 +260,17 @@ public static class ManifestIO
             decoded = new DecodedManifest(entries, new Dictionary<string, byte[]>(), HasSequenceNumbers: true, []);
         }
 
+        if (UuidBoundWriters.Matter(metadata))
+        {
+            var writers = new UuidBoundWriters(metadata);
+            decoded = decoded with
+            {
+                Entries = decoded.Entries.Select(e => writers.AreUnsigned(e, manifest)
+                    ? e with { DataFile = e.DataFile with { HasUnsignedUuidBounds = true } }
+                    : e).ToList(),
+            };
+        }
+
         foreach (var entry in decoded.Entries)
         {
             if (entry.DataFile.KeyMetadata is not null)
