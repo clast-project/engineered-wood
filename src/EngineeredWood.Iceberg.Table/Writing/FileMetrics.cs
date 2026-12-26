@@ -34,8 +34,8 @@ internal sealed record DataFileMetrics(
 /// <item>Bounds are recorded under <c>truncate(N)</c> and <c>full</c>. Those of a string, binary, float, double or
 /// UUID column come from the values written (see <see cref="ValueBounds"/>): the Parquet writer truncates a string's or
 /// binary's statistics to 64 bytes, and records a zero minimum as <c>-0.0</c> whichever zeros it saw, where Java's
-/// writer records the zero itself. A UUID's are recorded only when they hold in both orders implementations compare
-/// UUIDs in (see <see cref="ValueKind.Uuid"/>). The others come from the chunks' statistics, merged in the order
+/// writer records the zero itself. UUID bounds are recorded only when they hold in both orders implementations
+/// compare UUIDs in (see <see cref="ValueKind.Uuid"/>). The others come from the chunks' statistics, merged in the order
 /// Iceberg Java compares the type in. A string or binary bound is then truncated to N code
 /// points or bytes; no other type is. A float's or double's bounds leave NaN out.</item>
 /// </list>
@@ -268,8 +268,8 @@ internal sealed class FileMetrics
 #endif
     }
 
-    /// <summary>Two bounds of <paramref name="type"/> in Iceberg Java's order for it. A UUID's do not come from the
-    /// statistics.</summary>
+    /// <summary>Two bounds of <paramref name="type"/> in Iceberg Java's order for it. UUID bounds never get here: they
+    /// come from the values written, not from the statistics.</summary>
     private static int Compare(IcebergType type, byte[] a, byte[] b) => type switch
     {
         BooleanType => a[0].CompareTo(b[0]),
