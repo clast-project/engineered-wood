@@ -119,6 +119,37 @@ public sealed class UuidBoundWritersTests : IDisposable
         Assert.Equal(!prunes, (await PlanAsync(md, $"u = '{U4}'")).Contains("picked"));
     }
 
+    /// <summary>Every manifest of a read shares the verdicts, and changed metadata gets its own.</summary>
+    [Fact]
+    public async Task TheVerdictsAreMadeOncePerMetadata()
+    {
+        var go = WrittenBy(await AppendAsync(NewTable(), File("low", U1, U2)), Go);
+        var writers = UuidBoundWriters.For(go);
+        Assert.Same(writers, UuidBoundWriters.For(go));
+        Assert.False(writers.IsEmpty);
+        Assert.True(UuidBoundWriters.For(WrittenBy(go, Java)).IsEmpty);
+    }
+
+    [Fact]
+    public async Task CherryPicksThatNameEachOtherAreUnknown()
+    {
+        var md = WrittenBy(await AppendAsync(NewTable(), File("a", U1, U2)), Go);
+        md = WrittenBy(await AppendAsync(md, File("b", U1, U2)), Go);
+        Assert.Empty(await PlanAsync(md, $"u = '{U4}'"));
+        long a = md.Snapshots[0].SnapshotId, b = md.Snapshots[1].SnapshotId;
+        md = md with
+        {
+            Snapshots = md.Snapshots.Select(s => s with
+            {
+                Summary = new Dictionary<string, string>(s.Summary.ToDictionary(p => p.Key, p => p.Value))
+                {
+                    [CherryPick.SourceSnapshotIdKey] = (s.SnapshotId == a ? b : a).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                },
+            }).ToList(),
+        };
+        Assert.Equal(["a", "b"], await PlanAsync(md, $"u = '{U4}'"));
+    }
+
     [Fact]
     public async Task ADeletedEntrysSnapshotDoesNotVouchForItsBounds()
     {

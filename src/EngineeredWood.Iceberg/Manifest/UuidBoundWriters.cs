@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace EngineeredWood.Iceberg.Manifest;
 
@@ -17,28 +18,41 @@ namespace EngineeredWood.Iceberg.Manifest;
 /// unknown, and so is a file whose adding snapshot has expired.</para>
 /// <para>The key names the library that committed a file, taken to be the one that made its metrics. A cherry-pick
 /// commits another snapshot's files again as they are, so the snapshot it names as its source has to qualify too.</para>
+/// <para>Immutable, and made once for a <see cref="TableMetadata"/>, since manifests are read in parallel.</para>
 /// </remarks>
 internal sealed class UuidBoundWriters
 {
     private const string IcebergGoPrefix = "Apache Iceberg Go ";
 
-    private readonly Dictionary<long, Snapshot> _snapshots = new();
-    private readonly Dictionary<long, bool> _known = new();
+    private static readonly ConditionalWeakTable<TableMetadata, UuidBoundWriters> Cache = new();
 
-    public UuidBoundWriters(TableMetadata metadata)
+    private readonly HashSet<long> _unsigned = new();
+
+    private UuidBoundWriters(TableMetadata metadata)
     {
+        // With no UUID column there are no bounds to judge.
+        if (!metadata.Schemas.Any(s => HasUuid(s.Fields)))
+            return;
+
+        var snapshots = new Dictionary<long, Snapshot>();
         foreach (var snapshot in metadata.Snapshots)
-            _snapshots[snapshot.SnapshotId] = snapshot;
-    }
-
-    /// <summary>Whether a schema of <paramref name="metadata"/> has a UUID column that can have bounds.</summary>
-    public static bool Matter(TableMetadata metadata)
-    {
-        return metadata.Schemas.Any(s => HasUuid(s.Fields));
+            snapshots[snapshot.SnapshotId] = snapshot;
+        var known = new Dictionary<long, bool>();
+        foreach (long id in snapshots.Keys)
+        {
+            if (IsUnsignedWriter(id, snapshots, known))
+                _unsigned.Add(id);
+        }
 
         static bool HasUuid(IReadOnlyList<NestedField> fields) =>
             fields.Any(f => f.Type is UuidType || (f.Type is StructType s && HasUuid(s.Fields)));
     }
+
+    /// <summary>The writers of <paramref name="metadata"/>'s snapshots, the same instance for every manifest read with it.</summary>
+    public static UuidBoundWriters For(TableMetadata metadata) => Cache.GetValue(metadata, static m => new UuidBoundWriters(m));
+
+    /// <summary>Whether no file's UUID bounds are known to be in unsigned order.</summary>
+    public bool IsEmpty => _unsigned.Count == 0;
 
     /// <summary>
     /// Whether the UUID bounds of <paramref name="entry"/>'s file are in unsigned order. An entry with no snapshot id
@@ -46,22 +60,23 @@ internal sealed class UuidBoundWriters
     /// which says nothing of the one that added it.
     /// </summary>
     public bool AreUnsigned(ManifestEntry entry, ManifestListEntry manifest) =>
-        entry.Status != ManifestEntryStatus.Deleted && IsUnsignedWriter(entry.SnapshotId ?? manifest.AddedSnapshotId);
+        entry.Status != ManifestEntryStatus.Deleted && _unsigned.Contains(entry.SnapshotId ?? manifest.AddedSnapshotId);
 
-    private bool IsUnsignedWriter(long snapshotId)
+    private static bool IsUnsignedWriter(
+        long snapshotId, Dictionary<long, Snapshot> snapshots, Dictionary<long, bool> verdicts)
     {
-        if (_known.TryGetValue(snapshotId, out bool known))
+        if (verdicts.TryGetValue(snapshotId, out bool known))
             return known;
 
         // Until the sources are followed, so that a cycle of them ends, as unknown.
-        _known[snapshotId] = false;
-        bool unsigned = _snapshots.TryGetValue(snapshotId, out var snapshot)
+        verdicts[snapshotId] = false;
+        bool unsigned = snapshots.TryGetValue(snapshotId, out var snapshot)
             && snapshot.Summary.TryGetValue(IcebergEnvironment.IcebergVersionKey, out var version)
             && IsUnsignedVersion(version)
             && (!snapshot.Summary.TryGetValue(CherryPick.SourceSnapshotIdKey, out var source)
                 || (long.TryParse(source, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long sourceId)
-                    && IsUnsignedWriter(sourceId)));
-        _known[snapshotId] = unsigned;
+                    && IsUnsignedWriter(sourceId, snapshots, verdicts)));
+        verdicts[snapshotId] = unsigned;
         return unsigned;
     }
 

@@ -260,9 +260,9 @@ public static class ManifestIO
             decoded = new DecodedManifest(entries, new Dictionary<string, byte[]>(), HasSequenceNumbers: true, []);
         }
 
-        if (UuidBoundWriters.Matter(metadata))
+        var writers = UuidBoundWriters.For(metadata);
+        if (!writers.IsEmpty)
         {
-            var writers = new UuidBoundWriters(metadata);
             decoded = decoded with
             {
                 Entries = decoded.Entries.Select(e => writers.AreUnsigned(e, manifest)
