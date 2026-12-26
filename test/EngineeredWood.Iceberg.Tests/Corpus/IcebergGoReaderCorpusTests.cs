@@ -4,9 +4,11 @@
 using System.Globalization;
 using System.Text.Json;
 using Apache.Arrow;
+using Apache.Arrow.Arrays;
 using EngineeredWood.Iceberg.Data;
 using EngineeredWood.Iceberg.Expressions;
 using EngineeredWood.Iceberg.Manifest;
+using EngineeredWood.Iceberg.Values;
 
 namespace EngineeredWood.Iceberg.Tests.Corpus;
 
@@ -52,12 +54,13 @@ public class IcebergGoReaderCorpusTests
         Assert.Equal(theirs, ours);
     }
 
-    /// <summary>A value as iceberg-go's capture spells it: JSON, a timestamp as its integer count of units.</summary>
+    /// <summary>A value as iceberg-go's capture spells it: JSON, a timestamp as its integer count of units, a uuid as text.</summary>
     private static string Value(IArrowArray array, int row) => array.IsNull(row) ? "null" : array switch
     {
         Int32Array a => a.Values[row].ToString(CultureInfo.InvariantCulture),
         Int64Array a => a.Values[row].ToString(CultureInfo.InvariantCulture),
         TimestampArray a => a.Values[row].ToString(CultureInfo.InvariantCulture),
+        FixedSizeBinaryArray a => JsonSerializer.Serialize(SingleValueBinary.ReadUuid(a.GetBytes(row)).ToString("D")),
         StringArray a => JsonSerializer.Serialize(a.GetString(row)),
         _ => throw new InvalidOperationException($"No capture form for {array.Data.DataType.Name}"),
     };

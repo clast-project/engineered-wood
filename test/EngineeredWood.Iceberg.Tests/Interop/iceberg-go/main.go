@@ -36,12 +36,14 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/catalog"
 	sqlcat "github.com/apache/iceberg-go/catalog/sql"
 	iceio "github.com/apache/iceberg-go/io"
 	"github.com/apache/iceberg-go/table"
+	"github.com/google/uuid"
 	"github.com/uptrace/bun/driver/sqliteshim"
 )
 
@@ -103,6 +105,8 @@ func run(command, argsFile string) (res result) {
 		out, err = scan(args)
 	case "describe":
 		out, err = describe(args)
+	case "plan":
+		out, err = plan(args)
 	case "append":
 		out, err = appendRows(args)
 	case "delete":
@@ -249,7 +253,8 @@ func loadByLocation(args map[string]any) (*table.Table, error) {
 //
 // Schema: id long required (1), name string (2), ts timestamptz_ns (3) - or timestamptz (micros)
 // for v2 tables, which have no nanosecond type. Row i has name "n<i>" and ts = 1.7e18 ns + i days
-// + 123 ns, so the nanosecond part survives only a nanosecond-preserving reader.
+// + 123 ns, so the nanosecond part survives only a nanosecond-preserving reader. v3_uuid alone has a
+// schema of its own: id long required (1), u uuid (2).
 
 type scenarioState struct {
 	cat   *sqlcat.Catalog
@@ -292,6 +297,8 @@ func runScenario(args map[string]any) (result, error) {
 		err = scenarioV3CoW(s)
 	case "v3_eqdel":
 		err = scenarioV3EqDel(s)
+	case "v3_uuid":
+		err = scenarioV3UUID(s)
 	default:
 		err = fmt.Errorf("unknown scenario %q", name)
 	}
@@ -318,7 +325,15 @@ func (s *scenarioState) schema() *iceberg.Schema {
 }
 
 func (s *scenarioState) create(name, formatVersion, mode string, spec *iceberg.PartitionSpec) error {
+	return s.createWith(name, formatVersion, mode, s.schema(), spec, nil)
+}
+
+func (s *scenarioState) createWith(name, formatVersion, mode string, schema *iceberg.Schema,
+	spec *iceberg.PartitionSpec, extra iceberg.Properties) error {
 	props := iceberg.Properties{"format-version": formatVersion}
+	for k, v := range extra {
+		props[k] = v
+	}
 	if mode != "" {
 		props["write.delete.mode"] = mode
 		props["write.update.mode"] = mode
@@ -328,7 +343,7 @@ func (s *scenarioState) create(name, formatVersion, mode string, spec *iceberg.P
 	if spec != nil {
 		opts = append(opts, catalog.WithPartitionSpec(spec))
 	}
-	tbl, err := s.cat.CreateTable(ctx, table.Identifier{namespace, name}, s.schema(), opts...)
+	tbl, err := s.cat.CreateTable(ctx, table.Identifier{namespace, name}, schema, opts...)
 	s.tbl = tbl
 	return s.step(fmt.Sprintf("create v%s %s", formatVersion, modeName(mode)), err)
 }
@@ -483,6 +498,66 @@ func scenarioV3EqDel(s *scenarioState) error {
 			return s.commit("equality delete id = 3", tx)
 		},
 	)
+}
+
+// v3_uuid: a uuid column whose values straddle the signs of both 64-bit halves, one append per file, so that
+// bounds in unsigned byte order prune other files than bounds in Iceberg Java's order (two signed longs)
+// would. The last file has three row groups of three rows. Its values are the Spark corpus's
+// uuid_row_groups', in the same order, where Java's merge gives a bound that holds in neither order; iceberg-go
+// merges the row groups' bounds as unsigned bytes.
+func scenarioV3UUID(s *scenarioState) error {
+	schema := iceberg.NewSchema(0,
+		iceberg.NestedField{ID: 1, Name: "id", Type: iceberg.PrimitiveTypes.Int64, Required: true},
+		iceberg.NestedField{ID: 2, Name: "u", Type: iceberg.PrimitiveTypes.UUID},
+	)
+	return firstErr(
+		func() error {
+			return s.createWith("v3_uuid", "3", "", schema, nil, iceberg.Properties{"write.parquet.row-group-limit": "3"})
+		},
+		func() error {
+			return s.appendUUIDs(0, "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-8000-000000000000")
+		},
+		func() error {
+			return s.appendUUIDs(2, "00000000-0000-0001-0000-000000000000", "123e4567-e89b-12d3-a456-426614174000")
+		},
+		func() error {
+			return s.appendUUIDs(4, "7fffffff-ffff-ffff-ffff-ffffffffffff", "80000000-0000-0000-0000-000000000000")
+		},
+		func() error {
+			return s.appendUUIDs(6, "f79c3e09-677c-4bbd-a479-3f349cb785e7", "ffffffff-ffff-ffff-ffff-ffffffffffff")
+		},
+		func() error {
+			return s.appendUUIDs(8,
+				"10000000-0000-4000-8000-000000000001", "7f000000-0000-4000-8000-000000000002", "80000000-0000-4000-8000-000000000003",
+				"90000000-0000-4000-8000-000000000004", "a0000000-0000-4000-8000-000000000005", "c0000000-0000-4000-8000-000000000006",
+				"20000000-0000-4000-8000-000000000007", "30000000-0000-4000-8000-000000000008", "70000000-0000-4000-8000-000000000009")
+		},
+	)
+}
+
+// appendUUIDs appends one file of rows (from, values[0]), (from+1, values[1]), ... to an (id, u) table.
+func (s *scenarioState) appendUUIDs(from int64, values ...string) error {
+	sc := arrow.NewSchema([]arrow.Field{
+		{Name: "id", Type: arrow.PrimitiveTypes.Int64},
+		{Name: "u", Type: extensions.NewUUIDType(), Nullable: true},
+	}, nil)
+	b := array.NewRecordBuilder(memory.DefaultAllocator, sc)
+	defer b.Release()
+	for i, v := range values {
+		b.Field(0).(*array.Int64Builder).Append(from + int64(i))
+		if err := b.Field(1).AppendValueFromString(v); err != nil {
+			return err
+		}
+	}
+	rec := b.NewRecordBatch()
+	defer rec.Release()
+	t := array.NewTableFromRecords(sc, []arrow.RecordBatch{rec})
+	defer t.Release()
+	tbl, err := s.tbl.AppendTable(ctx, t, int64(len(values)), nil)
+	if err == nil {
+		s.tbl = tbl
+	}
+	return s.step(fmt.Sprintf("append ids %d..%d", from, from+int64(len(values))-1), err)
 }
 
 func firstErr(steps ...func() error) error {
@@ -661,6 +736,47 @@ func describe(args map[string]any) (result, error) {
 	sort.Slice(ts, func(i, j int) bool { return ts[i]["file"].(string) < ts[j]["file"].(string) })
 	out["tasks"] = ts
 	return out, nil
+}
+
+// plan reports the data files iceberg-go plans for one comparison of a uuid column: "column", "op" (eq, lt,
+// le, gt or ge) and "value", the uuid as text.
+func plan(args map[string]any) (result, error) {
+	tbl, err := loadByLocation(args)
+	if err != nil {
+		return nil, err
+	}
+	column, err := str(args, "column")
+	if err != nil {
+		return nil, err
+	}
+	opName, err := str(args, "op")
+	if err != nil {
+		return nil, err
+	}
+	op, ok := map[string]iceberg.Operation{
+		"eq": iceberg.OpEQ, "lt": iceberg.OpLT, "le": iceberg.OpLTEQ, "gt": iceberg.OpGT, "ge": iceberg.OpGTEQ,
+	}[opName]
+	if !ok {
+		return nil, fmt.Errorf("unknown op %q", opName)
+	}
+	text, err := str(args, "value")
+	if err != nil {
+		return nil, err
+	}
+	value, err := uuid.Parse(text)
+	if err != nil {
+		return nil, err
+	}
+	filter := iceberg.LiteralPredicate(op, iceberg.Reference(column), iceberg.NewLiteral(value))
+	tasks, err := tbl.Scan(table.WithRowFilter(filter)).PlanFiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("plan files: %w", err)
+	}
+	files := make([]iceberg.DataFile, 0, len(tasks))
+	for _, t := range tasks {
+		files = append(files, t.File)
+	}
+	return result{"files": paths(files)}, nil
 }
 
 func snapshotJSON(s table.Snapshot) map[string]any {

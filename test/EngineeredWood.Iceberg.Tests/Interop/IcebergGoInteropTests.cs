@@ -35,6 +35,7 @@ public sealed class IcebergGoInteropTests : IDisposable
         { "v2_upgrade", [0, 1, 4, 5, 100, 101, 102] },
         { "v3_cow", [0, 2, 3, 4] },
         { "v3_eqdel", [0, 1, 2, 4] },
+        { "v3_uuid", [.. Enumerable.Range(0, 17).Select(i => (long)i)] },
     };
 
     public static TheoryData<string> ScenarioNames
@@ -69,8 +70,9 @@ public sealed class IcebergGoInteropTests : IDisposable
         if (scenario == "v3_cow")
             Assert.All(rows, r => Assert.Equal(r["id"].GetInt64(), r["_row_id"].GetInt64()));
 
-        // timestamptz_ns keeps the 123 ns every row was written with; the v2 table is micros.
-        if (scenario != "v2_upgrade")
+        // timestamptz_ns keeps the 123 ns every row was written with; the v2 table is micros,
+        // and v3_uuid has no ts.
+        if (scenario is not ("v2_upgrade" or "v3_uuid"))
             Assert.All(rows, r => Assert.Equal(123, r["ts"].GetInt64() % 1000));
 
         // initial-default: rows written before the column existed read as 42.

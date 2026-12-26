@@ -11,15 +11,15 @@ tables themselves (`SparkCorpusCaptureTests`):
 - the scan report's counters match the tasks and the manifest list. A delete attached to several tasks counts
   once per task. `dvs`, `positional-delete-files` and `equality-delete-files` count the delete index, so they
   are only bounded below by the attached deletes;
-- the only non-empty `missed_files` is the one listed in `KnownUnsoundPlans`.
+- the only non-empty `missed_files` are the ones listed in `KnownUnsoundPlans`.
 
 | Corpus | Writer | Tables |
 |---|---|---|
-| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 31: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the eighteen below |
-| `iceberg-go/` | iceberg-go v0.8.0-rc0 | 5: the driver's scenarios (`v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow`, `v3_eqdel`), with timestamptz_ns columns |
+| `spark/` | Spark 4.1.2 + iceberg-spark-runtime-4.1_2.13 1.12.0 | 32: every partition transform (identity, bucket, truncate, year/month/day/hour, void) over int, long, decimal, string, binary, date, timestamp, timestamptz, uuid and fixed; DVs, with several in one Puffin file; v2 position deletes; v2 equality deletes scoped by partition and sequence number; a v2 → v3 upgrade; defaults of 13 types; unshredded and shredded variant; branches and tags; a compaction carrying lineage; and the nineteen below |
+| `iceberg-go/` | iceberg-go v0.8.0-rc0 | 6: the driver's scenarios: `v3_dv`, `v3_part`, `v2_upgrade`, `v3_cow` and `v3_eqdel`, with timestamptz_ns columns, and `v3_uuid`, a uuid column whose values straddle the signs of both 64-bit halves over five files, the last with three row groups (#1263) |
 | `iceberg-rust/` | iceberg-rust 0.11.0 (crate `iceberg`), rustc 1.100.1 | 8: `v2_part` (identity, bucket and truncate; first snapshot expired), `v2_time` (year/month/day/hour on both sides of 1970), `v2_types` (every primitive type it writes, with extremes, NaN and nulls), `v2_evolve` (add a top-level and a nested column, drop one), `v1_v2` (v1 manifests, then upgraded), `v3_lineage` (timestamp_ns/timestamptz_ns, day(timestamptz_ns), row ids over three appends), `v3_defaults` (required, optional and nested initial defaults), `v2_v3` (upgraded to v3 after two appends). It only appends: 0.11.0 commits no overwrite, replace or delete files |
 
-The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC data files (#1241, #1242), and for Avro and ORC delete files (#1243):
+The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC data files (#1241, #1242), for Avro and ORC delete files (#1243), and for UUID bounds (#1263):
 
 | Table | What it holds |
 |---|---|
@@ -38,6 +38,7 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC
 | `avro_variant` | a variant in Avro data files (a record of binary `metadata` and `value`), v3 merge-on-read, then a DELETE (a DV). Iceberg 1.12's Spark ORC writer fails on a variant, so ORC has none |
 | `avro_v2_deletes`, `orc_v2_deletes` | position and equality deletes in Avro and ORC: v2, merge-on-read, identity-partitioned; a DELETE and an UPDATE (position deletes), then equality deletes written through the Java API in the table's format, by id in both partitions, then, after a row is re-inserted with a deleted id, by `s` |
 | `namemap_avro` | a plain Avro file without field ids (written with the Avro library), added with `add_files`, read through `schema.name-mapping.default` |
+| `uuid_row_groups` | one Parquet file of three row groups whose uuid bounds hold in neither unsigned nor signed order; see "Merged UUID bounds" below |
 
 ## Layout
 
@@ -64,7 +65,8 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC
       which files to keep, nor for its pruning counts. See "UUID pruning" below.
     - A capture Spark or Java cannot make is recorded as `{"error", "what"}`. For example, `defaults` planned
       at its first snapshot refuses `c_int`, which that snapshot's schema does not have.
-  - For iceberg-go: its `scan` and `describe` output.
+  - For iceberg-go: its `scan` and `describe` output, and for `v3_uuid` its `plan`: the data files it plans under each of
+    the generator's `FILTERS`.
   - For iceberg-rust:
     - `describe`: the metadata, and per snapshot its manifest list, manifests and entries, raw as written (an
       added entry's sequence numbers and `first_row_id` are left for a reader to inherit);
@@ -92,6 +94,9 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC
     it. Diff the `expected/` files before committing.
   - `--only <table> ...` narrows `capture` and `add`; `full` refuses it.
 - **iceberg-go:** build the driver in `Interop/iceberg-go`, then run `Interop/iceberg-go/generate_corpus.py`.
+  `--mode full` (the default) replaces the corpus. `--mode add` writes only the scenarios `corpus.json` lacks, and refuses
+  an iceberg-go version, Go version or warehouse URI other than the recorded one. The committed tables hold
+  absolute paths under that warehouse, a C: drive location, so run it on Windows from the C: drive.
 - **iceberg-rust:** `cargo build --release` in `Interop/iceberg-rust` (Cargo.lock pins the crates), then run
   `Interop/iceberg-rust/generate_corpus.py` with `--oracle-python`, a Python with DuckDB 2.0 or newer and a
   pyiceberg newer than 0.12.0. Run it on Windows: the warehouse is a C: drive location. Every snapshot id,
@@ -102,13 +107,28 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC
 Spark's own gaps are recorded in `expected/` as they are; the corpus does not work around them.
 
 - **uuid bounds:** Iceberg 1.12's `files.readable_metrics` cannot render a uuid column (a
-  `ClassCastException` in `MetricsUtil$ReadableColMetricsStruct`). For `t_javatypes` and
-  `defaults`, `files` is captured without `readable_metrics`, and the error is kept as `files_error`.
+  `ClassCastException` in `MetricsUtil$ReadableColMetricsStruct`). For `t_javatypes`,
+  `defaults` and `uuid_row_groups`, `files` is captured without `readable_metrics`, and the error is kept as `files_error`.
 - **UUID pruning:** Iceberg Java's planner drops a matching row. `t_javatypes`' `u = 'f79c3e09-…'` plans
   no task, yet file `…-00001` holds that UUID (row 1). The file's Parquet bounds are unsigned byte order
   (`123e4567-…` to `f79c3e09-…`), and Java compares UUIDs as signed 64-bit halves, so `f79c…` sorts below
   the lower bound (#978, apache/iceberg#14216). The capture keeps the wrong answer and flags it in
-  `missed_files`. It is the only plan in the corpus with a missed file.
+  `missed_files`. The only other plan with a missed file is `uuid_row_groups`'.
+- **Merged UUID bounds:** Iceberg Java also uses that signed order to merge a file's row groups, whose statistics
+  Parquet ordered as unsigned bytes. The result can be a bound in neither order (#978, #1263). In `uuid_row_groups`:
+
+  | | lower | upper |
+  |---|---|---|
+  | row group 1, unsigned | `10000000-…` | `80000000-…` |
+  | row group 2, unsigned | `90000000-…` | `c0000000-…` |
+  | row group 3, unsigned | `20000000-…` | `70000000-…` |
+  | the file's bounds, as Java wrote them | `90000000-…` | `70000000-…` |
+  | true unsigned minimum and maximum | `10000000-…` | `c0000000-…` |
+  | true signed minimum and maximum | `80000000-…` | `7f000000-…` |
+
+  Java's own planner then misses the file for `u = '80000000-…'`, and a reader comparing unsigned bytes would miss it
+  for every value. iceberg-go's `v3_uuid` holds the same nine values in the same row groups, with the true unsigned
+  bounds.
 - **Fixed partition values:** Iceberg Java (1.8.0 through main) writes a plain `fixed[N]` in a manifest as
   length-prefixed `bytes` and reads it back the same way (apache/iceberg#17501), so `t_javatypes`' manifest,
   with its identity(fixed[4]) partition, does not match its own Avro schema. fastavro refuses it as well.

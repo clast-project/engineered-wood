@@ -19,7 +19,7 @@ public class IcebergGoCorpusTests
     public void CorpusIsFromAFixedIcebergGo()
     {
         Assert.StartsWith("v0.8.", Corpus.Info.GetProperty("iceberg_go_version").GetString());
-        Assert.Equal(["v3_dv", "v3_part", "v2_upgrade", "v3_cow", "v3_eqdel"], Corpus.Tables);
+        Assert.Equal(["v3_dv", "v3_part", "v2_upgrade", "v3_cow", "v3_eqdel", "v3_uuid"], Corpus.Tables);
     }
 
     [Theory]
@@ -121,12 +121,13 @@ public class IcebergGoCorpusTests
         Assert.NotEmpty(lowest);
     }
 
-    /// <summary>go's scan values: integers, strings, and timestamps as integers in the column's own unit.</summary>
+    /// <summary>go's scan values: integers, strings, uuids as text, and timestamps as integers in the column's own unit.</summary>
     private static LiteralValue GoLiteral(IcebergType type, JsonElement v) => type switch
     {
         LongType => LiteralValue.Of(v.GetInt64()),
         IntegerType => LiteralValue.Of(v.GetInt32()),
         StringType => LiteralValue.Of(v.GetString()!),
+        UuidType => LiteralValue.Of(Guid.Parse(v.GetString()!)),
         TimestamptzNsType or TimestampNsType => LiteralValue.TimestampNanosOf(v.GetInt64()),
         TimestamptzType or TimestampType => LiteralValue.Of(new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(v.GetInt64() * 10)),
         _ => throw new NotSupportedException(type.ToString()),

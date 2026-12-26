@@ -8,6 +8,7 @@
   "v3_part",
   "v2_upgrade",
   "v3_cow",
-  "v3_eqdel"
+  "v3_eqdel",
+  "v3_uuid"
  ]
 }
