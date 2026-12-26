@@ -882,8 +882,13 @@ manifest EW rewrote. Remaining gaps:
   writer, for iceberg-rust, which writes no version, when that snapshot has
   expired, and for a cherry-picked file unless the snapshot it was picked
   from qualifies too. The version names the library that committed the file,
-  not the one that computed its metrics: a `DataFile` built elsewhere and
-  committed through EW must carry unsigned UUID bounds or none.
+  not the one that computed its metrics, so an EW commit drops the UUID bounds
+  of a new file that EW's data file writer did not write, a host-built
+  `DataFile` for one.
+  EW writes UUID bounds only when they hold in Java's order as well, or Java
+  would skip files that match. A file whose UUIDs differ in their first bit,
+  as random (version 4) ones do, therefore usually has none; time-ordered
+  (version 7) ones do.
 - **Partition summaries.** A commit writes the manifest-list `partitions`
   of a new manifest: whether any value is null or NaN, and the least and
   greatest value. A UUID field gets no summary, because implementations

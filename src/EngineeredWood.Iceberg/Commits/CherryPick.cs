@@ -70,6 +70,9 @@ public sealed class CherryPick : SnapshotProducer
     private protected override string Operation => _operation;
     private protected override bool IsMerging => true;
     private protected override IReadOnlyList<DataFile> AddedDataFiles => _added;
+
+    /// <summary>The files are committed as they are: readers judge their UUID bounds by the source snapshot too.</summary>
+    private protected override bool DropsUnknownUuidBounds => false;
     private protected override IReadOnlyList<DataFile> AddedDeleteFiles => [];
     private protected override IReadOnlyList<DataFile> RemovedFiles => _removed;
     private protected override IReadOnlyDictionary<string, string>? ChangeSummaryProperties => _summary;

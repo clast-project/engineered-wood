@@ -157,13 +157,8 @@ public sealed class UuidBoundWritersTests : IDisposable
         var md = WrittenBy(await AppendAsync(NewTable(), file, File("kept", U1, U2)), Java);
         md = WrittenBy(await _ops.OverwriteFilesAsync(md, [file], []), Go);
 
-        var snapshot = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
-        var fs = TestResolvers.Io(new LocalTableFileSystem(_dir));
-        var entries = new List<ManifestEntry>();
-        foreach (var manifest in await ManifestIO.ReadSnapshotManifestListAsync(fs, md, snapshot, default))
-            entries.AddRange(await ManifestIO.ReadSnapshotManifestAsync(fs, md, snapshot, manifest, default));
-        var deleted = Assert.Single(entries, e => e.Status == ManifestEntryStatus.Deleted);
-        Assert.Equal(snapshot.SnapshotId, deleted.SnapshotId);
+        var deleted = Assert.Single(await EntriesAsync(md), e => e.Status == ManifestEntryStatus.Deleted);
+        Assert.Equal(md.CurrentSnapshotId, deleted.SnapshotId);
         Assert.Null(deleted.DataFile.ColumnLowerBounds);
     }
 
@@ -182,13 +177,25 @@ public sealed class UuidBoundWritersTests : IDisposable
 
     // ── EngineeredWood's own files ──
 
-    /// <summary>The values of the corpus's <c>uuid_row_groups</c>, for which Java's merge gives bounds that hold in
-    /// neither order, in a file of several row groups.</summary>
-    [Fact]
-    public async Task AWrittenFilesBoundsAreTheUnsignedMinimumAndMaximum_AndPrune()
+    // RFC 9562 version 7, in time order.
+    private const string V7 = "01890000-0000-7000-8000-000000000001,01890000-0000-7000-bfff-000000000002,01890000-0001-7000-8000-000000000000";
+
+    /// <summary>
+    /// A file of several row groups has the UUID bounds that hold in both orders implementations compare UUIDs in, or
+    /// none: Iceberg Java skips a file by bounds inverted in its own.
+    /// </summary>
+    [Theory]
+    [InlineData(V7, true)]
+    [InlineData(U3 + "," + U4, true)]
+    [InlineData(U4, true)]
+    [InlineData(U1 + "," + U3, false)]
+    [InlineData(U3 + "," + U1, false)]
+    [InlineData(U2 + "," + U4 + "," + U1, false)]
+    [InlineData("10000000-0000-0000-8000-000000000000,10000000-0000-0000-0000-000000000000", false)] // the low halves
+    [InlineData("10000000-0000-0000-0000-000000000000,18000000-0000-0000-8000-000000000000,20000000-0000-0000-0000-000000000000", true)]
+    public async Task AWrittenFilesBoundsHoldInBothOrders_AndPrune(string list, bool bounded)
     {
-        var values = Corpus.IcebergCorpus.Spark.Expected("uuid_row_groups").GetProperty("rows").EnumerateArray()
-            .Select(r => r.GetProperty("u").GetString()!).ToList();
+        var values = list.Split(',').ToList();
         var catalog = TestCatalogs.FileSystem(new LocalTableFileSystem(_dir));
         var id = new TableIdentifier(Namespace.Of("db"), "t");
         await catalog.CreateNamespaceAsync(id.Namespace);
@@ -200,21 +207,72 @@ public sealed class UuidBoundWritersTests : IDisposable
         DataFile file;
         await using (var writer = new IcebergDataFileWriter(table.Metadata, catalog.Resolver))
         {
-            for (int g = 0; g < 3; g++)
-                await writer.WriteAsync(Rows(3 * g, values.Skip(3 * g).Take(3)));
+            for (int i = 0; i < values.Count; i++)
+                await writer.WriteAsync(Rows(i, [values[i]]));
             file = Assert.Single(await writer.CompleteAsync());
         }
-        Assert.True(file.SplitOffsets!.Count > 1);
+        Assert.Equal(values.Count, file.SplitOffsets!.Count);
+        Assert.Equal(values.Count, file.ValueCounts![Key]);
+        Assert.Equal(bounded, file.LowerBounds!.ContainsKey(Key));
+        Assert.Equal(bounded, file.UpperBounds!.ContainsKey(Key));
         var sorted = values.OrderBy(v => v, StringComparer.Ordinal).ToList();
-        Assert.Equal(IcebergAvroTypes.GuidToBigEndian(Guid.Parse(sorted[0])), file.LowerBounds![Key]);
-        Assert.Equal(IcebergAvroTypes.GuidToBigEndian(Guid.Parse(sorted[^1])), file.UpperBounds![Key]);
+        if (bounded)
+        {
+            Assert.Equal(IcebergAvroTypes.GuidToBigEndian(Guid.Parse(sorted[0])), file.LowerBounds[Key]);
+            Assert.Equal(IcebergAvroTypes.GuidToBigEndian(Guid.Parse(sorted[^1])), file.UpperBounds[Key]);
+        }
 
         table = await new AppendFiles(catalog.Resolver).AppendFile(file).CommitAsync(catalog, id);
         var md = WrittenBy(table.Metadata, Ew);
         foreach (string v in values)
             Assert.Single((await new TableScan(md, catalog.Resolver).Filter(SparkSqlParser.ParsePredicate($"u = '{v}'")).PlanFilesAsync()).Tasks);
-        Assert.Empty((await new TableScan(md, catalog.Resolver)
-            .Filter(SparkSqlParser.ParsePredicate($"u < '{sorted[0]}'")).PlanFilesAsync()).Tasks);
+        Assert.Equal(bounded ? 0 : 1, (await new TableScan(md, catalog.Resolver)
+            .Filter(SparkSqlParser.ParsePredicate($"u < '{sorted[0]}'")).PlanFilesAsync()).Tasks.Count);
+    }
+
+    /// <summary>A file no EngineeredWood writer vouches for (one an older EngineeredWood.Iceberg.Table wrote, say) is
+    /// committed without its UUID bounds, and with its others.</summary>
+    [Theory]
+    [InlineData(FileContent.Data)]
+    [InlineData(FileContent.EqualityDeletes)]
+    public async Task ACommitDropsUuidBoundsFromElsewhere(FileContent content)
+    {
+        byte[] one = [1, 0, 0, 0, 0, 0, 0, 0];
+        DataFile WithId(DataFile f) => f with
+        {
+            LowerBounds = new Dictionary<int, byte[]>(f.LowerBounds!.ToDictionary(p => p.Key, p => p.Value)) { [1] = one },
+            UpperBounds = new Dictionary<int, byte[]>(f.UpperBounds!.ToDictionary(p => p.Key, p => p.Value)) { [1] = one },
+            Content = content, EqualityIds = content == FileContent.EqualityDeletes ? [Key] : null,
+        };
+        var vouched = WithId(File("vouched", U1, U2));
+        var unknown = WithId(File("unknown", U1, U2)) with { HasUnsignedUuidBounds = false };
+        var md = await AppendAsync(NewTable(), File("base", U1, U2));
+        md = content == FileContent.Data
+            ? await AppendAsync(md, vouched, unknown)
+            : await _ops.AppendDeleteFilesAsync(md, [vouched, unknown]);
+
+        var entries = await EntriesAsync(md);
+        DataFile Committed(string name) => entries.Single(e => e.DataFile.FilePath == ScanTestTables.DataDirectory + name).DataFile;
+        Assert.Equal([1, Key], Committed("vouched").LowerBounds!.Keys.OrderBy(k => k));
+        Assert.Equal([1, Key], Committed("vouched").UpperBounds!.Keys.OrderBy(k => k));
+        Assert.Equal([1], Committed("unknown").LowerBounds!.Keys);
+        Assert.Equal([1], Committed("unknown").UpperBounds!.Keys);
+        Assert.Equal(one, Committed("unknown").LowerBounds![1]);
+    }
+
+    /// <summary>A snapshot's summary is optional in v1.</summary>
+    [Fact]
+    public async Task ASnapshotWithNoSummaryIsAnUnknownWriter()
+    {
+        var md = WrittenBy(await AppendAsync(NewTable(), File("none", U1, U2)), Go);
+        long none = md.CurrentSnapshotId!.Value;
+        md = WrittenBy(await AppendAsync(md, File("go", U1, U2)), Go);
+        var json = System.Text.Json.Nodes.JsonNode.Parse(EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Serialize(md))!;
+        var snapshot = json["snapshots"]!.AsArray().Single(s => s!["snapshot-id"]!.GetValue<long>() == none)!;
+        Assert.True(snapshot.AsObject().Remove("summary"));
+        md = EngineeredWood.Iceberg.Serialization.IcebergJsonSerializer.Deserialize<TableMetadata>(json.ToJsonString());
+        Assert.Null(md.Snapshots.Single(s => s.SnapshotId == none).Summary);
+        Assert.Equal(["none"], await PlanAsync(md, $"u = '{U4}'"));
     }
 
     /// <summary>A filter that a file's bounds prove for every row drops the file; one they do not is refused.</summary>
@@ -238,9 +296,20 @@ public sealed class UuidBoundWritersTests : IDisposable
     private TableMetadata NewTable() =>
         TableMetadata.Create(TableSchema, location: Path.Combine(_dir, "t"), formatVersion: 2);
 
+    private async Task<List<ManifestEntry>> EntriesAsync(TableMetadata md)
+    {
+        var snapshot = md.Snapshots.Single(s => s.SnapshotId == md.CurrentSnapshotId);
+        var fs = TestResolvers.Io(new LocalTableFileSystem(_dir));
+        var entries = new List<ManifestEntry>();
+        foreach (var manifest in await ManifestIO.ReadSnapshotManifestListAsync(fs, md, snapshot, default))
+            entries.AddRange(await ManifestIO.ReadSnapshotManifestAsync(fs, md, snapshot, manifest, default));
+        return entries;
+    }
+
+    /// <summary>A file whose UUID bounds a commit keeps, whoever the test then says wrote the snapshot.</summary>
     private static DataFile File(string name, string lower, string upper) => new()
     {
-        FilePath = ScanTestTables.DataDirectory + name, RecordCount = 2, FileSizeInBytes = 100,
+        FilePath = ScanTestTables.DataDirectory + name, RecordCount = 2, FileSizeInBytes = 100, HasUnsignedUuidBounds = true,
         ValueCounts = new Dictionary<int, long> { [Key] = 2 },
         NullValueCounts = new Dictionary<int, long> { [Key] = 0 },
         LowerBounds = new Dictionary<int, byte[]> { [Key] = IcebergAvroTypes.GuidToBigEndian(Guid.Parse(lower)) },

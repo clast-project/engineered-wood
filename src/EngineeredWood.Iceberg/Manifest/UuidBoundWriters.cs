@@ -16,7 +16,9 @@ namespace EngineeredWood.Iceberg.Manifest;
 /// <para>Known to merge as unsigned bytes: iceberg-go, in every release that writes the key (0.7.0 on), and
 /// EngineeredWood from 0.6.0. EngineeredWood 0.5.0 writes the key too, but merged as Java does. Everything else is
 /// unknown, and so is a file whose adding snapshot has expired.</para>
-/// <para>The key names the library that committed a file, taken to be the one that made its metrics. A cherry-pick
+/// <para>The key names the library that committed a file, not the one that made its metrics. So a commit drops the UUID
+/// bounds of a new file that <c>IcebergDataFileWriter</c> did not vouch for (<see cref="WithoutUnknownBounds"/>): those
+/// of a file built elsewhere, or by an EngineeredWood.Iceberg.Table older than this package. A cherry-pick
 /// commits another snapshot's files again as they are, so the snapshot it names as its source has to qualify too.</para>
 /// <para>Immutable, and made once for a <see cref="TableMetadata"/>, since manifests are read in parallel.</para>
 /// </remarks>
@@ -71,13 +73,43 @@ internal sealed class UuidBoundWriters
         // Until the sources are followed, so that a cycle of them ends, as unknown.
         verdicts[snapshotId] = false;
         bool unsigned = snapshots.TryGetValue(snapshotId, out var snapshot)
-            && snapshot.Summary.TryGetValue(IcebergEnvironment.IcebergVersionKey, out var version)
+            // Null when the metadata has no summary, which v1 allows.
+            && snapshot.Summary is { } summary
+            && summary.TryGetValue(IcebergEnvironment.IcebergVersionKey, out var version) && version is not null
             && IsUnsignedVersion(version)
-            && (!snapshot.Summary.TryGetValue(CherryPick.SourceSnapshotIdKey, out var source)
+            && (!summary.TryGetValue(CherryPick.SourceSnapshotIdKey, out var source)
                 || (long.TryParse(source, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long sourceId)
                     && IsUnsignedWriter(sourceId, snapshots, verdicts)));
         verdicts[snapshotId] = unsigned;
         return unsigned;
+    }
+
+    /// <summary>
+    /// <paramref name="file"/> without its UUID bounds, unless they are known to be in unsigned order
+    /// (<see cref="DataFile.HasUnsignedUuidBounds"/>). The UUID columns are those of any schema of
+    /// <paramref name="metadata"/>.
+    /// </summary>
+    public static DataFile WithoutUnknownBounds(DataFile file, TableMetadata metadata)
+    {
+        if (file.HasUnsignedUuidBounds || (file.LowerBounds is null && file.UpperBounds is null))
+            return file;
+        var uuids = new HashSet<int>();
+        foreach (var schema in metadata.Schemas)
+        {
+            foreach (var column in ManifestValues.BoundColumnTypes(schema))
+            {
+                if (column.Value is UuidType)
+                    uuids.Add(column.Key);
+            }
+        }
+        if (!Holds(file.LowerBounds) && !Holds(file.UpperBounds))
+            return file;
+        return file with { LowerBounds = Without(file.LowerBounds), UpperBounds = Without(file.UpperBounds) };
+
+        bool Holds(IReadOnlyDictionary<int, byte[]>? bounds) => bounds is not null && bounds.Keys.Any(uuids.Contains);
+
+        IReadOnlyDictionary<int, byte[]>? Without(IReadOnlyDictionary<int, byte[]>? bounds) =>
+            bounds?.Where(b => !uuids.Contains(b.Key)).ToDictionary(b => b.Key, b => b.Value);
     }
 
     /// <summary>Whether the library an <c>iceberg-version</c> names merges UUID bounds as unsigned bytes.</summary>

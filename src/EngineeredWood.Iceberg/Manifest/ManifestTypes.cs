@@ -134,9 +134,9 @@ public sealed record DataFile
     /// <summary>
     /// Per-column lower bounds exactly as the manifest stores them (Appendix D single-value binary), keyed by
     /// field ID. Kept so that a rewrite writes them back unchanged.
-    /// <para>A file added by a commit must have UUID bounds that hold in unsigned big-endian byte order, or none:
-    /// readers take a snapshot EngineeredWood wrote to have such bounds. Iceberg Java's do not, for a file of more than
-    /// one row group.</para>
+    /// <para>A commit writes the UUID bounds of a new file only if <c>IcebergDataFileWriter</c> wrote it, and drops them
+    /// otherwise: readers take the UUID bounds of a snapshot EngineeredWood wrote to hold in unsigned big-endian byte
+    /// order, and those of a file made elsewhere may not.</para>
     /// </summary>
     public IReadOnlyDictionary<int, byte[]>? LowerBounds { get; init; }
     /// <summary>Per-column upper bounds as the manifest stores them; see <see cref="LowerBounds"/>.</summary>
