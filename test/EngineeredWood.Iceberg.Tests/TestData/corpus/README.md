@@ -95,7 +95,8 @@ The Spark tables added for Phase 1 (#954), for Phase 2 (#1064), for Avro and ORC
   - `--only <table> ...` narrows `capture` and `add`; `full` refuses it.
 - **iceberg-go:** build the driver in `Interop/iceberg-go`, then run `Interop/iceberg-go/generate_corpus.py`.
   `--mode full` (the default) replaces the corpus. `--mode add` writes only the scenarios `corpus.json` lacks, and refuses
-  an iceberg-go or Go version other than the recorded one.
+  an iceberg-go version, Go version or warehouse URI other than the recorded one. The committed tables hold
+  absolute paths under that warehouse, a C: drive location, so run it on Windows from the C: drive.
 - **iceberg-rust:** `cargo build --release` in `Interop/iceberg-rust` (Cargo.lock pins the crates), then run
   `Interop/iceberg-rust/generate_corpus.py` with `--oracle-python`, a Python with DuckDB 2.0 or newer and a
   pyiceberg newer than 0.12.0. Run it on Windows: the warehouse is a C: drive location. Every snapshot id,

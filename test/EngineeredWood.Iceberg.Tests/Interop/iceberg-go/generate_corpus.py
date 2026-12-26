@@ -15,8 +15,9 @@ Unlike the Spark corpus this one carries timestamptz_ns columns: iceberg-go writ
 
 Build the driver first, from this directory: go build -o <dir>/iceberg-go-driver.exe .
 --mode full (the default) replaces the output directory. --mode add writes only the scenarios that corpus.json
-does not list yet, and leaves the committed tables byte for byte; it refuses an iceberg-go or Go version other
-than the recorded one. The sqlite catalog is not copied: tests open tables by metadata file.
+does not list yet, and leaves the committed tables byte for byte; it refuses an iceberg-go version, Go
+version or warehouse URI other than the recorded one, since the committed tables hold absolute paths under that
+warehouse. The sqlite catalog is not copied: tests open tables by metadata file.
 """
 
 import argparse
@@ -28,6 +29,7 @@ import sys
 import tempfile
 
 WAREHOUSE = os.path.abspath("/tmp/ew-iceberg-corpus/iceberg-go/warehouse")
+WAREHOUSE_URI = "file:///" + WAREHOUSE.replace("\\", "/").lstrip("/")
 SCENARIOS = ["v3_dv", "v3_part", "v2_upgrade", "v3_cow", "v3_eqdel", "v3_uuid"]
 
 # (op, column, uuid), by scenario: each boundary UUID, and ranges that unsigned and signed bounds prune differently.
@@ -75,10 +77,10 @@ def main():
     if args.mode == "add":
         with open(corpus_json, encoding="utf-8") as fh:
             recorded = json.load(fh)
-        running = {"iceberg_go_version": version.get("v"), "go_version": version.get("go")}
+        running = {"iceberg_go_version": version.get("v"), "go_version": version.get("go"), "warehouse_uri": WAREHOUSE_URI}
         mismatched = {k: (recorded.get(k), v) for k, v in running.items() if recorded.get(k) != v}
         if mismatched:
-            parser.error(f"--mode add must run the corpus's recorded versions (recorded, running): {mismatched}")
+            parser.error(f"--mode add must match the corpus's recorded versions and warehouse (recorded, running): {mismatched}")
         scenarios = [s for s in SCENARIOS if s not in recorded["tables"]]
 
     if os.path.exists(WAREHOUSE):
@@ -120,7 +122,7 @@ def main():
             "generator": "test/EngineeredWood.Iceberg.Tests/Interop/iceberg-go/generate_corpus.py",
             "iceberg_go_version": version.get("v"),
             "go_version": version.get("go"),
-            "warehouse_uri": "file:///" + WAREHOUSE.replace("\\", "/").lstrip("/"),
+            "warehouse_uri": WAREHOUSE_URI,
             "tables": SCENARIOS,
         }, fh, indent=1)
         fh.write("\n")
