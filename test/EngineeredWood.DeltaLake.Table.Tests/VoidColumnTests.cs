@@ -504,6 +504,78 @@ public class VoidColumnTests : IDisposable
         Assert.Equal(DeltaTableErrorCodes.VoidMapKeyNotSupported, e.ErrorCode);
     }
 
+    /// <summary>Arrow lets a null map, or a map in a null struct or list, span entries no row holds. Those are not
+    /// entries of the table's; one a live row holds still is (#1288 review).</summary>
+    [Theory]
+    [InlineData("map", false)]
+    [InlineData("map", true)]
+    [InlineData("struct", false)]
+    [InlineData("struct", true)]
+    [InlineData("list", false)]
+    [InlineData("list", true)]
+    [InlineData("value", false)]
+    [InlineData("value", true)]
+    public void VoidMapKeys_AreRefused_OnlyWhereARowHoldsThem(string container, bool visible)
+    {
+        static ArrowMap MapOf(IArrowType key, IArrowType value) =>
+            new(new Field("key", key, false), new Field("value", value, true));
+        static ArrowBuffer Ints(params int[] values) => new ArrowBuffer.Builder<int>().AppendRange(values).Build();
+        static ArrowBuffer Bits(params bool[] values) => new ArrowBuffer.BitmapBuilder().AppendRange(values).Build();
+        static StringArray Strings(int count) =>
+            new StringArray.Builder().AppendRange(Enumerable.Repeat("k", count)).Build();
+        static StructArray Entries(ArrowMap type, IArrowArray keys, IArrowArray values) =>
+            new(type.KeyValueType, keys.Length, [keys, values], ArrowBuffer.Empty);
+
+        // Three maps, the first two with an entry each. Row 0 is sliced away below; row 1 is the one hidden, by its own
+        // null or its container's; row 2 is empty.
+        var valid = Bits(true, visible, true);
+        int nulls = visible ? 0 : 1;
+        bool own = container == "map";
+        var stored = MapOf(StringType.Default, StringType.Default);
+        var map = new MapArray(stored, 3, Ints(0, 1, 2, 2), Entries(stored, Strings(2), Strings(2)),
+            own ? valid : ArrowBuffer.Empty, own ? nulls : 0);
+        var expectedMap = MapOf(NullType.Default, StringType.Default);
+
+        IArrowArray column;
+        IArrowType expected;
+        switch (container)
+        {
+            case "struct":
+                var structType = new ArrowStruct([new Field("m", stored, true)]);
+                column = new StructArray(structType, 3, [map], valid, nulls);
+                expected = new ArrowStruct([new Field("m", expectedMap, true)]);
+                break;
+            case "list":
+                column = new ListArray(new ListType(new Field("element", stored, true)), 3, Ints(0, 1, 2, 3), map, valid, nulls);
+                expected = new ListType(new Field("element", expectedMap, true));
+                break;
+            case "value":
+                var outer = MapOf(StringType.Default, stored);
+                column = new MapArray(outer, 3, Ints(0, 1, 2, 3), Entries(outer, Strings(3), map), valid, nulls);
+                expected = MapOf(StringType.Default, expectedMap);
+                break;
+            default:
+                column = map;
+                expected = expectedMap;
+                break;
+        }
+        var sliced = ArrowArrayFactory.BuildArray(column.Data.Slice(1, 2));
+        var batch = new RecordBatch(new Apache.Arrow.Schema([new Field("c", column.Data.DataType, true)], null), [sliced], 2);
+        Field[] fields = [new Field("c", expected, true)];
+
+        if (visible)
+        {
+            var e = Assert.Throws<DeltaFormatException>(() => SchemaEvolution.BackfillMissingColumns(batch, fields));
+            Assert.Equal(DeltaTableErrorCodes.VoidMapKeyNotSupported, e.ErrorCode);
+        }
+        else
+        {
+            var read = SchemaEvolution.BackfillMissingColumns(batch, fields).Column(0);
+            Assert.True(read.IsNull(0));
+            Assert.False(read.IsNull(1));
+        }
+    }
+
     /// <summary>A stored column under a void one's name is not decoded, even by a read of every column: here its pages
     /// are garbage.</summary>
     [Theory]
