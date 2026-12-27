@@ -104,8 +104,13 @@ internal static class SchemaEvolution
     // it and a list's values span what its offsets index, so a batch sliced from a larger decode shares children
     // spanning the whole decode: reconciling those built a whole row group's NULL child for every batch. So each
     // container's children are windowed to its own rows, and one that changes is rebuilt at offset 0 over them.
+    //
+    // A void column (Arrow NullType) is NULL in every row, whatever the file stores under its name (#1195).
     private static IArrowArray ReconcileColumn(IArrowArray column, IArrowType expectedType, int logicalLength)
     {
+        if (expectedType is NullType)
+            return column.Data.DataType is NullType ? column : new NullArray(logicalLength);
+
         switch (expectedType, column.Data.DataType)
         {
             // MapType is not a ListType in Apache.Arrow (pinned by MapType_IsNotAListType_SoTheWalkArmOrderIsIrrelevant), so the arm order is free.
@@ -113,6 +118,13 @@ internal static class SchemaEvolution
             {
                 var range = NestedWindow.ElementRange(column.Data);
                 var entries = NestedWindow.Elements(column.Data, range);
+                // A map key is never NULL, so stored entries have no form as a map with void keys. Kernel refuses too.
+                if (em.KeyField.DataType is NullType && am.KeyField.DataType is not NullType && entries.Length > 0)
+                {
+                    throw new DeltaFormatException(
+                        DeltaTableErrorCodes.VoidMapKeyNotSupported,
+                        "A map with void keys cannot hold the entries its data file stores.");
+                }
                 var pair = NestedWindow.StructChildren(entries);
                 var key = ReconcileChild(pair[0], em.KeyField.DataType);
                 var value = ReconcileChild(pair[1], em.ValueField.DataType);

@@ -102,6 +102,8 @@ internal static class CompactionExecutor
         if (groups.Count == 0)
             return null;
 
+        CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
+
         // Build target schema for type widening during compaction — EXCLUDING partition columns: per the
         // Delta layout, data files do not carry them (values live in add.partitionValues; readers re-add
         // them). Backfilling them as all-NULL columns wrote junk columns into the compacted file and

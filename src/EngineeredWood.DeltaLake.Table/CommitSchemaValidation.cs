@@ -32,6 +32,34 @@ internal static class CommitSchemaValidation
         CheckNames(schema.Fields, prefix: "");
     }
 
+    /// <summary>Refuses a data or change file for a table with a <c>void</c> column at any depth, as Delta Kernel does
+    /// (#1195). Called where a file is about to be written or committed, so an operation that needs none, a metadata
+    /// change or a deletion-vector DELETE, still runs.</summary>
+    public static void EnsureNoVoidForDataWrite(StructType schema)
+    {
+        if (VoidType.PathIn(schema) is { } path)
+        {
+            throw new DeltaFormatException(
+                DeltaTableErrorCodes.VoidTypeDataWriteNotSupported,
+                $"Writing data files to a table with a void column ('{path}') is not supported. Drop the column or "
+                + "give it another type first.");
+        }
+    }
+
+    /// <summary>Refuses a <c>void</c> partition column, as Spark does (<c>INVALID_PARTITION_COLUMN_DATA_TYPE</c>).</summary>
+    public static void EnsureNoVoidPartition(StructType schema, IReadOnlyList<string>? partitionColumns)
+    {
+        foreach (var field in schema.Fields)
+        {
+            if (VoidType.Is(field.Type) && partitionColumns?.Contains(field.Name) == true)
+            {
+                throw new DeltaFormatException(
+                    DeltaTableErrorCodes.InvalidPartitionColumn,
+                    $"Column '{field.Name}' is void, which a partition column cannot be.");
+            }
+        }
+    }
+
     private static void CheckNames(IReadOnlyList<StructField> fields, string prefix)
     {
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

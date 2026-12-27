@@ -622,6 +622,22 @@ public static class DeltaTableErrorCodes
     // ── Data files ──
 
     /// <summary>
+    /// A data or change file would be written to a table whose schema has a <c>void</c> column, at any depth. Such a
+    /// table can be read, have its metadata changed and have rows deleted by deletion vector, but takes no new rows.
+    /// Nothing is committed. Dropping the column, or giving it another type, lifts the refusal.
+    /// </summary>
+    /// <remarks>This library's own code. Delta Kernel 4.5 refuses the same writes with a message and no error class;
+    /// delta-spark writes them, leaving the column out of the file.</remarks>
+    public const string VoidTypeDataWriteNotSupported = "DELTA_VOID_TYPE_DATA_WRITE_NOT_SUPPORTED";
+
+    /// <summary>
+    /// A data file stores entries for a map whose keys the schema declares <c>void</c>. A map key cannot be null, so
+    /// the entries cannot be read, and reading the map as empty would drop them silently.
+    /// </summary>
+    /// <remarks>This library's own code. Delta Kernel 4.5 refuses to read any map with void keys.</remarks>
+    public const string VoidMapKeyNotSupported = "DELTA_VOID_MAP_KEY_NOT_SUPPORTED";
+
+    /// <summary>
     /// A data file could not be read, and its size in the store differs from the <c>size</c> its <c>add</c>
     /// (or <c>cdc</c>) action records. The message names both sizes.
     /// </summary>

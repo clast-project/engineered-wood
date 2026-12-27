@@ -16,8 +16,8 @@ public abstract class DeltaDataType
 /// A primitive Delta type represented as a string name.
 /// Supported names: <c>string</c>, <c>long</c>, <c>integer</c>, <c>short</c>,
 /// <c>byte</c>, <c>float</c>, <c>double</c>, <c>boolean</c>, <c>binary</c>,
-/// <c>date</c>, <c>timestamp</c>, <c>timestamp_ntz</c>, and
-/// <c>decimal(precision,scale)</c>.
+/// <c>date</c>, <c>timestamp</c>, <c>timestamp_ntz</c>, <c>variant</c>,
+/// <c>void</c> (always null; read-only), and <c>decimal(precision,scale)</c>.
 /// </summary>
 public sealed class PrimitiveType : DeltaDataType
 {

@@ -86,6 +86,8 @@ internal static class CdfWriter
         Int64Array? rowIds,
         Int64Array? rowCommitVersions)
     {
+        CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
+
         // Partition columns never live in the file bytes — they ride on the action's partitionValues and the
         // reader re-materializes them POSITIONALLY against the table schema. A caller whose rows came from the
         // read path (which materializes partition columns) would otherwise write them into the file, and the

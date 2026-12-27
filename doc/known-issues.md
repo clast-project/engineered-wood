@@ -311,6 +311,18 @@ names, as OSS Delta requires). But EW writes no clustered layout (no
 Hilbert ordering, no provider tagging); rows stay where they land until a
 clustering engine reorganizes them.
 
+**VOID columns are read-only.** A `void` column (Spark's `NullType`, which
+PROTOCOL.md does not list) reads as an all-null Arrow `NullType` column at any
+depth, whatever a file stores under its name, as in Delta Kernel 4.5 (#1195).
+Creating such a table, changing its metadata and deleting by deletion vector
+work; anything that writes or commits a data or change file (append, UPDATE,
+MERGE, copy-on-write DELETE, compaction) is refused with
+`DELTA_VOID_TYPE_DATA_WRITE_NOT_SUPPORTED`, where delta-spark leaves the column
+out of the file. Drop the column or give it another type to write. A `void`
+partition column is refused at creation, as in Spark, and a map with `void`
+keys cannot be read if it has entries. Files a host puts in a transaction with
+`StageActions` are not checked.
+
 **Variant shredding and variant pruning.** `variantShredding` and
 `variantShredding-preview` are supported (#671); `delta.enableVariantShredding
 = true` at creation declares `variantShredding` (delta-spark 4.3.1 declares
