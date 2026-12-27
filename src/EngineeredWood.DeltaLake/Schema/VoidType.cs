@@ -44,5 +44,14 @@ internal static class VoidType
         }
     }
 
+    /// <summary>Whether <paramref name="type"/> holds, at any depth, a map whose keys are <c>void</c>.</summary>
+    public static bool IsMapKeyIn(DeltaDataType type) => type switch
+    {
+        StructType st => st.Fields.Any(f => IsMapKeyIn(f.Type)),
+        ArrayType at => IsMapKeyIn(at.ElementType),
+        MapType mt => Is(mt.KeyType) || IsMapKeyIn(mt.KeyType) || IsMapKeyIn(mt.ValueType),
+        _ => false,
+    };
+
     private static string Join(string step, string path) => path.Length == 0 ? step : step + "." + path;
 }

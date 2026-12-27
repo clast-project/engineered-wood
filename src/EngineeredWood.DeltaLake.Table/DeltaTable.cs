@@ -3576,6 +3576,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         EnsureUniversalFormatMaintained(transaction.DataActions, _options);
         EnsureNoInvalidIsolationLevelIntroduced(baseSnapshot, transaction.DataActions);
         EnsureNoFeaturePropertiesIntroduced(baseSnapshot, transaction.DataActions);
+        transaction.EnsureVoidColumnRules();
 
         // Every transactional operation is now rebase-safe under row tracking: a DELETE only edits deletion
         // vectors on EXISTING files (its re-add keeps that file's own baseRowId), or — when a file was
@@ -5347,8 +5348,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var removedPaths = new HashSet<string>(StringComparer.Ordinal);
         var dvEdits = new List<DeleteDvEdit>();
         long totalDeleted = 0;
-        bool cdfEnabled = DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(
-            snapshot.Metadata.Configuration);
+        bool cdfEnabled = CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         // Every file's deleted rows go to the same change files, one per partition (#723).
         await using var changeData = cdfEnabled ? NewChangeDataSink(snapshot, written) : null;
         // Captured change rows not yet handed to the change files: released however the delete ends (#867 review).
@@ -11228,7 +11228,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
         var dvWriter = NewDeletionVectorWriter();
         var byPath = ActiveFilesByPath(snapshot);
-        bool cdfEnabled = DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(snapshot.Metadata.Configuration);
+        bool cdfEnabled = CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         var actions = new List<DeltaAction>();
         var removedPaths = new HashSet<string>(StringComparer.Ordinal);
         var dvEdits = new List<DeleteDvEdit>();
@@ -11596,7 +11596,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .TryGetMaterializedColumnNames(snapshot.Metadata.Configuration);
         bool materializeIds = rowTrackingEnabled && matRowIdName is not null && matRowVerName is not null;
         bool cdfEnabled = writeChangeData
-            && DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(snapshot.Metadata.Configuration);
+            && CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         long newVersion = snapshot.Version + 1;
         long nextRowId = assignRowIds ? rowIdStart ?? snapshot.RowIdHighWaterMark : 0;
         // Every rewritten file's deleted rows go to the same change files, one per partition (#723).
@@ -13865,7 +13865,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // schema has, which the rename drops (ColumnMappingRecursive.DropStaleFields' rule). Decoding it was
                 // wasted (#855). A column without an id, and Iceberg's reserved row-lineage ids (IcebergCompatV3's
                 // materialized row tracking), are not a dropped column's.
-                var ids = new HashSet<int>(snapshot.Schema.Fields.Select(ColumnMapping.GetFieldId).OfType<int>());
+                // A void column's id is left out too, and so in the other modes: a file should store none, and what it
+                // stores is not to be read (#1195).
+                var ids = new HashSet<int>(snapshot.Schema.Fields.Where(f => !VoidType.Is(f.Type))
+                    .Select(ColumnMapping.GetFieldId).OfType<int>());
                 fileColumns = WithoutDroppedColumns(parquetSchema, c => c.Element.FieldId is int id
                     && !ids.Contains(id) && id != IcebergCompat.RowIdFieldId && id != IcebergCompat.RowCommitVersionFieldId);
             }
@@ -13889,7 +13892,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             {
                 var partSet = new HashSet<string>(partitionColumns, StringComparer.Ordinal);
                 fileColumns = snapshot.Schema.Fields
-                    .Where(f => !partSet.Contains(f.Name))
+                    .Where(f => !partSet.Contains(f.Name) && !VoidType.Is(f.Type))
                     .Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
                     .ToList();
             }
@@ -13899,10 +13902,17 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // decoding it (#855). A hidden row-tracking column is no schema field either, and is kept.
                 parquetSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
                 var known = new HashSet<string>(
-                    snapshot.Schema.Fields.Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
+                    snapshot.Schema.Fields.Where(f => !VoidType.Is(f.Type))
+                        .Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
                         .Concat(MaterializedRowTrackingColumnNames(snapshot)),
                     StringComparer.Ordinal);
                 fileColumns = WithoutDroppedColumns(parquetSchema, c => !known.Contains(c.Name));
+            }
+            else if (snapshot.Schema.Fields.Any(f => VoidType.Is(f.Type)))
+            {
+                parquetSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
+                fileColumns = WithoutDroppedColumns(parquetSchema,
+                    c => snapshot.Schema.Fields.Any(f => f.Name == c.Name && VoidType.Is(f.Type)));
             }
         }
 
@@ -15898,11 +15908,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>Whether a read of <paramref name="snapshot"/> widens old files' values to the schema's types.</summary>
     /// <summary>
     /// Whether bringing a batch of <paramref name="raw"/>'s physical schema to the table's shape can reject a value: a
-    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed. Such a
-    /// batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
+    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed; a map
+    /// with void keys refuses entries (#1195), which only a removed row may hold. Such a batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
     /// </summary>
     internal static bool ShapingChecksValues(Snapshot.Snapshot snapshot, Apache.Arrow.Schema raw) =>
-        ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType));
+        (ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType)))
+        || VoidType.IsMapKeyIn(snapshot.Schema);
 
     private static bool HoldsDate32(Apache.Arrow.Types.IArrowType type) => type switch
     {

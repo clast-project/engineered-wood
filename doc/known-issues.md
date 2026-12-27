@@ -318,7 +318,8 @@ Creating such a table, changing its metadata and deleting by deletion vector
 work; anything that writes or commits a data or change file (append, UPDATE,
 MERGE, copy-on-write DELETE, compaction) is refused with
 `DELTA_VOID_TYPE_DATA_WRITE_NOT_SUPPORTED`, where delta-spark leaves the column
-out of the file. Drop the column or give it another type to write. A `void`
+out of the file. With a change data feed, a delete writes no change file either
+and readers infer its rows, so it cannot share a transaction with change files. Drop the column or give it another type to write. A `void`
 partition column is refused at creation, as in Spark, and a map with `void`
 keys cannot be read if it has entries. Files a host puts in a transaction with
 `StageActions` are not checked.

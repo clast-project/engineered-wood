@@ -118,8 +118,9 @@ internal static class SchemaEvolution
             {
                 var range = NestedWindow.ElementRange(column.Data);
                 var entries = NestedWindow.Elements(column.Data, range);
-                // A map key is never NULL, so stored entries have no form as a map with void keys. Kernel refuses too.
-                if (em.KeyField.DataType is NullType && am.KeyField.DataType is not NullType && entries.Length > 0)
+                // A map key is never NULL, so stored entries have no form as a map with void keys, whatever type the
+                // file or a host reader gives them. Kernel refuses too.
+                if (em.KeyField.DataType is NullType && entries.Length > 0)
                 {
                     throw new DeltaFormatException(
                         DeltaTableErrorCodes.VoidMapKeyNotSupported,

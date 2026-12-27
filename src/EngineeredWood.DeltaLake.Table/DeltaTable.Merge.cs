@@ -230,7 +230,7 @@ public sealed partial class DeltaTable
             ? KeyRangePredicate(plan.Keys, sourceKeys!, snapshot.Schema)
             : null;
 
-        bool cdfEnabled = DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(snapshot.Metadata.Configuration);
+        bool cdfEnabled = CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         // Every change row the MERGE makes, of every type, goes to the same change files, one per partition (#723).
         await using var changeData = cdfEnabled ? NewChangeDataSink(snapshot, written) : null;
 

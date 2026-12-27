@@ -46,6 +46,14 @@ internal static class CommitSchemaValidation
         }
     }
 
+    /// <summary>
+    /// Whether an operation on a table with <paramref name="schema"/> and <paramref name="configuration"/> writes
+    /// change files. Not with a <c>void</c> column, which no change file may hold (#1195): what such a table still
+    /// takes, a delete that writes no data file, a reader infers in full from the removes and deletion vectors.
+    /// </summary>
+    public static bool WritesChangeFiles(StructType schema, IReadOnlyDictionary<string, string>? configuration) =>
+        DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(configuration) && !VoidType.IsIn(schema);
+
     /// <summary>Refuses a <c>void</c> partition column, as Spark does (<c>INVALID_PARTITION_COLUMN_DATA_TYPE</c>).</summary>
     public static void EnsureNoVoidPartition(StructType schema, IReadOnlyList<string>? partitionColumns)
     {

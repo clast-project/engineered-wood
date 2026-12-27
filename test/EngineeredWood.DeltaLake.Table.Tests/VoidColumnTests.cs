@@ -329,6 +329,225 @@ public class VoidColumnTests : IDisposable
         Assert.Equal(6, rows);
     }
 
+    /// <summary>A delete that writes no data file writes no change file either, and the feed infers its rows from the
+    /// remove and the vectors (#1288 review).</summary>
+    [Theory]
+    [InlineData("predicate")]
+    [InlineData("delegate")]
+    [InlineData("rows")]
+    [InlineData("merge")]
+    [InlineData("transaction")]
+    [InlineData("replaceWhere")]
+    public async Task DeletesOnAChangeFeedTable_AreInferred(string how)
+    {
+        await using var table = await CreateAsync(vectors: true, configuration: Feed);
+        int files = DataFiles();
+        async Task<List<(string, long)>> ChangesAsync()
+        {
+            var changes = new List<(string, long)>();
+            long version = table.CurrentSnapshot.Version;
+            await foreach (var batch in table.ReadChangesAsync(
+                new DeltaChangeReadOptions { StartVersion = version, EndVersion = version }))
+            {
+                Assert.IsType<NullArray>(batch.Column("v"));
+                for (int i = 0; i < batch.Length; i++)
+                    changes.Add((((StringArray)batch.Column("_change_type")).GetString(i),
+                        ((Int64Array)batch.Column("id")).GetValue(i)!.Value));
+            }
+            return changes.OrderBy(c => c.Item2).ToList();
+        }
+
+        switch (how)
+        {
+            case "predicate": await table.DeleteAsync(Ex.Equal("id", 1L)); break;
+            case "delegate": await table.DeleteAsync(First); break;
+            case "rows":
+                await table.DeleteRowsAsync(RowSelection.ByPath(new Dictionary<string, IReadOnlyCollection<long>>
+                {
+                    [Assert.Single(table.CurrentSnapshot.ActiveFiles.Values).Path] = [0L],
+                }), RowDeleteMode.DeletionVector);
+                break;
+            case "merge":
+                await table.MergeAsync([Rows(1)], new MergeOptions
+                {
+                    Keys = ["id"], WhenMatched = [MergeAction.Delete], WhenNotMatched = [],
+                });
+                break;
+            case "transaction":
+                await using (var transaction = table.StartTransaction())
+                {
+                    await transaction.DeleteAsync(Ex.Equal("id", 1L));
+                    await transaction.CommitAsync();
+                }
+                break;
+            case "replaceWhere": await table.OverwriteWhereAsync([], Ex.Equal("id", 1L)); break;
+        }
+        Assert.Equal([("delete", 1L)], await ChangesAsync());
+
+        // The rest of the file: a remove alone, even copy-on-write.
+        await table.DeleteAsync(Ex.IsNull("v"), RowDeleteMode.CopyOnWrite);
+        Assert.Equal([2L, 3, 4, 5, 6], (await ChangesAsync()).Select(c => c.Item2));
+        Assert.Equal(files, DataFiles());
+    }
+
+    private static readonly Dictionary<string, string> Feed = new() { ["delta.enableChangeDataFeed"] = "true" };
+
+    /// <summary>Files staged before the schema change that adds the void column are committed under it, so the commit
+    /// checks them again (#1288 review).</summary>
+    [Theory]
+    [InlineData("append")]
+    [InlineData("update")]
+    [InlineData("changes")]
+    public async Task AVoidColumnStagedAfterAWrite_IsRefusedAtCommit(string write)
+    {
+        await using var table = await DeltaTable.CreateAsync(new LocalTableFileSystem(_dir), Base, configuration: Feed);
+        await table.WriteAsync([Rows(6)]);
+        long version = table.CurrentSnapshot.Version;
+        await using var transaction = table.StartTransaction();
+        if (write == "append") await transaction.WriteAsync([Rows(1)]);
+        else if (write == "update") await transaction.UpdateAsync(First, b => b);
+        else await transaction.StageChangeDataAsync(Rows(1), "insert");
+        transaction.StageSchemaChange(table.ComputeAddColumn(Void("v")));
+        await RefusedAsync(async () => await transaction.CommitAsync());
+        await table.RefreshAsync();
+        Assert.Equal(version, table.CurrentSnapshot.Version);
+    }
+
+    [Fact]
+    public async Task AVoidColumnStagedBesideAVectorDelete_Commits()
+    {
+        await using var table = await DeltaTable.CreateAsync(
+            new LocalTableFileSystem(_dir), Base, enableDeletionVectors: true);
+        await table.WriteAsync([Rows(6)]);
+        await using (var transaction = table.StartTransaction())
+        {
+            await transaction.DeleteAsync(Ex.Equal("id", 1L));
+            transaction.StageSchemaChange(table.ComputeAddColumn(Void("v")));
+            await transaction.CommitAsync();
+        }
+        await table.RefreshAsync();
+        var batch = Assert.Single(await ReadAsync(table));
+        Assert.IsType<NullArray>(batch.Column("v"));
+        Assert.Equal([2L, 3, 4, 5, 6], Ids([batch]));
+    }
+
+    /// <summary>A delete left to inference, in a commit that also writes change files, would drop out of the feed: a
+    /// reader takes a commit's change files as all its changes.</summary>
+    [Fact]
+    public async Task AnInferredDelete_IsNotCommittedBesideChangeFiles()
+    {
+        await using var table = await CreateAsync(ColumnMappingMode.Name, vectors: true, configuration: Feed);
+        await using var transaction = table.StartTransaction();
+        await transaction.DeleteAsync(Ex.Equal("id", 1L));
+        transaction.StageActions([new CdcFile
+        {
+            Path = "_change_data/x.parquet", PartitionValues = new Dictionary<string, string>(), Size = 1, DataChange = false,
+        }]);
+        await RefusedAsync(async () => await transaction.CommitAsync());
+    }
+
+    /// <summary>The one row with map entries is deleted, in a batch kept nearly whole, which is shaped before it is cut
+    /// (#1208). The empty maps left can be read under void keys, by the scan and by the feed.</summary>
+    [Fact]
+    public async Task AVoidKeyedMap_IsJudgedOnLiveRowsOnly()
+    {
+        const int Count = 1000;
+        var builder = new MapArray.Builder(new ArrowMap(StringType.Default, Int32Type.Default));
+        var ids = new Int64Array.Builder();
+        for (int i = 0; i < Count; i++)
+        {
+            ids.Append(i);
+            builder.Append();
+            if (i != 500) continue;
+            ((StringArray.Builder)builder.KeyBuilder).Append("k");
+            ((Int32Array.Builder)builder.ValueBuilder).Append(1);
+        }
+        var map = builder.Build();
+        var id = new Field("id", Int64Type.Default, true);
+        var stored = new Apache.Arrow.Schema([id, new Field("m", map.Data.DataType, true)], null);
+        await using var table = await DeltaTable.CreateAsync(
+            new LocalTableFileSystem(_dir), stored, enableDeletionVectors: true, configuration: Feed);
+        await table.WriteAsync([new RecordBatch(stored, [ids.Build(), map], Count)]);
+        await table.DeleteAsync(Ex.Equal("id", 500L));
+        await table.SetSchemaAsync(new Apache.Arrow.Schema([id, new Field("m", new ArrowMap(
+            new Field("key", NullType.Default, false), new Field("value", Int32Type.Default, true)), true)], null));
+
+        Assert.Equal(Count - 1, Ids(await ReadAsync(table)).Count);
+
+        // A whole-file remove reads the file through the feed with its vector excluded.
+        await table.DeleteAsync(Ex.GreaterThanOrEqual("id", 0L));
+        long version = table.CurrentSnapshot.Version;
+        int rows = 0;
+        await foreach (var batch in table.ReadChangesAsync(
+            new DeltaChangeReadOptions { StartVersion = version, EndVersion = version }))
+            rows += batch.Length;
+        Assert.Equal(Count - 1, rows);
+    }
+
+    /// <summary>A host reader may hand back keys that are NullType already. The entries are refused all the same.</summary>
+    [Fact]
+    public void VoidMapKeys_AreRefused_WhateverTypeTheSourceGivesThem()
+    {
+        var type = new ArrowMap(new Field("key", NullType.Default, false), new Field("value", Int32Type.Default, true));
+        MapArray Map(int entries)
+        {
+            var pairs = new StructArray(type.KeyValueType, entries,
+                [new NullArray(entries), new Int32Array.Builder().AppendRange(Enumerable.Range(0, entries)).Build()],
+                ArrowBuffer.Empty);
+            return new MapArray(type, 1, new ArrowBuffer.Builder<int>().Append(0).Append(entries).Build(), pairs, ArrowBuffer.Empty);
+        }
+        var fields = new[] { new Field("m", type, true) };
+        RecordBatch Batch(int entries) => new(new Apache.Arrow.Schema(fields, null), [Map(entries)], 1);
+
+        Assert.Equal(1, SchemaEvolution.BackfillMissingColumns(Batch(0), fields).Length);
+        var e = Assert.Throws<DeltaFormatException>(() => SchemaEvolution.BackfillMissingColumns(Batch(1), fields));
+        Assert.Equal(DeltaTableErrorCodes.VoidMapKeyNotSupported, e.ErrorCode);
+    }
+
+    /// <summary>A stored column under a void one's name is not decoded, even by a read of every column: here its pages
+    /// are garbage.</summary>
+    [Theory]
+    [InlineData(ColumnMappingMode.None)]
+    [InlineData(ColumnMappingMode.Name)]
+    [InlineData(ColumnMappingMode.Id)]
+    public async Task AStoredTopLevelColumn_IsNotDecoded(ColumnMappingMode mapping)
+    {
+        var id = new Field("id", Int64Type.Default, true);
+        var stored = new Apache.Arrow.Schema([id, new Field("v", StringType.Default, true)], null);
+        await using (var table = await DeltaTable.CreateAsync(
+            new LocalTableFileSystem(_dir), stored, columnMappingMode: mapping))
+        {
+            await table.WriteAsync([new RecordBatch(stored, [new Int64Array.Builder().Append(1).Build(),
+                new StringArray.Builder().Append("x").Build()], 1)]);
+        }
+        string log = Path.Combine(_dir, "_delta_log");
+        foreach (string file in Directory.GetFiles(log, "*.json"))
+            File.WriteAllText(file, File.ReadAllText(file).Replace("\\\"string\\\"", "\\\"void\\\"")
+                .Replace("\\u0022string\\u0022", "\\u0022void\\u0022"));
+        foreach (string crc in Directory.GetFiles(log, "*.crc"))
+            File.Delete(crc);
+
+        string data = Assert.Single(Directory.GetFiles(_dir, "*.parquet", SearchOption.AllDirectories));
+        await using (var raw = new LocalRandomAccessFile(data))
+        using (var reader = new ParquetFileReader(raw, ownsFile: false))
+        {
+            var chunk = (await reader.ReadMetadataAsync()).RowGroups[0].Columns[1].MetaData!;
+            long start = chunk.DictionaryPageOffset ?? chunk.DataPageOffset;
+            var bytes = File.ReadAllBytes(data);
+            for (long i = start; i < start + chunk.TotalCompressedSize; i++)
+                bytes[i] = 0xFF;
+            _garbled = bytes;
+        }
+        File.WriteAllBytes(data, _garbled!);
+
+        await using var opened = await DeltaTable.OpenAsync(new LocalTableFileSystem(_dir));
+        var batch = Assert.Single(await ReadAsync(opened));
+        Assert.IsType<NullArray>(batch.Column("v"));
+        Assert.Equal([1L], Ids([batch]));
+    }
+
+    private byte[]? _garbled;
+
     /// <summary>A host that binds columns by name. Spark's statistics give a void column a nullCount, so they cannot
     /// be taken to mean the file holds it.</summary>
     private sealed class ByNameReader(ITableFileSystem fs) : IDataFileReader
