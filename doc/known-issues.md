@@ -311,15 +311,19 @@ names, as OSS Delta requires). But EW writes no clustered layout (no
 Hilbert ordering, no provider tagging); rows stay where they land until a
 clustering engine reorganizes them.
 
-**VOID columns are read-only.** A `void` column (Spark's `NullType`, which
-PROTOCOL.md does not list) reads as an all-null Arrow `NullType` column at any
-depth, whatever a file stores under its name, as in Delta Kernel 4.5 (#1195).
+**VOID columns are read-only.** A `void` column (Spark's `NullType`; PROTOCOL.md,
+"Void Type") reads as an all-null Arrow `NullType` column at any depth, whatever
+a file stores under its name, as in Delta Kernel 4.5 (#1195). No table feature
+gates the type, so nothing in the protocol warns a client that lacks it.
 Creating such a table, changing its metadata and deleting by deletion vector
 work; anything that writes or commits a data or change file (append, UPDATE,
 MERGE, copy-on-write DELETE, compaction) is refused with
-`DELTA_VOID_TYPE_DATA_WRITE_NOT_SUPPORTED`, where delta-spark leaves the column
-out of the file. With a change data feed, a delete writes no change file either
-and readers infer its rows, so it cannot share a transaction with change files.
+`DELTA_VOID_TYPE_DATA_WRITE_NOT_SUPPORTED`, as in Kernel. That is stricter than
+the protocol, which has writers leave the column out of the file, as delta-spark
+does, and requires a refusal only for `void` inside an array or map, a struct
+of nothing but `void`, and a table of nothing but `void` (#1289). With a change
+data feed, a delete writes no change file either and readers infer its rows, so
+it cannot share a transaction with change files.
 Drop the column or give it another type to write. A `void` partition column is
 refused, as in Spark, and a map with `void` keys cannot be read if it has
 entries. Data files a host commits as raw actions (`StageActions`, or
