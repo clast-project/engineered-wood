@@ -4,10 +4,11 @@
 namespace EngineeredWood.DeltaLake.Schema;
 
 /// <summary>
-/// The <c>void</c> primitive (Spark's <c>NullType</c>), whose every value is NULL. PROTOCOL.md does not list it, but
-/// Spark creates such columns (<c>CREATE TABLE t (v VOID)</c>, <c>SELECT NULL AS v</c>) and Delta Kernel 4.5 reads them
-/// (delta-io/delta#8369). No data file stores one: Spark leaves the column out of the Parquet schema, though its
-/// statistics still give it a <c>nullCount</c>.
+/// The <c>void</c> primitive (Spark's <c>NullType</c>), whose every value is NULL: PROTOCOL.md, "Void Type". Spark
+/// created such columns (<c>CREATE TABLE t (v VOID)</c>, <c>SELECT NULL AS v</c>) long before the protocol described
+/// them, so no table feature gates the type. Delta Kernel reads them from 4.5 (delta-io/delta#8369). No data file
+/// stores one: a writer must leave the column out of the Parquet schema, though Spark's statistics still give it a
+/// <c>nullCount</c>.
 /// </summary>
 internal static class VoidType
 {
