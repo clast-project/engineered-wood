@@ -121,7 +121,8 @@ feature it doesn't implement, rather than misreading it.
 
 - **Read:** latest version, a given version, or a timestamp; projection; partition pruning and file
   skipping on statistics, pushed down to Parquet row groups and pages; deletion vectors; column mapping;
-  type widening; VARIANT (shredded or not); row ids (`_metadata.row_id`); change data feed.
+  type widening; VARIANT (shredded or not); VOID columns (read-only); row ids (`_metadata.row_id`); change
+  data feed.
 - **Write:** append, overwrite, `OverwritePartitionsAsync`, `DynamicOverwriteAsync`, `OverwriteWhereAsync`
   (replaceWhere); `CreateOrReplaceAsync` in one commit; partitioned writes; identity columns; generated
   columns computed; CHECK constraints and NOT NULL enforced; `mergeSchema`, including inside arrays and maps.

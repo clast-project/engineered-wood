@@ -44,6 +44,54 @@ internal static class NestedWindow
     public static ArrayData Elements(ArrayData data, (int Start, int End) range) =>
         Window(data.Children[0], range.Start, range.End - range.Start);
 
+    /// <summary>Which rows of <paramref name="data"/> hold a value: not null, and in a container that is not, as
+    /// <paramref name="container"/> says of each row (null: all are).</summary>
+    public static bool[] VisibleRows(ArrayData data, bool[]? container)
+    {
+        var visible = new bool[data.Length];
+        bool nulls = data.GetNullCount() != 0;
+        var bits = nulls ? data.Buffers[0].Span : default;
+        for (int i = 0; i < visible.Length; i++)
+        {
+            int s = data.Offset + i;
+            // A buffer-less array with nulls is all NULL, as in Validity.
+            visible[i] = (container is null || container[i])
+                && (!nulls || (bits.Length > 0 && (bits[s >> 3] & (1 << (s & 7))) != 0));
+        }
+        GC.KeepAlive(data); // the span does not (doc/arrow-span-lifetime.md)
+        return visible;
+    }
+
+    /// <summary>Which of the entries <paramref name="range"/> holds belong to a row <paramref name="rows"/> says is
+    /// visible: a null list or map may span entries, which are nobody's.</summary>
+    public static bool[] VisibleElements(ArrayData data, (int Start, int End) range, bool[] rows)
+    {
+        var visible = new bool[range.End - range.Start];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (!rows[i])
+                continue;
+            var (start, end) = RowRange(data, data.Offset + i);
+            visible.AsSpan(start - range.Start, end - start).Fill(true);
+        }
+        return visible;
+    }
+
+    private static (int Start, int End) RowRange(ArrayData data, int row)
+    {
+        if (data.DataType is LargeListType)
+        {
+            var offsets = MemoryMarshal.Cast<byte, long>(data.Buffers[1].Span);
+            var wide = (checked((int)offsets[row]), checked((int)offsets[row + 1]));
+            GC.KeepAlive(data); // the span does not (doc/arrow-span-lifetime.md)
+            return wide;
+        }
+        var offsets32 = MemoryMarshal.Cast<byte, int>(data.Buffers[1].Span);
+        var entries = (offsets32[row], offsets32[row + 1]);
+        GC.KeepAlive(data);
+        return entries;
+    }
+
     /// <summary>A struct over its own rows, at offset 0, with <paramref name="children"/> (built over those rows).</summary>
     public static ArrayData Struct(ArrayData original, IArrowType type, ArrayData[] children)
     {

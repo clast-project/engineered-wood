@@ -76,6 +76,11 @@ internal static class RowGroupPushdown
         {
             string[] logical = [.. logicalPrefix, field.Name];
 
+            // A void column reads as NULL whatever the file stores under its name, so that column's statistics
+            // say nothing of it.
+            if (VoidType.Is(field.Type))
+                continue;
+
             // A widened column's older files hold the narrower type; leave the whole subtree unresolved.
             if (field.Metadata is not null
                 && field.Metadata.ContainsKey(Schema.TypeWidening.TypeChangesKey))

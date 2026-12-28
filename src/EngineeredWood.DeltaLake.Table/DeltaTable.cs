@@ -667,6 +667,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // doc: a CTAS whose data files were written before commit 0 exists).
         var deltaSchema = preAssignedSchema ?? SchemaConverter.FromArrowSchema(schema);
         CommitSchemaValidation.EnsureValid(deltaSchema);
+        CommitSchemaValidation.EnsureNoVoidPartition(deltaSchema, partitionColumns);
         // Spark validates the property at CREATE TABLE and on every later metadata update, so a value it would
         // refuse makes the table one Spark can no longer ALTER.
         DataSkippingStatsColumns.Validate(deltaSchema, partitionColumns, configuration);
@@ -3575,6 +3576,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         EnsureUniversalFormatMaintained(transaction.DataActions, _options);
         EnsureNoInvalidIsolationLevelIntroduced(baseSnapshot, transaction.DataActions);
         EnsureNoFeaturePropertiesIntroduced(baseSnapshot, transaction.DataActions);
+        transaction.EnsureVoidColumnRules();
 
         // Every transactional operation is now rebase-safe under row tracking: a DELETE only edits deletion
         // vectors on EXISTING files (its re-add keeps that file's own baseRowId), or — when a file was
@@ -4133,6 +4135,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // the transaction, DELETE, UPDATE, MERGE, OPTIMIZE, the metadata-only changes and RESTORE. An auto-committing
         // operation's files are collected when this throws (CollectOnFailureAsync), and a transaction's on abort.
         EnsureNoProtocolDowngrade(baseSnapshot, dataActions);
+        CommitSchemaValidation.EnsureNoVoidPartitionIntroduced(
+            baseSnapshot.Schema, baseSnapshot.Metadata.PartitionColumns, dataActions);
         // From RestoreAsync's flag, not the operation name: a transaction's caller can name its commit "RESTORE".
         EnsureIcebergCompatHolds(baseSnapshot, dataActions, altersTable: !restoring);
 
@@ -5346,8 +5350,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         var removedPaths = new HashSet<string>(StringComparer.Ordinal);
         var dvEdits = new List<DeleteDvEdit>();
         long totalDeleted = 0;
-        bool cdfEnabled = DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(
-            snapshot.Metadata.Configuration);
+        bool cdfEnabled = CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         // Every file's deleted rows go to the same change files, one per partition (#723).
         await using var changeData = cdfEnabled ? NewChangeDataSink(snapshot, written) : null;
         // Captured change rows not yet handed to the change files: released however the delete ends (#867 review).
@@ -8162,6 +8165,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         WrittenRowsObserver? rowsWritten = null,
         IDictionary<string, long>? rowCounts = null)
     {
+        // An overwrite with no rows writes no file: it only removes, which a table with a void column allows.
+        if (batches.Any(static b => b.Length > 0))
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
+
         using var operationClock = OperationClock.Begin();   // one instant for the operation (#801, #828 review)
         // The shared chokepoint for both the auto-committing path and a transaction's append. This path
         // converts no schema, so a column the table does not declare would ride into the data file unnoticed.
@@ -8263,6 +8270,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             repartitioned = !repartitionTo.SequenceEqual(snapshot.Metadata.PartitionColumns);
             if (repartitioned)
             {
+                // Here and not with the other commits' metaData: an overwrite makes its own commit attempt.
+                CommitSchemaValidation.EnsureNoVoidPartition(snapshot.Schema, repartitionTo);
                 // The metaData this commits carries the new partition columns, and Spark validates
                 // delta.dataSkippingStatsColumns against them on that same update: an entry naming a column
                 // that becomes a partition column is refused there, and so here, before anything is written.
@@ -8905,9 +8914,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <c>constraintsEnforcedByCaller</c> on <see cref="CommitDataFilesAsync"/>. The property answers the
     /// unqualified question, since a caller that acts on it before writing files is exactly the caller a
     /// half-true answer would leave holding orphans.</para>
+    ///
+    /// <para>Nor does a table with a <c>void</c> column, which takes no data file from any writer
+    /// (<see cref="DeltaTableErrorCodes.VoidTypeDataWriteNotSupported"/>).</para>
     /// </summary>
     public bool SupportsExternalDataFileCommit =>
-        !RequiresOwnWriterForPerRowProcessing && !WriteTimeExpressions.Declares(CurrentSnapshot);
+        !RequiresOwnWriterForPerRowProcessing && !WriteTimeExpressions.Declares(CurrentSnapshot)
+        && !VoidType.IsIn(CurrentSnapshot.Schema);
 
     /// <summary>
     /// Whether the table needs engineered-wood's own writer for per-row work an outside writer cannot do.
@@ -9460,6 +9473,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
         var snapshot = CurrentSnapshot;
         var writeSchema = schemaOverride ?? snapshot.Schema;
+        if (batches.Any(static b => b.Length > 0))
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(writeSchema);
         foreach (var batch in batches)
             ThrowIfDuplicateColumns(batch.Schema, writeSchema, nameof(WriteDataFilesAsync));
         ThrowIfUndeclaredColumns(batches, writeSchema, nameof(WriteDataFilesAsync));
@@ -9770,7 +9785,18 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // This seam commits through the committer directly, not CommitOccAsync, so it is checked here, before it
         // writes any deletion vector of its own.
         EnsureNoProtocolDowngrade(CurrentSnapshot, extraActions ?? []);
+        CommitSchemaValidation.EnsureNoVoidPartitionIntroduced(
+            CurrentSnapshot.Schema, CurrentSnapshot.Metadata.PartitionColumns, extraActions ?? []);
         EnsureIcebergCompatHolds(CurrentSnapshot, extraActions ?? []);
+        if (files.Count > 0 || extraActions?.Any(static a => a is CdcFile) == true)
+        {
+            // Against the schema this commit publishes, as Kernel checks its adds. A fused change file is held to it
+            // too: a reader would take it as all the commit's changes.
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(
+                extraActions?.OfType<MetadataAction>().LastOrDefault() is { } staged
+                    ? DeltaSchemaSerializer.Parse(staged.SchemaString)
+                    : CurrentSnapshot.Schema);
+        }
         // A dynamic partition overwrite removes files, so it is NOT an append for appendOnly enforcement.
         // extraActions (a buffered transaction's deletion-vector remove/add pairs) likewise make this a
         // non-append. A dataChange=false rewrite (compaction) is append-LEGAL: appendOnly forbids removing
@@ -10745,6 +10771,9 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             WrittenFileLedger? written = null,
             bool footerVariantBounds = true)
     {
+        if (files.Count > 0)
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
+
         // Mirrors CommitDataFilesAsync' gate exactly: identity columns need write-time per-row processing an
         // outside writer did not do, UNLESS the caller generated the values itself (GenerateIdentityValues) —
         // which is what makes an identity table's appends stageable at all. IcebergCompat has no such escape.
@@ -11206,7 +11235,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
         var dvWriter = NewDeletionVectorWriter();
         var byPath = ActiveFilesByPath(snapshot);
-        bool cdfEnabled = DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(snapshot.Metadata.Configuration);
+        bool cdfEnabled = CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         var actions = new List<DeltaAction>();
         var removedPaths = new HashSet<string>(StringComparer.Ordinal);
         var dvEdits = new List<DeleteDvEdit>();
@@ -11574,7 +11603,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             .TryGetMaterializedColumnNames(snapshot.Metadata.Configuration);
         bool materializeIds = rowTrackingEnabled && matRowIdName is not null && matRowVerName is not null;
         bool cdfEnabled = writeChangeData
-            && DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(snapshot.Metadata.Configuration);
+            && CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, snapshot.Metadata.Configuration);
         long newVersion = snapshot.Version + 1;
         long nextRowId = assignRowIds ? rowIdStart ?? snapshot.RowIdHighWaterMark : 0;
         // Every rewritten file's deleted rows go to the same change files, one per partition (#723).
@@ -11762,6 +11791,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             addedRows += b.Length;
         if (addedRows == 0)
             return (remove, null, 0); // every row deleted — drop the file outright
+
+        CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
 
         // Reuse the source path's ENCODED prefix verbatim (partition dir) for the add — never re-encode, which would
         // double-encode a non-ASCII partition value — and its DECODED form for the write. A moved group's directory
@@ -13805,6 +13836,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         bool withRowTracking,
         CancellationToken cancellationToken)
     {
+        columns = WithoutVoidColumns(columns, snapshot.Schema);
         var partitionColumns = snapshot.Metadata.PartitionColumns;
         bool hasPartitions = partitionColumns.Count > 0;
         Parquet.Schema.SchemaDescriptor? parquetSchema = null;
@@ -13840,7 +13872,10 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // schema has, which the rename drops (ColumnMappingRecursive.DropStaleFields' rule). Decoding it was
                 // wasted (#855). A column without an id, and Iceberg's reserved row-lineage ids (IcebergCompatV3's
                 // materialized row tracking), are not a dropped column's.
-                var ids = new HashSet<int>(snapshot.Schema.Fields.Select(ColumnMapping.GetFieldId).OfType<int>());
+                // A void column's id is left out too, and so in the other modes: a file should store none, and what it
+                // stores is not to be read (#1195).
+                var ids = new HashSet<int>(snapshot.Schema.Fields.Where(f => !VoidType.Is(f.Type))
+                    .Select(ColumnMapping.GetFieldId).OfType<int>());
                 fileColumns = WithoutDroppedColumns(parquetSchema, c => c.Element.FieldId is int id
                     && !ids.Contains(id) && id != IcebergCompat.RowIdFieldId && id != IcebergCompat.RowCommitVersionFieldId);
             }
@@ -13864,7 +13899,7 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             {
                 var partSet = new HashSet<string>(partitionColumns, StringComparer.Ordinal);
                 fileColumns = snapshot.Schema.Fields
-                    .Where(f => !partSet.Contains(f.Name))
+                    .Where(f => !partSet.Contains(f.Name) && !VoidType.Is(f.Type))
                     .Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
                     .ToList();
             }
@@ -13874,10 +13909,17 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 // decoding it (#855). A hidden row-tracking column is no schema field either, and is kept.
                 parquetSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
                 var known = new HashSet<string>(
-                    snapshot.Schema.Fields.Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
+                    snapshot.Schema.Fields.Where(f => !VoidType.Is(f.Type))
+                        .Select(f => ColumnMapping.GetPhysicalName(f, mappingMode))
                         .Concat(MaterializedRowTrackingColumnNames(snapshot)),
                     StringComparer.Ordinal);
                 fileColumns = WithoutDroppedColumns(parquetSchema, c => !known.Contains(c.Name));
+            }
+            else if (snapshot.Schema.Fields.Any(f => VoidType.Is(f.Type)))
+            {
+                parquetSchema = await reader.GetSchemaAsync(cancellationToken).ConfigureAwait(false);
+                fileColumns = WithoutDroppedColumns(parquetSchema,
+                    c => snapshot.Schema.Fields.Any(f => f.Name == c.Name && VoidType.Is(f.Type)));
             }
         }
 
@@ -13928,6 +13970,14 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
 
         return fileColumns;
     }
+
+    // The projection but its void columns (null, every column, as it is): they are not read from the file, whatever it
+    // stores under their names, and SchemaEvolution supplies their NULLs.
+    private static IReadOnlyList<string>? WithoutVoidColumns(IReadOnlyList<string>? columns, StructType schema) =>
+        columns is not null
+        && schema.Fields.Any(f => VoidType.Is(f.Type) && columns.Contains(f.Name))
+            ? columns.Where(c => !schema.Fields.Any(f => f.Name == c && VoidType.Is(f.Type))).ToList()
+            : columns;
 
     // The file's top-level columns but those `dropped` names: null (every column) when it names none, so a file with no
     // dropped column is read as it always was.
@@ -14016,7 +14066,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
                 var partSet = hasPartitions
                     ? new HashSet<string>(partitionColumns, StringComparer.Ordinal)
                     : new HashSet<string>();
-                seamColumns = columns
+                // Not a void column: no file holds one, though Spark's statistics name it.
+                seamColumns = WithoutVoidColumns(columns, snapshot.Schema)!
                     .Where(c => !partSet.Contains(c))
                     .Select(c => logicalToPhysical.TryGetValue(c, out var p) ? p : c)
                     .ToList();
@@ -15864,11 +15915,12 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
     /// <summary>Whether a read of <paramref name="snapshot"/> widens old files' values to the schema's types.</summary>
     /// <summary>
     /// Whether bringing a batch of <paramref name="raw"/>'s physical schema to the table's shape can reject a value: a
-    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed. Such a
-    /// batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
+    /// date widened to a timestamp is multiplied checked, and would fail on a date a deletion vector removed; a map
+    /// with void keys refuses entries (#1195), which only a removed row may hold. Such a batch is not shaped whole and then sliced (#1208): its deleted rows are dropped first, as before.
     /// </summary>
     internal static bool ShapingChecksValues(Snapshot.Snapshot snapshot, Apache.Arrow.Schema raw) =>
-        ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType));
+        (ReadsWiden(snapshot) && raw.FieldsList.Any(f => HoldsDate32(f.DataType)))
+        || VoidType.IsMapKeyIn(snapshot.Schema);
 
     private static bool HoldsDate32(Apache.Arrow.Types.IArrowType type) => type switch
     {

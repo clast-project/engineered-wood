@@ -64,6 +64,7 @@ public sealed partial class DeltaTable
 
         internal StreamedAppend(DeltaTable table, Snapshot.Snapshot snapshot, bool identityValuesPreGenerated)
         {
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(snapshot.Schema);
             _table = table;
             _snapshot = snapshot;
             IdentityValuesPreGenerated = identityValuesPreGenerated;

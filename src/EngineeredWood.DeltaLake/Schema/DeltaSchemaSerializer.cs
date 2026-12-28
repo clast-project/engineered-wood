@@ -34,7 +34,15 @@ internal static class DeltaSchemaSerializer
     private static DeltaDataType ParseType(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.String)
-            return new PrimitiveType { TypeName = element.GetString()! };
+        {
+            string name = element.GetString()!;
+            // Delta reads this one name ignoring case (Kernel's DataTypeJsonSerDe, for tables of old Delta versions).
+            return new PrimitiveType
+            {
+                TypeName = string.Equals(name, VoidType.TypeName, StringComparison.OrdinalIgnoreCase)
+                    ? VoidType.TypeName : name,
+            };
+        }
 
         if (element.ValueKind != JsonValueKind.Object)
             throw new DeltaLake.DeltaFormatException(

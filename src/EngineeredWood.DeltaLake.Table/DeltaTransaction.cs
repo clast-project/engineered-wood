@@ -97,6 +97,10 @@ public sealed class DeltaTransaction : IAsyncDisposable
     private readonly List<AddFile> _uncoveredAppends = [];
     private readonly List<CoveredInsertChangeData> _coveredInsertChanges = [];
     private readonly List<DeltaTable.DeleteDvEdit> _uncoveredVectorDeletes = [];
+    // For the commit's check of void columns (EnsureVoidColumnRules): the files StageActions staged, which are not
+    // checked, and whether a computed delete wrote no change file.
+    private readonly HashSet<DeltaAction> _rawFileActions = [];
+    private bool _inferredDeletes;
     // Where the NEXT staged add starts reserving stable row ids. Each staging call must continue from here
     // rather than restart at the base snapshot's high-water mark: two appends staged on one transaction
     // otherwise reserve the SAME ids, and the duplicate is invisible until a spec reader resolves two rows
@@ -606,6 +610,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         // A rewrite reserved row ids past the mark; the next staged write in this transaction starts after them.
         AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.DataActions);
+        RecordInferredDeletes(_baseSnapshot, plan.DataActions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
         _dvEdits.AddRange(plan.DvEdits);
@@ -789,6 +794,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
             _schemaMerged = true;
         }
         StageInternal(plan.RewriteActions);
+        RecordInferredDeletes(mergeSnapshot, plan.RewriteActions);
         StageInternal(insertActions);
         ChainIdentityMarks(insertActions);
         if (!plan.InsertsCovered)
@@ -896,6 +902,7 @@ public sealed class DeltaTransaction : IAsyncDisposable
         ChainIdentityMarks(write.Actions);
         RecordUncoveredAppends(write.Actions);
         StageInternal(delete.DataActions);
+        RecordInferredDeletes(_baseSnapshot, delete.DataActions);
         foreach (string path in delete.RemovedPaths)
             _removedPaths.Add(path);
         _dvEdits.AddRange(delete.DvEdits);
@@ -1239,6 +1246,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
 
         AdvanceNextRowId(plan.NextRowId);
         StageInternal(plan.Actions);
+        if (!changeDataStagedByCaller)
+            RecordInferredDeletes(_baseSnapshot, plan.Actions);
         foreach (string path in plan.RemovedPaths)
             _removedPaths.Add(path);
         _operations.Add("DELETE");
@@ -1382,6 +1391,8 @@ public sealed class DeltaTransaction : IAsyncDisposable
         {
             if (action is AddFile { DataChange: true } or RemoveFile { DataChange: true })
                 _rawDataActionsStaged = true;
+            if (action is AddFile or CdcFile)
+                _rawFileActions.Add(action);
         }
     }
 
@@ -1947,6 +1958,46 @@ public sealed class DeltaTransaction : IAsyncDisposable
         new($"{operation}: this transaction already merged the schema (a mergeSchema write), and this "
             + "operation stages a metaData or protocol of its own, computed from the schema as it was "
             + "before the merge. The commit can carry only one; stage it on a transaction of its own.");
+
+    /// <summary>Notes a computed delete that wrote no change file because the table has a <c>void</c> column
+    /// (<see cref="CommitSchemaValidation.WritesChangeFiles"/>), so its rows reach the feed by inference only.</summary>
+    private void RecordInferredDeletes(Snapshot.Snapshot snapshot, IEnumerable<DeltaAction> actions)
+    {
+        var configuration = snapshot.Metadata.Configuration;
+        _inferredDeletes |= DeltaLake.ChangeDataFeed.CdfConfig.IsEnabled(configuration)
+            && !CommitSchemaValidation.WritesChangeFiles(snapshot.Schema, configuration)
+            && actions.Any(static a => a is RemoveFile);
+    }
+
+    /// <summary>
+    /// Refuses, before the commit, what staging one operation at a time cannot see about <c>void</c> columns (#1195):
+    /// a data or change file written before a staged schema change that adds one, and a delete left to the feed's
+    /// inference beside change files, which a reader would take as all the commit's changes. Files the host staged raw
+    /// are its own to answer for, and a deletion vector's re-add of a live file is no new file.
+    /// </summary>
+    internal void EnsureVoidColumnRules()
+    {
+        if (_inferredDeletes && _dataActions.Any(static a => a is CdcFile))
+        {
+            throw new DeltaFormatException(
+                DeltaTableErrorCodes.VoidTypeDataWriteNotSupported,
+                "This transaction deletes rows of a table with a void column, for which no change file can be "
+                + "written, and also carries change files, which would hide those deletes from the change data feed. "
+                + "Commit them separately.");
+        }
+
+        if (!_dataActions.Any(static a => a is MetadataAction))
+            return; // each operation checked the schema it wrote under, and that is the one committed
+        var schema = DeltaTable.WithStagedMetadata(_baseSnapshot, _dataActions).Schema;
+        if (!VoidType.IsIn(schema))
+            return;
+        var live = new HashSet<string>(_baseSnapshot.ActiveFiles.Values.Select(f => f.Path), StringComparer.Ordinal);
+        if (_dataActions.Any(a => !_rawFileActions.Contains(a)
+                && (a is CdcFile || (a is AddFile add && !live.Contains(add.Path)))))
+        {
+            CommitSchemaValidation.EnsureNoVoidForDataWrite(schema);
+        }
+    }
 
     /// <summary>Records an append's adds as work no change file covers, for the commit's fill-in.</summary>
     private void RecordUncoveredAppends(IEnumerable<DeltaAction> actions)

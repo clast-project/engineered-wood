@@ -384,8 +384,12 @@ internal sealed class DeltaFileStatsAccessor
 
         // As for bounds: a column the constructor dropped (a literal dotted name beside a struct leaf of the same
         // path) has a count no lookup can attribute, since the flattened key is the struct leaf's too.
-        if (!_columnTypes.ContainsKey(column))
+        if (!_columnTypes.TryGetValue(column, out string? type))
             return null;
+
+        // A void column reads as NULL in every row, whatever the file's statistics say of a column of its name.
+        if (type == VoidType.TypeName)
+            return GetValueCount(stats);
 
         if (TypedFor(stats.AddFile) is { } typed
             && TryResolveTyped(typed, column, typed.View.HasNullCount, out string resolved))
@@ -438,7 +442,7 @@ internal sealed class DeltaFileStatsAccessor
             return DeltaLiteralDecoder.FromPartitionString(partVal, typeName);
         }
 
-        if (_noBounds.Contains(column))
+        if (_noBounds.Contains(column) || typeName == VoidType.TypeName)
             return null;
 
         LiteralValue? bound;

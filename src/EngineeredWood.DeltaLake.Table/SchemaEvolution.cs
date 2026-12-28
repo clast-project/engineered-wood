@@ -60,6 +60,8 @@ internal static class SchemaEvolution
             if (present.TryGetValue(f.Name, out int idx))
             {
                 var column = batch.Column(idx);
+                if (HasVoidMapKey(f.DataType))
+                    RefuseVoidKeyedEntries(column.Data, f.DataType, container: null);
                 reconciled = ReconcileColumn(column, f.DataType, batch.Length);
                 if (ReferenceEquals(reconciled, column))
                 {
@@ -104,8 +106,13 @@ internal static class SchemaEvolution
     // it and a list's values span what its offsets index, so a batch sliced from a larger decode shares children
     // spanning the whole decode: reconciling those built a whole row group's NULL child for every batch. So each
     // container's children are windowed to its own rows, and one that changes is rebuilt at offset 0 over them.
+    //
+    // A void column (Arrow NullType) is NULL in every row, whatever the file stores under its name (#1195).
     private static IArrowArray ReconcileColumn(IArrowArray column, IArrowType expectedType, int logicalLength)
     {
+        if (expectedType is NullType)
+            return column.Data.DataType is NullType ? column : new NullArray(logicalLength);
+
         switch (expectedType, column.Data.DataType)
         {
             // MapType is not a ListType in Apache.Arrow (pinned by MapType_IsNotAListType_SoTheWalkArmOrderIsIrrelevant), so the arm order is free.
@@ -189,6 +196,65 @@ internal static class SchemaEvolution
             fields.Add(WithType(expectedStruct.Fields[i], children[i].DataType));
         return ArrowArrayFactory.BuildArray(
             NestedWindow.Struct(sa.Data, new Apache.Arrow.Types.StructType(fields), children));
+    }
+
+    private static bool HasVoidMapKey(IArrowType type) => type switch
+    {
+        MapType map => map.KeyField.DataType is NullType
+            || HasVoidMapKey(map.KeyField.DataType) || HasVoidMapKey(map.ValueField.DataType),
+        NestedType nested => nested.Fields.Any(f => HasVoidMapKey(f.DataType)),
+        _ => false,
+    };
+
+    // A map key is never NULL, so stored entries have no form as a map with void keys, whatever type the file or a host
+    // reader gives them (#1195). Kernel refuses too. Only entries a row holds count: Arrow lets a null map, or a map in
+    // a null container, span entries that belong to no row. `container` says which rows of `data` are in a container
+    // that holds a value; null, all of them.
+    private static void RefuseVoidKeyedEntries(ArrayData data, IArrowType expectedType, bool[]? container)
+    {
+        if (!HasVoidMapKey(expectedType))
+            return;
+        switch (expectedType, data.DataType)
+        {
+            case (MapType em, MapType):
+            {
+                var range = NestedWindow.ElementRange(data);
+                var held = NestedWindow.VisibleElements(data, range, NestedWindow.VisibleRows(data, container));
+                if (em.KeyField.DataType is NullType && held.Contains(true))
+                {
+                    throw new DeltaFormatException(
+                        DeltaTableErrorCodes.VoidMapKeyNotSupported,
+                        "A map with void keys cannot hold the entries its data file stores.");
+                }
+                var pair = NestedWindow.StructChildren(NestedWindow.Elements(data, range));
+                RefuseVoidKeyedEntries(pair[0], em.KeyField.DataType, held);
+                RefuseVoidKeyedEntries(pair[1], em.ValueField.DataType, held);
+                break;
+            }
+            case (ListType, ListType):
+            case (LargeListType, LargeListType):
+            {
+                var range = NestedWindow.ElementRange(data);
+                RefuseVoidKeyedEntries(
+                    NestedWindow.Elements(data, range), ((NestedType)expectedType).Fields[0].DataType,
+                    NestedWindow.VisibleElements(data, range, NestedWindow.VisibleRows(data, container)));
+                break;
+            }
+            case (StructType es, StructType actual):
+            {
+                var rows = NestedWindow.VisibleRows(data, container);
+                var children = NestedWindow.StructChildren(data);
+                foreach (var field in es.Fields)
+                {
+                    for (int i = 0; i < children.Length; i++)
+                    {
+                        if (string.Equals(actual.Fields[i].Name, field.Name, StringComparison.Ordinal))
+                            RefuseVoidKeyedEntries(children[i], field.DataType, rows);
+                    }
+                }
+                break;
+            }
+        }
     }
 
     // A container's child (struct field, list values, map keys or values) reconciled against its expected type;

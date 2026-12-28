@@ -119,6 +119,8 @@ public static class SchemaConverter
             // DeltaTableOptions ensures that. Declaring the type here is what makes the
             // `variantType` table feature reachable; see DeltaTable.RequiredSchemaFeatures.
             "variant" => VariantType.Default,
+            // Every value NULL and no stored column (VoidType): a read supplies it as it does a column the file predates.
+            VoidType.TypeName => NullType.Default,
             _ => throw new DeltaLake.DeltaFormatException(
                 $"Unknown Delta primitive type: {typeName}"),
         };
@@ -272,6 +274,7 @@ public static class SchemaConverter
         FloatType => new PrimitiveType { TypeName = "float" },
         DoubleType => new PrimitiveType { TypeName = "double" },
         BooleanType => new PrimitiveType { TypeName = "boolean" },
+        NullType => new PrimitiveType { TypeName = VoidType.TypeName },
         // Delta has ONE decimal type; every Arrow width maps to it. A write normalizes the narrow ones
         // to Decimal128 (the table layer's WriteTypeNormalization) so the files of one column agree.
         Decimal32Type d => Decimal(d.Precision, d.Scale),
