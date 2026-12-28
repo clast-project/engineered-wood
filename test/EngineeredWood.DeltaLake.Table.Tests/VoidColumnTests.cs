@@ -281,6 +281,84 @@ public class VoidColumnTests : IDisposable
         Assert.Equal(DeltaTableErrorCodes.InvalidPartitionColumn, e.ErrorCode);
     }
 
+    /// <summary>However a commit makes a partition column void: by its type, or by what the table is partitioned by
+    /// (#1288 review).</summary>
+    [Theory]
+    [InlineData("SetSchema")]
+    [InlineData("Repartition")]
+    [InlineData("ExtraActions")]
+    [InlineData("StageActions")]
+    public async Task MakingAPartitionColumnVoid_IsRefused(string how)
+    {
+        var before = new Apache.Arrow.Schema(
+            [new Field("id", Int64Type.Default, true), new Field("p", StringType.Default, true)], null);
+        var after = new Apache.Arrow.Schema(
+            [new Field("id", Int64Type.Default, true), new Field("p", NullType.Default, true)], null);
+        bool repartition = how == "Repartition";
+        await using var table = await DeltaTable.CreateAsync(
+            new LocalTableFileSystem(_dir), repartition ? after : before, partitionColumns: repartition ? null : ["p"]);
+        long version = table.CurrentSnapshot.Version;
+        var metadata = table.CurrentSnapshot.Metadata with
+        {
+            SchemaString = DeltaSchemaSerializer.Serialize(SchemaConverter.FromArrowSchema(after)),
+        };
+        await using var transaction = table.StartTransaction();
+
+        var e = await Assert.ThrowsAsync<DeltaFormatException>(async () =>
+        {
+            switch (how)
+            {
+                case "SetSchema": await table.SetSchemaAsync(after); break;
+                case "Repartition": await table.WriteAsync([], DeltaWriteMode.Overwrite, repartitionTo: ["p"]); break;
+                case "ExtraActions": await table.CommitDataFilesAsync([], extraActions: [metadata]); break;
+                default:
+                    transaction.StageActions([metadata]);
+                    await transaction.CommitAsync();
+                    break;
+            }
+        });
+        Assert.Equal(DeltaTableErrorCodes.InvalidPartitionColumn, e.ErrorCode);
+        await table.RefreshAsync();
+        Assert.Equal(version, table.CurrentSnapshot.Version);
+    }
+
+    /// <summary>A change file fused with no data file, or with the change that adds the void column, is refused as a data
+    /// file is; a remove and a metadata change are not (#1288 review).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommitOfOnlyAChangeFile_IsRefused(bool voidAddedByTheCommit)
+    {
+        DeltaTable table;
+        if (voidAddedByTheCommit)
+        {
+            table = await DeltaTable.CreateAsync(
+                new LocalTableFileSystem(_dir), Base, enableDeletionVectors: true, configuration: Feed);
+            await table.WriteAsync([Rows(6)]);
+        }
+        else
+        {
+            table = await CreateAsync(vectors: true, configuration: Feed);
+        }
+        await using var _ = table;
+        var changeFile = new CdcFile
+        {
+            Path = "_change_data/x.parquet", PartitionValues = new Dictionary<string, string>(), Size = 1, DataChange = false,
+        };
+        IReadOnlyList<DeltaAction> alter = voidAddedByTheCommit ? table.ComputeAddColumn(Void("v")).Actions : [];
+        long version = table.CurrentSnapshot.Version;
+        await RefusedAsync(async () => await table.CommitDataFilesAsync([], extraActions: [.. alter, changeFile]));
+        Assert.Equal(version, table.CurrentSnapshot.Version);
+
+        var add = Assert.Single(table.CurrentSnapshot.ActiveFiles.Values);
+        var remove = new RemoveFile
+        {
+            Path = add.Path, DataChange = true, DeletionTimestamp = 1, PartitionValues = add.PartitionValues, Size = add.Size,
+        };
+        await table.CommitDataFilesAsync([], extraActions: [.. alter, remove]);
+        Assert.Empty(Ids(await ReadAsync(table)));
+    }
+
     [Fact]
     public async Task CommitsWithoutDataFiles_AreAllowed()
     {

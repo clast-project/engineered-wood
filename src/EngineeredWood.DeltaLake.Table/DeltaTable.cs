@@ -4135,6 +4135,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // the transaction, DELETE, UPDATE, MERGE, OPTIMIZE, the metadata-only changes and RESTORE. An auto-committing
         // operation's files are collected when this throws (CollectOnFailureAsync), and a transaction's on abort.
         EnsureNoProtocolDowngrade(baseSnapshot, dataActions);
+        CommitSchemaValidation.EnsureNoVoidPartitionIntroduced(
+            baseSnapshot.Schema, baseSnapshot.Metadata.PartitionColumns, dataActions);
         // From RestoreAsync's flag, not the operation name: a transaction's caller can name its commit "RESTORE".
         EnsureIcebergCompatHolds(baseSnapshot, dataActions, altersTable: !restoring);
 
@@ -8268,6 +8270,8 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
             repartitioned = !repartitionTo.SequenceEqual(snapshot.Metadata.PartitionColumns);
             if (repartitioned)
             {
+                // Here and not with the other commits' metaData: an overwrite makes its own commit attempt.
+                CommitSchemaValidation.EnsureNoVoidPartition(snapshot.Schema, repartitionTo);
                 // The metaData this commits carries the new partition columns, and Spark validates
                 // delta.dataSkippingStatsColumns against them on that same update: an entry naming a column
                 // that becomes a partition column is refused there, and so here, before anything is written.
@@ -9781,10 +9785,13 @@ public sealed partial class DeltaTable : IAsyncDisposable, IDisposable
         // This seam commits through the committer directly, not CommitOccAsync, so it is checked here, before it
         // writes any deletion vector of its own.
         EnsureNoProtocolDowngrade(CurrentSnapshot, extraActions ?? []);
+        CommitSchemaValidation.EnsureNoVoidPartitionIntroduced(
+            CurrentSnapshot.Schema, CurrentSnapshot.Metadata.PartitionColumns, extraActions ?? []);
         EnsureIcebergCompatHolds(CurrentSnapshot, extraActions ?? []);
-        if (files.Count > 0)
+        if (files.Count > 0 || extraActions?.Any(static a => a is CdcFile) == true)
         {
-            // Against the schema this commit publishes, as Kernel checks its adds.
+            // Against the schema this commit publishes, as Kernel checks its adds. A fused change file is held to it
+            // too: a reader would take it as all the commit's changes.
             CommitSchemaValidation.EnsureNoVoidForDataWrite(
                 extraActions?.OfType<MetadataAction>().LastOrDefault() is { } staged
                     ? DeltaSchemaSerializer.Parse(staged.SchemaString)

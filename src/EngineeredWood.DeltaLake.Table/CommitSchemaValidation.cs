@@ -1,6 +1,7 @@
 // Copyright (c) clast-project. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See LICENSE in the project root for license information.
 
+using EngineeredWood.DeltaLake.Actions;
 using EngineeredWood.DeltaLake.Schema;
 
 namespace EngineeredWood.DeltaLake.Table;
@@ -65,6 +66,27 @@ internal static class CommitSchemaValidation
                     DeltaTableErrorCodes.InvalidPartitionColumn,
                     $"Column '{field.Name}' is void, which a partition column cannot be.");
             }
+        }
+    }
+
+    /// <summary>The same for the <c>metaData</c> a commit carries, whether it retypes a partition column or partitions
+    /// by a void one. A table that has such a column already, from another writer, is left alone.</summary>
+    public static void EnsureNoVoidPartitionIntroduced(
+        StructType current, IReadOnlyList<string> currentPartitionColumns, IEnumerable<DeltaAction> actions)
+    {
+        foreach (var metadata in actions.OfType<MetadataAction>())
+        {
+            // Parsed only for a schema that may hold one: most commits' do not.
+            if (metadata.PartitionColumns.Count == 0
+                || metadata.SchemaString.IndexOf(VoidType.TypeName, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+            bool HadIt(string column) => currentPartitionColumns.Contains(column)
+                && current.Fields.Any(f => f.Name == column && VoidType.Is(f.Type));
+            EnsureNoVoidPartition(
+                DeltaSchemaSerializer.Parse(metadata.SchemaString),
+                metadata.PartitionColumns.Where(c => !HadIt(c)).ToList());
         }
     }
 
